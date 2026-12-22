@@ -144,6 +144,10 @@ pub struct EngineWallsSpec {
     /// Share of the friction heat deposited in the oil, the block and the coolant, in that order.
     /// Default `[0.5, 0.3, 0.2]` [S]; the three shares should sum to 1.
     pub friction_split: [f64; 3],
+    /// Radiator air-flow factor supplied by the cooling fan when the vehicle is stationary
+    /// (fraction of the full road air flow, 0–1). Typical electric fans give 40–60 % of road air
+    /// flow [typical, S]; on a dynamometer it stands for the test-cell cooling air.
+    pub fan_air_factor: f64,
     /// Ambient air temperature, K. Default 298.15 K (25 °C).
     pub ambient_temperature: f64,
     /// Initial temperature of all nodes, K. Default equal to the ambient temperature (cold start).
@@ -211,6 +215,7 @@ impl EngineWallsSpec {
             head_outer_area: 0.04,
             block_outer_area: 0.06,
             friction_split: [0.5, 0.3, 0.2],
+            fan_air_factor: 0.5,
             ambient_temperature: ambient,
             initial_temperature: ambient,
         }
@@ -458,9 +463,10 @@ impl EngineWalls {
         // Thermostat: fraction of the flow through the radiator.
         let fraction = self.thermostat.update(t_cool, dt);
 
-        // Radiator: ε-NTU on the coolant leg, air flow factor with a 15 % floor (fan) [S].
+        // Radiator: ε-NTU on the coolant leg, air flow factor with the fan floor `fan_air_factor` [S].
         let c_leg = fraction * mdot * props.specific_heat;
-        let air_factor = (0.15 + 0.85 * (air_speed.max(0.0) / 20.0)).min(1.0);
+        let fan = self.spec.fan_air_factor.clamp(0.0, 1.0);
+        let air_factor = (fan + (1.0 - fan) * (air_speed.max(0.0) / 20.0)).min(1.0);
         let g_rad = self.spec.radiator.conductance(c_leg, air_factor);
         self.net.set_conductance(self.radiator_link, g_rad);
 

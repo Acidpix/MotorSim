@@ -7,4 +7,4 @@ version.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-sim-core = { path = "../sim-core" }
+# sim-core and sim-audio are added when used (milestones 2-4).

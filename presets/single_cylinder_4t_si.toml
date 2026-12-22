@@ -19,8 +19,8 @@ crown = "flat"
 [valves]
 n_intake = 2
 n_exhaust = 2
-intake_diameter = "33 mm"       # ~0.38 B per valve for 4V heads (Heywood 1988 §6.3, typical)
-exhaust_diameter = "28 mm"
+intake_diameter = "32 mm"       # ~0.37 B per valve for 4V heads (Heywood 1988 §6.3, typical)
+exhaust_diameter = "27 mm"
 intake_valve_mass = "45 g"
 exhaust_valve_mass = "40 g"
 min_bridge = "3 mm"

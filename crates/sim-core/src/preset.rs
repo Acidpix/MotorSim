@@ -120,6 +120,15 @@ impl Table {
         if self.has(path) { self.choice(path, allowed) } else { Ok(default.into()) }
     }
 
+    /// Boolean value.
+    pub fn boolean(&self, path: &str) -> Result<bool, PresetError> {
+        match self.get(path) {
+            Some(toml::Value::Boolean(b)) => Ok(*b),
+            None => Err(PresetError::Missing(path.into())),
+            Some(_) => Err(PresetError::Type(path.into())),
+        }
+    }
+
     /// Free string.
     pub fn string(&self, path: &str) -> Result<String, PresetError> {
         match self.get(path) {

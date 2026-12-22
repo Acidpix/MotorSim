@@ -1,0 +1,260 @@
+//! Engine configuration built from a TOML preset.
+
+use crate::combustion::entrainment::TurbulenceModel;
+use crate::crank::CrankTrain;
+use crate::flow::valve::{CdTable, LiftLaw};
+use crate::friction::chen_flynn::ChenFlynn;
+use crate::head::chamber::{Chamber, PistonCrown, RoofShape};
+use crate::head::layout::{default_layout, HeadLayout, LayoutSpec};
+use crate::heat::woschni::Woschni;
+use crate::kinematics::SliderCrank;
+use crate::preset::{PresetError, Table};
+use crate::thermo::mixture::FuelSpec;
+use crate::units::{Angle, Dim, Length, Mass};
+
+/// Combustion model choice for a spark-ignition engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CombustionKind {
+    /// Turbulent entrainment with geometric flame fronts from every plug (default, §5.2).
+    Flame,
+    /// Wiebe law, duration scaled by the flame travel distance of the plug layout (§5.3).
+    Wiebe,
+    /// No combustion (motored engine).
+    Motoring,
+}
+
+/// Thermal initial condition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThermalStart {
+    /// All walls, coolant and oil at ambient temperature.
+    Cold,
+    /// Thermal steady state of the current operating point (computed at start-up).
+    Warm,
+}
+
+/// Reservoir conditions at a port (milestone 1 has no ducts).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Reservoir {
+    /// Pressure, Pa.
+    pub p: f64,
+    /// Temperature, K.
+    pub t: f64,
+}
+
+/// Complete description of a single-cylinder four-stroke SI engine.
+#[derive(Debug, Clone)]
+pub struct EngineConfig {
+    /// Display name.
+    pub name: String,
+    /// Crank kinematics.
+    pub kin: SliderCrank,
+    /// Combustion chamber geometry.
+    pub chamber: Chamber,
+    /// Valves and plugs.
+    pub layout: HeadLayout,
+    /// Minimum bridge used to validate the layout.
+    pub min_bridge: Length,
+    /// Intake cam law (shared by all intake valves).
+    pub intake_law: LiftLaw,
+    /// Exhaust cam law (shared by all exhaust valves).
+    pub exhaust_law: LiftLaw,
+    /// Intake discharge coefficients.
+    pub cd_intake: CdTable,
+    /// Exhaust discharge coefficients.
+    pub cd_exhaust: CdTable,
+    /// Combustion model.
+    pub combustion: CombustionKind,
+    /// Spark advance before firing TDC, rad.
+    pub advance: f64,
+    /// Wiebe 0–100 % duration for a single central plug, rad.
+    pub wiebe_duration: f64,
+    /// Knock model enabled.
+    pub knock: bool,
+    /// Fuel octane number.
+    pub octane: f64,
+    /// Equivalence ratio of the fresh charge.
+    pub phi: f64,
+    /// Fuel.
+    pub fuel: FuelSpec,
+    /// Turbulence correlation of the flame model.
+    pub turbulence: TurbulenceModel,
+    /// In-cylinder heat transfer.
+    pub woschni: Woschni,
+    /// Friction.
+    pub friction: ChenFlynn,
+    /// Crank-train inertia.
+    pub crank: CrankTrain,
+    /// Intake reservoir.
+    pub intake: Reservoir,
+    /// Exhaust reservoir.
+    pub exhaust: Reservoir,
+    /// Ambient temperature, K.
+    pub ambient_temperature: f64,
+    /// Thermal start.
+    pub thermal_start: ThermalStart,
+    /// Thermal acceleration factor (≥ 1).
+    pub thermal_acceleration: f64,
+    /// Internal rate = `rate_multiplier` × 48 kHz.
+    pub rate_multiplier: u32,
+    /// Flame table resolution (radius, gap).
+    pub flame_table_size: (usize, usize),
+}
+
+impl EngineConfig {
+    /// Builds the configuration from a preset text.
+    pub fn from_toml(text: &str) -> Result<Self, PresetError> {
+        let t = Table::parse(text)?;
+        let deg = |v: f64| Angle::new(v);
+        let kin = SliderCrank::new(
+            Length::new(t.quantity("geometry.bore", Dim::Length)?),
+            Length::new(t.quantity("geometry.stroke", Dim::Length)?),
+            Length::new(t.quantity("geometry.rod_length", Dim::Length)?),
+            Length::new(t.quantity_or("geometry.pin_offset", Dim::Length, 0.0)?),
+            t.number("geometry.compression_ratio")?,
+        )
+        .map_err(|e| PresetError::Invalid { key: "geometry".into(), msg: e.to_string() })?;
+
+        let roof = match t.choice_or("chamber.roof", &["flat", "pent_roof", "hemispherical"], "flat")?.as_str() {
+            "pent_roof" => RoofShape::PentRoof { roof_angle: deg(t.quantity("chamber.roof_angle", Dim::Angle)?) },
+            "hemispherical" => RoofShape::Hemispherical,
+            _ => RoofShape::Flat,
+        };
+        let crown = match t.choice_or("chamber.crown", &["flat", "bowl"], "flat")?.as_str() {
+            "bowl" => PistonCrown::Bowl {
+                diameter: Length::new(t.quantity("chamber.bowl_diameter", Dim::Length)?),
+                depth: Length::new(t.quantity("chamber.bowl_depth", Dim::Length)?),
+            },
+            _ => PistonCrown::Flat,
+        };
+        let chamber = Chamber { bore: kin.bore, roof, crown };
+        if chamber.gap_for_volume(kin.clearance_volume()).is_none() {
+            return Err(PresetError::Invalid {
+                key: "geometry.compression_ratio".into(),
+                msg: "clearance volume smaller than the roof + bowl volume: compression ratio too high for this chamber".into(),
+            });
+        }
+
+        let combustion = match t.choice_or("ignition.model", &["flame", "wiebe", "motoring"], "flame")?.as_str() {
+            "wiebe" => CombustionKind::Wiebe,
+            "motoring" => CombustionKind::Motoring,
+            _ => CombustionKind::Flame,
+        };
+        let min_bridge = Length::new(t.quantity_or("valves.min_bridge", Dim::Length, 3e-3)?);
+        let spec = LayoutSpec {
+            bore: kin.bore,
+            n_intake: t.count("valves.n_intake", 1, 5)?,
+            n_exhaust: t.count("valves.n_exhaust", 1, 4)?,
+            n_plugs: t.count("ignition.n_plugs", 0, 4)?,
+            intake_diameter: Length::new(t.quantity("valves.intake_diameter", Dim::Length)?),
+            exhaust_diameter: Length::new(t.quantity("valves.exhaust_diameter", Dim::Length)?),
+            intake_valve_mass: Mass::new(t.quantity("valves.intake_valve_mass", Dim::Mass)?),
+            exhaust_valve_mass: Mass::new(t.quantity("valves.exhaust_valve_mass", Dim::Mass)?),
+            plug_hole_diameter: Length::new(t.quantity_or("ignition.plug_hole_diameter", Dim::Length, 12e-3)?),
+            min_bridge,
+        };
+        if combustion != CombustionKind::Motoring && spec.n_plugs == 0 {
+            return Err(PresetError::Invalid { key: "ignition.n_plugs".into(), msg: "a spark-ignition engine needs at least one plug".into() });
+        }
+        let layout = default_layout(&spec).map_err(|e| PresetError::Invalid { key: "valves".into(), msg: e.to_string() })?;
+
+        let cycle = Angle::new(4.0 * std::f64::consts::PI);
+        let law = |side: &str| -> Result<LiftLaw, PresetError> {
+            Ok(LiftLaw {
+                opening: deg(t.quantity(&format!("valves.{side}_opening"), Dim::Angle)?),
+                duration: deg(t.quantity(&format!("valves.{side}_duration"), Dim::Angle)?),
+                max_lift: Length::new(t.quantity(&format!("valves.{side}_max_lift"), Dim::Length)?),
+                lash: Length::new(t.quantity_or("valves.lash", Dim::Length, 0.15e-3)?),
+                ramp_height: Length::new(t.quantity_or("valves.ramp_height", Dim::Length, 0.3e-3)?),
+                ramp_duration: deg(t.quantity_or("valves.ramp_duration", Dim::Angle, 20f64.to_radians())?),
+                cycle_angle: cycle,
+            })
+        };
+
+        // Only iso-octane in milestone 1 (n-dodecane arrives with the diesel, milestone 7).
+        t.choice_or("mixture.fuel", &["isooctane"], "isooctane")?;
+        let fuel = FuelSpec::isooctane();
+        let thermal_start = match t.choice_or("thermal.start", &["warm", "cold"], "warm")?.as_str() {
+            "cold" => ThermalStart::Cold,
+            _ => ThermalStart::Warm,
+        };
+        let ambient = t.quantity_or("thermal.ambient_temperature", Dim::Temperature, 298.15)?;
+
+        Ok(Self {
+            name: t.string("name").unwrap_or_else(|_| "unnamed".into()),
+            kin,
+            chamber,
+            layout,
+            min_bridge,
+            intake_law: law("intake")?,
+            exhaust_law: law("exhaust")?,
+            cd_intake: CdTable::default_intake(),
+            cd_exhaust: CdTable::default_exhaust(),
+            combustion,
+            advance: t.quantity("ignition.advance", Dim::Angle)?,
+            wiebe_duration: t.quantity_or("ignition.wiebe_duration", Dim::Angle, 60f64.to_radians())?,
+            knock: bool_or(&t, "ignition.knock", true),
+            octane: t.number_or("mixture.octane", 95.0)?,
+            phi: t.number_or("mixture.phi", 1.0)?,
+            fuel,
+            turbulence: TurbulenceModel::default(),
+            woschni: Woschni::default(),
+            friction: ChenFlynn::default(),
+            crank: CrankTrain {
+                j0: t.quantity("inertia.flywheel", Dim::Inertia)?,
+                m_alt: t.quantity("inertia.reciprocating_mass", Dim::Mass)?,
+            },
+            intake: Reservoir {
+                p: t.quantity("boundaries.intake_pressure", Dim::Pressure)?,
+                t: t.quantity("boundaries.intake_temperature", Dim::Temperature)?,
+            },
+            exhaust: Reservoir {
+                p: t.quantity("boundaries.exhaust_pressure", Dim::Pressure)?,
+                t: t.quantity("boundaries.exhaust_temperature", Dim::Temperature)?,
+            },
+            ambient_temperature: ambient,
+            thermal_start,
+            thermal_acceleration: t.number_or("thermal.acceleration", 1.0)?.max(1.0),
+            rate_multiplier: t.number_or("simulation.rate_multiplier", 2.0)?.clamp(1.0, 8.0) as u32,
+            flame_table_size: (64, 32),
+        })
+    }
+
+    /// Loads a preset file.
+    pub fn load(path: impl AsRef<std::path::Path>) -> Result<Self, PresetError> {
+        let text = std::fs::read_to_string(path.as_ref())
+            .map_err(|e| PresetError::Invalid { key: path.as_ref().display().to_string(), msg: e.to_string() })?;
+        Self::from_toml(&text)
+    }
+
+    /// Rebuilds the head layout with new valve / plug counts (keeps diameters and masses).
+    pub fn with_counts(&self, n_intake: usize, n_exhaust: usize, n_plugs: usize) -> Result<Self, PresetError> {
+        let first = |exhaust: bool| {
+            self.layout
+                .valves
+                .iter()
+                .find(|v| matches!(v.kind, crate::flow::valve::ValveKind::Exhaust) == exhaust)
+                .cloned()
+                .expect("layout has both valve kinds")
+        };
+        let (vi, ve) = (first(false), first(true));
+        let spec = LayoutSpec {
+            bore: self.kin.bore,
+            n_intake,
+            n_exhaust,
+            n_plugs,
+            intake_diameter: vi.head_diameter,
+            exhaust_diameter: ve.head_diameter,
+            intake_valve_mass: vi.mass,
+            exhaust_valve_mass: ve.mass,
+            plug_hole_diameter: self.layout.plug_hole_diameter,
+            min_bridge: self.min_bridge,
+        };
+        let mut c = self.clone();
+        c.layout = default_layout(&spec).map_err(|e| PresetError::Invalid { key: "valves".into(), msg: e.to_string() })?;
+        Ok(c)
+    }
+}
+
+fn bool_or(t: &Table, path: &str, default: bool) -> bool {
+    t.boolean(path).unwrap_or(default)
+}

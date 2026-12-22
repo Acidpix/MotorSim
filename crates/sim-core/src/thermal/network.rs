@@ -253,6 +253,11 @@ impl ThermalNetwork {
         self.nodes.iter().filter(|n| !n.boundary).map(|n| n.capacity * n.temperature).sum()
     }
 
+    /// Energy (J) deposited on free nodes and not yet consumed by a [`ThermalNetwork::step`].
+    pub fn pending_deposits(&self) -> f64 {
+        self.nodes.iter().filter(|n| !n.boundary).map(|n| n.deposit).sum()
+    }
+
     /// Cumulative energy (J) that flowed from the free nodes into the boundaries, including deposits
     /// made directly on boundary nodes.
     pub fn energy_to_boundaries(&self) -> f64 {

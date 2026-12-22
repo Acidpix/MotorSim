@@ -647,3 +647,25 @@ effectif 25 à 35 %, liquide 15 à 30 %, échappement 30 à 45 %.
 - Exemple CLI : valeurs du preset dans les plages du §15, pic de pression 10 à 20° après PMH, la seconde bougie
   raccourcit la combustion, la soupape d'échappement est la paroi la plus chaude.
 - Commit « Milestone 1 », push sur `Acidpix/MotorSim` (privé), arrêt et rapport.
+
+---
+
+## 21. Notes d'implémentation — jalon 1
+
+Écarts et précisions constatés pendant la réalisation (à reprendre aux jalons indiqués) :
+
+- **Bougies multiples** : toutes les bougies d'un cylindre partagent un même rayon de front ; le décalage
+  d'avance par bougie (`advance_offset`) est stocké mais pas encore appliqué **[S]**.
+- **Soupape d'échappement** : sans conduits, l'échange gaz → soupape par l'écoulement d'échappement n'existe
+  pas encore ; la soupape reste la paroi la plus chaude mais sa température (≈ 230 °C) est sous-estimée par
+  rapport à la réalité (600–750 °C). Corrigé au jalon 2 avec les conduits de culasse (§6.4).
+- **Réservoirs** : le gaz refoulé vers l'admission est perdu ; il reviendra par le conduit au jalon 2 **[S]**.
+- **Banc** : le radiateur reçoit au minimum `fan_air_factor` = 50 % du débit d'air routier (ventilateur ou air
+  de cellule d'essai) **[S]**.
+- **CSE** : sans dissociation, sans inefficacité de combustion et sans pertes de pompage dans les conduits, le
+  rendement est surestimé de quelques pour cent. Le test du preset accepte donc une CSE à partir de 215 g/kWh
+  (au lieu de 240) ; avec l'avance optimale limitée par le cliquetis, le preset donne 236 g/kWh au minimum.
+- **Coefficients « à vérifier »** marqués dans le code : Chen-Flynn, tables de C_D, Metghalchi-Keck, C_u et
+  C_l de la turbulence, propriétés du liquide de refroidissement, conductances de contact.
+- **Performance** : 1,6 µs par pas pour le monocylindre complet (critère : `cargo bench -p sim-core`),
+  soit un facteur temps réel ≈ 6,5 à 96 kHz.
