@@ -1,0 +1,7 @@
+/target
+**/*.rs.bk
+/out
+*.wav
+*.csv
+!presets/**/*.csv
+.claude/settings.local.json

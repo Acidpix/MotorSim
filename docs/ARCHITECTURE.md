@@ -1,0 +1,649 @@
+# MotorSim — Document d'architecture (révision 2, à valider avant tout code)
+
+## 0. Contexte
+
+Le dossier `f:\Dev\MotorSim` est vide (Rust 1.100 installé, `gh` connecté au compte **Acidpix**).
+Objectif : un simulateur de moteurs thermiques (4T essence, 2T, diesel, atmo/turbo) en Rust, animé en 2D,
+dont **tout le son découle des grandeurs simulées**. La règle du projet impose un document d'architecture
+avec équations et sources couvrant les 8 jalons, validé avant de coder.
+
+**Ce plan est ce document.** Son approbation vaut validation de l'architecture. Ensuite :
+1. copie mot pour mot dans `docs/ARCHITECTURE.md` ;
+2. `git init`, `LICENSE` (GPL-3.0, texte officiel via `gh api licenses/gpl-3.0`), `.gitignore`, `README.md` ;
+3. `gh repo create Acidpix/MotorSim --private --source . --push` ;
+4. réalisation du **jalon 1**, commit, push, arrêt et présentation des résultats.
+Un commit + push par jalon, arrêt après chacun.
+
+Décisions prises : identifiants, commentaires et rustdoc **en anglais** ; ce document en français ;
+dépôt privé ; licence GPL-3.0.
+
+**Révision 2 (vos remarques) :**
+- **vitesse de simulation réglable** pour observer le cycle complet : temps réel, ralenti jusqu'à 10⁻⁵,
+  pause, pas à pas, retour au début d'un cycle (§8.2) ;
+- **nombre de soupapes par cylindre** réglable, admission et échappement séparément (§4.4, §4.6) ;
+- **nombre et position des bougies** réglables, avec un effet physique réel grâce à un modèle de front de
+  flamme (§5.2) ;
+- **thermique complète** : culasse, chemise, piston, soupapes, conduits d'admission et d'échappement,
+  liquide de refroidissement, huile, échanges avec l'ambiance (§6).
+
+Légende : **[S]** = simplification physique signalée ; **[SE]** = modèle semi-empirique (documenté, désactivable).
+Les coefficients marqués « à vérifier » seront recopiés de la source primaire au moment du codage,
+avec la référence en commentaire ; aucun coefficient n'entrera dans le code sans référence.
+
+---
+
+## 1. Conventions
+
+- **Unités SI partout en interne** (Pa, K, kg, m, s, rad, J, W).
+- **Types explicites** : module `sim_core::units` avec newtypes `#[repr(transparent)]` (`Pressure`, `Temperature`,
+  `Mass`, `MassFlow`, `Length`, `Area`, `Volume`, `Angle`, `AngularVelocity`, `Energy`, `Power`, `Torque`,
+  `HeatTransferCoeff`, `ThermalConductance`…), opérations dimensionnellement cohérentes seulement. Dans les
+  boucles chaudes (solveur 1D), `f64` bruts documentés « SI » ; les newtypes protègent les API publiques et presets.
+- **Presets TOML avec unités obligatoires** : `bore = "86 mm"`, `boost_target = "1.4 bar"`, `ivo = "-10 deg"`.
+  Un nombre nu pour une grandeur dimensionnée est refusé.
+- **Angles** : θ = 0 au PMH combustion du cylindre 1 ; cycle 4T = 720°, 2T = 360°.
+- **Déterminisme** : mêmes preset + paramètres ⇒ sortie bit à bit identique, quel que soit le mode de vitesse.
+- `f64` pour la physique (tests de conservation), `f32` pour l'audio en sortie.
+
+## 2. Organisation du workspace
+
+```
+MotorSim/
+├─ Cargo.toml                 (workspace, profil release lto="thin", codegen-units=1)
+├─ crates/
+│  ├─ sim-core/               physique pure : aucune dépendance UI, audio, 2D
+│  │  ├─ src/ units, thermo/, kinematics, head/ (implantation soupapes et bougies, géométrie de
+│  │  │  chambre), cylinder/, combustion/, thermal/, friction/, flow/, pipe/, network/,
+│  │  │  twostroke/, diesel/, turbo/, crank, load, engine/, params/, preset/, telemetry/, sources/
+│  │  ├─ tests/               validation (§15)
+│  │  └─ benches/             criterion
+│  ├─ sim-audio/              runtime (thread de simulation, modes de vitesse, points de reprise),
+│  │                          rayonnement, modes de bloc, décimation, mixage, cpal, rtrb, WAV (hound)
+│  └─ app/                    eframe/egui, egui_plot, vue 2D, réglages, banc, spectres
+├─ presets/                   *.toml (un preset de référence par type de moteur)
+└─ docs/ARCHITECTURE.md
+```
+
+Dépendances : `serde`, `toml`, `thiserror` (sim-core) ; `cpal`, `rtrb`, `hound`, `rubato` (sim-audio) ;
+`eframe`, `egui_plot`, `realfft`, `rfd` (app) ; `criterion`. CI GitHub Actions : build + tests sur
+**Linux et Windows** (je développe sous Windows, la CI garantit la priorité Linux).
+
+**Indépendance 2D** : `sim-core` expose un `EngineSnapshot` (angle, position piston, levée de chaque soupape,
+ouvertures de lumières, rayon et centres des fronts de flamme, températures des zones et des parois, cellules
+de conduits, régime turbo…) et une géométrie abstraite en 3D (implantation des soupapes et bougies dans le
+plan de culasse, positions des bouches pour le micro). Le dessin 2D est entièrement dans `app`.
+
+## 3. Architecture logicielle
+
+### 3.1 Composants combinables (traits)
+
+| Axe | Trait | Variantes |
+|---|---|---|
+| Cycle | `CycleKind` | `FourStroke`, `TwoStroke` |
+| Combustion | `CombustionModel` | `SparkFlame` (front de flamme, N bougies, défaut), `SparkWiebe`, `DieselDoubleWiebe`, `Motoring` |
+| Distribution | `GasExchangeDevice` | `PoppetValve` (N par cylindre), `PistonPort`, `ReedValve`, `RotaryDiscValve` |
+| Balayage (2T) | `ScavengingModel` | `BensonBrandham`, `PerfectMixing`, `PerfectDisplacement` |
+| Suralimentation | nœuds du réseau | `Turbocharger`, `RootsBlower`, aucun |
+| Thermique | `ThermalNetwork` | réseau de nœuds générique, construit depuis la géométrie (§6) |
+| Charge | `Load` | `Dyno` (régime imposé ou couple PID), `Vehicle` |
+
+Les composants appelés une fois par pas et par cylindre utilisent `Box<dyn Trait>` (coût négligeable) :
+ajouter une variante = un nouveau type qui implémente le trait, sans toucher au cœur. Le solveur 1D est un
+type concret (boucle chaude, sans dispatch dynamique).
+
+### 3.2 Réseau de gaz
+
+Graphe : **nœuds 0D à volume** (cylindre, plénum, carter-pompe, volute, intercooler, chambre de silencieux ;
+même code d'état), **arêtes 1D** (conduits), **frontières** (orifice quasi-stationnaire : soupape, lumière,
+clapet, papillon, wastegate, dump valve ; jonction ; extrémité ouverte ; compresseur/turbine).
+Chaque flux de frontière (masse, énergie, espèces) est calculé **une seule fois** et appliqué avec des signes
+opposés des deux côtés : conservation exacte à la précision machine.
+
+### 3.3 Intégration multi-rythme
+
+- **Gaz** : pas fixe Δt = 1/(N·48 000) s, N ∈ {1, 2, 4}. Défaut visé N = 2 (Δt = 10,4 µs, 0,44 °V à
+  7 000 tr/min) ; N = 1 si le budget temps réel l'exige. Ordre d'un pas : cinématique → flux de frontière
+  (état au début du pas) → conduits (MUSCL-Hancock + HLLC) → nœuds 0D (Heun, flux figés sur le pas **[S]**,
+  couplage explicite standard des codes moteur) → arbre, turbo, régulateurs → sources acoustiques, télémétrie.
+- **CFL** : Δt ≤ C·Δx / max(|u| + a), C = 0,8 ; Δx choisi par conduit à la construction (≈ 1,2 cm gaz frais,
+  ≈ 2,3 cm échappement chaud à 48 kHz) ; sous-cyclage automatique d'un conduit s'il dépasse la CFL, compté.
+- **Thermique des parois** : toutes les ≈ 1 ms (paramétrable), avec l'énergie réellement échangée avec les gaz
+  cumulée pas à pas (conservation exacte, §6.1).
+- **UI** : instantanés à 60 Hz ; trace d'historique à 0,5 °V.
+
+---
+
+## 4. Base physique commune
+
+### 4.1 Bielle-manivelle exacte (Heywood 1988, §2.2)
+
+r = course/2, bielle l, désaxage e, alésage B, A_p = πB²/4 :
+- s(θ) = r cos θ + √(l² − (r sin θ − e)²) ; V(θ) = V_c + A_p (s_max − s(θ)), V_c = V_d/(ε − 1)
+- ds/dθ, d²s/dθ² analytiques ; couple de gaz T_gas = (p_cyl − p_carter) · A_p · (−ds/dθ).
+
+### 4.2 Dynamique du vilebrequin
+
+Bielle à deux masses ponctuelles **[S]**. m_alt = m_piston + m_bielle,pied.
+- J(θ) = J_0 + Σ m_alt (ds/dθ_i)² ; J(θ) θ̈ + ½ J′(θ) θ̇² = Σ T_gas,i − T_frott − T_charge
+- Vilebrequin rigide **[S]** ; ordre d'allumage par décalages de phase φ_i.
+
+### 4.3 Volumes 0D : masse, énergie, composition
+
+- **Trois composantes** transportées partout : air (O₂ + N₂, argon assimilé à N₂ **[S]**), carburant vapeur,
+  gaz brûlés stœchiométriques (CO₂ + H₂O + N₂ du carburant CₓHᵧOᵤ du preset). Mélange riche : l'excédent de
+  carburant ressort imbrûlé, CO/H₂ non représentés **[S]**. Dissociation négligée **[S]** (surestime la
+  température de pointe d'environ 100 à 200 K, Heywood §4.9).
+- **Propriétés** : polynômes NASA à 7 coefficients (McBride, Zehe, Gordon 2002, NASA TP-2002-211556),
+  **enthalpies absolues, enthalpie de formation incluse** ; c_p(T), γ(T, Y). Substituts : iso-octane, n-dodécane.
+- **État intégré** : masses m_k, énergie interne U. dm_k/dt = Σ ṁ_j Y_k,j + ω̇_k ;
+  dU/dt = −p dV/dt − Q̇_parois + Σ ṁ_j h_j ; T par Newton sur U ; p = m R T / V.
+  La combustion est une conversion d'espèces : pas de terme Q̇ ajouté, énergie totale conservée exactement.
+
+### 4.4 Culasse : implantation des soupapes et des bougies
+
+- **Nombre de soupapes réglable** : admission n_A ∈ [1, 5], échappement n_E ∈ [1, 4] (2, 3, 4, 5 soupapes
+  classiques et configurations libres). Chaque soupape : diamètre, largeur de siège, position (x, y) dans le
+  plan de culasse, groupe, masse (pour les chocs et la thermique).
+- **Nombre de bougies réglable** : n_B ∈ [1, 4] (moteurs à allumage commandé ; masqué en diesel). Chaque bougie :
+  position (x, y), dépassement dans la chambre, décalage d'avance par rapport à l'avance commune.
+- Implantations par défaut calculées pour chaque combinaison ; positions modifiables.
+- **Contrôle de faisabilité géométrique** : têtes de soupapes et bougies dans l'alésage, pontets minimaux entre
+  elles (paramètre, défaut 3 mm). Une configuration impossible est refusée avec un message explicite.
+- **Géométrie de chambre** : culasse plate, toit (pent-roof, angle réglable) ou hémisphérique ; piston plat ou
+  à bol. Le volume de la forme et le taux de compression fixent la garde piston-culasse (refus si négative).
+  Cette géométrie sert au front de flamme (§5.2) et aux surfaces d'échange thermique (§6.2).
+
+### 4.5 Écoulement compressible à travers un orifice (Heywood, annexe C)
+
+Amont (p₀, T₀) choisi selon le signe de Δp (**reflux inclus**, composition de l'amont réel transportée) :
+- subsonique : ṁ = C_D A_R p₀/√(R T₀) · (p_T/p₀)^(1/γ) · {2γ/(γ−1) [1 − (p_T/p₀)^((γ−1)/γ)]}^½
+- sonique si p_T/p₀ ≤ (2/(γ+1))^(γ/(γ−1)) : ṁ = C_D A_R p₀/√(R T₀) · γ^½ · (2/(γ+1))^((γ+1)/(2(γ−1)))
+- Régularisation près de Δp = 0 (pente finie) **[S]**.
+
+### 4.6 Soupapes (Heywood §6.3)
+
+- Loi de levée par groupe (rampes + polynôme à accélération continue : durée, levée, calage, jeu) ou table CSV ;
+  **par soupape** : facteur de levée et décalage de phase (désactivation de soupape, dissymétrie de swirl).
+- Section de rideau A_R = π d_v L plafonnée par la section du siège ; C_D(L/d_v) tabulé [SE] (Heywood, Blair 1999).
+- Chaque soupape est un orifice distinct (§4.5) ; les soupapes d'un groupe débouchent sur le même conduit de
+  culasse (siamois, défaut, répartition de débit entre soupapes due au conduit négligée **[S]**) ou sur des
+  branches séparées reliées par une jonction.
+- Vitesse de pose dL/dt de chaque soupape → choc acoustique (§13.3) et contact thermique de siège (§6.2).
+
+### 4.7 Pertes thermiques gaz → parois du cylindre — Woschni 1967 (SAE 670931 ; Heywood éq. 12.19–12.20) [SE]
+
+- h = 3,26 · B^−0,2 · p^0,8 · T^−0,55 · w^0,8 (B en m, p en kPa, T en K, w en m/s)
+- w = C₁ S̄_p + C₂ (V_d T_r/(p_r V_r)) (p − p_mot) ; C₁ = 6,18 (échange de gaz), 2,28 (compression, combustion,
+  détente) ; C₂ = 0 (échange de gaz, compression), 3,24·10⁻³ m/(s·K) (combustion, détente).
+- Q̇_i = h A_i (T_gaz − T_paroi,i) sur chaque surface : face feu, chaque soupape, calotte de piston, segments de
+  chemise exposés selon la position du piston. **Les températures de paroi sont simulées (§6)**.
+- Désactivation : coefficient constant saisi, ou adiabatique.
+
+### 4.8 Frottements — Chen et Flynn 1965 (SAE 650733) [SE]
+
+FMEP = A + B · p_max + C · S̄_p + D · S̄_p². Coefficients à vérifier sur la source (ordres de grandeur :
+A ≈ 0,3 à 0,4 bar, B ≈ 0,005, C ≈ 0,09 bar·s/m, D ≈ 0,0009 bar·s²/m²). Couple moyen réparti sur le cycle **[S]**.
+**Le travail de frottement devient chaleur** dans l'huile, le liquide et la structure (§6.3). Désactivation : FMEP = 0.
+
+### 4.9 Charge
+
+`Dyno` (régime imposé ou couple de frein PID) ; `Vehicle` : J_eq = J_moteur + m_v r_roue²/(i_boîte i_pont)²,
+F = m g C_rr + ½ ρ C_x S v² + m g sin α. La vitesse véhicule alimente aussi le débit d'air de refroidissement.
+
+---
+
+## 5. Combustion à allumage commandé (jalon 1)
+
+### 5.1 Thermodynamique à deux zones (Ferguson et Kirkpatrick 2015, ch. 4 ; Heywood §14.4)
+
+Entre l'étincelle et la fin de combustion : zone imbrûlée (u) et zone brûlée (b) à même pression p.
+Inconnues p, T_u, T_b, résolues par Newton à chaque pas sous trois contraintes :
+- énergie totale intégrée : m_u u_u(T_u) + m_b u_b(T_b) = U ;
+- entropie de la zone imbrûlée intégrée (compression isentropique corrigée des pertes : ds_u = −δQ_u/(m_u T_u)) ;
+- volume : (m_u R_u T_u + m_b R_b T_b)/p = V.
+La masse qui brûle passe de u à b avec son enthalpie. Hors combustion : une seule zone. T_u alimente le
+cliquetis (§5.4), T_b et T_u les pertes thermiques par zone.
+
+### 5.2 Front de flamme multi-bougies (défaut) — modèle d'entraînement turbulent [SE]
+
+Blizard et Keck 1974 (SAE 740191) ; Tabaczynski, Ferguson, Radhakrishnan 1977 (SAE 770647) ; Heywood §14.4.3.
+- Entraînement : dm_e/dt = ρ_u A_f (u′ + S_L) ; combustion : dm_b/dt = (m_e − m_b)/τ_b, τ_b = λ/S_L.
+- **Géométrie** : depuis chaque bougie, un front sphérique de rayon r_f (noyau initial r₀ = 1 mm **[S]**,
+  allumage décalé par bougie). Le volume entraîné est le volume de l'**union des sphères** intersectée avec la
+  chambre ; A_f est l'aire de cette union à l'intérieur de la chambre (parties contre les parois et parties
+  recouvertes par une autre sphère exclues). Tables A_f(r_f, h), V_e(r_f, h) et surfaces de parois mouillées
+  par les gaz brûlés, h = hauteur instantanée de chambre, calculées numériquement (points quasi aléatoires
+  déterministes de Halton pour les volumes, réseau de Fibonacci pour les aires) pour la géométrie de §4.4.
+  À l'exécution : r_f obtenu par inversion de V_e(r_f, h), puis A_f.
+- **Effet physique du nombre de bougies** : deux bougies ⇒ deux fronts, aire de flamme plus grande au début,
+  distance de propagation plus courte ⇒ combustion plus rapide, avance optimale plus faible, moins de cliquetis.
+- Recalcul des tables (changement d'alésage, de chambre, de bougies) sur un thread de travail, bascule au début
+  du cycle suivant.
+- Vitesse laminaire — Metghalchi et Keck 1982 (Combust. Flame 48) [SE] :
+  S_L = S_L0(φ) (T_u/T₀)^α (p/p₀)^β (1 − 2,06 x_dil^0,77) (dilution : Rhodes et Keck 1985, SAE 850047),
+  S_L0 = B_m + B_φ (φ − φ_m)², α = 2,18 − 0,8(φ − 1), β = −0,16 + 0,22(φ − 1) ; pour l'iso-octane
+  B_m ≈ 26,3 cm/s, B_φ ≈ −84,7 cm/s, φ_m ≈ 1,13 (à vérifier).
+- Turbulence (algébrique) [SE] : u′ = C_u S̄_p (ρ_u/ρ_FA)^⅓ (distorsion rapide), C_u réglé pour u′(PMH) ≈ 0,5 S̄_p
+  (Heywood §8.2, à vérifier) ; l_T ∝ hauteur de chambre ; λ = l_T (15/Re_T)^½ (turbulence isotrope, Tennekes et
+  Lumley 1972). Convection du front par swirl/tumble négligée **[S]**.
+- Désactivation : `SparkWiebe`.
+
+### 5.3 Loi de Wiebe (option) [SE]
+
+Wiebe 1970 ; Heywood §9.2.4 : x_b(θ) = 1 − exp[−a((θ − θ₀)/Δθ)^(m+1)], a = 5, m = 2. Utilisée avec la
+thermodynamique à deux zones. Le nombre de bougies agit via Δθ_N = Δθ_réf · L_N/L_réf, L = distance maximale de
+propagation (plus grande distance d'un point de la chambre à la bougie la plus proche) [SE].
+Désactivation : `Motoring` (entraînement sans combustion).
+
+### 5.4 Richesse et cliquetis
+
+- Richesse φ : masse de carburant admise ; carburant déjà vaporisé (pas de film pariétal ni de refroidissement
+  par évaporation) **[S]**.
+- **Livengood et Wu 1955** [SE] : ∫ dt/τ(p, T_u) = 1 ; **Douaud et Eyzat 1978** (SAE 780080) :
+  τ[ms] = 17,68 · (IO/100)^3,402 · p[atm]^−1,7 · exp(3800/T_u), T_u de la zone imbrûlée (§5.1), valeur moyenne de
+  zone sans point chaud **[S]**. Si l'intégrale atteint 1 avant la fin : la masse imbrûlée restante brûle sur un
+  intervalle court [SE], et l'oscillation de cavité est excitée dans le bruit de structure aux fréquences de
+  Draper (1938) f_mn = a α_mn/(πB), α₁₀ = 1,841, α₂₀ = 3,054, α₀₁ = 3,832. Désactivable.
+- Pré-allumage par point chaud non modélisé **[S]**.
+
+---
+
+## 6. Thermique : moteur, admission, échappement (jalons 1, 2, 5, 6, 8)
+
+### 6.1 Principe
+
+Réseau à constantes localisées : C_i dT_i/dt = Σ_j G_ij (T_j − T_i) + Q̇_gaz→i + Q̇_ext,i, C = m c, G = kA/e
+(conduction), hA (convection), conductances de contact. Intégration par **Euler implicite linéarisé**
+(inconditionnellement stable) toutes les ≈ 1 ms ; Q̇_gaz→i est l'énergie réellement échangée par les pas gaz
+pendant l'intervalle, d'où une conservation exacte. Matériaux (ρ, c, k, émissivité) : fonte, alliage
+d'aluminium, acier, inox, d'après Incropera et al. 2011 (annexe A).
+Oscillation cyclique de la température de surface (quelques kelvins sur ~1 mm) négligée **[S]**.
+
+### 6.2 Moteur (par cylindre)
+
+Nœuds : face feu de culasse, masse de culasse, chemise (K segments axiaux, défaut 3), calotte de piston,
+**chaque soupape**, parois des conduits de culasse, bloc.
+- Gaz → paroi : Woschni (§4.7), surfaces exposées selon la position du piston ; en combustion, répartition
+  entre zones brûlée et imbrûlée selon les surfaces mouillées (tables §5.2).
+- Soupapes : apport par la face et par l'écoulement dans le conduit ; évacuation par le siège **uniquement
+  soupape fermée** (conductance de contact [SE]) et par le guide en permanence. La soupape d'échappement chauffe
+  donc fortement, comme en réalité.
+- Piston : vers la chemise par segments et jupe (contact [SE]), vers l'huile (jet de refroidissement [SE]).
+- Bloc et culasse : vers le liquide (ou les ailettes), et vers l'ambiance (convection + rayonnement).
+
+### 6.3 Refroidissement et lubrification
+
+- Liquide : masse localisée, pompe à débit ∝ régime, échange côté chemises Dittus-Boelter
+  Nu = 0,023 Re^0,8 Pr^0,4 [SE] ; ébullition non modélisée **[S]** (alerte au-delà de la température
+  d'ébullition sous la pression du bouchon).
+- Thermostat : ouverture linéaire entre T_ouv et T_ouv + ΔT, retard du 1er ordre [SE].
+- Radiateur : ε-NTU, courants croisés non brassés (Incropera §11.4), UA paramètre, air = vitesse véhicule
+  + ventilateur à thermocontact. Au jalon 1 : radiateur UA simple ; complet au jalon 5.
+- Huile : masse localisée ; reçoit une fraction du frottement (répartition paramétrable **[S]**) et la chaleur
+  du piston ; échangeur huile/eau optionnel.
+- Refroidissement par air (2T, jalon 6) : ailettes, η = tanh(mL)/(mL), m = √(hP/(kA_c)) (Incropera §3.6),
+  h par Churchill et Bernstein 1977 selon la vitesse d'air.
+
+### 6.4 Admission et échappement (jalon 2)
+
+- Chaque conduit 1D porte des nœuds de paroi (un par groupe de cellules, ≈ 5 cm) : matériau, épaisseur,
+  isolant éventuel (résistance en série), émissivité ; conduction axiale entre nœuds.
+- Gaz → paroi : analogie de Colburn (§7.1) ; conduits de culasse : corrélation de Caton et Heywood 1981
+  (Int. J. Heat Mass Transfer 24) [SE], constantes à vérifier.
+- Paroi → ambiance : convection naturelle (Churchill et Chu 1975, cylindre horizontal) ou forcée (Churchill et
+  Bernstein 1977) + rayonnement ε σ (T⁴ − T_amb⁴), σ = 5,670374419·10⁻⁸ W/(m²·K⁴) (CODATA 2018).
+  Rayonnement propre des gaz (CO₂, H₂O, suies) négligé **[S]**.
+- Température sous capot réglable (admission) ; boîte à air = plénum.
+- Effets attendus, **émergents et non imposés** : réchauffage de la charge et baisse du rendement
+  volumétrique ; échappement qui monte en température, ce qui déplace ses résonances (le son change à chaud) ;
+  accord du pot de détente 2T dépendant de la température ; inertie thermique du turbo (jalon 8).
+
+### 6.5 Échelles de temps
+
+- Démarrage **à froid** (tout à T_amb) ou **à chaud** (régime établi calculé par point fixe : cycles moteur →
+  flux moyens → réseau stationnaire, 3 à 6 itérations).
+- Facteur d'accélération thermique k ≥ 1 (capacités divisées par k) pour chauffer plus vite : transitoire non
+  physique **[S si k > 1]**, régime établi exact ; défaut k = 1.
+- Banc de puissance : toujours en régime thermique établi.
+
+---
+
+## 7. Jalon 2 — Conduits 1D, soupapes couplées, export WAV
+
+### 7.1 Équations (quasi-1D ; Winterbone et Pearson 2000, ch. 2–3)
+
+- ∂(ρA)/∂t + ∂(ρuA)/∂x = 0
+- ∂(ρuA)/∂t + ∂((ρu² + p)A)/∂x = p dA/dx − (4f/D) · ½ρu|u| · A
+- ∂(ρEA)/∂t + ∂(u(ρE + p)A)/∂x = q̇_paroi · A, avec q̇_paroi = h (T_paroi − T) · 4/D, T_paroi simulée (§6.4)
+- ∂(ρY_k A)/∂t + ∂(ρuY_k A)/∂x = 0 (carburant, brûlés)
+
+Fanning : Blasius f = 0,0791 Re^−0,25 ou Haaland 1983 avec rugosité [SE]. Colburn (1933) :
+h = (f/2) ρ |u| c_p Pr^−⅔ [SE]. γ figé par cellule sur le pas **[S]**.
+
+### 7.2 Schéma (Toro 2009, 3e éd.)
+
+MUSCL-Hancock (ch. 14) sur variables primitives, limiteur van Leer (minmod en option), demi-pas prédicteur avec
+termes sources ; flux HLLC (ch. 10), vitesses d'onde PVRS/Einfeldt (contacts exacts, transport propre des
+espèces). Terme p dA/dx discrétisé p_i (A_{i+½} − A_{i−½}) : conservatif en masse et énergie, pas exactement
+« well-balanced » **[S]** ; les changements brusques de section sont donc des jonctions. Disposition SoA.
+
+### 7.3 Conditions aux limites (Winterbone et Pearson 2000 ; Benson 1982)
+
+- Soupape/lumière ↔ conduit : cellule fantôme obtenue en combinant l'invariant de Riemann sortant
+  (u ± 2a/(γ−1), correction d'entropie) et l'équation d'orifice, résolus par Newton ; orifice quasi-stationnaire **[S]**.
+- Extrémité ouverte : sortie subsonique p = p_amb ; entrée depuis réservoir d'arrêt ; correction de longueur
+  0,6 r (Levine et Schwinger 1948) en option **[S]**.
+- Jonctions à pression constante (Benson 1982), ou avec pertes directionnelles [SE] ; plénum = nœud 0D ;
+  papillon A = (πD²/4)(1 − cos ψ/cos ψ₀) (Heywood éq. 7.x, terme d'axe inclus), C_D(ψ) [SE].
+
+### 7.4 Limites de validité signalées
+
+Ondes planes sous f_c = 1,841 a/(πD) (≈ 5 kHz pour D = 40 mm à froid). Environ 10 cellules par longueur d'onde :
+à Δx = 2 cm et a = 500 m/s, propagation correcte jusqu'à ≈ 2,5 kHz **[S]** ; au-delà, le contenu vient des
+discontinuités, des chocs et du bruit de structure. Le mode hors-ligne affine Δx.
+
+### 7.5 Son au jalon 2 (hors-ligne)
+
+Monopôle à chaque bouche (Kinsler et al., *Fundamentals of Acoustics*) : p′(r, t) = (1/(4πr)) dṁ/dt (t − r/a₀).
+Champ libre **[S]** (ni sol, ni directivité, ni bruit de jet turbulent). Export WAV 48 kHz (`hound`), multipiste.
+
+---
+
+## 8. Jalon 3 — Runtime temps réel et vitesse de simulation
+
+### 8.1 Threads et échanges sans verrou
+
+- Threads : simulation (priorité haute), callback cpal, UI.
+- Sim → audio : `rtrb` (une trame = un échantillon de chaque piste). Le callback dépile, applique gains/solo
+  (atomiques contenant des f32) et somme : **aucune allocation, aucun verrou**.
+- UI → sim : file `rtrb` de commandes ; sim → UI : instantanés via `rtrb`.
+- **Facteur temps réel** affiché (atteint / demandé). Sous-alimentation : fondu vers zéro, événement compté.
+- Décimation N·48 kHz → 48 kHz : FIR demi-bande polyphase, fenêtre de Kaiser (1974), bande passante 20 kHz,
+  réjection ≥ 90 dB. Chocs rendus en impulsions à bande limitée (sinc fenêtré à position fractionnaire).
+- Carte son ≠ 48 kHz : ré-échantillonnage `rubato` dans le thread de simulation, jamais dans le callback.
+- Reset sans claquement : fondu de sortie 20 ms → reconstruction → fondu d'entrée ; paramètres audio lissés.
+
+### 8.2 Vitesse de simulation et observation du cycle
+
+| Mode | Simulation | Son |
+|---|---|---|
+| Temps réel (1×) | cadencée sur l'horloge | rendu |
+| Ralenti visuel | 1× | rendu ; la vue rejoue la trace du dernier cycle à la vitesse choisie |
+| Simulation ralentie, k ∈ [10⁻⁵ ; 1[ | cadencée à k × temps réel | fondu vers le silence |
+| Pause / pas à pas | 1 pas, 1 °V, jusqu'au prochain événement (OA, FA, OE, FE, étincelle, injection), 1 cycle | silence |
+| Maximum | aussi vite que le processeur | silence (chauffe, convergence) |
+
+- Même Δt dans tous les modes, seule la cadence murale change : ce qu'on observe au ralenti est exactement la
+  physique entendue en temps réel. Exemple : à 6 000 tr/min et k = 10⁻³, un cycle 4T dure 20 s à l'écran,
+  et les ondes de pression parcourent les conduits à quelques dizaines de cm/s.
+- Au ralenti, le son est coupé par fondu : un moteur ralenti n'a pas de son physique, et rejouer l'audio
+  ralenti reviendrait à du pitch-shifting, interdit. Pour garder le son en observant, le mode « ralenti visuel »
+  rejoue le dernier cycle pendant que la simulation continue à 1×.
+- **Points de reprise** : état complet sauvegardé au début de chaque cycle (quelques dizaines de ko), anneau des
+  20 derniers. « Revenir au début du cycle » restaure l'état ; la simulation étant déterministe, le cycle rejoué
+  est identique, sauf paramètre modifié entre-temps (on peut ainsi comparer un même cycle avec 1 ou 2 bougies).
+- Trace d'historique à 0,5 °V des derniers cycles pour le curseur temporel de l'UI.
+- Retour au temps réel : tampon audio vidé, fondu d'entrée.
+
+## 9. Jalon 4 — UI, animation 2D, réglages, banc
+
+- **Registre de paramètres** (`sim_core::params`) : `ParamSpec { id, label, unit, min, max, default, tooltip,
+  applicable: fn(&EngineConfig) -> bool, apply: Hot | Deferred | Remesh | Rebuild }`. L'UI est générée depuis ce
+  registre ; les options sans objet sont masquées (bougies en diesel, soupapes sur un 2T à lumières sauf
+  échappement uniflux, clapets sur un 4T…). Les bornes dépendantes (diamètre de soupape selon l'alésage et le
+  nombre de soupapes) sont recalculées.
+  - `Hot` : au pas suivant (avance, richesse, papillon, calages, levées, températures d'ambiance…).
+  - `Deferred` : au cycle suivant, après calcul en tâche de fond (bougies, chambre → tables de flamme).
+  - `Remesh` : longueur ou section de conduit → remaillage conservatif.
+  - `Rebuild` : nombre de cylindres ou de soupapes, type de moteur → reconstruction + fondu audio.
+- **Coupe 2D** depuis `EngineSnapshot` : piston, bielle, manivelle, soupapes ou lumières ; gaz colorés selon la
+  température (zones brûlée/imbrûlée, fronts de flamme) ou la pression ; **parois colorées selon leur
+  température** ; conduits colorés par pression ou température (ondes visibles) ; turbo.
+- **Vue de dessus de la culasse** : toutes les soupapes et bougies, fronts de flamme qui s'étendent depuis
+  chaque bougie pendant la combustion.
+- **Observation du cycle** : barre de contrôle du temps (curseur logarithmique de k, pause, pas à pas, retour
+  au début du cycle, curseur dans l'historique), diagramme de distribution circulaire avec aiguille de l'angle
+  courant, phase de chaque cylindre (admission, compression, combustion-détente, échappement), point courant sur
+  P-V et P-θ, inspecteur au survol (p, T, u, composition d'une cellule ; température d'une paroi).
+- **Thermique** : jauges liquide, huile, gaz d'échappement, soupapes, piston ; **bilan énergétique** du
+  carburant (travail effectif, liquide, huile, échappement, pertes externes, imbrûlés).
+- **Banc automatique** (thread dédié, clone du moteur, mode Maximum) : par régime, `Dyno` à régime imposé,
+  régime thermique établi, convergence (PMI et masse piégée à < 0,5 % sur 3 cycles), moyenne sur 2 cycles :
+  couple, puissance, PMI/PME, rendement volumétrique, CSE, suralimentation, températures.
+- **Graphes** (`egui_plot`) : couple/puissance, P-V, P-θ, débits par soupape, rendement volumétrique, CSE,
+  suralimentation, point sur la carte compresseur, températures, spectre (`realfft`, Hann), spectrogramme.
+- Comparaison de configurations superposées ; export CSV.
+
+## 10. Jalon 5 — Multicylindre, collecteurs, silencieux
+
+- N cylindres sur un vilebrequin, décalages et ordre d'allumage (ligne, V avec angle de banc, à plat).
+- Collecteurs 4-1, 4-2-1, admission avec plénum, assemblés par le graphe.
+- Silencieux (Munjal 2014) : chambres d'expansion, tubes perforés (orifices distribués **[S]**), résonateurs de
+  Helmholtz ; absorbant = dissipation équivalente [SE] ; enveloppes avec nœuds thermiques.
+- Thermique multicylindre : bloc et liquide partagés, radiateur ε-NTU complet, ventilateur, air véhicule.
+- Validation : perte par transmission d'une chambre d'expansion vs formule analytique (Munjal).
+
+## 11. Jalon 6 — 2 temps
+
+- Lumières rectangulaires à coins arrondis (Blair 1996, ch. 1–2), section découverte depuis la position exacte
+  du piston, C_D par type [SE] ; admission, transferts multiples, échappement principal et auxiliaires.
+- Carter-pompe : nœud 0D, V_cc(θ) = V_cc,min + A_p (s(θ) − s_min), taux de compression carter réglable.
+- Clapets [SE] : 1er mode de poutre encastrée, m_eq ÿ + c ẏ + k y = C_p Δp A_lame, butée, section = périmètre × y
+  (Blair 1996). Distributeur rotatif : section fonction de θ. Désactivable : section géométrique.
+- Valve à l'échappement : hauteur effective de lumière commandée par le régime ou manuellement.
+- Balayage — Benson et Brandham 1969 (Int. J. Mech. Sci. 11) [SE] : fraction σ court-circuitée vers
+  l'échappement, puis déplacement parfait d'une zone de fraction x, puis mélange parfait. La composition sortant
+  par la lumière suit ce modèle (les gaz frais court-circuités partent dans le pot, ce qui dégrade la CSE).
+  Avec DR′ = (1 − σ)DR : SE = DR′ si DR′ ≤ x, sinon SE = 1 − (1 − x) exp[−(DR′ − x)/(1 − x)].
+  Désactivation : mélange parfait.
+- Pot de détente section par section (collecteur, cônes, ventre, contre-cône, stinger), 1D, parois thermiques.
+- Refroidissement par air (§6.3) ou liquide.
+- 2T diesel uniflux : lumières d'admission, soupapes d'échappement (nombre réglable), compresseur Roots
+  ṁ = η_v ρ V_tour N [SE], turbo possible au jalon 8.
+
+## 12. Jalon 7 — Diesel
+
+- Injection : événements multiples (pilote, principale, post) — calage, quantité ou durée, pression de rampe ;
+  ṁ_inj = C_d A_n n_trous √(2 ρ_f (p_rampe − p_cyl)). Carburant liquide : h_liq = h_vap − h_fg, pas de spray **[S]**.
+- Délai — Hardenberg et Hase 1979 (SAE 790493 ; Heywood éq. 10.37) [SE] :
+  τ_id[°V] = (0,36 + 0,22 S̄_p) · exp[E_A (1/(R̃T) − 1/17 190) · (21,2/(p − 12,4))^0,63], E_A = 618 840/(IC + 25)
+  J/mol, p en bar, T en K, R̃ = 8,3143 J/(mol·K), p > 12,4 bar. Sous conditions variables : ∫ dθ/τ_id = 1 **[S]**.
+  Désactivation : délai fixe.
+- Double Wiebe — Miyamoto et al. 1985 (SAE 850107) [SE], par événement :
+  x(θ) = β[1 − exp(−a(Δθ/θ_p)^(m_p+1))] + (1 − β)[1 − exp(−a(Δθ/θ_d)^(m_d+1))] ;
+  β — Watson, Pilley, Marzouk 1980 (SAE 800029) [SE] : β = 1 − a′φ^b′/τ_id^c′ (a′ ≈ 0,926, b′ ≈ 0,37, c′ ≈ 0,26,
+  τ_id en ms, à vérifier), bornée par la masse injectée pendant le délai. Fort dp/dt du prémélange → claquement.
+- Régulation par la quantité injectée ; régulateur PI toutes vitesses avec statisme ; limite de fumée
+  λ ≥ λ_fumée (≈ 1,3 à 1,4, Heywood §10, à vérifier) sur la masse d'air piégée au cycle précédent.
+- Taux de compression 14 à 22 ; ralenti ≈ 700, coupure ≈ 4 500 tr/min. Chambre à bol dans le piston (§4.4).
+
+## 13. Jalon 8 — Turbo et son complet
+
+### 13.1 Turbocompresseur
+
+- Compresseur : carte (ṁ_corr, N_corr) → (Π, η) ; paramétrique par défaut (Casey et Robinson 2013, ASME
+  J. Turbomach. 135) [SE] ; import CSV, interpolation par lignes β. P_c = ṁ c_p T₀₁ (Π^((γ−1)/γ) − 1)/η_c.
+- Turbine : tuyère équivalente (Watson et Janota 1982), section effective × position VGT, rendement parabolique
+  en U/c_s [SE], c_s = √(2 c_p T₀₃ (1 − Π_t^−(γ−1)/γ)) ; P_t = ṁ c_p T₀₃ η_t (1 − Π_t^−(γ−1)/γ). Import CSV.
+- **Filtrage des ondes** : volute = nœud 0D (compliance) entre le conduit amont et la turbine quasi-stationnaire
+  **[S]** : les pulsations transmises sont atténuées par la simulation elle-même, sans filtre ajouté.
+- Arbre : J_tc ω̇ = (P_t − P_c)/ω − T_paliers(ω) [SE] ; temps de réponse issu de J_tc.
+- Wastegate (orifice parallèle, actionneur à membrane ou PID), VGT, dump valve (vers l'atmosphère, donc audible,
+  ou en recirculation).
+- Intercooler : ε-NTU avec UA et débit d'air véhicule [SE], masse thermique du faisceau, perte Δp = Kρu²/2.
+- Thermique : carters de turbine et de compresseur (nœuds), conduction turbine → compresseur [SE].
+- Pompage — Greitzer 1976 ; Moore et Greitzer 1986 [SE] : dṁ_c/dt = (A_c/L_c)(p₀₁ Π_ss(ṁ_c, N) − p₂), p₂ pression
+  du volume aval simulé ; prolongement de chaque ligne de vitesse par la cubique
+  Ψ_c(Φ) = ψ_c0 + H[1 + 3/2 (Φ/W − 1) − 1/2 (Φ/W − 1)³], raccordée en valeur et en pente. Décrochage tournant omis
+  **[S]**. Le débit oscillant rayonne à la bouche d'admission.
+
+### 13.2 Sources acoustiques
+
+`sim-core` produit des grandeurs physiques (débits aux bouches, pression cylindre, chocs avec instant et vitesse,
+régime et débit turbo) ; `sim-audio` les transforme en pression au micro. Pistes : échappement, admission,
+structure, chocs, sifflement turbo, décharge/pompage ; volume et solo par piste.
+
+### 13.3 Bruit de structure
+
+- Excitation : force de gaz p_cyl A_p de chaque cylindre.
+- Résonances de bloc [SE] : modes (f_k, ζ_k, gain_k), résonateurs du 2nd ordre (bilinéaire avec
+  pré-distorsion) ; atténuation structurelle d'Austen et Priede 1959 (SAE 590070) ; rayonnement = gain [SE].
+- Chocs [SE], impulsions à bande limitée vers les modes : **chaque soupape** à la pose (∝ m_soupape · v_pose,
+  plus de soupapes ⇒ plus de chocs) ; piston (Ungar et Ross 1965, J. Sound Vib. 2 : changement de signe de
+  F_lat = (p A_p − m_alt s̈) tan β) ; injecteurs (aiguille) ; cavité du cliquetis (§5.4).
+
+### 13.4 Turbo
+
+Pompage et décharge issus des débits simulés. Sifflement [SE, désactivable] : raies à N/60 et Z·N/60 (aubes
+principales, intercalaires, turbine) et harmoniques, phase intégrée depuis ω simulé, amplitudes fonctions du débit
+et du Mach de bout d'aube ; raies « scie » quand le Mach relatif en bout d'aube dépasse 1.
+
+### 13.5 Micro et mixage
+
+Positions 3D des sources depuis `sim-core` ; micro réglable : retard r/a₀ (Lagrange d'ordre 3) et 1/r, champ libre
+**[S]**. Calibration en Pa, gain maître, limiteur doux final [SE, désactivable] signalé comme non physique.
+
+---
+
+## 14. Performance (temps réel : 4 cylindres turbo à 48 kHz)
+
+- Budget 20,8 µs par échantillon à N = 1. Conduits : ≈ 300 à 450 cellules, ~250 flops par cellule et par pas
+  → 3 à 5 GFLOP/s. Cylindres : résolution deux zones (Newton amorcé au pas précédent) + lecture des tables de
+  flamme, ≈ 0,5 à 1 µs par cylindre. Thermique à 1 kHz : négligeable. **Risque réel** sur un seul cœur.
+- Leviers : SoA + vectorisation ; Δx au plus juste par conduit ; N = 1 en temps réel ; conduits répartis sur
+  2 à 4 threads avec barrière par attente active (indépendants dans un pas, seules les frontières se synchronisent).
+- `criterion` : pas de cylindre, pas de conduit par cellule, pas complet du preset 4 cylindres turbo.
+
+## 15. Validation (tests automatiques)
+
+| Test | Critère | Jalon |
+|---|---|---|
+| Compression adiabatique, γ constant | p V^γ constant à 1e-6 près | 1 |
+| Compression adiabatique, γ(T) | égal à l'intégration isentropique ∫c_v dT/T = −R dV/V | 1 |
+| Conservation masse/énergie (gaz + parois + liquide + huile + réservoirs) | bilan fermé à 1e-9 relatif | 1 |
+| Deux zones | sans combustion, identique au modèle une zone | 1 |
+| Front de flamme, bougie centrale, chambre plate | V = π(r²h − h³/3), A_f = 2πrh (h ≤ r ≤ B/2) | 1 |
+| Deux bougies | aire vs Monte-Carlo haute résolution ; durée 10-90 % réduite | 1 |
+| Wiebe | x_b(θ₀ + Δθ) = 1 − e^−a ; énergie libérée = m_f PCI | 1 |
+| Soupapes multiples | n soupapes identiques ⇒ n × débit unitaire ; implantation impossible refusée | 1 |
+| Orifice | continuité subsonique/sonique, débit sonique analytique | 1 |
+| Cinématique | dérivées analytiques = différences finies | 1 |
+| Capacité thermique | refroidissement exponentiel analytique ; conduction série stationnaire | 1 |
+| Preset 4T monocylindre | PME, CSE, rendement volumétrique, répartition énergétique dans les plages sources | 1 |
+| Tube à choc de Sod (Toro ch. 4) | erreur L1 bornée, ordre ≈ 2 hors discontinuités | 2 |
+| Résonances (fermé-ouvert (2n−1)a/4L′, fermé-fermé na/2L) | fréquences à 1 % (FFT) | 2 |
+| Conduit à paroi isotherme | T_s = T_p − (T_p − T_e) exp(−hPL/(ṁc_p)) (Incropera §8.3) | 2 |
+| Conservation réseau complet | précision machine hors échanges d'ambiance | 2 |
+| Modes de vitesse | trace à k = 10⁻³ et reprise de cycle identiques bit à bit au temps réel | 3 |
+| Chambre d'expansion | perte par transmission vs Munjal | 5 |
+| Benson-Brandham isotherme | SE(DR) = formule analytique | 6 |
+| Hardenberg-Hase | valeurs de Heywood à conditions fixées | 7 |
+| Arbre turbo | réponse à un échelon cohérente avec J_tc | 8 |
+
+**Presets de référence** (génériques, sans marque ; plages larges ; sources Heywood 1988 tableau 1.x, §12.1
+et §15, Blair 1996, valeurs exactes recopiées et citées dans les tests) :
+
+| Type | PME max | CSE mini | Rendement volumétrique |
+|---|---|---|---|
+| 4T essence atmo | 9 à 12 bar | 240 à 290 g/kWh | 0,8 à 1,0 |
+| 4T essence turbo | 14 à 22 bar | 230 à 280 g/kWh | — |
+| 2T essence à pot de détente | 7 à 11 bar | 350 à 500 g/kWh | — |
+| Diesel atmo (injection directe) | 7 à 9 bar | 200 à 240 g/kWh | 0,85 à 0,95 |
+| Diesel turbo | 15 à 22 bar | 195 à 230 g/kWh | — |
+
+Répartition de l'énergie du carburant à pleine charge (ordres de grandeur à vérifier, Heywood §12.1) : travail
+effectif 25 à 35 %, liquide 15 à 30 %, échappement 30 à 45 %.
+
+## 16. Modèles semi-empiriques (tous désactivables)
+
+| Modèle | Remplacement quand désactivé |
+|---|---|
+| Entraînement turbulent, u′/l_T, Metghalchi-Keck | Wiebe |
+| Wiebe / double Wiebe + Watson | entraînement sans combustion |
+| Woschni, Colburn, Caton-Heywood, Dittus-Boelter, Churchill-Chu/Bernstein | coefficient d'échange constant saisi |
+| Conductances de contact (siège, segments, jet d'huile) | conductance constante saisie |
+| Thermostat, radiateur et intercooler UA | température de liquide imposée / efficacité saisie |
+| Chen-Flynn | sans frottement |
+| Douaud-Eyzat + combustion brutale | pas de cliquetis |
+| Hardenberg-Hase | délai fixe |
+| Benson-Brandham | mélange parfait |
+| Tables de C_D | C_D = 1 |
+| Clapets dynamiques | section géométrique quasi statique |
+| Blasius/Haaland | conduit non visqueux |
+| Cartes turbo paramétriques | carte CSV importée |
+| Prolongement Moore-Greitzer | coupure à la ligne de pompage |
+| Modes de bloc, chocs, sifflement turbo, limiteur | piste muette / contournée |
+
+## 17. Répartition par jalon
+
+| Jalon | Contenu |
+|---|---|
+| 1 | cinématique, vilebrequin, 0D multi-composantes, deux zones, front de flamme multi-bougies + Wiebe, cliquetis, soupapes multiples vers réservoirs, Woschni, Chen-Flynn, thermique moteur (culasse, chemise, piston, soupapes, liquide avec thermostat et radiateur UA, huile), charge, presets TOML, tests, bench |
+| 2 | conduits 1D avec parois thermiques, conduits de culasse, jonctions, plénum, papillon, conditions aux limites, monopôle, export WAV |
+| 3 | runtime temps réel, modes de vitesse (ralenti, pause, pas à pas, maximum, points de reprise), décimation, mixage |
+| 4 | UI, coupe 2D et vue de culasse, cartes thermiques, contrôle du temps, bilan énergétique, banc, graphes, CSV |
+| 5 | multicylindre, collecteurs, silencieux, refroidissement complet |
+| 6 | 2 temps, refroidissement par air |
+| 7 | diesel |
+| 8 | turbo, intercooler, thermique du turbo, son complet |
+
+## 18. Sources principales
+
+- J.B. Heywood, *Internal Combustion Engine Fundamentals*, McGraw-Hill, 1988 (2e éd. 2018).
+- C.R. Ferguson, A.T. Kirkpatrick, *Internal Combustion Engines: Applied Thermosciences*, 3e éd., Wiley, 2015.
+- E.F. Toro, *Riemann Solvers and Numerical Methods for Fluid Dynamics*, 3e éd., Springer, 2009.
+- D.E. Winterbone, R.J. Pearson, *Theory of Engine Manifold Design*, PEP, 2000.
+- R.S. Benson, *The Thermodynamics and Gas Dynamics of Internal Combustion Engines*, vol. 1–2, 1982.
+- G.P. Blair, *Design and Simulation of Two-Stroke Engines*, SAE, 1996 ; *… Four-Stroke Engines*, SAE, 1999.
+- F.P. Incropera, D.P. DeWitt, T.L. Bergman, A.S. Lavine, *Fundamentals of Heat and Mass Transfer*, 7e éd., Wiley, 2011.
+- G. Woschni, SAE 670931, 1967 · S.K. Chen, P.F. Flynn, SAE 650733, 1965 · I.I. Wiebe (Vibe), 1970.
+- N.C. Blizard, J.C. Keck, SAE 740191, 1974 · R.J. Tabaczynski, C.R. Ferguson, K. Radhakrishnan, SAE 770647, 1977.
+- M. Metghalchi, J.C. Keck, Combust. Flame 48, 1982 · D.B. Rhodes, J.C. Keck, SAE 850047, 1985.
+- H. Tennekes, J.L. Lumley, *A First Course in Turbulence*, MIT Press, 1972.
+- J.C. Livengood, P.C. Wu, 5th Symp. (Int.) on Combustion, 1955 · A.M. Douaud, P. Eyzat, SAE 780080, 1978 ·
+  C.S. Draper, J. Aeronaut. Sci., 1938.
+- H.O. Hardenberg, F.W. Hase, SAE 790493, 1979 · N. Watson, A.D. Pilley, M. Marzouk, SAE 800029, 1980 ·
+  N. Miyamoto et al., SAE 850107, 1985.
+- R.S. Benson, P.T. Brandham, Int. J. Mech. Sci. 11, 1969.
+- N. Watson, M.S. Janota, *Turbocharging the Internal Combustion Engine*, Macmillan, 1982 ·
+  M.V. Casey, C.J. Robinson, ASME J. Turbomach. 135, 2013.
+- E.M. Greitzer, J. Eng. Power 98, 1976 · F.K. Moore, E.M. Greitzer, J. Eng. Gas Turbines Power 108, 1986.
+- J.A. Caton, J.B. Heywood, Int. J. Heat Mass Transfer 24, 1981 · S.W. Churchill, H.H.S. Chu, Int. J. Heat Mass
+  Transfer 18, 1975 · S.W. Churchill, M. Bernstein, J. Heat Transfer 99, 1977 · F.W. Dittus, L.M.K. Boelter, 1930 ·
+  A.P. Colburn, Trans. AIChE 29, 1933 · S.E. Haaland, J. Fluids Eng. 105, 1983.
+- B.J. McBride, M.J. Zehe, S. Gordon, NASA TP-2002-211556, 2002 · CODATA 2018 (constante de Stefan-Boltzmann).
+- M.L. Munjal, *Acoustics of Ducts and Mufflers*, 2e éd., Wiley, 2014 · H. Levine, J. Schwinger, Phys. Rev. 73,
+  1948 · L.E. Kinsler et al., *Fundamentals of Acoustics*.
+- A.E.W. Austen, T. Priede, SAE 590070, 1959 · E.E. Ungar, D. Ross, J. Sound Vib. 2, 1965 ·
+  J.F. Kaiser, « Nonrecursive digital filter design using the I₀-sinh window function », 1974.
+
+---
+
+## 19. Exécution du jalon 1 (après validation)
+
+**Fichiers** : `Cargo.toml` (workspace) ; `crates/sim-core/src/` : `units.rs`, `thermo/` (NASA, mélanges),
+`kinematics.rs`, `head/` (implantation soupapes et bougies, géométrie de chambre, faisabilité),
+`cylinder/` (une et deux zones), `combustion/` (`flame_geometry.rs`, `entrainment.rs`, `laminar_speed.rs`,
+`wiebe.rs`, `knock.rs`), `thermal/` (réseau, matériaux, parois moteur, liquide, huile), `heat/woschni.rs`,
+`friction/chen_flynn.rs`, `flow/` (`orifice.rs`, `valve.rs`), `crank.rs`, `load.rs`, `preset.rs`, `params/` ;
+`crates/sim-core/tests/*.rs` ; `crates/sim-core/benches/cylinder.rs` ;
+`crates/sim-core/examples/single_cylinder.rs` ; `presets/single_cylinder_4t_si.toml` ; squelettes compilables de
+`sim-audio` et `app` ; `.github/workflows/ci.yml`.
+
+**Résultat montré** : sortie de `cargo run --release -p sim-core --example single_cylinder` :
+- balayage de régime (PMI, PME, couple, puissance, rendement volumétrique, CSE, p_max, cliquetis) en régime
+  thermique établi ;
+- comparaisons 1 vs 2 bougies (durée de combustion 10-90 %, avance optimale) et 2 vs 4 soupapes (rendement
+  volumétrique à haut régime) ;
+- températures de paroi (face feu, soupape d'échappement, piston, chemise, liquide, huile), montée en
+  température depuis un démarrage à froid, bilan énergétique ;
+- CSV P-θ, P-V et températures dans le dossier de travail ; résultats de `cargo test` et `cargo bench`.
+
+## 20. Vérification
+
+- `cargo build --workspace`, `cargo clippy --workspace -- -D warnings` sans avertissement.
+- `cargo test --workspace` : tests du §15 applicables au jalon, verts en local (Windows) et en CI (Linux + Windows).
+- `cargo bench -p sim-core` : temps par pas de cylindre.
+- Exemple CLI : valeurs du preset dans les plages du §15, pic de pression 10 à 20° après PMH, la seconde bougie
+  raccourcit la combustion, la soupape d'échappement est la paroi la plus chaude.
+- Commit « Milestone 1 », push sur `Acidpix/MotorSim` (privé), arrêt et rapport.
