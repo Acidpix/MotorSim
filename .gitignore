@@ -5,3 +5,4 @@
 *.csv
 !presets/**/*.csv
 .claude/settings.local.json
+/.claude/
