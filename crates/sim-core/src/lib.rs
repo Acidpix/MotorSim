@@ -16,6 +16,7 @@ pub mod head;
 pub mod heat;
 pub mod kinematics;
 pub mod load;
+pub mod params;
 pub mod preset;
 pub mod thermal;
 pub mod thermo;
