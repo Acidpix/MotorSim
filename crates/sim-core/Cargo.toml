@@ -1,0 +1,19 @@
+[package]
+name = "sim-core"
+description = "Engine physics: thermodynamics, gas dynamics, combustion, heat transfer (no UI, no audio)."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+toml.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "cylinder"
+harness = false

@@ -1,0 +1,22 @@
+//! # sim-core
+//!
+//! Engine physics with no dependency on UI, audio or 2D rendering. All internal values are SI.
+//! See `docs/ARCHITECTURE.md` (French) for the equations, sources and the list of flagged
+//! simplifications (**[S]**) and semi-empirical models (**[SE]**).
+
+#![warn(missing_docs)]
+
+pub mod combustion;
+pub mod crank;
+pub mod cylinder;
+pub mod engine;
+pub mod flow;
+pub mod friction;
+pub mod head;
+pub mod heat;
+pub mod kinematics;
+pub mod load;
+pub mod preset;
+pub mod thermal;
+pub mod thermo;
+pub mod units;

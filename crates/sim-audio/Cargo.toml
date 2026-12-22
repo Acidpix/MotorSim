@@ -1,0 +1,10 @@
+[package]
+name = "sim-audio"
+description = "Real-time runtime, acoustic radiation, mixing and WAV export (milestones 2-3)."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sim-core = { path = "../sim-core" }

@@ -1,0 +1,11 @@
+[package]
+name = "app"
+description = "Desktop application (milestone 4)."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sim-core = { path = "../sim-core" }
+sim-audio = { path = "../sim-audio" }
