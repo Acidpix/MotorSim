@@ -15,6 +15,8 @@ mod common;
 mod solve;
 
 pub mod boundary;
+pub mod filter;
+pub mod perforate;
 pub mod junction;
 pub mod throttle;
 pub mod valve;
@@ -22,9 +24,13 @@ pub mod volume;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod silencer_tests;
 
 pub use boundary::{closed_end, OpenEnd};
+pub use filter::{air_filter_between, AirFilter};
 pub use junction::junction_fluxes;
+pub use perforate::{perforate_between, perforate_to_volume, series_flow, Absorbent, Perforate};
 pub use throttle::{orifice_between, Throttle};
 pub use valve::valve_flux;
 pub use volume::{volume_pipe_flux, Volume0D};

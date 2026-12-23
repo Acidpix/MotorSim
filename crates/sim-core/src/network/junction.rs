@@ -25,7 +25,7 @@ fn branch(e: &EndState, p: f64) -> (f64, f64) {
 /// [`branch`] plus the derivative `dṁ/dp` of the branch mass flow (closed form: with `u = 2a/(γ−1) − R`,
 /// `ρ ∝ p^(1/γ)` and `a ∝ p^((γ−1)/2γ)`, `d(ρuA)/dp = ρ(u + a)A/(γp)`).
 #[inline]
-fn branch_d(e: &EndState, p: f64) -> (f64, f64, f64) {
+pub(super) fn branch_d(e: &EndState, p: f64) -> (f64, f64, f64) {
     let g = e.gamma;
     let (a, rho) = isentropic_pair(e.sound_speed(), e.rho, e.p, p, g);
     let u = 2.0 * a / (g - 1.0) - outgoing_invariant(e);
