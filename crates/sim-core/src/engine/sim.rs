@@ -643,15 +643,15 @@ impl Engine {
         Ok(e)
     }
 
-    /// Threads for the pipe steps: `requested`, or automatically about one per 70 cells (the cost of
-    /// one step at 48 kHz on one core is ≈ 0.15 µs per cell, i.e. ~140 cells in the 20.8 µs budget,
-    /// leaving room for the cylinders), at most 4 and leaving two cores to the audio and UI threads.
+    /// Threads for the duct and cylinder work: `requested`, or automatically about one per 50 cells
+    /// (one core handles ≈ 140 cells in the 20.8 µs budget of a 48 kHz step, and the links and
+    /// cylinders share the same workers), at most 4 and leaving two cores to the audio and UI threads.
     fn pipe_threads(requested: usize, cells: usize) -> usize {
         if requested > 0 {
             return requested;
         }
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-        (cells / 70).clamp(1, 4).min(cores.saturating_sub(2).max(1))
+        (cells / 50).clamp(1, 4).min(cores.saturating_sub(2).max(1))
     }
 
     /// Internal time step, s.

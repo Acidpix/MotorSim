@@ -67,11 +67,12 @@ ambient_pressure = "1.0 atm"
 
 [controls]
 throttle = 1.0                  # 0 closed .. 1 wide open
-idle_throttle = 0.025           # opening left by the idle stop screw (60 mm throttle)
+idle_throttle = 0.06            # opening left by the idle stop screw (60 mm throttle, ~900 rpm idle)
 
 [starter]
 free_speed = "300 rpm"          # no-load cranking speed at the crankshaft (car starters 200-300 rpm)
-stall_torque = "150 N*m"        # at the crankshaft, through the ring gear (typical, to verify)
+stall_torque = "300 N*m"        # at the crankshaft: ~20 N*m starter motor x ~13:1 ring gear (typical, to verify);
+                                # one cylinder in compression needs ~170 N*m peak at cranking speed
 nominal_voltage = "12.7 V"
 battery_voltage = "12.7 V"
 decompressor = false

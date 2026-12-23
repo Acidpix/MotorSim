@@ -59,6 +59,8 @@ struct App {
     mutes: Vec<bool>,
     solos: Vec<bool>,
     master: f32,
+    listener: host::Listener,
+    auto_level: bool,
     spectrum: Spectrum,
     monitor_buf: Vec<f32>,
 }
@@ -91,6 +93,8 @@ impl App {
             mutes: Vec::new(),
             solos: Vec::new(),
             master: 1.0,
+            listener: host::Listener::Rider,
+            auto_level: true,
             spectrum: Spectrum::new(),
             monitor_buf: Vec::with_capacity(16_384),
         };
@@ -102,7 +106,7 @@ impl App {
     fn start_host(&mut self) {
         self.host = None; // shuts the previous runtime down
         self.telemetry = None;
-        match Host::start(&self.cfg, self.use_audio) {
+        match Host::start(&self.cfg, self.use_audio, self.listener) {
             Ok(h) => {
                 self.banner = h.audio_error.clone();
                 let n = h.track_names.len();
@@ -110,6 +114,7 @@ impl App {
                 self.mutes = vec![false; n];
                 self.solos = vec![false; n];
                 h.runtime.set_master_gain(self.master);
+                h.runtime.set_auto_level(self.auto_level);
                 self.host = Some(h);
             }
             Err(e) => self.banner = Some(format!("Moteur impossible à démarrer : {e}")),
@@ -236,7 +241,9 @@ impl eframe::App for App {
 }
 
 fn main() -> eframe::Result<()> {
-    let cfg = host::load_config(host::DEFAULT_PRESET).unwrap_or_else(|e| {
+    // Optional first argument: preset file.
+    let preset = std::env::args().nth(1).unwrap_or_else(|| host::DEFAULT_PRESET.to_string());
+    let cfg = host::load_config(&preset).unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(1)
     });

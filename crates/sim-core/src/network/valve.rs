@@ -47,6 +47,26 @@ pub fn valve_flux(_gas: &GasModel, cd_area: f64, vol: &VolumeState, end: &EndSta
     if lo.is_nan() || lo <= 0.0 || !hi.is_finite() {
         return closed_end(end);
     }
+    // Outflow from the pipe: the face cannot leave faster than sound. The sonic face on the outgoing
+    // characteristic has `a_s = (γ−1)/(γ+1)·R_out` (Benson 1982, choked pipe exit). If the orifice
+    // could pass more than that sonic face flux (effective area close to the pipe area, very low
+    // volume pressure), the pipe end chokes and fixes the flow; otherwise the root lies above the
+    // sonic pressure (subsonic branch, where the residual is monotone).
+    if vol.p < end.p {
+        let g = end.gamma;
+        let a_e = end.sound_speed();
+        let a_s = outgoing_invariant(end) * (g - 1.0) / (g + 1.0);
+        if a_s > 0.0 && a_s < a_e {
+            let p_s = end.p * (a_s / a_e).powf(2.0 * g / (g - 1.0));
+            if p_s > lo {
+                if face.eval(p_s).residual < 0.0 {
+                    let rho_s = end.rho * (p_s / end.p).powf(1.0 / g);
+                    return flux(-rho_s * a_s * end.area, &end.y, end.h + 0.5 * end.u_in * end.u_in, -a_s, p_s, end.area);
+                }
+                lo = p_s;
+            }
+        }
+    }
     // The residual decreases with the face pressure: positive near zero, negative at large pressure
     // (monotonicity of the orifice and characteristic terms).
     let mut f_lo = face.eval(lo).residual;

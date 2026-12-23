@@ -295,6 +295,16 @@ impl<M: SimModel> Runtime<M> {
         self.post(Msg::Reset(Box::new(model)))
     }
 
+    /// Replaces the renderer (e.g. another microphone position) without a click (fade out, swap,
+    /// fade in). It must produce the same tracks as the current one.
+    pub fn set_renderer(&mut self, renderer: Box<dyn FrameRenderer>) -> Result<(), RuntimeError> {
+        if renderer.track_names() != self.track_names {
+            return Err(RuntimeError::NoTracks);
+        }
+        self.mixer.gate.store(false, Ordering::Release);
+        self.post(Msg::Renderer(renderer))
+    }
+
     /// Names of the output tracks.
     pub fn track_names(&self) -> &[String] {
         &self.track_names
@@ -323,6 +333,16 @@ impl<M: SimModel> Runtime<M> {
     /// Sets the linear master gain.
     pub fn set_master_gain(&self, gain: f32) {
         self.mixer.set_master_gain(gain);
+    }
+
+    /// Enables the automatic level (non-physical, see [`MixerShared::set_auto_level`]).
+    pub fn set_auto_level(&self, on: bool) {
+        self.mixer.set_auto_level(on);
+    }
+
+    /// Current gain of the automatic level, dB (0 when off).
+    pub fn auto_gain_db(&self) -> f32 {
+        20.0 * self.mixer.auto_gain().max(1e-6).log10()
     }
 
     /// Sets the Pa-per-full-scale calibration.

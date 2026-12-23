@@ -84,13 +84,13 @@ impl CoolingConfig {
     /// fan_on = "98 degC"
     /// fan_off = "93 degC"
     /// fan_air_speed = "6 m/s"
-    /// fins_head = 12               # air: fin counts, height, thickness, material
-    /// fins_barrel = 10
-    /// fin_height = "25 mm"
+    /// fins_head = 16               # air: fin counts, height, thickness, material
+    /// fins_barrel = 12
+    /// fin_height = "40 mm"
     /// fin_thickness = "2.5 mm"
     /// fin_material = "aluminium"
     /// blower = true                # engine-driven cooling blower (shrouded engines)
-    /// blower_air_speed = "15 m/s"  # air speed over the fins at blower_ref_speed
+    /// blower_air_speed = "30 m/s"  # air speed over the fins at blower_ref_speed
     /// blower_ref_speed = "3000 rpm"
     /// oil_cooler_ua = "0 W/K"
     /// ```
@@ -103,16 +103,21 @@ impl CoolingConfig {
                 _ => Material::AluminiumAlloy,
             };
             Cooling::Air(AirCooling {
-                // Defaults: motorcycle-type finned aluminium cylinder, fins 20–35 mm high and
-                // 2–3 mm thick at 6–10 mm pitch (Heywood 1988 §12.7 orders of magnitude, to verify).
-                fin_count_head: t.number_or("cooling.fins_head", 12.0)?.max(0.0) as usize,
-                fin_count_barrel: t.number_or("cooling.fins_barrel", 10.0)?.max(0.0) as usize,
-                fin_height: t.quantity_or("cooling.fin_height", Dim::Length, 0.025)?,
+                // Defaults: large air-cooled motorcycle cylinder, aluminium fins 30–45 mm high and
+                // 2–3 mm thick at 7–10 mm pitch, i.e. about 0.5 m² of fin area for ~500 cc
+                // (Biermann & Pinkel, NACA Report 488, 1934, fin proportions; Heywood 1988 §12.7;
+                // typical, to verify). Smaller fins overheat at full load.
+                fin_count_head: t.number_or("cooling.fins_head", 16.0)?.max(0.0) as usize,
+                fin_count_barrel: t.number_or("cooling.fins_barrel", 12.0)?.max(0.0) as usize,
+                fin_height: t.quantity_or("cooling.fin_height", Dim::Length, 0.040)?,
                 fin_thickness: t.quantity_or("cooling.fin_thickness", Dim::Length, 0.0025)?,
                 fin_material: material,
                 blower: if t.boolean("cooling.blower").unwrap_or(false) {
                     Some(Blower {
-                        air_speed_at_ref: t.quantity_or("cooling.blower_air_speed", Dim::Velocity, 15.0)?,
+                        // Shrouded engine-driven blowers deliver ≈ 25–40 m/s over the fins at mid
+                        // speed (typical, to verify; Biermann & Pinkel, NACA Report 488, cooling-air
+                        // velocities of the same order).
+                        air_speed_at_ref: t.quantity_or("cooling.blower_air_speed", Dim::Velocity, 30.0)?,
                         ref_speed: t.quantity_or("cooling.blower_ref_speed", Dim::AngularVelocity, 3000.0 * std::f64::consts::TAU / 60.0)?,
                     })
                 } else {

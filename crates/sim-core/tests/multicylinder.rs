@@ -1,0 +1,124 @@
+//! Milestone 5: multi-cylinder engine, manifolds, silencer, cooling.
+
+use sim_core::engine::{Engine, EngineConfig};
+use sim_core::units::AngularVelocity;
+
+fn cfg() -> EngineConfig {
+    EngineConfig::load(concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/inline4_4t_si.toml")).unwrap()
+}
+
+fn rpm(v: f64) -> f64 {
+    AngularVelocity::from_rpm(v).0
+}
+
+#[test]
+fn inline_four_fires_every_180_degrees() {
+    let c = cfg();
+    let deg: Vec<f64> = c.cylinders.iter().map(|p| p.firing_angle.to_degrees().round()).collect();
+    // Order 1-3-4-2: cylinder 1 at 0°, 3 at 180°, 4 at 360°, 2 at 540°.
+    assert_eq!(deg, vec![0.0, 540.0, 180.0, 360.0]);
+}
+
+/// Whole system with four cylinders, plenum, air filter, 4-2-1 manifold and perforated silencer:
+/// mass and energy balances close (open ends, piston work, friction and heat to ambient tracked).
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn four_cylinder_engine_conserves_mass_and_energy() {
+    let mut e = Engine::new(cfg(), rpm(3000.0)).unwrap();
+    e.run_cycles(1).unwrap();
+    let snap = |e: &Engine| {
+        let d = e.ducts.as_ref().unwrap();
+        let net = &e.walls.net;
+        let t = e.totals();
+        let mass = e.cylinders_mass() + d.gas_mass() - d.boundary_mass.iter().sum::<f64>();
+        let energy = e.cylinders_energy() + d.gas_energy() + net.stored_energy() + net.energy_to_boundaries() + net.pending_deposits() + d.wall_side_energy()
+            - d.boundary_energy
+            + t.work
+            - t.friction;
+        (mass, energy, e.cylinders_energy().abs() + d.gas_energy().abs() + net.stored_energy().abs() + d.wall_side_energy().abs())
+    };
+    let (m0, e0, scale) = snap(&e);
+    e.run_cycles(2).unwrap();
+    let (m1, e1, _) = snap(&e);
+    assert!((m1 - m0).abs() < 1e-11 * m0, "mass drift {} kg of {m0}", m1 - m0);
+    assert!((e1 - e0).abs() < 1e-12 * scale, "energy drift {} J (scale {scale})", e1 - e0);
+}
+
+/// The parallel step (worker pool) gives bit-for-bit the serial result.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn parallel_step_is_bit_identical_to_serial() {
+    let run = |threads: usize| {
+        let mut c = cfg();
+        c.threads = threads;
+        let mut e = Engine::new(c, rpm(4000.0)).unwrap();
+        assert_eq!(e.ducts.as_ref().unwrap().threads(), threads);
+        for _ in 0..3000 {
+            e.step().unwrap();
+        }
+        let d = e.ducts.as_ref().unwrap();
+        let cells: Vec<f64> = d.pipes.iter().flat_map(|p| (0..p.n_cells()).map(|i| p.cell(i).p).collect::<Vec<_>>()).collect();
+        let cyl: Vec<f64> = (0..e.n_cylinders()).map(|c| e.cylinder_thermo(c).p).collect();
+        (cells, cyl, e.omega())
+    };
+    let (a, b) = (run(1), run(4));
+    assert_eq!(a.1, b.1);
+    assert_eq!(a.0, b.0);
+    assert_eq!(a.2, b.2);
+}
+
+/// The inline-4 runs with all four cylinders contributing evenly at full load.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn cylinders_share_the_load() {
+    let mut e = Engine::new(cfg(), rpm(3000.0)).unwrap();
+    e.warm_up(1).unwrap();
+    let r = e.run_until_converged(0.01, 15).unwrap().unwrap();
+    assert_eq!(r.cylinders.len(), 4);
+    let mean = r.imep;
+    for c in &r.cylinders {
+        assert!((c.imep - mean).abs() < 0.15 * mean, "cylinder IMEP {} vs mean {mean}", c.imep);
+    }
+    // Plausible naturally aspirated full-load values (Heywood 1988 §1.8, §15: BMEP 8.5–12 bar).
+    assert!(r.bmep > 8e5 && r.bmep < 13e5, "BMEP {} bar", r.bmep / 1e5);
+}
+
+/// Air cooling (architecture §23.5): no coolant node, and more cooling air gives a cooler head.
+/// (The absolute temperature level is still to calibrate, see ARCHITECTURE.md §26.)
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn air_cooled_engine_has_no_coolant_and_cools_with_air() {
+    let base = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/single_cylinder_4t_si_ducts.toml")).unwrap();
+    let head = |blower: &str| {
+        let text = base.replace("[thermal]", &format!("[cooling]\ntype = \"air\"\nblower = true\nblower_air_speed = \"{blower}\"\n\n[thermal]"));
+        let mut e = Engine::new(EngineConfig::from_toml(&text).unwrap(), rpm(4000.0)).unwrap();
+        assert!(e.walls.coolant.is_none());
+        assert!(e.walls.coolant_temperature().is_none());
+        e.warm_up(1).unwrap();
+        e.walls.head_temperature()
+    };
+    let (slow, fast) = (head("15 m/s"), head("45 m/s"));
+    assert!(fast < slow - 30.0, "head {slow} K at 15 m/s vs {fast} K at 45 m/s");
+    assert!(fast > 330.0, "head {fast} K");
+}
+
+/// Tip-in: closed throttle at high speed (deep manifold vacuum), then wide open: the engine pulls
+/// again (it used to choke the throttle-body end and starve).
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn engine_recovers_after_closed_throttle_deceleration() {
+    let mut c = cfg();
+    c.thermal_start = sim_core::engine::ThermalStart::Cold;
+    let mut e = Engine::new(c, rpm(5000.0)).unwrap();
+    e.load = sim_core::load::Load::Free;
+    e.ducts.as_mut().unwrap().throttle = 0.0;
+    while e.time() < 0.6 {
+        e.step().unwrap();
+    }
+    e.ducts.as_mut().unwrap().throttle = 1.0;
+    while e.time() < 1.0 {
+        e.step().unwrap();
+    }
+    let r = e.last_cycle.clone().unwrap();
+    assert!(r.volumetric_efficiency > 0.4 && r.imep > 3e5, "VE {} IMEP {} bar", r.volumetric_efficiency, r.imep / 1e5);
+}

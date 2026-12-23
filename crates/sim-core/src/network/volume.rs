@@ -114,7 +114,11 @@ pub fn volume_pipe_flux(gas: &GasModel, vol: &VolumeState, end: &EndState, loss:
     };
 
     let mass = m_in - m_out;
-    let momentum = m_in * u_nozzle + m_out * w_e + ap * if m_out > 0.0 { vol.p } else { end.p };
+    // Face pressure: the end pressure while the volume feeds the pipe; otherwise (outflow, or pipe
+    // gas at rest against a lower volume pressure) the volume pressure of the sudden expansion, so
+    // that a pipe at rest above the volume pressure starts discharging.
+    let p_face = if m_out > 0.0 || m_in <= 0.0 { vol.p } else { end.p };
+    let momentum = m_in * u_nozzle + m_out * w_e + ap * p_face;
     let energy = m_in * vol.h - m_out * (end.h + 0.5 * w_e * w_e);
     let species =
         [m_in * vol.y[0] - m_out * end.y[0], m_in * vol.y[1] - m_out * end.y[1], m_in * vol.y[2] - m_out * end.y[2]];

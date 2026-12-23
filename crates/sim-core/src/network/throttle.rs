@@ -76,14 +76,19 @@ impl Throttle {
 ///
 /// Coupling: side `a` is characteristic-coupled through [`valve_flux`]. Side `b` enters through its
 /// stagnation state (the gas it can supply), not through its own outgoing characteristic. Full two-sided
-/// coupling is not implemented **[S]**; its momentum uses the static pressure of end `b`.
+/// coupling is not implemented **[S]**; its momentum uses the static pressure of end `b` and a velocity
+/// limited to the speed of sound of `b`.
 pub fn orifice_between(gas: &GasModel, cd_area: f64, a: &EndState, b: &EndState) -> (FaceFlux, FaceFlux) {
     let stag_b = b.stagnation_gas();
     let h0_b = b.h + 0.5 * b.u_in * b.u_in;
     let vol_b = VolumeState { p: stag_b.p, t: stag_b.t, y: b.y, r: b.r, gamma: b.gamma, h: h0_b };
     let into_a = valve_flux(gas, cd_area, &vol_b, a);
     let mass_b = -into_a.mass;
-    let u_b = mass_b / (b.rho * b.area);
+    // Velocity carried into `b`: the mass flux over the end density, at most sonic (a jet entering
+    // a pipe from a choked restriction is at most sonic there; the rest of its momentum is lost in
+    // the Borda-Carnot mixing) **[S]**. Without the cap a deep vacuum downstream (tip-in from a
+    // closed throttle) gives non-physical inflow speeds and an unstable boundary.
+    let u_b = (mass_b / (b.rho * b.area)).clamp(-b.sound_speed(), b.sound_speed());
     let into_b = FaceFlux {
         mass: mass_b,
         momentum: mass_b * u_b + b.p * b.area,

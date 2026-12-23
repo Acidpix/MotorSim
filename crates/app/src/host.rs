@@ -10,8 +10,55 @@ use sim_core::engine::{EngineConfig, ThermalStart};
 /// Default preset (relative to the workspace root).
 pub const DEFAULT_PRESET: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/single_cylinder_4t_si_ducts.toml");
 
-/// Pressure mapped to digital full scale, Pa (an open exhaust at 1.5 m peaks near 2 kPa).
-pub const PA_FULL_SCALE: f32 = 2000.0;
+/// Pressure mapped to digital full scale when the automatic level is off, Pa (200 Pa = 140 dB SPL:
+/// a loud open exhaust at 1–2 m peaks at a few hundred pascals).
+pub const PA_FULL_SCALE: f32 = 200.0;
+
+/// Where the microphone is (the sound is computed for that point: distances, delays, ground
+/// reflection; nothing else changes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Listener {
+    /// Rider / driver: above and slightly behind the engine, near the intake.
+    Rider,
+    /// Trackside: 4 m to the side.
+    Trackside,
+    /// Behind the exhaust outlet, 1 m away.
+    Exhaust,
+    /// Next to the intake mouth, 0.5 m away.
+    Intake,
+}
+
+impl Listener {
+    /// All positions, for the UI.
+    pub const ALL: [Listener; 4] = [Listener::Rider, Listener::Trackside, Listener::Exhaust, Listener::Intake];
+
+    /// French label.
+    pub fn label(self) -> &'static str {
+        match self {
+            Listener::Rider => "Pilote",
+            Listener::Trackside => "Bord de piste (4 m)",
+            Listener::Exhaust => "Derrière l'échappement (1 m)",
+            Listener::Intake => "Près de l'admission (0,5 m)",
+        }
+    }
+
+    /// Microphone position for an engine whose mouths are given as (track, position).
+    pub fn position(self, mouths: &[(String, [f64; 3])]) -> [f64; 3] {
+        let mean = |track: &str| {
+            let p: Vec<[f64; 3]> = mouths.iter().filter(|(t, _)| t == track).map(|(_, p)| *p).collect();
+            (!p.is_empty()).then(|| {
+                let n = p.len() as f64;
+                [p.iter().map(|q| q[0]).sum::<f64>() / n, p.iter().map(|q| q[1]).sum::<f64>() / n, p.iter().map(|q| q[2]).sum::<f64>() / n]
+            })
+        };
+        match self {
+            Listener::Rider => [-0.3, 0.0, 0.9],
+            Listener::Trackside => [0.0, 4.0, 0.5],
+            Listener::Exhaust => mean("exhaust").map(|p| [p[0] - 1.0, p[1], p[2] + 0.2]).unwrap_or([-2.0, 0.0, 0.3]),
+            Listener::Intake => mean("intake").map(|p| [p[0] + 0.3, p[1] + 0.3, p[2] + 0.3]).unwrap_or([0.8, 0.5, 0.5]),
+        }
+    }
+}
 
 /// Loads a preset, cold thermal start.
 pub fn load_config(path: &str) -> Result<EngineConfig, String> {
@@ -41,35 +88,37 @@ pub struct Host {
     pub audio_error: Option<String>,
 }
 
-fn renderer(model: &EngineModel, cfg: &EngineConfig) -> Result<PhysicalRenderer, String> {
+/// Physical renderer for the microphone at `listener`.
+pub fn renderer(model: &EngineModel, cfg: &EngineConfig, listener: Listener) -> Result<PhysicalRenderer, String> {
+    let layout = model.layout();
     let options = AcousticOptions {
-        mic: [-1.5, 1.5, 0.3],
+        mic: listener.position(&layout.mouths),
         ambient_t: cfg.ambient_temperature,
         ambient_p: cfg.ambient_pressure,
         ground_z: -0.6,
         ..AcousticOptions::default()
     };
-    PhysicalRenderer::new(&model.layout(), 1.0 / model.dt(), options).map_err(|e| e.to_string())
+    PhysicalRenderer::new(&layout, 1.0 / model.dt(), options).map_err(|e| e.to_string())
 }
 
 impl Host {
     /// Starts the engine; with `audio` false (tests) or when no device is available, the output is
     /// a [`NullOutput`] so the simulation still runs at real-time speed.
-    pub fn start(cfg: &EngineConfig, audio: bool) -> Result<Host, String> {
+    pub fn start(cfg: &EngineConfig, audio: bool, listener: Listener) -> Result<Host, String> {
         let model = build_model(cfg)?;
         let geometry = model.geometry();
         let mut audio_error = None;
         let rc = RuntimeConfig { pa_per_full_scale: PA_FULL_SCALE, ..RuntimeConfig::default() };
         let mut runtime = None;
         if audio {
-            match Runtime::start_default(model.clone(), Box::new(renderer(&model, cfg)?)) {
+            match Runtime::start_default(model.clone(), Box::new(renderer(&model, cfg, listener)?)) {
                 Ok(r) => runtime = Some(r),
                 Err(e) => audio_error = Some(format!("Pas de sortie audio : {e}. Simulation sans son.")),
             }
         }
         let runtime = match runtime {
             Some(r) => r,
-            None => Runtime::start(model.clone(), Box::new(renderer(&model, cfg)?), Box::new(NullOutput::default()), rc)
+            None => Runtime::start(model.clone(), Box::new(renderer(&model, cfg, listener)?), Box::new(NullOutput::default()), rc)
                 .map_err(|e| e.to_string())?,
         };
         runtime.set_pa_per_full_scale(PA_FULL_SCALE);

@@ -358,3 +358,39 @@ fn network_timing() {
     }
     println!("closed+open end: {:.3} us/call ({acc})", t0.elapsed().as_secs_f64() * 1e6 / (2 * n) as f64);
 }
+
+/// Pipe gas at rest above the volume pressure starts to discharge (the face takes the volume
+/// pressure; it used to act as a wall at the pipe pressure and the pipe stayed frozen).
+#[test]
+fn pipe_at_rest_above_volume_pressure_discharges() {
+    let g = gas();
+    let area = PI * 0.03 * 0.03;
+    let end = end_state(&g, 101_325.0, 298.0, 0.0, area);
+    let vol = vol_state(&g, 97_000.0, 298.0);
+    let f = volume_pipe_flux(&g, &vol, &end, 0.0);
+    assert_eq!(f.mass, 0.0);
+    // Momentum flux into the pipe at the volume pressure: the end cell is pushed towards the volume.
+    assert!((f.momentum - vol.p * area).abs() < 1e-9 * vol.p * area, "{}", f.momentum);
+}
+
+/// Restriction almost as large as the pipe with a deep vacuum downstream (tip-in from a closed
+/// throttle): the pipe end chokes and the flow is the sonic face flux, not a wall.
+#[test]
+fn near_full_area_orifice_into_vacuum_chokes_the_pipe_end() {
+    let g = gas();
+    let area = PI * 0.03 * 0.03;
+    let end = end_state(&g, 101_325.0, 298.0, 0.0, area);
+    let vol = vol_state(&g, 15_000.0, 250.0);
+    let f = valve_flux(&g, 0.95 * area, &vol, &end);
+    assert_consistent(&f);
+    // Sonic face reached through the unsteady expansion of the gas at rest (Benson 1982):
+    // a* = 2a/(γ+1), ρ* = ρ (a*/a)^(2/(γ−1)), ṁ = ρ* a* A (≈ 0.33 ρaA for γ = 1.4).
+    let (a, gm) = (end.sound_speed(), end.gamma);
+    let a_s = 2.0 * a / (gm + 1.0);
+    let sonic = end.rho * (a_s / a).powf(2.0 / (gm - 1.0)) * a_s * area;
+    // The orifice (95 % of the pipe area) limits the flow slightly below that bound.
+    assert!(-f.mass > 0.9 * sonic && -f.mass <= sonic * (1.0 + 1e-9), "outflow {} vs sonic {sonic}", -f.mass);
+    // With the full pipe area the end is the limit: exactly the sonic face flux.
+    let full = valve_flux(&g, area, &vol, &end);
+    assert!((-full.mass - sonic).abs() < 1e-6 * sonic, "outflow {} vs sonic {sonic}", -full.mass);
+}

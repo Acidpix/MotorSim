@@ -17,6 +17,7 @@ pub(crate) enum Msg<M> {
     Mode(SpeedMode),
     Rewind(usize),
     Reset(Box<M>),
+    Renderer(Box<dyn FrameRenderer>),
 }
 
 /// Statistics published by the simulation thread (atomics, f64 stored as bits).
@@ -231,6 +232,7 @@ impl<M: SimModel> State<M> {
                 Msg::Mode(mode) => self.enter(mode),
                 Msg::Rewind(n) => self.rewind(n),
                 Msg::Reset(model) => self.reset(*model),
+                Msg::Renderer(r) => self.silently(|st| st.s.renderer = r),
             }
         }
     }

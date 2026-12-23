@@ -6,8 +6,8 @@
 //! into pressure at a microphone 1.5 m behind and to the side of the engine, above a hard ground.
 //! No sample, loop or pitch shifting is involved.
 //!
-//! Usage: `cargo run --release -p sim-audio --example engine_wav [-- seconds]`
-//! Output: `out/scenario_<track>.wav` and `out/scenario_mix.wav`.
+//! Usage: `cargo run --release -p sim-audio --example engine_wav [-- seconds [preset]]`
+//! Output: `out/scenario_<preset>_<track>.wav` and `out/scenario_<preset>_mix.wav`.
 
 use sim_audio::engine_model::EngineModel;
 use sim_audio::model::{AcousticFrame, FrameRenderer, ModelCommand, SimModel};
@@ -30,8 +30,11 @@ fn throttle(t: f64) -> f64 {
 
 fn main() {
     let seconds: f64 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(11.0);
-    let preset = concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/single_cylinder_4t_si_ducts.toml");
-    let mut cfg = EngineConfig::load(preset).expect("preset");
+    let preset = std::env::args()
+        .nth(2)
+        .unwrap_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/single_cylinder_4t_si_ducts.toml").into());
+    let mut cfg = EngineConfig::load(&preset).expect("preset");
+    let stem = std::path::Path::new(&preset).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     cfg.throttle = 0.0;
     cfg.thermal_start = sim_core::engine::ThermalStart::Cold;
     let options = AcousticOptions {
@@ -85,7 +88,7 @@ fn main() {
     for (name, data) in names.iter().zip(&tracks).chain(std::iter::once((&"mix".to_string(), &mix))) {
         let rms = (data.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / data.len() as f64).sqrt();
         let scaled: Vec<f32> = data.iter().map(|v| v / peak * 0.9).collect();
-        let path = std::path::PathBuf::from(format!("out/scenario_{name}.wav"));
+        let path = std::path::PathBuf::from(format!("out/scenario_{stem}_{name}.wav"));
         write_mono_f32(&path, &scaled).expect("wav");
         println!("{:>11}: {:6.1} dB SPL rms  -> {}", name, 20.0 * (rms.max(1e-9) / 20e-6).log10(), path.display());
     }

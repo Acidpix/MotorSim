@@ -260,6 +260,7 @@ fn callback_mixing_gain_mute_solo_channels() {
     let tracks = 2;
     let (mut prod, cons) = RingBuffer::<f32>::new(4096 * tracks);
     let shared = Arc::new(MixerShared::new(tracks, 10.0));
+    shared.set_auto_level(false); // calibrated output checked below
     let mut mixer = CallbackMixer::new(cons, Arc::clone(&shared), 2, 48_000);
     shared.gate.store(true, Ordering::Release);
     shared.set_track_gain(1, 0.5);
@@ -323,4 +324,31 @@ fn monitor_delivers_the_mix() {
     rt.try_monitor(&mut v);
     assert!(!v.is_empty() && v.iter().all(|x| *x == 0.0), "mute not applied");
     let _ = rec;
+}
+
+/// Automatic level: a quiet signal is brought up towards −6 dBFS, a loud one is limited below full
+/// scale, and the waveform shape between tracks is unchanged (one common gain).
+#[test]
+fn automatic_level_raises_quiet_and_limits_loud() {
+    let (mut prod, cons) = RingBuffer::<f32>::new(48_000 * 4);
+    let shared = Arc::new(MixerShared::new(1, 20.0));
+    let mut mixer = CallbackMixer::new(cons, Arc::clone(&shared), 1, 48_000);
+    shared.gate.store(true, Ordering::Release);
+    let mut run = |amp_pa: f32, seconds: usize| {
+        let n = 48_000 * seconds;
+        let mut out = vec![0.0f32; n];
+        for k in 0..n {
+            let x = amp_pa * (std::f32::consts::TAU * 100.0 * k as f32 / 48_000.0).sin();
+            prod.push(x).unwrap();
+        }
+        mixer.process(&mut out);
+        out[n - 4800..].iter().fold(0.0f32, |m, v| m.max(v.abs()))
+    };
+    // 0.2 Pa peak = 0.01 FS calibrated (−40 dBFS) → close to the 0.5 target.
+    let quiet = run(0.2, 3);
+    assert!(quiet > 0.3 && quiet < 0.6, "quiet peak {quiet}");
+    // 200 Pa peak = 10 × full scale → limited, never above 1.
+    let loud = run(200.0, 2);
+    assert!(loud <= 1.0 && loud > 0.3, "loud peak {loud}");
+    assert!(shared.auto_gain() < 1.0);
 }
