@@ -92,6 +92,13 @@ pub enum LinkGeom {
         /// Downstream end.
         b: (usize, bool),
     },
+    /// Air filter element between two pipe ends.
+    Filter {
+        /// Dirty side.
+        a: (usize, bool),
+        /// Clean side.
+        b: (usize, bool),
+    },
     /// Fixed orifice between two pipe ends.
     Orifice {
         /// Upstream end.
@@ -324,6 +331,7 @@ impl Engine {
                             DuctLink::Volume { volume, port: p, .. } => LinkGeom::Volume { volume: *volume, port: port(p) },
                             DuctLink::Throttle { a, b, .. } => LinkGeom::Throttle { a: port(a), b: port(b) },
                             DuctLink::Orifice { a, b, .. } => LinkGeom::Orifice { a: port(a), b: port(b) },
+                            DuctLink::Filter { a, b, .. } => LinkGeom::Filter { a: port(a), b: port(b) },
                         })
                         .collect()
                 })

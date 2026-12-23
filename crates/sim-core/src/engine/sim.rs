@@ -35,6 +35,7 @@ use crate::friction::chen_flynn::ChenFlynn;
 use crate::heat::woschni::{WoschniPhase, WoschniReference};
 use crate::load::Load;
 use crate::network;
+use crate::parallel::SharedMut;
 use crate::thermal::engine_walls::{EngineWalls, EngineWallsSpec, WallValveSpec};
 use crate::thermal::network::NodeId;
 use crate::thermo::mixture::{fractions, total, Composition, GasModel, AIR, BURNED, FUEL};
@@ -56,7 +57,7 @@ pub const THERMAL_STEP: f64 = 1.0e-3;
 pub const CRANKCASE_PRESSURE: f64 = P_STD.0;
 
 /// Simulation error.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum SimError {
     /// Two-zone thermodynamic solver failure.
     #[error(transparent)]
@@ -369,12 +370,14 @@ struct Cyl {
 /// Per-step work buffers (kept to avoid allocating in the real-time loop).
 #[derive(Clone, Default)]
 struct Scratch {
+    err: Vec<Option<SimError>>,
     d1: Vec<CylX>,
     d2: Vec<CylX>,
     x1: Vec<CylX>,
     a1: Vec<Aux>,
     a2: Vec<Aux>,
     th1: Vec<Thermo>,
+    th2: Vec<Thermo>,
     flux: Vec<[FaceFlux; 2]>,
 }
 
@@ -512,6 +515,7 @@ impl Engine {
             d.set_capacity_scale(cfg.thermal_acceleration);
             d.throttle = cfg.throttle;
             d.idle = cfg.idle_throttle;
+            d.set_threads(Self::pipe_threads(cfg.threads, d.pipes.iter().map(|p| p.n_cells()).sum()));
             d
         });
         let mut valve_back_share = [0.0; 2];
@@ -574,12 +578,14 @@ impl Engine {
         }
         let phases: Vec<f64> = cyl.iter().map(|c| c.phase).collect();
         let scratch = Scratch {
+            err: (0..n_cyl).map(|_| None).collect(),
             d1: vec![CylX::zero(); n_cyl],
             d2: vec![CylX::zero(); n_cyl],
             x1: vec![CylX::zero(); n_cyl],
             a1: vec![Aux::zero(); n_cyl],
             a2: vec![Aux::zero(); n_cyl],
             th1: vec![cyl[0].th; n_cyl],
+            th2: vec![cyl[0].th; n_cyl],
             flux: vec![[FaceFlux::zero(); 2]; n_cyl],
         };
 
@@ -635,6 +641,17 @@ impl Engine {
             e.walls.net.set_temperature(e.walls.oil, 370.0);
         }
         Ok(e)
+    }
+
+    /// Threads for the pipe steps: `requested`, or automatically about one per 70 cells (the cost of
+    /// one step at 48 kHz on one core is ≈ 0.15 µs per cell, i.e. ~140 cells in the 20.8 µs budget,
+    /// leaving room for the cylinders), at most 4 and leaving two cores to the audio and UI threads.
+    fn pipe_threads(requested: usize, cells: usize) -> usize {
+        if requested > 0 {
+            return requested;
+        }
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+        (cells / 70).clamp(1, 4).min(cores.saturating_sub(2).max(1))
     }
 
     /// Internal time step, s.
@@ -981,6 +998,15 @@ impl Engine {
         Ok((d, aux, th))
     }
 
+    /// Runs `f(i)` for `i` in `0..n` on the duct worker pool if there is one (each item writes its
+    /// own outputs and the results are summed in a fixed order afterwards: deterministic).
+    fn par_items(&self, n: usize, f: &(dyn Fn(usize) + Sync)) {
+        match &self.ducts {
+            Some(d) => d.run_items(n, f),
+            None => (0..n).for_each(f),
+        }
+    }
+
     /// Mean friction torque (Chen-Flynn FMEP over the total displacement), N·m.
     fn friction_torque(&self) -> f64 {
         ChenFlynn::mean_torque(self.fmep, self.cfg.kin.displacement() * self.cyl.len() as f64, 2.0)
@@ -1012,27 +1038,74 @@ impl Engine {
         let n = self.cyl.len();
         let (theta0, omega0) = (self.theta, self.omega);
 
-        // Stage 1.
-        let mut tq1 = 0.0;
-        for c in 0..n {
-            let (d, a, th) = self.cyl_deriv(c, &self.cyl[c].x, theta0, omega0, &self.cyl[c].th)?;
-            s.d1[c] = d;
-            s.a1[c] = a;
-            s.th1[c] = th;
-            s.x1[c] = self.cyl[c].x.axpy(dt, &d);
-            tq1 += a.torque_gas;
+        // Stage 1 of the cylinders together with the first phase of the ducts (links, perforated
+        // sections: they do not depend on the cylinders), in parallel on the duct worker pool.
+        let duct_step = self.ducts.as_mut().map(|d| d.begin_step());
+        {
+            let (err, d1, a1, th1, x1) = (SharedMut::new(&mut s.err), SharedMut::new(&mut s.d1), SharedMut::new(&mut s.a1), SharedMut::new(&mut s.th1), SharedMut::new(&mut s.x1));
+            let this = &*self;
+            let jobs = match (&this.ducts, &duct_step) {
+                (Some(d), Some(_)) => d.jobs(),
+                _ => 0,
+            };
+            this.par_items(n + jobs, &|c| {
+                if c >= n {
+                    if let (Some(d), Some(st)) = (&this.ducts, &duct_step) {
+                        d.job(st, c - n, &this.gas, dt);
+                    }
+                    return;
+                }
+                // SAFETY: element `c` of each buffer is written by this item only.
+                unsafe {
+                    match this.cyl_deriv(c, &this.cyl[c].x, theta0, omega0, &this.cyl[c].th) {
+                        Ok((d, a, th)) => {
+                            *d1.get(c) = d;
+                            *a1.get(c) = a;
+                            *th1.get(c) = th;
+                            *x1.get(c) = this.cyl[c].x.axpy(dt, &d);
+                        }
+                        Err(e) => *err.get(c) = Some(e),
+                    }
+                }
+            });
         }
+        if let Some(e) = s.err.iter_mut().find_map(Option::take) {
+            if let (Some(d), Some(st)) = (&mut self.ducts, duct_step) {
+                d.finish_step(st, &self.gas, dt, &s.flux, (0, &|_| {}));
+            }
+            self.scratch = s;
+            return Err(e);
+        }
+        let tq1: f64 = s.a1.iter().map(|a| a.torque_gas).sum();
         let acc1 = self.crank_accel(theta0, omega0, tq1);
         let (theta1, omega1) = (theta0 + dt * omega0, omega0 + dt * acc1);
 
         // Stage 2.
-        let mut tq2 = 0.0;
-        for c in 0..n {
-            let (d, a, _) = self.cyl_deriv(c, &s.x1[c], theta1, omega1, &s.th1[c])?;
-            s.d2[c] = d;
-            s.a2[c] = a;
-            tq2 += a.torque_gas;
+        {
+            let (err, d2, a2) = (SharedMut::new(&mut s.err), SharedMut::new(&mut s.d2), SharedMut::new(&mut s.a2));
+            let (x1, th1) = (&s.x1, &s.th1);
+            let this = &*self;
+            this.par_items(n, &|c| {
+                // SAFETY: as in stage 1.
+                unsafe {
+                    match this.cyl_deriv(c, &x1[c], theta1, omega1, &th1[c]) {
+                        Ok((d, a, _)) => {
+                            *d2.get(c) = d;
+                            *a2.get(c) = a;
+                        }
+                        Err(e) => *err.get(c) = Some(e),
+                    }
+                }
+            });
         }
+        if let Some(e) = s.err.iter_mut().find_map(Option::take) {
+            if let (Some(d), Some(st)) = (&mut self.ducts, duct_step) {
+                d.finish_step(st, &self.gas, dt, &s.flux, (0, &|_| {}));
+            }
+            self.scratch = s;
+            return Err(e);
+        }
+        let tq2: f64 = s.a2.iter().map(|a| a.torque_gas).sum();
         let acc2 = self.crank_accel(theta1, omega1, tq2);
 
         // Heun update.
@@ -1045,8 +1118,32 @@ impl Engine {
             let cy = &mut self.cyl[c];
             cy.x = cy.x.axpy(0.5 * dt, &s.d1[c]).axpy(0.5 * dt, &s.d2[c]);
         }
-        if let Some(d) = &mut self.ducts {
-            d.step(&self.gas, dt, &s.flux);
+        // Pipe steps, together with the new thermodynamic state of every cylinder (independent).
+        {
+            let (cyls, gas, kin, theta) = (&self.cyl, &self.gas, &self.cfg.kin, self.theta);
+            let (thn, err, th1) = (SharedMut::new(&mut s.th2), SharedMut::new(&mut s.err), &s.th1);
+            let thermo = |c: usize| {
+                let cy = &cyls[c];
+                let v = kin.volume(theta - cy.phase);
+                // SAFETY: element `c` is written by this item only.
+                unsafe {
+                    match cy.x.st.thermo(gas, cy.mode, v, &th1[c]) {
+                        Ok(th) => *thn.get(c) = th,
+                        Err(e) => *err.get(c) = Some(e.into()),
+                    }
+                }
+            };
+            match (&mut self.ducts, duct_step) {
+                (Some(d), Some(st)) => d.finish_step(st, gas, dt, &s.flux, (n, &thermo)),
+                _ => (0..n).for_each(thermo),
+            }
+        }
+        if let Some(e) = s.err.iter_mut().find_map(Option::take) {
+            self.scratch = s;
+            return Err(e);
+        }
+        for c in 0..n {
+            self.cyl[c].th = s.th2[c];
         }
         self.time += dt;
         if self.load.imposed_speed().is_none() {
@@ -1055,27 +1152,22 @@ impl Engine {
         // Friction power, Heun average of the two stage speeds (as the crank acceleration).
         let friction = self.friction_torque() * 0.5 * (omega0 * omega0.tanh() + omega1 * omega1.tanh());
         let theta_prev = theta0;
-        for c in 0..n {
-            let local = self.theta - self.cyl[c].phase;
-            let v = self.cfg.kin.volume(local);
-            let cy = &self.cyl[c];
-            let th = cy.x.st.thermo(&self.gas, cy.mode, v, &s.th1[c])?;
-            self.cyl[c].th = th;
-        }
-        for c in 0..n {
-            let a = s.a1[c];
-            self.book(c, &a, dt);
+        for (c, a) in s.a1.iter().enumerate() {
+            self.book(c, a, dt);
         }
         self.book_engine(friction, dt);
-        for c in 0..n {
-            let a = s.a1[c];
-            self.events(c, theta_prev, &a)?;
+        let mut result = Ok(());
+        for (c, a) in s.a1.iter().enumerate() {
+            result = self.events(c, theta_prev, a);
+            if result.is_err() {
+                break;
+            }
         }
-        if Self::crossed(theta_prev, self.theta, 2.0 * PI) {
+        if result.is_ok() && Self::crossed(theta_prev, self.theta, 2.0 * PI) {
             self.finish_cycle();
         }
         self.scratch = s;
-        Ok(())
+        result
     }
 
     fn book(&mut self, c: usize, a: &Aux, dt: f64) {

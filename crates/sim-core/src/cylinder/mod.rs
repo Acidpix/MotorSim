@@ -54,7 +54,7 @@ pub struct Thermo {
 }
 
 /// Failure of the two-zone solver.
-#[derive(Debug, thiserror::Error, PartialEq)]
+#[derive(Debug, Clone, thiserror::Error, PartialEq)]
 pub enum ZoneError {
     /// Newton iteration did not converge.
     #[error("two-zone solver did not converge (T_u = {t_u:.1} K, T_b = {t_b:.1} K)")]

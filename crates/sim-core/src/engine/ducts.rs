@@ -22,7 +22,7 @@
 //! volume = "5 L"
 //!
 //! [[link]]
-//! type = "open"             # open | closed | valves | junction | volume | throttle | orifice
+//! type = "open"             # open | closed | valves | junction | volume | throttle | orifice | filter
 //! port = "snorkel:left"
 //!
 //! [[link]]
@@ -30,10 +30,30 @@
 //! kind = "intake"
 //! cylinder = 2              # 1-based, default 1; every cylinder needs one intake and one exhaust link
 //! port = "port2:right"
+//!
+//! [[link]]
+//! type = "filter"           # air filter element (Darcy-Forchheimer) between two pipe ends
+//! upstream = "snorkel:right"
+//! downstream = "clean_side:left"
+//! area = "300 cm2"          # filter face area (optional, default 300 cm²)
+//! rated_flow = "0.1 kg/s"   # pressure drop `rated_dp` at `rated_flow`
+//! rated_dp = "2.5 kPa"
+//!
+//! [[perforate]]             # perforated section of a pipe (silencers), not a link
+//! pipe = "core"
+//! from = "50 mm"            # section along the pipe (default: whole pipe)
+//! to = "350 mm"
+//! volume = "chamber"        # either a 0D volume ...
+//! # outer = "annulus"       # ... or a concentric pipe (same cell size)
+//! porosity = 0.08           # open-area ratio
+//! hole_diameter = "3.5 mm"
+//! absorbent_resistivity = "20000 Pa*s/m2"   # optional fibre fill (Delany & Bazley range)
+//! absorbent_thickness = "25 mm"
 //! ```
 
 use crate::flow::face::End;
 use crate::flow::valve::ValveKind;
+use crate::network::{Absorbent, AirFilter, Perforate};
 use crate::preset::{PresetError, Table};
 use crate::thermal::materials::Material;
 use crate::units::Dim;
@@ -182,6 +202,37 @@ pub enum DuctLink {
         /// Discharge coefficient.
         cd: f64,
     },
+    /// Air filter element between two pipe ends (Darcy-Forchheimer loss **[SE]**).
+    Filter {
+        /// Dirty side.
+        a: PortRef,
+        /// Clean side.
+        b: PortRef,
+        /// Element.
+        filter: AirFilter,
+    },
+}
+
+/// What the outside of a perforated section opens onto.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PerforateTarget {
+    /// A 0D volume (expansion chamber, resonator cavity).
+    Volume(usize),
+    /// The cells of another pipe (concentric annulus), aligned from its left end.
+    Pipe(usize),
+}
+
+/// A perforated pipe section (silencer element, architecture §10, §23.2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DuctPerforate {
+    /// Perforated pipe.
+    pub pipe: usize,
+    /// Start and end of the section along the pipe, m.
+    pub range: (f64, f64),
+    /// Outside.
+    pub target: PerforateTarget,
+    /// Holes and fill.
+    pub perforate: Perforate,
 }
 
 /// A complete duct system (intake and exhaust in one graph).
@@ -193,6 +244,8 @@ pub struct DuctSystem {
     pub volumes: Vec<DuctVolume>,
     /// Links.
     pub links: Vec<DuctLink>,
+    /// Perforated sections.
+    pub perforates: Vec<DuctPerforate>,
 }
 
 fn invalid(key: &str, msg: impl Into<String>) -> PresetError {
@@ -295,7 +348,7 @@ impl DuctSystem {
         for (i, l) in t.tables("link")?.iter().enumerate() {
             let key = |k: &str| format!("link[{i}].{k}");
             let port = |k: &str| -> Result<PortRef, PresetError> { sys.port(&l.string(k).map_err(|_| PresetError::Missing(key(k)))?, &key(k)) };
-            let kinds = ["open", "closed", "valves", "junction", "volume", "throttle", "orifice"];
+            let kinds = ["open", "closed", "valves", "junction", "volume", "throttle", "orifice", "filter"];
             let link = match l.choice("type", &kinds)?.as_str() {
                 "open" => DuctLink::Open {
                     port: port("port")?,
@@ -343,6 +396,19 @@ impl DuctSystem {
                     // Idelchik, Handbook of Hydraulic Resistance, §4).
                     cd: l.number_or("cd", 0.61)?,
                 },
+                "filter" => DuctLink::Filter {
+                    a: port("upstream")?,
+                    b: port("downstream")?,
+                    filter: AirFilter {
+                        // Panel filter of a small car / large motorcycle: ~300 cm² face, ~2.5 kPa at
+                        // 0.1 kg/s when clean (typical, to verify; see network::filter).
+                        area: l.quantity_or("area", Dim::Area, 0.03)?,
+                        rated_flow: l.quantity_or("rated_flow", Dim::MassFlow, 0.1)?,
+                        rated_dp: l.quantity_or("rated_dp", Dim::Pressure, 2500.0)?,
+                        linear_share: l.number_or("linear_share", 0.5)?.clamp(0.0, 1.0),
+                        enabled: l.boolean("enabled").unwrap_or(true),
+                    },
+                },
                 _ => DuctLink::Throttle {
                     a: port("upstream")?,
                     b: port("downstream")?,
@@ -354,6 +420,45 @@ impl DuctSystem {
                 },
             };
             sys.links.push(link);
+        }
+        for (i, f) in t.tables("perforate")?.iter().enumerate() {
+            let key = |k: &str| format!("perforate[{i}].{k}");
+            let name = f.string("pipe").map_err(|_| PresetError::Missing(key("pipe")))?;
+            let pipe = sys.pipes.iter().position(|p| p.name == name).ok_or_else(|| invalid(&key("pipe"), format!("unknown pipe '{name}'")))?;
+            let length = sys.pipes[pipe].length;
+            let range = (f.quantity_or("from", Dim::Length, 0.0)?, f.quantity_or("to", Dim::Length, length)?.min(length));
+            if !(range.0 >= 0.0 && range.1 > range.0) {
+                return Err(invalid(&key("from"), "empty perforated section"));
+            }
+            let target = if f.has("volume") {
+                let v = f.string("volume")?;
+                PerforateTarget::Volume(sys.volumes.iter().position(|x| x.name == v).ok_or_else(|| invalid(&key("volume"), format!("unknown volume '{v}'")))?)
+            } else {
+                let o = f.string("outer").map_err(|_| PresetError::Missing(key("volume")))?;
+                PerforateTarget::Pipe(sys.pipes.iter().position(|x| x.name == o).ok_or_else(|| invalid(&key("outer"), format!("unknown pipe '{o}'")))?)
+            };
+            let absorbent = if f.has("absorbent_resistivity") {
+                Some(Absorbent {
+                    resistivity: f.quantity("absorbent_resistivity", Dim::FlowResistivity)?,
+                    thickness: f.quantity_or("absorbent_thickness", Dim::Length, 0.025)?,
+                })
+            } else {
+                None
+            };
+            sys.perforates.push(DuctPerforate {
+                pipe,
+                range,
+                target,
+                perforate: Perforate {
+                    // Silencer perforates: porosity 3–20 %, holes 2.5–5 mm (Munjal 2014, ch. on
+                    // perforated elements; typical, to verify).
+                    porosity: f.number_or("porosity", 0.08)?.clamp(0.0, 1.0),
+                    hole_diameter: f.quantity_or("hole_diameter", Dim::Length, 3.5e-3)?,
+                    // Discharge coefficient of short perforations 0.6–0.8 (typical, to verify).
+                    cd: f.number_or("cd", 0.7)?,
+                    absorbent,
+                },
+            });
         }
         sys.validate(cylinders)?;
         Ok(Some(sys))
@@ -375,7 +480,7 @@ impl DuctSystem {
         match link {
             DuctLink::Valves { port, .. } | DuctLink::Open { port, .. } | DuctLink::Closed { port } | DuctLink::Volume { port, .. } => vec![*port],
             DuctLink::Junction { ports } => ports.clone(),
-            DuctLink::Throttle { a, b, .. } | DuctLink::Orifice { a, b, .. } => vec![*a, *b],
+            DuctLink::Throttle { a, b, .. } | DuctLink::Orifice { a, b, .. } | DuctLink::Filter { a, b, .. } => vec![*a, *b],
         }
     }
 

@@ -111,10 +111,18 @@ fn face_pressure(e: &EndState, target: f64) -> f64 {
 /// Fluxes `(into a, into b)` of an air filter between the pipe ends `a` and `b`. Exactly opposite in
 /// mass, energy and species. See the module documentation for the model.
 pub fn air_filter_between(gas: &GasModel, filter: &AirFilter, a: &EndState, b: &EndState) -> (FaceFlux, FaceFlux) {
+    let (fa, fb, _) = air_filter_between_from(gas, filter, a, b, 0.0);
+    (fa, fb)
+}
+
+/// [`air_filter_between`] with the mass flow `guess` (kg/s, a → b) as the starting point of the
+/// solve, e.g. the flow of the previous time step; also returns the solved flow. Same result as the
+/// bracketed solve to the root tolerance, several times cheaper when the guess is close.
+pub fn air_filter_between_from(gas: &GasModel, filter: &AirFilter, a: &EndState, b: &EndState, guess: f64) -> (FaceFlux, FaceFlux, f64) {
     if !filter.enabled {
         let mut out = [FaceFlux::zero(); 2];
         junction_fluxes(gas, &[*a, *b], &mut out);
-        return (out[0], out[1]);
+        return (out[0], out[1], out[1].mass);
     }
     let rho = 0.5 * (a.rho + b.rho);
     let mu = viscosity(0.5 * (a.t + b.t));
@@ -122,13 +130,48 @@ pub fn air_filter_between(gas: &GasModel, filter: &AirFilter, a: &EndState, b: &
     let cap = 0.5 * (a.rho * a.sound_speed() * a.area).min(b.rho * b.sound_speed() * b.area);
     // Residual in the mass flow `m` from a to b: decreasing.
     let resid = |m: f64| face_pressure(a, -m) - face_pressure(b, m) - filter.pressure_drop(m, rho, mu);
-    let (f_lo, f_hi) = (resid(-cap), resid(cap));
-    let m = if f_lo <= 0.0 {
-        -cap
-    } else if f_hi >= 0.0 {
-        cap
-    } else {
-        illinois(resid, -cap, cap, f_lo, f_hi, 1e-10)
+    // Safeguarded Newton from the guess: d(resid)/dm = −1/(dṁ_a/dp) − 1/(dṁ_b/dp) − dΔp/dm.
+    let s_lin = filter.linear_share.clamp(0.0, 1.0);
+    let k = filter.rated_dp * (RHO_REF / rho) / filter.rated_flow;
+    let mu_ratio = mu / viscosity(T_REF);
+    let (mut lo, mut hi) = (-cap, cap);
+    let mut m = guess.clamp(-cap, cap);
+    let mut solved = None;
+    for _ in 0..20 {
+        let (pa, pb) = (face_pressure(a, -m), face_pressure(b, m));
+        let (_, _, da) = branch_d(a, pa);
+        let (_, _, db) = branch_d(b, pb);
+        let x = m / filter.rated_flow;
+        let f = pa - pb - filter.pressure_drop(m, rho, mu);
+        let df = -1.0 / da - 1.0 / db - k * (s_lin * mu_ratio + 2.0 * (1.0 - s_lin) * x.abs());
+        if f > 0.0 {
+            lo = m;
+        } else {
+            hi = m;
+        }
+        let mut mn = m - f / df;
+        if !(mn > lo && mn < hi) || !mn.is_finite() {
+            mn = 0.5 * (lo + hi);
+        }
+        let dm = (mn - m).abs();
+        m = mn;
+        if dm <= 1e-10 * cap {
+            solved = Some(m);
+            break;
+        }
+    }
+    let m = match solved {
+        Some(m) => m,
+        None => {
+            let (f_lo, f_hi) = (resid(-cap), resid(cap));
+            if f_lo <= 0.0 {
+                -cap
+            } else if f_hi >= 0.0 {
+                cap
+            } else {
+                illinois(resid, -cap, cap, f_lo, f_hi, 1e-10)
+            }
+        }
     };
     let (pa, pb) = (face_pressure(a, -m), face_pressure(b, m));
     let (_, ua, _) = branch_d(a, pa);
@@ -148,5 +191,6 @@ pub fn air_filter_between(gas: &GasModel, filter: &AirFilter, a: &EndState, b: &
         energy: -m * h0,
         species: [-species[0], -species[1], -species[2]],
     };
-    (into_a, into_b)
+    (into_a, into_b, m)
 }
+

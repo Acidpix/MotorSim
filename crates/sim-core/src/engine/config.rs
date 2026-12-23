@@ -234,6 +234,8 @@ pub struct EngineConfig {
     pub thermal_start: ThermalStart,
     /// Thermal acceleration factor (≥ 1).
     pub thermal_acceleration: f64,
+    /// Threads stepping the pipes (0 = automatic from the cell count and the available cores).
+    pub threads: usize,
     /// Internal rate = `rate_multiplier` × 48 kHz.
     pub rate_multiplier: u32,
     /// Flame table resolution (radius, gap).
@@ -392,6 +394,7 @@ impl EngineConfig {
             cooling: CoolingConfig::from_table(&t)?,
             thermal_start,
             thermal_acceleration: t.number_or("thermal.acceleration", 1.0)?.max(1.0),
+            threads: t.number_or("simulation.threads", 0.0)?.clamp(0.0, 16.0) as usize,
             rate_multiplier: t.number_or("simulation.rate_multiplier", 2.0)?.clamp(1.0, 8.0) as u32,
             flame_table_size: (64, 32),
         })

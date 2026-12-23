@@ -44,7 +44,7 @@ fn links_at(geom: &EngineGeometry, port: Port) -> Vec<&LinkGeom> {
         .filter(|l| match l {
             LinkGeom::Valves { port: p, .. } | LinkGeom::Open { port: p } | LinkGeom::Closed { port: p } | LinkGeom::Volume { port: p, .. } => *p == port,
             LinkGeom::Junction { ports } => ports.contains(&port),
-            LinkGeom::Throttle { a, b } | LinkGeom::Orifice { a, b } => *a == port || *b == port,
+            LinkGeom::Throttle { a, b } | LinkGeom::Orifice { a, b } | LinkGeom::Filter { a, b } => *a == port || *b == port,
         })
         .collect()
 }
@@ -79,7 +79,7 @@ impl Layout {
                         branch += 1;
                     }
                 }
-                LinkGeom::Throttle { a, b } | LinkGeom::Orifice { a, b } => {
+                LinkGeom::Throttle { a, b } | LinkGeom::Orifice { a, b } | LinkGeom::Filter { a, b } => {
                     let kind = if matches!(l, LinkGeom::Throttle { .. }) { Elem::Throttle } else { Elem::Orifice };
                     let other = if *a == far { *b } else { *a };
                     self.items.push(Item::Elem { kind, u0: u1, row, d: d_far });

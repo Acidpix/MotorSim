@@ -11,10 +11,11 @@
 //! Every flux is computed once and applied to both sides, so mass, energy and species are conserved
 //! to round-off; only open ends (atmosphere) and walls exchange with the outside.
 
-use super::ducts::{DuctFriction, DuctHeat, DuctLink, DuctSystem, PortRef};
+use super::ducts::{DuctFriction, DuctHeat, DuctLink, DuctSystem, PerforateTarget, PortRef};
 use crate::flow::face::{End, EndState, FaceFlux, VolumeState};
 use crate::flow::valve::ValveKind;
 use crate::network::{self, OpenEnd, Throttle, Volume0D};
+use crate::parallel::StepPool;
 use crate::pipe::{ExternalConvection, FrictionModel, Pipe, PipeSpec, PipeWallSpec, WallHeatModel};
 use crate::thermo::mixture::{Composition, GasModel};
 
@@ -95,9 +96,100 @@ pub struct DuctRuntime {
     vol_net: Vec<FaceFlux>,
     open: Vec<Option<OpenEnd>>,
     throttles: Vec<Option<Throttle>>,
-    jbuf: Vec<EndState>,
-    jout: Vec<FaceFlux>,
+    link_out: Vec<LinkOut>,
+    perf_out: Vec<FaceFlux>,
+    ends_fresh: bool,
+    /// Pipes by decreasing cell count, and links (index `links.len()` = all perforated sections) by
+    /// decreasing cost: the claiming order of the parallel jobs.
+    pipe_order: Vec<usize>,
+    link_order: Vec<usize>,
+    pool: PoolSlot,
 }
+
+/// Worker pool of the pipe steps with the pipes assigned to each participant. Not shared between
+/// clones (a clone — checkpoint, dynamometer copy — starts serial and may call
+/// [`DuctRuntime::set_threads`] again).
+#[derive(Default)]
+struct PoolSlot(Option<StepPool>);
+
+/// Work buffers of one duct step, out of the runtime between [`DuctRuntime::begin_step`] and
+/// [`DuctRuntime::finish_step`]; jobs reach them through raw pointers (each its own entries).
+pub struct DuctStep {
+    flux: Vec<[FaceFlux; 2]>,
+    pipes: Vec<Pipe>,
+    link_out: Vec<LinkOut>,
+    perf_out: Vec<FaceFlux>,
+    flux_ptr: FluxPtr,
+    pipes_ptr: PipesPtr,
+    link_ptr: LinkOutPtr,
+    perf_ptr: FluxPtr,
+    n_pipes: usize,
+    n_perf: usize,
+}
+
+/// Per-link results of phase A that are summed serially afterwards.
+#[derive(Debug, Clone, Copy)]
+struct LinkOut {
+    /// Flux into the volume of a volume link.
+    volume: FaceFlux,
+    /// Flux into the pipe through an open end.
+    boundary: FaceFlux,
+    /// Solver state carried to the next step (air filter: mass flow, warm start).
+    state: f64,
+}
+
+impl Default for LinkOut {
+    fn default() -> Self {
+        LinkOut { volume: FaceFlux::zero(), boundary: FaceFlux::zero(), state: 0.0 }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FluxPtr(*mut FaceFlux);
+#[derive(Clone, Copy)]
+struct LinkOutPtr(*mut LinkOut);
+#[derive(Clone, Copy)]
+struct EndsPtr(*mut [EndState; 2]);
+impl FluxPtr {
+    fn get(self) -> *mut FaceFlux {
+        self.0
+    }
+}
+impl LinkOutPtr {
+    fn get(self) -> *mut LinkOut {
+        self.0
+    }
+}
+impl EndsPtr {
+    fn get(self) -> *mut [EndState; 2] {
+        self.0
+    }
+}
+impl PipesPtr {
+    fn get(self) -> *mut Pipe {
+        self.0
+    }
+}
+// SAFETY: used only inside one `step`, with disjoint indices per participant.
+unsafe impl Send for FluxPtr {}
+unsafe impl Sync for FluxPtr {}
+unsafe impl Send for LinkOutPtr {}
+unsafe impl Sync for LinkOutPtr {}
+unsafe impl Send for EndsPtr {}
+unsafe impl Sync for EndsPtr {}
+
+impl Clone for PoolSlot {
+    fn clone(&self) -> Self {
+        PoolSlot(None)
+    }
+}
+
+/// Raw pointer to the pipes handed to the workers (each touches only its own pipes).
+#[derive(Clone, Copy)]
+struct PipesPtr(*mut Pipe);
+// SAFETY: used only inside `StepPool::run`, with disjoint pipe indices per participant.
+unsafe impl Send for PipesPtr {}
+unsafe impl Sync for PipesPtr {}
 
 impl DuctRuntime {
     /// Builds the ducts at rest at ambient pressure; intake-side gas is the fresh mixture
@@ -184,6 +276,7 @@ impl DuctRuntime {
             });
         }
         let n = pipes.len();
+        let (sys_links_len, sys_perf_len) = (sys.links.len(), sys.perforates.len());
         let mut rt = DuctRuntime {
             ends: pipes.iter().map(|p| [p.end_state(End::Left), p.end_state(End::Right)]).collect(),
             flux: vec![[FaceFlux::zero(); 2]; n],
@@ -202,9 +295,28 @@ impl DuctRuntime {
             boundary_energy: 0.0,
             open,
             throttles,
-            jbuf: Vec::with_capacity(8),
-            jout: Vec::with_capacity(8),
+            link_out: vec![LinkOut::default(); sys_links_len],
+            perf_out: vec![FaceFlux::zero(); sys_perf_len],
+            ends_fresh: false,
+            pipe_order: Vec::new(),
+            link_order: Vec::new(),
+            pool: PoolSlot(None),
         };
+        rt.pipe_order = (0..rt.pipes.len()).collect();
+        rt.pipe_order.sort_by_key(|&i| std::cmp::Reverse(rt.pipes[i].n_cells()));
+        // Relative job costs: air filter > other solves > copies; the perforated sections first.
+        let cost = |l: &DuctLink| match l {
+            DuctLink::Valves { .. } | DuctLink::Closed { .. } => 0,
+            DuctLink::Filter { .. } => 3,
+            DuctLink::Open { .. } => 1,
+            _ => 2,
+        };
+        let mut order: Vec<usize> = (0..rt.sys.links.len()).collect();
+        order.sort_by_key(|&k| std::cmp::Reverse(cost(&rt.sys.links[k])));
+        if !rt.sys.perforates.is_empty() {
+            order.insert(0, rt.sys.links.len());
+        }
+        rt.link_order = order;
         rt.snapshot(gas);
         rt
     }
@@ -224,7 +336,7 @@ impl DuctRuntime {
         for l in &sys.links {
             match l {
                 DuctLink::Junction { ports } => groups.push(ports.iter().map(|p| p.pipe).collect()),
-                DuctLink::Throttle { a, b, .. } | DuctLink::Orifice { a, b, .. } => groups.push(vec![a.pipe, b.pipe]),
+                DuctLink::Throttle { a, b, .. } | DuctLink::Orifice { a, b, .. } | DuctLink::Filter { a, b, .. } => groups.push(vec![a.pipe, b.pipe]),
                 _ => {}
             }
         }
@@ -251,11 +363,16 @@ impl DuctRuntime {
         side.into_iter().map(|s| s.unwrap_or(DuctSide::Exhaust)).collect()
     }
 
-    /// Freezes pipe end states and volume states for the coming step.
+    /// Freezes pipe end states and volume states for the coming step. The pipe end states are
+    /// already current after [`DuctRuntime::step`] (computed by the thread that stepped each pipe);
+    /// they are recomputed only if the pipes may have changed since.
     pub fn snapshot(&mut self, gas: &GasModel) {
-        for (e, p) in self.ends.iter_mut().zip(&self.pipes) {
-            *e = [p.end_state(End::Left), p.end_state(End::Right)];
+        if !self.ends_fresh {
+            for (e, p) in self.ends.iter_mut().zip(&self.pipes) {
+                *e = [p.end_state(End::Left), p.end_state(End::Right)];
+            }
         }
+        self.ends_fresh = false;
         self.vol_state.clear();
         for v in &mut self.volumes {
             self.vol_state.push(v.state(gas));
@@ -282,72 +399,266 @@ impl DuctRuntime {
         self.pipes.iter().map(Pipe::max_stable_dt).fold(f64::INFINITY, f64::min)
     }
 
+    /// Flux of link `li` from the frozen states, written into `flux` (raw, one pipe end per entry
+    /// owned by this link); returns the link's contributions to the volumes and the boundary.
+    fn link_flux(&self, gas: &GasModel, li: usize, flux: FluxPtr, prev: &LinkOut) -> LinkOut {
+        let ends = &self.ends;
+        let end = |p: &PortRef| &ends[p.pipe][idx(p.end)];
+        // SAFETY: each pipe end is used by exactly one link (validated), so links write disjoint
+        // entries; see `step`.
+        let put = |p: &PortRef, f: FaceFlux| unsafe { *flux.get().add(2 * p.pipe + idx(p.end)) = f };
+        let mut out = LinkOut::default();
+        match &self.sys.links[li] {
+            DuctLink::Valves { .. } => {} // filled in by `finish_step`
+            DuctLink::Open { port, .. } => {
+                let f = self.open[li].as_ref().expect("open link has an OpenEnd").flux(gas, end(port));
+                out.boundary = f;
+                put(port, f);
+            }
+            DuctLink::Closed { port } => put(port, network::closed_end(end(port))),
+            DuctLink::Junction { ports } => {
+                const N: usize = 8;
+                if ports.len() <= N {
+                    let mut buf = [*end(&ports[0]); N];
+                    for (b, p) in buf.iter_mut().zip(ports) {
+                        *b = *end(p);
+                    }
+                    let mut res = [FaceFlux::zero(); N];
+                    network::junction_fluxes(gas, &buf[..ports.len()], &mut res[..ports.len()]);
+                    for (p, f) in ports.iter().zip(res) {
+                        put(p, f);
+                    }
+                } else {
+                    let buf: Vec<EndState> = ports.iter().map(|p| *end(p)).collect();
+                    let mut res = vec![FaceFlux::zero(); ports.len()];
+                    network::junction_fluxes(gas, &buf, &mut res);
+                    for (p, f) in ports.iter().zip(res) {
+                        put(p, f);
+                    }
+                }
+            }
+            DuctLink::Volume { volume, port, loss } => {
+                let f = network::volume_pipe_flux(gas, &self.vol_state[*volume], end(port), *loss);
+                out.volume = FaceFlux::zero().axpy(-1.0, &f);
+                put(port, f);
+            }
+            DuctLink::Orifice { a, b, diameter, cd } => {
+                let cd_area = recovered_area(cd * std::f64::consts::PI * diameter * diameter / 4.0, end(a).area.min(end(b).area));
+                let (fa, fb) = network::orifice_between(gas, cd_area, end(a), end(b));
+                put(a, fa);
+                put(b, fb);
+            }
+            DuctLink::Filter { a, b, filter } => {
+                let (fa, fb, m) = network::air_filter_between_from(gas, filter, end(a), end(b), prev.state);
+                out.state = m;
+                put(a, fa);
+                put(b, fb);
+            }
+            DuctLink::Throttle { a, b, .. } => {
+                let th = self.throttles[li].as_ref().expect("throttle link has a Throttle");
+                let x = self.idle + (1.0 - self.idle) * self.throttle.clamp(0.0, 1.0);
+                let opening = th.closed_angle + x * (std::f64::consts::FRAC_PI_2 - th.closed_angle);
+                let cd_area = recovered_area(th.cd(opening) * th.area(opening), end(a).area.min(end(b).area));
+                let (fa, fb) = network::orifice_between(gas, cd_area, end(a), end(b));
+                put(a, fa);
+                put(b, fb);
+            }
+        }
+        out
+    }
+
+    /// Lateral sources of every perforated section (sets them on the pipes, through `pipes`), and
+    /// the fluxes into the volumes in `vol_out` (one entry per section).
+    fn perforate_sources(&self, pipes: PipesPtr, n_pipes: usize, dt: f64, vol_out: &mut [FaceFlux]) {
+        // SAFETY: called by a single participant while no other one touches the pipes (phase A
+        // only reads the frozen end states, never the pipes).
+        let pipes = unsafe { std::slice::from_raw_parts_mut(pipes.get(), n_pipes) };
+        for (pf, out) in self.sys.perforates.iter().zip(vol_out.iter_mut()) {
+            let cells = |p: &Pipe, (a, b): (f64, f64)| {
+                let dx = p.dx();
+                let n = p.n_cells();
+                let i0 = ((a / dx).floor() as usize).min(n - 1);
+                let i1 = ((b / dx).ceil() as usize).clamp(i0 + 1, n);
+                i0..i1
+            };
+            let r = cells(&pipes[pf.pipe], pf.range);
+            *out = FaceFlux::zero();
+            match pf.target {
+                PerforateTarget::Volume(v) => {
+                    let m = self.volumes[v].mass();
+                    *out = network::perforate_to_volume(&pf.perforate, &mut pipes[pf.pipe], r, &self.vol_state[v], m, dt);
+                }
+                PerforateTarget::Pipe(o) => {
+                    let n = r.len().min(pipes[o].n_cells());
+                    let r = r.start..r.start + n;
+                    let (pa, pb) = if pf.pipe < o {
+                        let (l, h) = pipes.split_at_mut(o);
+                        (&mut l[pf.pipe], &mut h[0])
+                    } else {
+                        let (l, h) = pipes.split_at_mut(pf.pipe);
+                        (&mut h[0], &mut l[o])
+                    };
+                    network::perforate_between(&pf.perforate, pa, r, pb, 0..n, false, dt);
+                }
+            }
+        }
+    }
+
     /// Computes all boundary fluxes (valve fluxes given per cylinder, into the pipe) and advances
-    /// pipes and volumes by `dt`.
+    /// pipes and volumes by `dt`: [`DuctRuntime::begin_step`], every [`DuctRuntime::job`], then
+    /// [`DuctRuntime::finish_step`].
     pub fn step(&mut self, gas: &GasModel, dt: f64, valve_flux: &[[FaceFlux; 2]]) {
+        let st = self.begin_step();
+        let this = &*self;
+        this.run_items(this.jobs(), &|j| this.job(&st, j, gas, dt));
+        self.finish_step(st, gas, dt, valve_flux, (0, &|_| {}));
+    }
+
+    /// Starts a step: takes the work buffers out of the runtime (the frozen end and volume states
+    /// of [`DuctRuntime::snapshot`] stay readable).
+    pub fn begin_step(&mut self) -> DuctStep {
+        let mut flux = std::mem::take(&mut self.flux);
+        let mut pipes = std::mem::take(&mut self.pipes);
+        let mut link_out = std::mem::take(&mut self.link_out);
+        let mut perf_out = std::mem::take(&mut self.perf_out);
+        DuctStep {
+            flux_ptr: FluxPtr(flux.as_mut_ptr() as *mut FaceFlux),
+            pipes_ptr: PipesPtr(pipes.as_mut_ptr()),
+            link_ptr: LinkOutPtr(link_out.as_mut_ptr()),
+            perf_ptr: FluxPtr(perf_out.as_mut_ptr()),
+            n_pipes: pipes.len(),
+            n_perf: perf_out.len(),
+            flux,
+            pipes,
+            link_out,
+            perf_out,
+        }
+    }
+
+    /// Number of independent jobs of the first phase of a step (links and perforated sections).
+    pub fn jobs(&self) -> usize {
+        self.link_order.len()
+    }
+
+    /// Job `j` of the first phase (any order, any thread): the flux of one link from the frozen
+    /// states, or the lateral sources of all perforated sections. Valve links are filled in by
+    /// [`DuctRuntime::finish_step`].
+    pub fn job(&self, st: &DuctStep, j: usize, gas: &GasModel, dt: f64) {
+        let k = self.link_order[j];
+        if k < self.sys.links.len() {
+            if matches!(self.sys.links[k], DuctLink::Valves { .. }) {
+                return;
+            }
+            // SAFETY: job `j` owns `link_out[k]` (`link_order` is a permutation).
+            let slot = unsafe { &mut *st.link_ptr.get().add(k) };
+            *slot = self.link_flux(gas, k, st.flux_ptr, slot);
+        } else {
+            // SAFETY: the single perforate job owns `perf_out` and the lateral buffers of the pipes
+            // (no other job of this phase touches the pipes).
+            let out = unsafe { std::slice::from_raw_parts_mut(st.perf_ptr.get(), st.n_perf) };
+            self.perforate_sources(st.pipes_ptr, st.n_pipes, dt, out);
+        }
+    }
+
+    /// Ends a step: valve fluxes, pipe steps with their new end states (in parallel), then the volumes
+    /// and boundary sums, accumulated serially in link order so that the result does not depend on
+    /// the thread count.
+    ///
+    /// `extra = (n, f)`: `f(i)` for `i` in `0..n` runs in the same parallel pass as the pipe steps
+    /// (independent work of the caller, e.g. the cylinders' thermodynamic state).
+    pub fn finish_step(&mut self, st: DuctStep, gas: &GasModel, dt: f64, valve_flux: &[[FaceFlux; 2]], extra: (usize, &(dyn Fn(usize) + Sync))) {
+        let DuctStep { mut flux, mut pipes, link_out, perf_out, .. } = st;
+        for link in &self.sys.links {
+            if let DuctLink::Valves { cylinder, kind, port } = link {
+                flux[port.pipe][idx(port.end)] = valve_flux[*cylinder][matches!(kind, ValveKind::Exhaust) as usize];
+            }
+        }
+        let mut ends = std::mem::take(&mut self.ends);
+        {
+            let pipes_ptr = PipesPtr(pipes.as_mut_ptr());
+            let ends_ptr = EndsPtr(ends.as_mut_ptr());
+            let flux = &flux;
+            let order = &self.pipe_order;
+            let (n_extra, f_extra) = extra;
+            self.run_items(order.len() + n_extra, &|j| {
+                if j >= order.len() {
+                    f_extra(j - order.len());
+                    return;
+                }
+                let i = order[j];
+                // SAFETY: pipe `i` and `ends[i]` belong to this item only (`pipe_order` is a
+                // permutation); `run_items` returns after every item is done.
+                let p = unsafe { &mut *pipes_ptr.get().add(i) };
+                p.step(gas, dt, &flux[i][0], &flux[i][1]);
+                unsafe { *ends_ptr.get().add(i) = [p.end_state(End::Left), p.end_state(End::Right)] };
+            });
+        }
         for f in &mut self.vol_net {
             *f = FaceFlux::zero();
         }
         let mut mouth = 0;
         for (li, link) in self.sys.links.iter().enumerate() {
             match link {
-                DuctLink::Valves { cylinder, kind, port } => {
-                    self.flux[port.pipe][idx(port.end)] = valve_flux[*cylinder][matches!(kind, ValveKind::Exhaust) as usize];
-                }
-                DuctLink::Open { port, .. } => {
-                    let e = &self.ends[port.pipe][idx(port.end)];
-                    let f = self.open[li].as_ref().expect("open link has an OpenEnd").flux(gas, e);
+                DuctLink::Volume { volume, .. } => self.vol_net[*volume] = self.vol_net[*volume].axpy(1.0, &link_out[li].volume),
+                DuctLink::Open { .. } => {
+                    let f = &link_out[li].boundary;
                     self.mouth_flow[mouth] = -f.mass;
                     mouth += 1;
                     for k in 0..3 {
                         self.boundary_mass[k] += f.species[k] * dt;
                     }
                     self.boundary_energy += f.energy * dt;
-                    self.flux[port.pipe][idx(port.end)] = f;
                 }
-                DuctLink::Closed { port } => {
-                    self.flux[port.pipe][idx(port.end)] = network::closed_end(&self.ends[port.pipe][idx(port.end)]);
-                }
-                DuctLink::Junction { ports } => {
-                    self.jbuf.clear();
-                    self.jbuf.extend(ports.iter().map(|p| self.ends[p.pipe][idx(p.end)]));
-                    self.jout.clear();
-                    self.jout.resize(ports.len(), FaceFlux::zero());
-                    network::junction_fluxes(gas, &self.jbuf, &mut self.jout);
-                    for (p, f) in ports.iter().zip(&self.jout) {
-                        self.flux[p.pipe][idx(p.end)] = *f;
-                    }
-                }
-                DuctLink::Volume { volume, port, loss } => {
-                    let e = &self.ends[port.pipe][idx(port.end)];
-                    let f = network::volume_pipe_flux(gas, &self.vol_state[*volume], e, *loss);
-                    self.vol_net[*volume] = self.vol_net[*volume].axpy(-1.0, &f);
-                    self.flux[port.pipe][idx(port.end)] = f;
-                }
-                DuctLink::Orifice { a, b, diameter, cd } => {
-                    let (ea, eb) = (&self.ends[a.pipe][idx(a.end)], &self.ends[b.pipe][idx(b.end)]);
-                    let cd_area = recovered_area(cd * std::f64::consts::PI * diameter * diameter / 4.0, ea.area.min(eb.area));
-                    let (fa, fb) = network::orifice_between(gas, cd_area, &self.ends[a.pipe][idx(a.end)], &self.ends[b.pipe][idx(b.end)]);
-                    self.flux[a.pipe][idx(a.end)] = fa;
-                    self.flux[b.pipe][idx(b.end)] = fb;
-                }
-                DuctLink::Throttle { a, b, .. } => {
-                    let th = self.throttles[li].as_ref().expect("throttle link has a Throttle");
-                    let x = self.idle + (1.0 - self.idle) * self.throttle.clamp(0.0, 1.0);
-                    let opening = th.closed_angle + x * (std::f64::consts::FRAC_PI_2 - th.closed_angle);
-                    let (ea, eb) = (&self.ends[a.pipe][idx(a.end)], &self.ends[b.pipe][idx(b.end)]);
-                    let cd_area = recovered_area(th.cd(opening) * th.area(opening), ea.area.min(eb.area));
-                    let (fa, fb) = network::orifice_between(gas, cd_area, &self.ends[a.pipe][idx(a.end)], &self.ends[b.pipe][idx(b.end)]);
-                    self.flux[a.pipe][idx(a.end)] = fa;
-                    self.flux[b.pipe][idx(b.end)] = fb;
-                }
+                _ => {}
             }
         }
-        for (p, f) in self.pipes.iter_mut().zip(&self.flux) {
-            p.step(gas, dt, &f[0], &f[1]);
+        for (pf, f) in self.sys.perforates.iter().zip(&perf_out) {
+            if let PerforateTarget::Volume(v) = pf.target {
+                self.vol_net[v] = self.vol_net[v].axpy(1.0, f);
+            }
         }
         for (v, f) in self.volumes.iter_mut().zip(&self.vol_net) {
             v.apply(dt, f);
+        }
+        self.flux = flux;
+        self.pipes = pipes;
+        self.link_out = link_out;
+        self.perf_out = perf_out;
+        self.ends = ends;
+        self.ends_fresh = true;
+    }
+
+    /// Runs the ducts on `threads` participants (the calling thread included); 1 = serial.
+    /// The result is identical whatever the thread count.
+    pub fn set_threads(&mut self, threads: usize) {
+        self.pool.0 = None;
+        if threads > 1 {
+            self.pool.0 = Some(StepPool::new(threads - 1));
+        }
+    }
+
+    /// Number of participants stepping the ducts (1 = serial).
+    pub fn threads(&self) -> usize {
+        self.pool.0.as_ref().map(StepPool::participants).unwrap_or(1)
+    }
+
+    /// Runs `f(i)` for every `i` in `0..n` on the worker pool (serially without one): each
+    /// participant claims the next item from an atomic counter, so put the costly items first.
+    /// Items must be independent; each writes only its own outputs, so the result does not depend
+    /// on which thread ran it.
+    pub fn run_items(&self, n: usize, f: &(dyn Fn(usize) + Sync)) {
+        match &self.pool.0 {
+            Some(pool) if n > 1 => {
+                let next = std::sync::atomic::AtomicUsize::new(0);
+                pool.run(&|_| loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if i >= n {
+                        break;
+                    }
+                    f(i);
+                });
+            }
+            _ => (0..n).for_each(f),
         }
     }
 

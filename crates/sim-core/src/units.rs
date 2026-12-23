@@ -228,6 +228,10 @@ pub enum Dim {
     Torque,
     /// Power.
     Power,
+    /// Mass flow rate.
+    MassFlow,
+    /// Static airflow resistivity of a porous material.
+    FlowResistivity,
     /// Dimensionless ratio (accepts "", "-" or "%").
     Ratio,
 }
@@ -253,6 +257,8 @@ impl Dim {
             Dim::SpecificEnergy => "specific energy",
             Dim::Torque => "torque",
             Dim::Power => "power",
+            Dim::MassFlow => "mass flow",
+            Dim::FlowResistivity => "flow resistivity",
             Dim::Ratio => "ratio",
         }
     }
@@ -278,6 +284,8 @@ impl Dim {
             Dim::SpecificEnergy => &[("J/kg", 1.0, 0.0), ("kJ/kg", 1e3, 0.0), ("MJ/kg", 1e6, 0.0)],
             Dim::Torque => &[("N*m", 1.0, 0.0), ("Nm", 1.0, 0.0)],
             Dim::Power => &[("W", 1.0, 0.0), ("kW", 1e3, 0.0)],
+            Dim::MassFlow => &[("kg/s", 1.0, 0.0), ("g/s", 1e-3, 0.0), ("kg/h", 1.0 / 3600.0, 0.0)],
+            Dim::FlowResistivity => &[("Pa*s/m2", 1.0, 0.0), ("kPa*s/m2", 1e3, 0.0)],
             Dim::Ratio => &[("", 1.0, 0.0), ("-", 1.0, 0.0), ("%", 1e-2, 0.0)],
         }
     }

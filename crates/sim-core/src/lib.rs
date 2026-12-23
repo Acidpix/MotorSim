@@ -17,6 +17,7 @@ pub mod heat;
 pub mod kinematics;
 pub mod load;
 pub mod network;
+pub mod parallel;
 pub mod params;
 pub mod pipe;
 pub mod preset;
