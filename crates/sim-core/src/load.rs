@@ -70,6 +70,8 @@ pub enum Load {
     },
     /// Vehicle in gear.
     Vehicle(Vehicle),
+    /// No external load (neutral, idling, starting).
+    Free,
 }
 
 impl Load {
@@ -96,6 +98,7 @@ impl Load {
                 (*kp * e + *integral).clamp(0.0, *max_torque)
             }
             Load::Vehicle(v) => v.torque(omega),
+            Load::Free => 0.0,
         }
     }
 

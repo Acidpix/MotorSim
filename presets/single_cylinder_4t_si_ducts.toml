@@ -44,6 +44,7 @@ plug_hole_diameter = "12 mm"    # M12 plugs, common on 4-valve heads
 advance = "26 deg"              # BTDC
 wiebe_duration = "60 deg"       # used by the wiebe model only
 knock = true
+cyclic_variability = 0.10       # std. dev. of ln(u') cycle to cycle [SE], tuned for COV(IMEP) ~2-3 %
 
 [mixture]
 fuel = "isooctane"
@@ -59,6 +60,18 @@ ambient_pressure = "1.0 atm"
 
 [controls]
 throttle = 1.0                  # 0 closed .. 1 wide open
+idle_throttle = 0.04            # opening left by the idle stop screw
+
+[starter]
+free_speed = "450 rpm"          # no-load cranking speed at the crankshaft ("starter speed")
+stall_torque = "60 N*m"         # at the crankshaft
+nominal_voltage = "12.7 V"
+battery_voltage = "12.7 V"      # lower it to simulate a weak battery
+decompressor = true             # automatic decompressor, usual on large singles
+decompressor_lift = "0.8 mm"
+decompressor_from_btdc = "150 deg"
+decompressor_to_btdc = "15 deg"
+decompressor_cut_out = "800 rpm"
 
 # ---------------------------------------------------------------- intake --------------
 # Mouth -> snorkel -> airbox -> throttle body -> butterfly -> runner -> head port -> 2 valves.

@@ -98,6 +98,17 @@ pub struct EngineConfig {
     pub ducts: Option<DuctSystem>,
     /// Throttle opening, 0 (closed) to 1 (wide open).
     pub throttle: f64,
+    /// Opening left by the idle stop screw when the throttle is released, 0..1.
+    pub idle_throttle: f64,
+    /// Standard deviation of ln(u′) from cycle to cycle (cyclic variability of the in-cylinder
+    /// turbulence, **[SE]**); 0 disables it.
+    pub cyclic_variability: f64,
+    /// Seed of the cyclic-variability random sequence (deterministic).
+    pub seed: u64,
+    /// Electric starter.
+    pub starter: super::starter::Starter,
+    /// Automatic decompressor (acts on the first exhaust valve).
+    pub decompressor: super::starter::Decompressor,
     /// Thermal start.
     pub thermal_start: ThermalStart,
     /// Thermal acceleration factor (≥ 1).
@@ -223,6 +234,30 @@ impl EngineConfig {
             ambient_pressure: t.quantity_or("boundaries.ambient_pressure", Dim::Pressure, crate::units::P_STD.0)?,
             ducts: DuctSystem::from_table(&t, ambient)?,
             throttle: t.quantity_or("controls.throttle", Dim::Ratio, 1.0)?.clamp(0.0, 1.0),
+            idle_throttle: t.quantity_or("controls.idle_throttle", Dim::Ratio, 0.0)?.clamp(0.0, 1.0),
+            cyclic_variability: t.number_or("ignition.cyclic_variability", 0.0)?.max(0.0),
+            seed: t.number_or("simulation.seed", 1.0)? as u64,
+            decompressor: {
+                let d = super::starter::Decompressor::default();
+                super::starter::Decompressor {
+                    enabled: t.boolean("starter.decompressor").unwrap_or(false),
+                    lift: t.quantity_or("starter.decompressor_lift", Dim::Length, d.lift)?,
+                    start: -t.quantity_or("starter.decompressor_from_btdc", Dim::Angle, -d.start)?,
+                    end: -t.quantity_or("starter.decompressor_to_btdc", Dim::Angle, -d.end)?,
+                    cut_out_speed: t.quantity_or("starter.decompressor_cut_out", Dim::AngularVelocity, d.cut_out_speed)?,
+                }
+            },
+            starter: {
+                let d = super::starter::Starter::default();
+                let v = t.quantity_or("starter.nominal_voltage", Dim::Voltage, d.nominal_voltage)?;
+                super::starter::Starter {
+                    free_speed: t.quantity_or("starter.free_speed", Dim::AngularVelocity, d.free_speed)?,
+                    stall_torque: t.quantity_or("starter.stall_torque", Dim::Torque, d.stall_torque)?,
+                    nominal_voltage: v,
+                    battery_voltage: t.quantity_or("starter.battery_voltage", Dim::Voltage, v)?,
+                    ..d
+                }
+            },
             thermal_start,
             thermal_acceleration: t.number_or("thermal.acceleration", 1.0)?.max(1.0),
             rate_multiplier: t.number_or("simulation.rate_multiplier", 2.0)?.clamp(1.0, 8.0) as u32,

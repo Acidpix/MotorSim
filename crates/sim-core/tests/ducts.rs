@@ -102,3 +102,55 @@ fn closed_open_tube_resonates_at_quarter_wave() {
     let f_th = a / (4.0 * l_eff);
     assert!((f - f_th).abs() / f_th < 0.01, "f = {f:.2} Hz, theory {f_th:.2} Hz");
 }
+
+fn crank_for(seconds: f64, ignition: bool) -> SingleCylinderEngine {
+    let mut cfg = cfg();
+    cfg.throttle = 0.0;
+    cfg.advance = 12f64.to_radians();
+    let mut e = SingleCylinderEngine::new(cfg, 0.0).unwrap();
+    e.load = sim_core::load::Load::Free;
+    e.ignition = ignition;
+    e.starter.engaged = true;
+    let n = (seconds / e.dt()) as usize;
+    for _ in 0..n {
+        e.step().unwrap();
+        if e.omega() > rpm(1000.0) {
+            e.starter.engaged = false;
+        }
+    }
+    e
+}
+
+/// Electric start (architecture §23.6): the starter cranks at a few hundred rpm through the
+/// decompressor, the engine fires and settles at idle on the idle stop; without ignition it only
+/// cranks.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn engine_starts_on_the_starter_and_idles() {
+    let e = crank_for(3.0, true);
+    assert!(!e.starter.engaged, "starter must have been released");
+    assert!(e.omega() > rpm(700.0) && e.omega() < rpm(2500.0), "idle speed {} rpm", e.omega() / rpm(1.0));
+    let off = crank_for(1.0, false);
+    assert!(off.omega() > rpm(100.0) && off.omega() < rpm(450.0), "cranking speed {} rpm", off.omega() / rpm(1.0));
+}
+
+/// Cyclic variability (architecture §M3 audio): COV of IMEP at full load in the usual 1–5 % range
+/// (Heywood 1988 §9.4), reproducible for a given seed.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn cyclic_variability_is_realistic_and_deterministic() {
+    let run = || {
+        let mut c = cfg();
+        c.knock = false;
+        c.advance = 16f64.to_radians();
+        let mut e = SingleCylinderEngine::new(c, rpm(3000.0)).unwrap();
+        e.run_cycles(6).unwrap();
+        (0..30).map(|_| e.run_cycles(1).unwrap().unwrap().imep).collect::<Vec<f64>>()
+    };
+    let a = run();
+    let mean = a.iter().sum::<f64>() / a.len() as f64;
+    let sd = (a.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (a.len() - 1) as f64).sqrt();
+    let cov = sd / mean;
+    assert!(cov > 0.01 && cov < 0.05, "COV(IMEP) = {:.2} %", cov * 100.0);
+    assert_eq!(a, run(), "same seed must give the same cycles");
+}

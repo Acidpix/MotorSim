@@ -17,6 +17,7 @@ use std::f64::consts::{PI, TAU};
 
 use super::config::{CombustionKind, EngineConfig, Reservoir, ThermalStart};
 use super::duct_runtime::{DuctRuntime, Mouth};
+use super::starter::Starter;
 use crate::flow::face::{FaceFlux, VolumeState};
 use crate::combustion::entrainment::{entrainment_rates, EntrainmentInputs, TurbulenceModel};
 use crate::combustion::flame_geometry::FlameTables;
@@ -207,6 +208,47 @@ pub struct TracePoint {
     pub mdot_exhaust: f64,
 }
 
+/// Kind of a mechanical impact (structure-borne noise source, architecture §13.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImpactKind {
+    /// Valve landing on its seat.
+    ValveSeat,
+    /// Piston slap: reversal of the piston side force.
+    PistonSlap,
+}
+
+/// One mechanical impact during the last step.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ImpactEvent {
+    /// Kind.
+    pub kind: ImpactKind,
+    /// Moving mass, kg.
+    pub mass: f64,
+    /// Normal impact velocity, m/s.
+    pub velocity: f64,
+}
+
+/// Gas state at an open pipe end during the last step (acoustic sources).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MouthState {
+    /// Mass flow out of the duct, kg/s.
+    pub mdot_out: f64,
+    /// Axial velocity, positive outward, m/s.
+    pub velocity: f64,
+    /// Density, kg/m³.
+    pub density: f64,
+    /// Temperature, K.
+    pub temperature: f64,
+    /// Mouth diameter, m.
+    pub diameter: f64,
+}
+
+/// Radial clearance between piston skirt and liner used for the slap impact velocity, m **[SE]**
+/// (typical cold clearance 20–50 µm; Heywood 1988 §13.x, to verify).
+pub const PISTON_CLEARANCE: f64 = 30e-6;
+/// Share of the reciprocating mass carried by the piston assembly (the rest is the rod small end) **[S]**.
+pub const PISTON_MASS_SHARE: f64 = 0.7;
+
 /// Results of one complete cycle.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CycleResult {
@@ -277,6 +319,8 @@ struct Combustion {
     m_charge: f64,
     knocking: bool,
     wiebe: Wiebe,
+    /// Cycle-to-cycle multiplier of the turbulence intensity u′ (1 without variability).
+    u_factor: f64,
 }
 
 /// The single-cylinder engine simulation.
@@ -331,6 +375,15 @@ pub struct SingleCylinderEngine {
     valve_back_share: [f64; 2],
     /// Cumulative heat from the head-port gas to the engine structure, J.
     port_heat: f64,
+    /// Electric starter.
+    pub starter: Starter,
+    /// Ignition switched on (sparks fire).
+    pub ignition: bool,
+    /// Impacts that happened during the last step.
+    pub impacts: Vec<ImpactEvent>,
+    rng: u64,
+    side_force_prev: f64,
+    decompressor_valve: usize,
 }
 
 impl SingleCylinderEngine {
@@ -415,6 +468,7 @@ impl SingleCylinderEngine {
             let mut d = DuctRuntime::new(sys, &gas, cfg.ambient_pressure, cfg.ambient_temperature, y_intake, y_exhaust, [1.0, 0.0, 0.0]);
             d.set_capacity_scale(cfg.thermal_acceleration);
             d.throttle = cfg.throttle;
+            d.idle = cfg.idle_throttle;
             d
         });
         let mut head_ports = [Vec::new(), Vec::new()];
@@ -475,6 +529,12 @@ impl SingleCylinderEngine {
             head_ports,
             valve_back_share,
             port_heat: 0.0,
+            starter: cfg.starter,
+            ignition: true,
+            impacts: Vec::with_capacity(8),
+            rng: cfg.seed ^ 0x9E37_79B9_7F4A_7C15,
+            side_force_prev: 0.0,
+            decompressor_valve: cfg.layout.valves.iter().position(|v| v.kind == ValveKind::Exhaust).unwrap_or(usize::MAX),
             cfg,
         };
         e.node_energy = vec![0.0; e.walls.net.node_count()];
@@ -554,7 +614,13 @@ impl SingleCylinderEngine {
             ValveKind::Intake => &self.cfg.intake_law,
             ValveKind::Exhaust => &self.cfg.exhaust_law,
         };
-        v.lift(law, theta)
+        let base = v.lift(law, theta);
+        if valve == self.decompressor_valve {
+            let a = Self::angle_atdc_deg(theta).to_radians();
+            base.max(self.cfg.decompressor.lift_at(a, self.x.omega))
+        } else {
+            base
+        }
     }
 
     fn any_valve_open(&self, theta: f64) -> bool {
@@ -671,7 +737,7 @@ impl SingleCylinderEngine {
                     let rho_u = x.st.unburned_density(gas, &th);
                     let s_l = laminar_flame_speed_isooctane(gas.phi(&yu), th.t_u, th.p, yu[BURNED]);
                     let turb: &TurbulenceModel = &self.cfg.turbulence;
-                    let u_p = turb.u_prime(sp, rho_u, self.rho_ivc);
+                    let u_p = turb.u_prime(sp, rho_u, self.rho_ivc) * self.comb.u_factor;
                     let l_t = turb.integral_scale(v / kin.piston_area(), rho_u, self.rho_ivc);
                     let lambda = TurbulenceModel::taylor_microscale(l_t, u_p, air_viscosity(th.t_u) / rho_u);
                     let inp = EntrainmentInputs { rho_u, flame_area: fl.area(r_f, gap), u_prime: u_p, laminar_speed: s_l, taylor_microscale: lambda };
@@ -755,12 +821,13 @@ impl SingleCylinderEngine {
         // --- Crank ---
         aux.torque_gas = (th.p - CRANKCASE_PRESSURE) * kin.piston_area() * (-kin.ds_dtheta(theta));
         let t_fric = ChenFlynn::mean_torque(self.fmep, kin.displacement(), 2.0);
-        aux.friction = t_fric * omega;
+        aux.friction = t_fric * (omega / 1.0).tanh() * omega;
         d.theta = omega;
         d.omega = match self.load.imposed_speed() {
             Some(_) => 0.0,
             None => {
-                let net = aux.torque_gas - t_fric * omega.signum() - self.load.torque_peek(omega);
+                // Friction opposes the motion; tanh smooths the sign change at standstill (1 rad/s) [S].
+                let net = aux.torque_gas - t_fric * (omega / 1.0).tanh() + self.starter.torque(omega) - self.load.torque_peek(omega);
                 self.cfg.crank.acceleration(kin, theta, omega, net, &[0.0], self.load.extra_inertia())
             }
         };
@@ -769,6 +836,7 @@ impl SingleCylinderEngine {
 
     /// Advances the simulation by one internal step.
     pub fn step(&mut self) -> Result<(), SimError> {
+        self.impacts.clear();
         if let Some(w) = self.load.imposed_speed() {
             self.x.omega = w;
         }
@@ -846,12 +914,36 @@ impl SingleCylinderEngine {
         let (t0, t1) = (prev.theta, self.x.theta);
         let v = self.cfg.kin.volume(t1);
 
-        // Valve seating (thermal contact).
+        // Valve seating (thermal contact, seating impact).
         for i in 0..self.valve_seated.len() {
             let seated = self.lift(i, t1) <= 0.0;
             if seated != self.valve_seated[i] {
                 self.valve_seated[i] = seated;
                 self.walls.set_valve_seated(i, seated);
+                if seated {
+                    let v = &self.cfg.layout.valves[i];
+                    let law = if v.kind == ValveKind::Intake { &self.cfg.intake_law } else { &self.cfg.exhaust_law };
+                    let velocity = law.seating_velocity() * self.x.omega.abs();
+                    self.impacts.push(ImpactEvent { kind: ImpactKind::ValveSeat, mass: v.mass.si(), velocity });
+                }
+            }
+        }
+
+        // Piston slap: the side force F_lat = (F_gas + m_alt·s̈)·tan β changes sign; the skirt crosses
+        // the clearance c under that force: v = √(2·|F_lat|·c/m_piston) **[SE]** (Ungar & Ross 1965
+        // treat slap as such an impact; the clearance-crossing energy estimate is a simplification).
+        {
+            let kin = &self.cfg.kin;
+            let accel = kin.d2s_dtheta2(t1) * self.x.omega * self.x.omega;
+            let f_axial = (self.th.p - CRANKCASE_PRESSURE) * kin.piston_area() + self.cfg.crank.m_alt * accel;
+            let f_lat = f_axial * kin.rod_angle(t1).tan();
+            if f_lat * self.side_force_prev < 0.0 {
+                let m_p = PISTON_MASS_SHARE * self.cfg.crank.m_alt;
+                let velocity = (2.0 * f_lat.abs() * PISTON_CLEARANCE / m_p).sqrt();
+                self.impacts.push(ImpactEvent { kind: ImpactKind::PistonSlap, mass: m_p, velocity });
+            }
+            if f_lat != 0.0 {
+                self.side_force_prev = f_lat;
             }
         }
 
@@ -872,6 +964,7 @@ impl SingleCylinderEngine {
 
         // Spark.
         if self.cfg.combustion != CombustionKind::Motoring
+            && self.ignition
             && Self::crossed(t0, t1, CYCLE - self.cfg.advance)
             && self.mode == ZoneMode::Single
             && !self.any_valve_open(t1)
@@ -943,6 +1036,7 @@ impl SingleCylinderEngine {
         let m_k = (rho_u * v_k).max(1e-9 * self.x.st.mass());
         self.comb.m_charge = self.x.st.mass();
         self.comb.active = true;
+        self.comb.u_factor = (self.cfg.cyclic_variability * self.normal()).exp();
         self.comb.knocking = false;
         if self.cfg.combustion == CombustionKind::Wiebe {
             self.comb.wiebe.start = Angle::new(self.x.theta);
@@ -1003,6 +1097,36 @@ impl SingleCylinderEngine {
             for &i in &self.head_ports[s] {
                 d.pipes[i].set_wall_temperature(t);
             }
+        }
+    }
+
+    /// Standard normal deviate (Box–Muller on a SplitMix64 sequence: deterministic for a given seed).
+    fn normal(&mut self) -> f64 {
+        let mut next = || {
+            self.rng = self.rng.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.rng;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^= z >> 31;
+            ((z >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+        };
+        let (u1, u2) = (next(), next());
+        (-2.0 * u1.ln()).sqrt() * (TAU * u2).cos()
+    }
+
+    /// Gas state at each mouth during the last step (same order as [`Self::mouths`]).
+    pub fn mouth_states(&self, out: &mut Vec<MouthState>) {
+        out.clear();
+        let Some(d) = &self.ducts else { return };
+        for (m, &mdot) in d.mouths.iter().zip(&d.mouth_flow) {
+            let e = d.end(m.port);
+            out.push(MouthState {
+                mdot_out: mdot,
+                velocity: -e.u_in,
+                density: e.rho,
+                temperature: e.t,
+                diameter: (4.0 * e.area / PI).sqrt(),
+            });
         }
     }
 

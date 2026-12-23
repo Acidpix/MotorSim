@@ -36,6 +36,8 @@ pub struct Mouth {
     pub track: String,
     /// Position relative to the crankshaft centre, m.
     pub position: [f64; 3],
+    /// Pipe end.
+    pub port: PortRef,
 }
 
 /// Equivalent orifice area of an in-line restriction with pressure recovery downstream.
@@ -80,6 +82,8 @@ pub struct DuctRuntime {
     pub mouth_flow: Vec<f64>,
     /// Throttle opening, 0..1.
     pub throttle: f64,
+    /// Opening left by the idle stop when the throttle is released, 0..1.
+    pub idle: f64,
     /// Cumulative lump masses that entered through the open ends, kg.
     pub boundary_mass: Composition,
     /// Cumulative energy that entered through the open ends, J.
@@ -164,7 +168,7 @@ impl DuctRuntime {
         for l in &sys.links {
             open.push(match l {
                 DuctLink::Open { port, end_correction, track, position } => {
-                    mouths.push(Mouth { pipe: sys.pipes[port.pipe].name.clone(), track: track.clone(), position: *position });
+                    mouths.push(Mouth { pipe: sys.pipes[port.pipe].name.clone(), track: track.clone(), position: *position, port: *port });
                     let y_amb = if side[port.pipe] == DuctSide::Intake { y_fresh } else { y_air };
                     Some(OpenEnd { p_amb, t_amb, y_amb, end_correction: *end_correction })
                 }
@@ -191,6 +195,7 @@ impl DuctRuntime {
             valve_port,
             mouths,
             throttle: 1.0,
+            idle: 0.0,
             boundary_mass: [0.0; 3],
             boundary_energy: 0.0,
             open,
@@ -321,7 +326,8 @@ impl DuctRuntime {
                 }
                 DuctLink::Throttle { a, b, .. } => {
                     let th = self.throttles[li].as_ref().expect("throttle link has a Throttle");
-                    let opening = th.closed_angle + self.throttle.clamp(0.0, 1.0) * (std::f64::consts::FRAC_PI_2 - th.closed_angle);
+                    let x = self.idle + (1.0 - self.idle) * self.throttle.clamp(0.0, 1.0);
+                    let opening = th.closed_angle + x * (std::f64::consts::FRAC_PI_2 - th.closed_angle);
                     let (ea, eb) = (&self.ends[a.pipe][idx(a.end)], &self.ends[b.pipe][idx(b.end)]);
                     let cd_area = recovered_area(th.cd(opening) * th.area(opening), ea.area.min(eb.area));
                     let (fa, fb) = network::orifice_between(gas, cd_area, &self.ends[a.pipe][idx(a.end)], &self.ends[b.pipe][idx(b.end)]);
