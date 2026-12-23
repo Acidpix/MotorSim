@@ -15,7 +15,7 @@ mod spectrum;
 mod tabs;
 mod view2d;
 
-use bench::{Bench, BenchPoint};
+use bench::{Bench, BenchPoint, ConvergenceJob};
 use host::Host;
 use spectrum::Spectrum;
 use view2d::ViewOptions;
@@ -53,7 +53,10 @@ struct App {
     bench_points: Vec<BenchPoint>,
     bench_rpm: (f64, f64, f64),
     bench_best_advance: bool,
+    bench_precision: bool,
     bench_msg: Option<String>,
+    conv_rpm: f64,
+    conv: Option<ConvergenceJob>,
     // Sound.
     gains: Vec<f32>,
     mutes: Vec<bool>,
@@ -88,7 +91,10 @@ impl App {
             bench_points: Vec::new(),
             bench_rpm: (1500.0, 6500.0, 500.0),
             bench_best_advance: false,
+            bench_precision: false,
             bench_msg: None,
+            conv_rpm: 4000.0,
+            conv: None,
             gains: Vec::new(),
             mutes: Vec::new(),
             solos: Vec::new(),

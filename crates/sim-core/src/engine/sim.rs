@@ -20,7 +20,7 @@
 use std::f64::consts::{PI, TAU};
 
 use super::config::{CombustionKind, EngineConfig, Reservoir, ThermalStart};
-use super::duct_runtime::{DuctRuntime, Mouth};
+use super::duct_runtime::{DuctRuntime, Mouth, ValveCoupling};
 use super::starter::Starter;
 use crate::combustion::entrainment::{entrainment_rates, EntrainmentInputs, TurbulenceModel};
 use crate::combustion::flame_geometry::FlameTables;
@@ -104,8 +104,24 @@ pub const KERNEL_RADIUS: f64 = 1.0e-3;
 /// Time constant with which end gas is consumed once knock starts, s **[SE]**: knock releases the
 /// remaining charge within a fraction of a millisecond (Heywood 1988 §9.6.2, order of magnitude).
 pub const KNOCK_BURN_TIME: f64 = 1.0e-4;
-/// Wall network time step, s (architecture §3.3).
+/// Wall network time step of the real-time profile, s (architecture §3.3); see
+/// [`EngineConfig::thermal_step`].
 pub const THERMAL_STEP: f64 = 1.0e-3;
+
+/// Counters of the numerical safeguards since construction or [`Engine::reset_numerics`]: a result
+/// computed with none of them active owes nothing to them.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Numerics {
+    /// Steps taken.
+    pub steps: u64,
+    /// Cylinder-steps where the burn-rate limiter acted (one step never burns more than half of the
+    /// unburned mass) **[S]**.
+    pub burn_limited: u64,
+    /// Cylinder-steps where the valve outflow positivity limiter acted at stage level **[S]**.
+    pub outflow_limited: u64,
+    /// Extra CFL sub-steps taken by all pipes (0: every face re-solved at every step).
+    pub cfl_substeps: u64,
+}
 /// Crankcase pressure acting under the pistons, Pa (ventilated crankcase at ambient) **[S]**.
 pub const CRANKCASE_PRESSURE: f64 = P_STD.0;
 
@@ -178,11 +194,33 @@ struct Aux {
     torque_gas: f64,
     /// Flux into the intake / exhaust port pipes (ducted engines), along the pipe inward normal.
     port_flux: [FaceFlux; 2],
+    /// Cylinder gas seen by the valve faces (ducted engines).
+    port_gas: VolumeState,
+    /// Effective intake / exhaust valve area, m² (ducted engines).
+    port_area: [f64; 2],
+    /// Burn-rate limiter active (count).
+    burn_limited: u32,
+    /// Outflow limiter active (count).
+    outflow_limited: u32,
 }
 
 impl Aux {
     fn zero() -> Self {
-        Aux { m_in: [[0.0; 3]; 2], h_in: [0.0; 2], mt_exhaust_out: 0.0, m_exhaust_out: 0.0, work: 0.0, q: [0.0; MAX_SURFACES], q_total: 0.0, torque_gas: 0.0, port_flux: [FaceFlux::zero(); 2] }
+        Aux {
+            m_in: [[0.0; 3]; 2],
+            h_in: [0.0; 2],
+            mt_exhaust_out: 0.0,
+            m_exhaust_out: 0.0,
+            work: 0.0,
+            q: [0.0; MAX_SURFACES],
+            q_total: 0.0,
+            torque_gas: 0.0,
+            port_flux: [FaceFlux::zero(); 2],
+            port_gas: ValveCoupling::default().gas[0],
+            port_area: [0.0; 2],
+            burn_limited: 0,
+            outflow_limited: 0,
+        }
     }
 
     fn avg(a: &Aux, b: &Aux) -> Aux {
@@ -202,6 +240,8 @@ impl Aux {
         }
         r.q_total = 0.5 * (a.q_total + b.q_total);
         r.torque_gas = 0.5 * (a.torque_gas + b.torque_gas);
+        r.burn_limited = a.burn_limited.max(b.burn_limited);
+        r.outflow_limited = a.outflow_limited.max(b.outflow_limited);
         r
     }
 }
@@ -441,12 +481,17 @@ struct Scratch {
     th1: Vec<Thermo>,
     th2: Vec<Thermo>,
     flux: Vec<[FaceFlux; 2]>,
+    couple: Vec<ValveCoupling>,
 }
 
 /// The engine simulation.
 #[derive(Clone)]
 pub struct Engine {
     profile: StepProfile,
+    /// Cylinders corrected by the sub-stepped valve faces in the current step (work buffer).
+    corrected: Vec<usize>,
+    numerics: Numerics,
+    numerics_sub0: u64,
     /// Configuration.
     pub cfg: EngineConfig,
     /// Gas model.
@@ -658,6 +703,7 @@ impl Engine {
             th1: vec![cyl[0].th; n_cyl],
             th2: vec![cyl[0].th; n_cyl],
             flux: vec![[FaceFlux::zero(); 2]; n_cyl],
+            couple: vec![ValveCoupling::default(); n_cyl],
         };
 
         let mut e = Self {
@@ -679,7 +725,7 @@ impl Engine {
             fmep: 0.0,
             p_max_prev: 40e5,
             thermal_counter: 0,
-            thermal_every: (THERMAL_STEP / dt).round().max(1.0) as usize,
+            thermal_every: (cfg.thermal_step / dt).round().max(1.0) as usize,
             totals: Totals::default(),
             cycle_start: 0.0,
             cycle_partial: true,
@@ -700,6 +746,9 @@ impl Engine {
             decompressor_valve: cfg.layout.valves.iter().position(|v| v.kind == ValveKind::Exhaust).unwrap_or(usize::MAX),
             scratch,
             profile: StepProfile::default(),
+            corrected: Vec::new(),
+            numerics: Numerics::default(),
+            numerics_sub0: 0,
             cfg,
         };
         e.node_energy = vec![0.0; e.walls.net.node_count()];
@@ -929,8 +978,19 @@ impl Engine {
                 } else {
                     0.0
                 };
-                let f = if area > 0.0 { network::limit_outflow(network::valve_flux(gas, area, &vs, end), end, self.dt) } else { network::closed_end(end) };
+                let f = if area > 0.0 {
+                    let raw = network::valve_flux(gas, area, &vs, end);
+                    let lim = network::limit_outflow(raw, end, self.dt);
+                    if lim.mass != raw.mass {
+                        aux.outflow_limited += 1;
+                    }
+                    lim
+                } else {
+                    network::closed_end(end)
+                };
                 aux.port_flux[s] = f;
+                aux.port_gas = vs;
+                aux.port_area[s] = area;
                 for k in 0..3 {
                     aux.m_in[s][k] -= f.species[k];
                     d.st.mu[k] -= f.species[k];
@@ -1005,9 +1065,13 @@ impl Engine {
                 dmb += mu / KNOCK_BURN_TIME;
             }
             // Numerical limiter **[S]**: one step never burns more than half of the unburned mass left
-            // (explicit integration of the end of combustion with large steps, 24 kHz). Inactive in
-            // practice at 48 kHz.
-            dmb = dmb.min(0.5 * mu / self.dt);
+            // (explicit integration of the end of combustion with large steps). It acts on a few steps
+            // per cycle at 48 kHz (about 0.5 % of the steps on the inline-4 at 4000 rpm) and never at
+            // 96 kHz or above; counted in `Numerics::burn_limited`.
+            if dmb > 0.5 * mu / self.dt {
+                dmb = 0.5 * mu / self.dt;
+                aux.burn_limited += 1;
+            }
             if mu <= 1e-14 {
                 dmb = 0.0;
             }
@@ -1151,7 +1215,7 @@ impl Engine {
         }
         if let Some(e) = s.err.iter_mut().find_map(Option::take) {
             if let (Some(d), Some(st)) = (&mut self.ducts, duct_step) {
-                d.finish_step(st, &self.gas, dt, &s.flux, (0, &|_| {}));
+                d.finish_step(st, &self.gas, dt, &s.flux, None, (0, &|_| {}));
             }
             self.scratch = s;
             return Err(e);
@@ -1181,7 +1245,7 @@ impl Engine {
         }
         if let Some(e) = s.err.iter_mut().find_map(Option::take) {
             if let (Some(d), Some(st)) = (&mut self.ducts, duct_step) {
-                d.finish_step(st, &self.gas, dt, &s.flux, (0, &|_| {}));
+                d.finish_step(st, &self.gas, dt, &s.flux, None, (0, &|_| {}));
             }
             self.scratch = s;
             return Err(e);
@@ -1194,6 +1258,11 @@ impl Engine {
         self.theta = theta0 + 0.5 * dt * (omega0 + omega1);
         self.omega = omega0 + 0.5 * dt * (acc1 + acc2);
         for c in 0..n {
+            let (a1, a2) = (&s.a1[c], &s.a2[c]);
+            s.couple[c] = ValveCoupling {
+                gas: [a1.port_gas, a2.port_gas],
+                area: [[a1.port_area[0], a2.port_area[0]], [a1.port_area[1], a2.port_area[1]]],
+            };
             let a = Aux::avg(&s.a1[c], &s.a2[c]);
             s.a1[c] = a;
             s.flux[c] = a.port_flux;
@@ -1215,10 +1284,64 @@ impl Engine {
                     }
                 }
             };
+            let coupling = if self.cfg.valve_substeps { Some(&s.couple[..]) } else { None };
             match (&mut self.ducts, duct_step) {
-                (Some(d), Some(st)) => d.finish_step(st, gas, dt, &s.flux, (n, &thermo)),
+                (Some(d), Some(st)) => d.finish_step(st, gas, dt, &s.flux, coupling, (n, &thermo)),
                 _ => (0..n).for_each(thermo),
             }
+        }
+        // Valve faces re-solved at the pipe sub-steps: the cylinder receives the difference between
+        // the mean face flux and the held one (exact conservation), and its state is re-solved.
+        if let Some(d) = &self.ducts {
+            let mut corrected = std::mem::take(&mut self.corrected);
+            corrected.clear();
+            for c in 0..n {
+                let mut changed = false;
+                for side in 0..2 {
+                    let diff = d.valve_flux_mean[c][side].axpy(-1.0, &s.flux[c][side]);
+                    if diff.mass == 0.0 && diff.energy == 0.0 {
+                        continue;
+                    }
+                    changed = true;
+                    let (cy, a) = (&mut self.cyl[c], &mut s.a1[c]);
+                    for k in 0..3 {
+                        cy.x.st.mu[k] -= diff.species[k] * dt;
+                        a.m_in[side][k] -= diff.species[k];
+                    }
+                    cy.x.st.u -= diff.energy * dt;
+                    a.h_in[side] -= diff.energy;
+                    a.port_flux[side] = d.valve_flux_mean[c][side];
+                    if side == 1 {
+                        let t = s.th2[c].t_u;
+                        let out_new = d.valve_flux_mean[c][1].mass.max(0.0);
+                        a.mt_exhaust_out += (out_new - a.m_exhaust_out) * t;
+                        a.m_exhaust_out = out_new;
+                    }
+                    s.flux[c][side] = d.valve_flux_mean[c][side];
+                }
+                if changed {
+                    corrected.push(c);
+                }
+            }
+            if !corrected.is_empty() {
+                let (cyls, gas, kin, theta) = (&self.cyl, &self.gas, &self.cfg.kin, self.theta);
+                let (thn, err) = (SharedMut::new(&mut s.th2), SharedMut::new(&mut s.err));
+                let list = &corrected;
+                self.par_items(list.len(), &|j| {
+                    let c = list[j];
+                    let cy = &cyls[c];
+                    let v = kin.volume(theta - cy.phase);
+                    // SAFETY: element `c` is written by this item only (the list has no repeats).
+                    unsafe {
+                        let guess = *thn.get(c);
+                        match cy.x.st.thermo(gas, cy.mode, v, &guess) {
+                            Ok(th) => *thn.get(c) = th,
+                            Err(e) => *err.get(c) = Some(e.into()),
+                        }
+                    }
+                });
+            }
+            self.corrected = corrected;
         }
         if let Some(e) = s.err.iter_mut().find_map(Option::take) {
             self.scratch = s;
@@ -1277,6 +1400,7 @@ impl Engine {
         self.scratch = s;
         clock.lap(&mut self.profile, Phase::Tail);
         self.profile.steps += 1;
+        self.numerics.steps += 1;
         result
     }
 
@@ -1286,12 +1410,26 @@ impl Engine {
         &self.profile
     }
 
+    /// Numerical safeguard counters (see [`Numerics`]).
+    pub fn numerics(&self) -> Numerics {
+        let sub = self.ducts.as_ref().map_or(0, |d| d.pipes.iter().map(|p| p.substeps()).sum::<u64>());
+        Numerics { cfl_substeps: sub - self.numerics_sub0, ..self.numerics }
+    }
+
+    /// Clears the [`Numerics`] counters.
+    pub fn reset_numerics(&mut self) {
+        self.numerics = Numerics::default();
+        self.numerics_sub0 = self.ducts.as_ref().map_or(0, |d| d.pipes.iter().map(|p| p.substeps()).sum::<u64>());
+    }
+
     /// Clears the accumulated [`StepProfile`].
     pub fn reset_profile(&mut self) {
         self.profile = StepProfile::default();
     }
 
     fn book(&mut self, c: usize, a: &Aux, dt: f64) {
+        self.numerics.burn_limited += u64::from(a.burn_limited > 0);
+        self.numerics.outflow_limited += u64::from(a.outflow_limited > 0);
         let cy = &mut self.cyl[c];
         for k in 0..3 {
             self.totals.mass_in[k] += (a.m_in[0][k] + a.m_in[1][k]) * dt;

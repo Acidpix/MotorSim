@@ -310,6 +310,33 @@ pub struct Pipe {
     lateral_active: bool,
 }
 
+/// Boundary rule of one pipe end for [`Pipe::step_with`].
+pub enum Boundary<'a> {
+    /// A flux held over the whole step (all CFL sub-steps): the rate into the pipe.
+    Fixed(FaceFlux),
+    /// A flux re-evaluated at every CFL sub-step from the current end state, for a boundary whose
+    /// face solve depends on the pipe end (valve faces). `held` is used when the pipe takes a single
+    /// sub-step (the step then matches [`Boundary::Fixed`] bit for bit); otherwise `rule(end, tau, h)`
+    /// is called at each sub-step with the end state at its start, the sub-step's mid-time as a
+    /// fraction `tau` of the step, and its length `h`.
+    PerSubstep {
+        /// Flux used when there is a single sub-step.
+        held: FaceFlux,
+        /// Face solve at a sub-step.
+        rule: &'a mut dyn FnMut(&EndState, f64, f64) -> FaceFlux,
+    },
+}
+
+impl Boundary<'_> {
+    fn flux(&mut self, pipe: &Pipe, end: End, n_sub: u64, tau: f64, h: f64) -> FaceFlux {
+        match self {
+            Boundary::Fixed(f) => *f,
+            Boundary::PerSubstep { held, .. } if n_sub == 1 => *held,
+            Boundary::PerSubstep { rule, .. } => rule(&pipe.end_state(end), tau, h),
+        }
+    }
+}
+
 impl Pipe {
     /// Builds a pipe at rest with uniform pressure `p` (Pa), temperature `t` (K) and composition `y`.
     pub fn new(spec: &PipeSpec, gas: &GasModel, p: f64, t: f64, y: Composition) -> Self {
@@ -479,6 +506,12 @@ impl Pipe {
     /// `flow::face`), held constant over the step. If `dt` exceeds the stable step, the step is split
     /// into equal sub-steps; the number of extra sub-steps is counted by [`Pipe::substeps`].
     pub fn step(&mut self, gas: &GasModel, dt: f64, left: &FaceFlux, right: &FaceFlux) {
+        self.step_with(gas, dt, Boundary::Fixed(*left), Boundary::Fixed(*right));
+    }
+
+    /// [`Pipe::step`] with boundary rules that may be re-evaluated at every CFL sub-step (see
+    /// [`Boundary`]).
+    pub fn step_with(&mut self, gas: &GasModel, dt: f64, mut left: Boundary<'_>, mut right: Boundary<'_>) {
         let smax = self.primitives(gas);
         let n_sub = ((dt * smax) / (CFL * self.dx) - 1e-9).ceil().max(1.0) as u64;
         let h = dt / n_sub as f64;
@@ -487,9 +520,12 @@ impl Pipe {
             if s > 0 {
                 self.primitives(gas);
             }
+            let tau = (s as f64 + 0.5) / n_sub as f64;
+            let l = left.flux(self, End::Left, n_sub, tau, h);
+            let r = right.flux(self, End::Right, n_sub, tau, h);
             self.slopes();
             self.predict(h);
-            self.fluxes(left, right);
+            self.fluxes(&l, &r);
             self.update(gas, h);
         }
         if self.lateral_active {

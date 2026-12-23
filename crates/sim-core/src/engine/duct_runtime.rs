@@ -15,8 +15,8 @@ use super::ducts::{DuctFriction, DuctHeat, DuctLink, DuctSystem, PerforateTarget
 use crate::flow::face::{End, EndState, FaceFlux, VolumeState};
 use crate::flow::valve::ValveKind;
 use crate::network::{self, OpenEnd, Throttle, Volume0D};
-use crate::parallel::StepPool;
-use crate::pipe::{CellSource, ExternalConvection, FrictionModel, Pipe, PipeSpec, PipeWallSpec, WallHeatModel};
+use crate::parallel::{SharedMut, StepPool};
+use crate::pipe::{Boundary, CellSource, ExternalConvection, FrictionModel, Pipe, PipeSpec, PipeWallSpec, WallHeatModel};
 use crate::thermo::mixture::{Composition, GasModel};
 
 /// Side of the engine a pipe belongs to (found from the graph).
@@ -78,6 +78,12 @@ pub struct DuctRuntime {
     pub side: Vec<DuctSide>,
     /// Pipe end receiving the intake / exhaust valves of each cylinder.
     pub valve_port: Vec<[PortRef; 2]>,
+    /// Mean flux into each valve port pipe over the last step (per cylinder, intake / exhaust): the
+    /// held valve flux, or the time average of the faces re-solved at each CFL sub-step (see
+    /// [`ValveCoupling`]).
+    pub valve_flux_mean: Vec<[FaceFlux; 2]>,
+    /// Cylinder and side (0 intake, 1 exhaust) of the valves at each end of each pipe.
+    valve_end_of: Vec<[Option<(usize, usize)>; 2]>,
     /// Open ends (sound sources), in link order.
     pub mouths: Vec<Mouth>,
     /// Mass flow out of the ducts at each mouth during the last step, kg/s.
@@ -209,6 +215,7 @@ impl DuctRuntime {
     pub fn new(sys: DuctSystem, gas: &GasModel, p_amb: f64, t_amb: f64, y_fresh: Composition, y_burned: Composition, y_air: Composition) -> Self {
         let side = Self::sides(&sys);
         let n_cyl = sys.links.iter().filter_map(|l| if let DuctLink::Valves { cylinder, .. } = l { Some(cylinder + 1) } else { None }).max().unwrap_or(0);
+        let n_pipes = sys.pipes.len();
         let mut valve_port = vec![[PortRef { pipe: 0, end: End::Left }; 2]; n_cyl];
         for l in &sys.links {
             if let DuctLink::Valves { cylinder, kind, port } = l {
@@ -299,6 +306,16 @@ impl DuctRuntime {
             pipes,
             volumes,
             side,
+            valve_end_of: {
+                let mut v = vec![[None; 2]; n_pipes];
+                for (c, ports) in valve_port.iter().enumerate() {
+                    for (side, port) in ports.iter().enumerate() {
+                        v[port.pipe][idx(port.end)] = Some((c, side));
+                    }
+                }
+                v
+            },
+            valve_flux_mean: vec![[FaceFlux::zero(); 2]; valve_port.len()],
             valve_port,
             mouths,
             throttle: 1.0,
@@ -521,7 +538,7 @@ impl DuctRuntime {
         let st = self.begin_step();
         let this = &*self;
         this.run_items(this.jobs(), &|j| this.job(&st, j, gas, dt));
-        self.finish_step(st, gas, dt, valve_flux, (0, &|_| {}));
+        self.finish_step(st, gas, dt, valve_flux, None, (0, &|_| {}));
     }
 
     /// Starts a step: takes the work buffers out of the runtime (the frozen end and volume states
@@ -579,7 +596,15 @@ impl DuctRuntime {
     ///
     /// `extra = (n, f)`: `f(i)` for `i` in `0..n` runs in the same parallel pass as the pipe steps
     /// (independent work of the caller, e.g. the cylinders' thermodynamic state).
-    pub fn finish_step(&mut self, st: DuctStep, gas: &GasModel, dt: f64, valve_flux: &[[FaceFlux; 2]], extra: (usize, &(dyn Fn(usize) + Sync))) {
+    pub fn finish_step(
+        &mut self,
+        st: DuctStep,
+        gas: &GasModel,
+        dt: f64,
+        valve_flux: &[[FaceFlux; 2]],
+        coupling: Option<&[ValveCoupling]>,
+        extra: (usize, &(dyn Fn(usize) + Sync)),
+    ) {
         let DuctStep { mut flux, mut pipes, link_out, perf_out, .. } = st;
         // Lateral sources of the perforated sections, applied in a fixed order.
         for (&(k, i), (src, _)) in self.perf_cells.iter().zip(&perf_out) {
@@ -592,9 +617,15 @@ impl DuctRuntime {
             }
         }
         let mut ends = std::mem::take(&mut self.ends);
+        let mut means = std::mem::take(&mut self.valve_flux_mean);
+        for (m, v) in means.iter_mut().zip(valve_flux) {
+            *m = *v;
+        }
         {
             let pipes_ptr = PipesPtr(pipes.as_mut_ptr());
             let ends_ptr = EndsPtr(ends.as_mut_ptr());
+            let means_ptr = SharedMut::new(&mut means);
+            let valve_end_of = &self.valve_end_of;
             let flux = &flux;
             let order = &self.pipe_order;
             let (n_extra, f_extra) = extra;
@@ -607,10 +638,35 @@ impl DuctRuntime {
                 // SAFETY: pipe `i` and `ends[i]` belong to this item only (`pipe_order` is a
                 // permutation); `run_items` returns after every item is done.
                 let p = unsafe { &mut *pipes_ptr.get().add(i) };
-                p.step(gas, dt, &flux[i][0], &flux[i][1]);
+                match (coupling, valve_end_of[i]) {
+                    (Some(cp), [l, r]) if l.is_some() || r.is_some() => {
+                        let (mut acc_l, mut acc_r) = ((FaceFlux::zero(), false), (FaceFlux::zero(), false));
+                        {
+                            let mut rule_l = l.map(|(c, side)| valve_rule(&cp[c], side, gas, &mut acc_l));
+                            let mut rule_r = r.map(|(c, side)| valve_rule(&cp[c], side, gas, &mut acc_r));
+                            let lb = match rule_l.as_mut() {
+                                Some(rule) => Boundary::PerSubstep { held: flux[i][0], rule },
+                                None => Boundary::Fixed(flux[i][0]),
+                            };
+                            let rb = match rule_r.as_mut() {
+                                Some(rule) => Boundary::PerSubstep { held: flux[i][1], rule },
+                                None => Boundary::Fixed(flux[i][1]),
+                            };
+                            p.step_with(gas, dt, lb, rb);
+                        }
+                        for (end, acc) in [(l, acc_l), (r, acc_r)] {
+                            if let (Some((c, side)), (sum, true)) = (end, acc) {
+                                // SAFETY: each valve port end belongs to one pipe, so to one item.
+                                unsafe { means_ptr.get(c)[side] = sum.scaled(1.0 / dt) };
+                            }
+                        }
+                    }
+                    _ => p.step(gas, dt, &flux[i][0], &flux[i][1]),
+                }
                 unsafe { *ends_ptr.get().add(i) = [p.end_state(End::Left), p.end_state(End::Right)] };
             });
         }
+        self.valve_flux_mean = means;
         for f in &mut self.vol_net {
             *f = FaceFlux::zero();
         }
@@ -728,5 +784,53 @@ impl DuctRuntime {
             .zip(&self.sys.pipes)
             .map(|(p, d)| if d.head_port.is_some() { p.pending_wall_heat() } else { p.wall_energy() + p.heat_to_ambient() + p.pending_wall_heat() })
             .sum()
+    }
+}
+
+/// Cylinder side of the valve faces over one step, for re-solving them at each CFL sub-step of the
+/// port pipes **[S]**.
+///
+/// The cylinder is integrated by Heun's method with the valve flux of its two stages; the port pipe
+/// then holds the mean of those fluxes over its CFL sub-steps. With several sub-steps (large steps,
+/// below about 48 kHz) the held face force and mass flow no longer follow the end cell, which costs
+/// accuracy and, below 20 kHz, stability. With a coupling, each sub-step re-solves the face from the
+/// current end state and from the cylinder state and valve area interpolated linearly between the
+/// start of the step (stage 1) and its predicted end (stage 2). The time average of those fluxes is
+/// returned in [`DuctRuntime::valve_flux_mean`], and the engine corrects the cylinder by the difference
+/// with the held flux, so the exchange stays exactly conservative.
+#[derive(Debug, Clone, Copy)]
+pub struct ValveCoupling {
+    /// Cylinder gas at the start of the step and at its predicted end.
+    pub gas: [VolumeState; 2],
+    /// Effective valve area (`C_D A`), per side (intake, exhaust), at the start and at the end, m².
+    pub area: [[f64; 2]; 2],
+}
+
+impl Default for ValveCoupling {
+    fn default() -> Self {
+        let v = VolumeState { p: 1e5, t: 300.0, y: [1.0, 0.0, 0.0], r: 287.0, gamma: 1.4, h: 0.0 };
+        Self { gas: [v; 2], area: [[0.0; 2]; 2] }
+    }
+}
+
+/// Face solve of one valve side at a sub-step: interpolated cylinder state and area, positivity limit
+/// over the sub-step, flux accumulated (times the sub-step length) into `acc`.
+fn valve_rule<'a>(cp: &'a ValveCoupling, side: usize, gas: &'a GasModel, acc: &'a mut (FaceFlux, bool)) -> impl FnMut(&EndState, f64, f64) -> FaceFlux + 'a {
+    move |e: &EndState, tau: f64, h: f64| {
+        let [a, b] = &cp.gas;
+        let lerp = |x: f64, y: f64| x + (y - x) * tau;
+        let vs = VolumeState {
+            p: lerp(a.p, b.p),
+            t: lerp(a.t, b.t),
+            y: [lerp(a.y[0], b.y[0]), lerp(a.y[1], b.y[1]), lerp(a.y[2], b.y[2])],
+            r: lerp(a.r, b.r),
+            gamma: lerp(a.gamma, b.gamma),
+            h: lerp(a.h, b.h),
+        };
+        let area = lerp(cp.area[side][0], cp.area[side][1]);
+        let f = if area > 0.0 { network::limit_outflow(network::valve_flux(gas, area, &vs, e), e, h) } else { network::closed_end(e) };
+        acc.0 = acc.0.axpy(h, &f);
+        acc.1 = true;
+        f
     }
 }

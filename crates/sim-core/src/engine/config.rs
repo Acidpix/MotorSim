@@ -246,6 +246,14 @@ pub struct EngineConfig {
     /// Factor on every pipe's cell size, in [`MIN_CELL_SCALE`, `MAX_CELL_SCALE`] (see
     /// [`EngineConfig::scaled_dx`]).
     pub cell_scale: f64,
+    /// Re-solve the valve faces at each CFL sub-step of the port pipes (see
+    /// [`crate::engine::duct_runtime::ValveCoupling`]); `false` holds the stage-averaged flux.
+    pub valve_substeps: bool,
+    /// Precision profile requested (see [`EngineConfig::apply_precision`]); informative once loaded,
+    /// the numerical settings below carry the effect.
+    pub precision: bool,
+    /// Wall thermal network step, s (architecture §3.3).
+    pub thermal_step: f64,
     /// Flame table resolution (radius, gap).
     pub flame_table_size: (usize, usize),
 }
@@ -331,6 +339,7 @@ impl EngineConfig {
 
         let (cylinders, arrangement) = parse_cylinders(&t, kin.bore.si())?;
         let n_cyl = cylinders.len();
+        let precision = bool_or(&t, "simulation.precision", false);
         Ok(Self {
             name: t.string("name").unwrap_or_else(|_| "unnamed".into()),
             cylinders,
@@ -403,9 +412,16 @@ impl EngineConfig {
             thermal_start,
             thermal_acceleration: t.number_or("thermal.acceleration", 1.0)?.max(1.0),
             threads: t.number_or("simulation.threads", 0.0)?.clamp(0.0, 16.0) as usize,
-            rate_multiplier: snap_rate(t.number_or("simulation.rate_multiplier", 2.0)?),
-            cell_scale: t.number_or("simulation.cell_scale", 1.0)?.clamp(MIN_CELL_SCALE, MAX_CELL_SCALE),
-            flame_table_size: (64, 32),
+            rate_multiplier: snap_rate(t.number_or("simulation.rate_multiplier", if precision { PRECISION.rate_multiplier } else { 2.0 })?),
+            cell_scale: t
+                .number_or("simulation.cell_scale", if precision { PRECISION.cell_scale } else { 1.0 })?
+                .clamp(MIN_CELL_SCALE, MAX_CELL_SCALE),
+            valve_substeps: bool_or(&t, "simulation.valve_substeps", true),
+            precision,
+            thermal_step: t
+                .quantity_or("simulation.thermal_step", Dim::Time, if precision { PRECISION.thermal_step } else { REAL_TIME.thermal_step })?
+                .clamp(1e-5, 1e-2),
+            flame_table_size: if precision { PRECISION.flame_table_size } else { REAL_TIME.flame_table_size },
         })
     }
 
@@ -525,7 +541,51 @@ fn parse_cylinders(t: &Table, bore: f64) -> Result<(Vec<CylinderPlacement>, Arra
 }
 
 /// Smallest factor on the pipe cell sizes.
-pub const MIN_CELL_SCALE: f64 = 0.5;
+pub const MIN_CELL_SCALE: f64 = 0.25;
+
+/// Numerical settings of a fidelity profile.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NumericalProfile {
+    /// Internal rate multiplier of 48 kHz.
+    pub rate_multiplier: f64,
+    /// Factor on the pipe cell sizes.
+    pub cell_scale: f64,
+    /// Wall thermal network step, s.
+    pub thermal_step: f64,
+    /// Flame table resolution (radius, gap).
+    pub flame_table_size: (usize, usize),
+}
+
+/// Real-time profile: 48 kHz, preset cells, walls every millisecond (architecture §3.3, §14).
+pub const REAL_TIME: NumericalProfile = NumericalProfile { rate_multiplier: 1.0, cell_scale: 1.0, thermal_step: 1.0e-3, flame_table_size: (64, 32) };
+
+/// Precision profile, for physical accuracy at the expense of real time (scientific use).
+///
+/// - 192 kHz with half-size cells: the CFL step of the finest hot exhaust cells (15 to 20 mm,
+///   `|u| + a` up to about 1000 m/s, `0.8 dx / (|u| + a)` = 12 to 16 µs) exceeds the internal step
+///   (5.2 µs), so the pipes need no sub-step and every face (valves, junctions, volumes, throttle) is
+///   re-solved at every step: the explicit coupling is then consistent at the acoustic time scale.
+///   The ten-cells-per-wavelength resolution of the ducts doubles (about 2.4 kHz cold, 3.2 kHz hot).
+/// - Wall network every 0.1 ms (ten times the real-time rate; the cyclic wall temperature swing is
+///   still not resolved, architecture §6.1 **[S]**).
+/// - Flame tables at twice the resolution in radius and gap.
+///
+/// About 16 times the cost of the real-time profile (8 times the steps, half the cells). The
+/// discretisation error left can be estimated with [`crate::engine::convergence`].
+pub const PRECISION: NumericalProfile = NumericalProfile { rate_multiplier: 4.0, cell_scale: 0.5, thermal_step: 1.0e-4, flame_table_size: (128, 64) };
+
+impl EngineConfig {
+    /// Applies the precision profile (`true`) or the real-time profile (`false`) to the numerical
+    /// settings. Each setting stays adjustable afterwards.
+    pub fn apply_precision(&mut self, on: bool) {
+        let p = if on { PRECISION } else { REAL_TIME };
+        self.precision = on;
+        self.rate_multiplier = p.rate_multiplier;
+        self.cell_scale = p.cell_scale;
+        self.thermal_step = p.thermal_step;
+        self.flame_table_size = p.flame_table_size;
+    }
+}
 /// Largest factor on the pipe cell sizes.
 pub const MAX_CELL_SCALE: f64 = 3.0;
 
@@ -546,13 +606,14 @@ impl EngineConfig {
 
 /// Lowest internal rate multiplier (20 kHz).
 ///
-/// Accuracy relative to 48 kHz (converged cycles, IMEP): ducted single cylinder 0 % / -2.4 % / -6 % at
-/// 4000 rpm and -6 % / -16 % / -24 % at 7000 rpm for 30 / 24 / 20 kHz; inline-4 at 4000 rpm -2 % at
-/// 24 kHz and -3 % at 20 kHz; the single cylinder without ducts stays within 1 % down to 12 kHz. The loss
-/// comes from the valve faces: their flux, pressure force included, is computed once per step and held
-/// over the CFL sub-steps of the port pipe (explicit coupling, architecture §3.3) **[S]**. At 16 kHz the
-/// ducted single cylinder diverges at idle when the intake valve opens (odd-even oscillation of the port
-/// end cell). Re-solving the valve faces at each pipe sub-step would lift both limits.
+/// Accuracy relative to 48 kHz (converged cycles, IMEP), with the valve faces re-solved at each CFL
+/// sub-step of the port pipes ([`EngineConfig::valve_substeps`]): ducted single cylinder -0.4 % at
+/// 4000 rpm and -0.2 % at 7000 rpm for 24 and 20 kHz (holding the stage-averaged flux instead: -6 % and
+/// -24 % at 20 kHz); inline-4 at 4000 rpm -2 % at 24 kHz and -3 % at 20 kHz, an error of the explicit
+/// first-order coupling of the cylinders and the small collector volumes to the frozen pipe end states,
+/// which only a smaller step reduces **[S]**. At 16 kHz the ducted single cylinder still diverges: the
+/// junction and volume faces are held over the CFL sub-steps too. Reducing the step until no pipe needs
+/// a sub-step (the precision profile, [`PRECISION`]) re-solves every face at every step.
 pub const MIN_RATE_MULTIPLIER: f64 = 20.0 / 48.0;
 /// Highest internal rate multiplier (192 kHz).
 pub const MAX_RATE_MULTIPLIER: f64 = 4.0;

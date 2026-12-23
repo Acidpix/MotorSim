@@ -126,8 +126,11 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
         p("inertia.flywheel", "Inertie", "Inertie du volant", "kg·cm²", 1e4, 0.005, 1.0, Hot, "Moment d'inertie vilebrequin + volant."),
         ParamSpec { display_offset: -273.15, ..p("thermal.ambient_temperature", "Thermique", "Température ambiante", "°C", 1.0, 233.15, 323.15, Rebuild, "Température de l'air (admission, refroidissement).") },
         p("thermal.acceleration", "Thermique", "Accélération thermique", "×", 1.0, 1.0, 1000.0, Hot, "Divise les capacités thermiques pour chauffer plus vite (transitoire non physique si > 1)."),
+        count("simulation.precision", "Simulation", "Mode précision (0 = temps réel, 1 = précision)", 0.0, 1.0, "Profil numérique pour la précision physique au détriment du temps réel (usage scientifique) : 192 kHz, mailles × 0,5 (aucun sous-pas dans les conduits, toutes les faces résolues à chaque pas), parois toutes les 0,1 ms, tables de flamme deux fois plus fines. Environ 16 fois plus coûteux. Le choix règle les paramètres ci-dessous, qui restent ajustables. L'erreur de discrétisation restante se mesure par l'étude de convergence de l'onglet Banc."),
+        count("simulation.valve_substeps", "Simulation", "Soupapes recalculées à chaque sous-pas (0/1)", 0.0, 1.0, "Résout les faces de soupape à chaque sous-pas CFL du conduit de culasse (exact en conservation). Sans effet quand les conduits n'ont pas de sous-pas (48 kHz et plus). À 20 kHz : écart de PMI ramené de -6 % à -0,3 % sur le monocylindre."),
+        ParamSpec { display_offset: 0.0, ..p("simulation.thermal_step", "Simulation", "Pas de la thermique des parois", "ms", 1e3, 1e-5, 1e-2, Rebuild, "Intervalle de calcul du réseau thermique (culasse, chemise, piston, soupapes, liquide, huile, parois des conduits). 1 ms en temps réel, 0,1 ms en mode précision.") },
         p("simulation.cell_scale", "Simulation", "Taille des mailles des conduits", "×", 1.0, crate::engine::config::MIN_CELL_SCALE, crate::engine::config::MAX_CELL_SCALE, Rebuild, "Facteur sur la longueur des mailles de tous les conduits. Le coût des conduits varie comme 1/facteur² : × 1,5 le divise par environ 2,2 (gros moteurs en temps réel), mais les ondes ne sont bien résolues que jusqu'à une fréquence divisée par le facteur (environ 1,2 kHz à l'admission et 1,6 kHz à l'échappement pour les presets à × 1)."),
-        p("simulation.rate_multiplier", "Simulation", "Fréquence interne", "kHz", 48.0, crate::engine::config::MIN_RATE_MULTIPLIER, crate::engine::config::MAX_RATE_MULTIPLIER, Rebuild, "Fréquence du calcul physique, de 20 à 192 kHz. Plus basse : calcul moins coûteux (gros moteurs en temps réel), son limité à 0,45 × la fréquence, précision moindre à haut régime (monocylindre à 7000 tr/min : -6 % de PMI à 30 kHz, -16 % à 24 kHz, -24 % à 20 kHz ; à 4000 tr/min : 0, -2 et -6 %). 48 kHz : défaut. Plus haute : plus fin, plus lent (hors ligne). 24, 48, 96 et 192 kHz utilisent des filtres exacts."),
+        p("simulation.rate_multiplier", "Simulation", "Fréquence interne", "kHz", 48.0, crate::engine::config::MIN_RATE_MULTIPLIER, crate::engine::config::MAX_RATE_MULTIPLIER, Rebuild, "Fréquence du calcul physique, de 20 à 192 kHz. Plus basse : calcul moins coûteux (gros moteurs en temps réel), son limité à 0,45 × la fréquence, précision moindre (PMI à 20 kHz : -0,3 % sur le monocylindre, -3 % sur le 4 cylindres, par rapport à 48 kHz ; 48 kHz lui-même est à environ -1,7 % de la valeur extrapolée sur le 4 cylindres, voir l'étude de convergence). 48 kHz : défaut. Plus haute : plus fin, plus lent (hors ligne). 24, 48, 96 et 192 kHz utilisent des filtres exacts."),
     ];
     if let Some(d) = &cfg.ducts {
         for pp in &d.pipes {
@@ -187,6 +190,9 @@ pub fn get(cfg: &EngineConfig, id: &str) -> Option<f64> {
         "thermal.acceleration" => cfg.thermal_acceleration,
         "simulation.rate_multiplier" => cfg.rate_multiplier,
         "simulation.cell_scale" => cfg.cell_scale,
+        "simulation.precision" => f64::from(u8::from(cfg.precision)),
+        "simulation.valve_substeps" => f64::from(u8::from(cfg.valve_substeps)),
+        "simulation.thermal_step" => cfg.thermal_step,
         _ => {
             let (kind, name, field) = pipe_name(id)?;
             let d = cfg.ducts.as_ref()?;
@@ -276,6 +282,9 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
         "thermal.acceleration" => cfg.thermal_acceleration = v.max(1.0),
         "simulation.rate_multiplier" => cfg.rate_multiplier = crate::engine::config::snap_rate(v),
         "simulation.cell_scale" => cfg.cell_scale = v.clamp(crate::engine::config::MIN_CELL_SCALE, crate::engine::config::MAX_CELL_SCALE),
+        "simulation.precision" => cfg.apply_precision(v >= 0.5),
+        "simulation.valve_substeps" => cfg.valve_substeps = v >= 0.5,
+        "simulation.thermal_step" => cfg.thermal_step = v.clamp(1e-5, 1e-2),
         _ => {
             let (kind, name, field) = pipe_name(id).ok_or_else(|| format!("unknown parameter '{id}'"))?;
             let d = cfg.ducts.as_mut().ok_or("no ducts")?;

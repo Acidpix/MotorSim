@@ -43,6 +43,13 @@ impl App {
         if let Some(e) = &self.settings_error {
             ui.colored_label(Color32::RED, e);
         }
+        if self.cfg.precision {
+            ui.colored_label(
+                Color32::LIGHT_BLUE,
+                "Mode précision : environ 16 fois plus coûteux, le calcul n'est pas en temps réel et le son est haché. \
+                 Pour des résultats, utilisez le banc ou l'étude de convergence ; pour observer, le ralenti ou la vitesse maximale.",
+            );
+        }
         if self.rebuild_pending {
             ui.colored_label(Color32::YELLOW, "Des paramètres demandent une reconstruction du moteur.");
         }

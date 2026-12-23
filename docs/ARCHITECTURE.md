@@ -1226,3 +1226,53 @@ Meilleurs réglages mesurés pour le temps réel (machine non dédiée : ±20 % 
 Le V24 est à la limite du temps réel sur ce poste. Pour aller plus loin : recalculer les faces de soupape à
 chaque sous-pas des conduits (descendre sous 20 kHz sans perte de précision), regrouper les petits
 conduits (le V24 en compte 115, 7 cellules en moyenne), ou un poste plus rapide.
+
+### 27.4 Faces de soupape recalculées à chaque sous-pas, mode précision, étude de convergence
+
+**Faces de soupape par sous-pas (prédiction-correction) [S].** Le cylindre est intégré par Heun avec le
+débit de soupape de ses deux étages, comme avant. Le conduit de culasse, à chacun de ses sous-pas CFL,
+résout la face à partir de l'état courant de sa cellule d'extrémité et de l'état du cylindre et de la
+section de soupape interpolés linéairement entre le début du pas (étage 1) et sa fin prédite (étage 2).
+Le cylindre reçoit ensuite l'écart entre la moyenne temporelle de ces flux et le flux maintenu : la
+conservation reste exacte, et l'état du cylindre est recalculé. Sans sous-pas, le résultat est identique
+bit à bit à l'ancien (`simulation.valve_substeps`, activé par défaut).
+
+Effet (PMI, cycles convergés, par rapport à 48 kHz) : monocylindre à conduits à 20 kHz, −0,3 % à
+4000 tr/min et −0,2 % à 7000 tr/min, contre −6 % et −24 % auparavant. Le 4 cylindres reste à −2 % à
+24 kHz et −3 % à 20 kHz : ses conduits d'admission n'ont presque pas de sous-pas, l'écart vient du
+couplage explicite au premier ordre des cylindres et des petits volumes de collecteur avec l'état figé
+des extrémités de conduits. À 16 kHz le monocylindre diverge encore (faces de jonction et de volume
+maintenues sur les sous-pas) : la limite basse reste 20 kHz. Coût en temps réel non mesurable.
+
+**Mode précision** (`simulation.precision`, case dans les réglages et dans le banc) : 192 kHz, mailles
+× 0,5, parois toutes les 0,1 ms, tables de flamme deux fois plus fines. Les conduits n'ont alors plus de
+sous-pas : toutes les faces (soupapes, jonctions, volumes, papillon, filtre) sont résolues à chaque pas.
+Environ 16 fois le coût du temps réel ; destiné au banc et aux études, pas au son en direct. Les
+réglages restent ajustables un par un ; le pas de la thermique des parois est devenu un paramètre
+(`simulation.thermal_step`).
+
+**Diagnostics numériques** (`Engine::numerics`) : pas où le limiteur de combustion ou le limiteur de
+débit sortant a agi, sous-pas CFL. Constat : le limiteur de combustion agit à 48 kHz (environ 0,5 % des
+pas en fin de combustion sur le 4 cylindres) et jamais à 96 kHz ou plus ; l'ancien commentaire qui le
+disait inactif à 48 kHz était faux.
+
+**Étude de convergence** (`engine::convergence`, exemple `convergence`, onglet Banc) : le même point
+(pleine charge, régime thermique établi, cycles convergés à 1e-3) à trois niveaux, pas de temps et
+mailles divisés par 2 à chaque niveau (nombre de CFL constant), le plus fin étant le profil précision.
+Ordre observé, extrapolation de Richardson et indice GCI (Roache 1994 ; Celik et al., J. Fluids Eng. 130,
+2008, coefficient de sécurité 1,25). Limites signalées : les conduits qui gardent leur minimum de trois
+cellules ne sont pas raffinés en espace, la thermique des parois et les tables de flamme gardent leur
+réglage sur les trois niveaux **[S]**.
+
+Résultats à 4000 tr/min :
+
+| Grandeur | Monocylindre : fin / extrapolé / GCI | 4 cylindres : fin / extrapolé / GCI (ordre) |
+|---|---|---|
+| PMI (bar) | 11,828 / 11,828 / 0,002 % | 13,083 / 13,088 / 0,05 % (2,4) |
+| Remplissage | 0,9173 / 0,9173 / 0,003 % | 0,9656 / 0,9662 / 0,08 % (2,0) |
+| p max (bar) | 45,93 / 45,93 / 0,005 % | 79,11 / 79,13 / 0,04 % (3,4) |
+
+Sur le 4 cylindres l'ordre observé est proche de 2 (domaine asymptotique) ; sur le monocylindre il
+vaut 3,7 à 4,5, ce qui rend l'indice seulement indicatif. Le réglage temps réel du 4 cylindres (48 kHz,
+mailles × 1 : PMI 12,87 bar) est à environ −1,7 % de la valeur extrapolée : c'est l'ordre de grandeur de
+l'erreur de discrétisation du mode temps réel.

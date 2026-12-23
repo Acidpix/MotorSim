@@ -7,6 +7,8 @@ use std::thread::JoinHandle;
 
 use eframe::egui;
 use egui_plot::{Legend, Line, Plot, PlotPoints, Points};
+use sim_core::engine::config::PRECISION;
+use sim_core::engine::convergence::{study, Level, Study};
 use sim_core::engine::{CycleResult, EngineConfig, Engine, ThermalStart};
 use sim_core::units::AngularVelocity;
 
@@ -171,6 +173,96 @@ impl Drop for Bench {
             let _ = t.join();
         }
     }
+}
+
+/// Convergence study of one operating point on a background thread (see
+/// `sim_core::engine::convergence`).
+pub struct ConvergenceJob {
+    rx: mpsc::Receiver<Result<Study, String>>,
+    cancel: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+    /// Result, once finished.
+    pub result: Option<Result<Study, String>>,
+}
+
+impl ConvergenceJob {
+    /// Starts a three-level study at `rpm` whose finest level is the precision profile.
+    pub fn start(cfg: EngineConfig, rpm: f64) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let c2 = Arc::clone(&cancel);
+        let thread = std::thread::Builder::new()
+            .name("motorsim-convergence".into())
+            .spawn(move || {
+                let finest = Level { rate_multiplier: PRECISION.rate_multiplier, cell_scale: PRECISION.cell_scale };
+                let _ = tx.send(study(&cfg, rpm, finest, 1e-3, 40, Some(&c2)));
+            })
+            .ok();
+        Self { rx, cancel, thread, result: None }
+    }
+
+    /// Collects the result when it is ready.
+    pub fn poll(&mut self) {
+        if self.result.is_none() {
+            if let Ok(r) = self.rx.try_recv() {
+                self.result = Some(r);
+            }
+        }
+    }
+
+    /// Still running.
+    pub fn is_running(&self) -> bool {
+        self.result.is_none() && self.thread.as_ref().is_some_and(|t| !t.is_finished())
+    }
+
+    /// Asks the study to stop.
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for ConvergenceJob {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Table of a finished study.
+pub fn convergence_table(ui: &mut egui::Ui, s: &Study) {
+    for ((l, n), t) in s.levels.iter().zip(&s.numerics).zip(&s.seconds) {
+        ui.label(format!(
+            "{:.0} kHz, mailles × {:.2} : {t:.1} s ; sous-pas CFL {}, limiteur de combustion {} pas, limiteur de débit {} pas",
+            l.rate_multiplier * 48.0,
+            l.cell_scale,
+            n.cfl_substeps,
+            n.burn_limited,
+            n.outflow_limited
+        ));
+    }
+    egui::Grid::new("convergence").striped(true).show(ui, |ui| {
+        for h in ["Grandeur", "Fin", "Moyen", "Grossier", "Ordre", "Extrapolé", "Incertitude (GCI)"] {
+            ui.strong(h);
+        }
+        ui.end_row();
+        for e in &s.estimates {
+            ui.label(if e.unit.is_empty() { e.name.to_string() } else { format!("{} ({})", e.name, e.unit) });
+            for v in e.values {
+                ui.label(format!("{v:.4}"));
+            }
+            ui.label(e.order.map_or("—".into(), |p| format!("{p:.2}")));
+            ui.label(e.extrapolated.map_or("—".into(), |v| format!("{v:.4}")));
+            ui.label(e.gci.map_or("—".into(), |g| format!("{:.3} %", g * 100.0)));
+            ui.end_row();
+        }
+    });
+    ui.small(
+        "Trois niveaux, pas de temps et mailles divisés par 2 à chaque niveau ; extrapolation de Richardson et indice GCI \
+         (Roache 1994, Celik et al. 2008). Un ordre très éloigné de 1 à 2 signale des niveaux hors du domaine asymptotique : \
+         l'incertitude est alors indicative. « — » : convergence oscillante ou déjà atteinte.",
+    );
 }
 
 /// CSV header of [`points_to_csv`].

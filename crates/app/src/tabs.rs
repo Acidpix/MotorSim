@@ -2,7 +2,7 @@
 
 use eframe::egui;
 
-use crate::bench::{self, Bench};
+use crate::bench::{self, Bench, ConvergenceJob};
 use crate::view2d::{self, ColorBy};
 use crate::{plots, App, Tab};
 
@@ -87,6 +87,8 @@ impl App {
             ui.label("pas");
             ui.add(egui::DragValue::new(c).range(50.0..=5000.0).speed(10.0).suffix(" tr/min"));
             ui.checkbox(&mut self.bench_best_advance, "avance optimale");
+            ui.checkbox(&mut self.bench_precision, "mode précision (lent)")
+                .on_hover_text("Chaque point est calculé avec le profil précision (192 kHz, mailles × 0,5, parois à 0,1 ms), environ 16 fois plus long.");
             if running {
                 if ui.button("Annuler").clicked() {
                     if let Some(bn) = &mut self.bench {
@@ -102,7 +104,11 @@ impl App {
                     r += step.max(1.0);
                 }
                 self.bench_points.clear();
-                self.bench = Some(Bench::start(self.cfg.clone(), rpms, self.bench_best_advance));
+                let mut cfg = self.cfg.clone();
+                if self.bench_precision {
+                    cfg.apply_precision(true);
+                }
+                self.bench = Some(Bench::start(cfg, rpms, self.bench_best_advance));
                 self.bench_msg = None;
             }
             if ui.add_enabled(!self.bench_points.is_empty(), egui::Button::new("Exporter CSV")).clicked() {
@@ -121,6 +127,38 @@ impl App {
             ui.label(m);
         }
         bench::bench_plots(ui, &self.bench_points);
+        ui.separator();
+        egui::CollapsingHeader::new("Étude de convergence (erreur de discrétisation)").default_open(false).show(ui, |ui| {
+            if let Some(job) = &mut self.conv {
+                job.poll();
+            }
+            let running = self.conv.as_ref().is_some_and(ConvergenceJob::is_running);
+            ui.horizontal(|ui| {
+                ui.label("Régime");
+                ui.add(egui::DragValue::new(&mut self.conv_rpm).range(500.0..=20000.0).speed(50.0).suffix(" tr/min"));
+                if running {
+                    ui.spinner();
+                    if ui.button("Annuler").clicked() {
+                        if let Some(j) = &self.conv {
+                            j.cancel();
+                        }
+                    }
+                } else if ui
+                    .button("Lancer")
+                    .on_hover_text("Calcule le point (pleine charge, régime thermique établi) à 192, 96 et 48 kHz avec des mailles × 0,5, × 1 et × 2, et estime l'erreur de discrétisation de chaque grandeur.")
+                    .clicked()
+                {
+                    self.conv = Some(ConvergenceJob::start(self.cfg.clone(), self.conv_rpm));
+                }
+            });
+            match self.conv.as_ref().and_then(|j| j.result.as_ref()) {
+                Some(Ok(s)) => bench::convergence_table(ui, s),
+                Some(Err(e)) => {
+                    ui.colored_label(egui::Color32::RED, e);
+                }
+                None => {}
+            }
+        });
     }
 
     fn tab_sound(&mut self, ui: &mut egui::Ui) {

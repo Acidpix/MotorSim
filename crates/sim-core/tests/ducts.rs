@@ -155,23 +155,28 @@ fn cyclic_variability_is_realistic_and_deterministic() {
     assert_eq!(a, run(), "same seed must give the same cycles");
 }
 
-/// Reduced internal rates. At 30 kHz the converged cycle at 4000 rpm matches 48 kHz within 1 % in IMEP
-/// and volumetric efficiency (measured: 24 kHz -2.4 %, 20 kHz -6 %, larger at high speed: see
-/// `MIN_RATE_MULTIPLIER`). At the lowest rate (20 kHz) the coast-down from 7500 rpm with the throttle
-/// closed (strongest valve suction, outflow limiter active) stays finite.
+/// Reduced internal rates. With the valve faces re-solved at each CFL sub-step of the port pipes
+/// (default), the converged cycle at 4000 rpm and 20 kHz matches 48 kHz within 1 % in IMEP and
+/// volumetric efficiency (measured -0.3 %); holding the stage-averaged flux instead loses about 6 %.
+/// At the lowest rate the coast-down from 7500 rpm with the throttle closed (strongest valve
+/// suction) stays finite.
 #[test]
 #[cfg_attr(debug_assertions, ignore)]
 fn reduced_internal_rates() {
-    let run = |mult: f64| {
+    let run = |mult: f64, sub: bool| {
         let mut c = cfg();
         c.rate_multiplier = sim_core::engine::config::snap_rate(mult);
+        c.valve_substeps = sub;
         let mut e = Engine::new(c, rpm(4000.0)).unwrap();
         e.warm_up(2).unwrap();
         e.run_until_converged(0.005, 25).unwrap().unwrap()
     };
-    let (a, b) = (run(1.0), run(30.0 / 48.0));
+    let a = run(1.0, true);
+    let b = run(20.0 / 48.0, true);
+    let held = run(20.0 / 48.0, false);
     assert!((b.imep / a.imep - 1.0).abs() < 0.01, "IMEP {} vs {}", b.imep, a.imep);
     assert!((b.volumetric_efficiency / a.volumetric_efficiency - 1.0).abs() < 0.01);
+    assert!((held.imep / a.imep - 1.0).abs() > 3.0 * (b.imep / a.imep - 1.0).abs(), "held {} vs {}", held.imep, b.imep);
 
     let mut c = cfg();
     c.rate_multiplier = sim_core::engine::config::snap_rate(0.0);
@@ -180,4 +185,31 @@ fn reduced_internal_rates() {
     let mut e = Engine::new(c, rpm(7500.0)).unwrap();
     e.run_cycles(4).unwrap();
     assert!(e.omega().is_finite() && e.cylinder().mass() > 0.0);
+}
+
+/// Precision profile: no CFL sub-step anywhere (every face re-solved at every step) and no numerical
+/// limiter active over converged cycles; the three-level study gives a fine-level uncertainty below
+/// 0.5 % on IMEP and volumetric efficiency.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn precision_profile_and_convergence_study() {
+    use sim_core::engine::convergence::{study, Level};
+    let mut c = cfg();
+    c.apply_precision(true);
+    let mut e = Engine::new(c.clone(), rpm(4000.0)).unwrap();
+    e.run_cycles(1).unwrap();
+    e.reset_numerics();
+    e.run_cycles(2).unwrap();
+    let n = e.numerics();
+    assert!(n.steps > 0 && n.cfl_substeps == 0 && n.burn_limited == 0 && n.outflow_limited == 0, "{n:?}");
+
+    let s = study(&cfg(), 4000.0, Level { rate_multiplier: c.rate_multiplier, cell_scale: c.cell_scale }, 1e-3, 40, None).unwrap();
+    for name in ["PMI", "Remplissage"] {
+        let est = s.estimates.iter().find(|q| q.name == name).unwrap();
+        let spread = (est.values[0] - est.values[1]).abs() / est.values[0].abs();
+        assert!(spread < 0.005, "{name}: {:?}", est.values);
+        if let Some(g) = est.gci {
+            assert!(g < 0.005, "{name}: GCI {g}");
+        }
+    }
 }
