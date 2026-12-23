@@ -62,6 +62,21 @@ impl Volume0D {
         }
     }
 
+    /// Burns `fuel` kg of the fuel lump with its stoichiometric air at constant energy (complete
+    /// combustion, architecture §4.3).
+    pub fn burn(&mut self, gas: &GasModel, fuel: f64) {
+        if fuel > 0.0 {
+            self.masses[1] -= fuel;
+            self.masses[2] += fuel * (1.0 + gas.afr_st);
+            self.masses[0] -= fuel * gas.afr_st;
+        }
+    }
+
+    /// Last temperature (from [`Volume0D::state`]), K.
+    pub fn temperature(&self) -> f64 {
+        self.t_guess
+    }
+
     /// Total gas mass, kg.
     pub fn mass(&self) -> f64 {
         total(&self.masses)

@@ -1381,3 +1381,137 @@ culasse et de cylindre sur les corrélations séparées de Pinkel et Ellerbrock 
   l'ensemble piston-segments varie selon les sources trouvées de 40 % à environ 75 % (cette dernière
   valeur attribuée à Taylor par un résumé de SAE J2904, citation de seconde main), ce qui donne de 32 %
   à 59 % pour le cylindre, de part et d'autre de la valeur actuelle. Non modifié.
+
+## 28. Notes d'implémentation — jalon 6 (alimentation, ratés, combustion dans les conduits)
+
+### 28.1 Carburant liquide et pouvoir calorifique
+
+- Le lot « carburant » reste une vapeur, mais il entre maintenant dans les gaz à l'enthalpie absolue du
+  **liquide** (`GasModel::fuel_h_liquid`) : il s'évapore à l'instant **[S]** et refroidit les gaz de sa
+  chaleur de vaporisation. L'enthalpie de formation de la vapeur est ancrée sur PCI(liquide) + h_fg,
+  de sorte que 1 kg de liquide injecté, évaporé puis brûlé libère exactement le PCI.
+- Iso-octane, données vérifiées sur le NIST Chemistry WebBook : PCI 44,3 MJ/kg (Heywood, recoupé par
+  ΔcH°(liquide) = −5461,3 kJ/mol de Prosen et Rossini 1945, moins la condensation de 9 mol d'eau,
+  soit 44,34 MJ/kg) ; h_fg = 35,1 kJ/mol = 307 kJ/kg (moyenne NIST) ; c_p liquide 238,6 J/(mol·K)
+  (Osborne et Ginnings 1947) ; densité relative 0,69 (fiche ICSC 0496).
+- Le mode « prémélangé » (par défaut, jalons 1 à 5) garde un mélange vapeur à la bouche d'admission ;
+  il porte maintenant h_fg de plus qu'avant (+0,7 % d'énergie), ce qui a demandé de réenregistrer la
+  valeur de référence du test de non-régression des conduits.
+
+### 28.2 Systèmes d'alimentation (`[fuel_system]`)
+
+- `type = "premixed" | "port_injection" | "direct_injection" | "carburettor"`. Avec un système
+  d'alimentation, l'admission aspire de l'air pur.
+- **Injecteur** : loi d'orifice ṁ = débit statique × √(Δp/Δp_nominal), débit statique en cc/min
+  converti en masse par la densité du liquide ; temps mort qui regroupe les rampes d'ouverture et de
+  fermeture de l'aiguille **[S]**. Injection indirecte : Δp constant (régulateur référencé au
+  collecteur), injecteur à `injector_distance` des soupapes dans le conduit de culasse. Injection
+  directe : Δp = pression de rampe − pression cylindre, carburant ajouté à la zone imbrûlée.
+- **Calculateur** : au début d'injection, largeur d'impulsion pour viser la richesse `mixture.phi` à
+  partir de l'air admis par ce cylindre au cycle précédent (estimation d'air idéale **[S]** ; premier
+  cycle : 80 % de la cylindrée à la densité d'admission). Option d'impulsion fixe. Coupure en
+  décélération (papillon relâché au-dessus d'un régime). Sur le 4 cylindres en injection indirecte à
+  4000 tr/min, la richesse admise vaut 1,000 et le rendement volumétrique dépasse celui du mélange
+  prémélangé, grâce au refroidissement par évaporation.
+- **Film pariétal** (Aquino 1981, SAE 810494, modèle X-τ) [SE] : une fraction X du carburant mouille la
+  paroi et s'évapore avec la constante τ, au même endroit **[S]**. Aucune valeur publiée de X et τ n'a
+  pu être vérifiée : X = 0 par défaut (film désactivé). Avec X = 0,3 et τ = 0,2 s, une ouverture
+  brusque du papillon donne le trou à l'accélération classique (richesse 0,56, ratés pendant trois
+  cycles), par le retard d'un cycle du calculateur et le remplissage du film.
+- **Carburateur à venturi fixe** (Heywood 1988, §7.2, carburateur élémentaire complété) :
+  - le venturi fait partie des conduits 1D (cône convergent puis divergent) : la dépression au col
+    est celle que calcule le solveur, pulsations comprises ;
+  - cuve à niveau constant ventilée à la pression d'arrêt de l'entrée du carburateur **[S]** ;
+  - gicleur principal au col : ṁ = C_D A √(2 ρ_f (Δp − ρ_f g h)) en régime établi ; la colonne de
+    carburant a son inertie, (L/A) dṁ/dt = Δp − ρ_f g h − ṁ|ṁ| / (2 ρ_f (C_D A)²), sans retour vers la
+    cuve **[S]**. Sans cette inertie, le modèle quasi statique redressait les oscillations de pression
+    du conduit et débitait au ralenti, papillon fermé ;
+  - circuit de ralenti : gicleur de ralenti en série (1/A² = 1/A₁² + 1/A₂²) avec l'orifice réglé par
+    la vis de richesse, en parallèle avec les trous de progression que le bord du papillon découvre un
+    à un ; ils débouchent dans la cellule juste après le papillon **[S]** ;
+  - pompe de reprise (volume par ouverture complète, proportionnel à l'ouverture) ;
+  - non modélisés **[S]** : ajutages d'air et tube d'émulsion, enrichisseur de puissance, starter ;
+  - C_D des gicleurs : 0,61 par défaut, valeur d'un orifice mince (ISO 5167-2) [SE], faute d'une
+    source vérifiée pour un gicleur réel.
+  - Preset `single_cylinder_4t_si_carb.toml` (venturi 34 mm, gicleur principal 1,52 mm, ralenti
+    0,40 mm, vis 0,11 mm, 4 trous de progression de 0,22 mm). Richesse admise :
+
+    | Régime | Papillon | Richesse |
+    |---|---|---|
+    | 1500 tr/min | ralenti | 1,13 |
+    | 3000 tr/min | 10 % | 0,91 |
+    | 3000 tr/min | 30 % | 0,82 |
+    | 3000 tr/min | 50 % | 0,94 |
+    | 4000 tr/min | 100 % | 1,10 |
+
+    C'est le comportement d'un carburateur élémentaire ; les ajutages d'air d'un carburateur réel
+    aplatissent cette courbe. Fermeture du papillon à 5000 tr/min : le circuit de ralenti, sous forte
+    dépression, enrichit le mélange jusqu'à une richesse de 7, avec des ratés et des combustions à
+    l'échappement pendant une dizaine de cycles : les pétarades de décélération.
+
+### 28.3 Ratés
+
+- Limites d'inflammabilité de l'iso-octane dans l'air : 1,1 à 6,0 % en volume (fiche ICSC 0496), soit
+  une richesse de 0,66 à 3,8. À l'étincelle, une charge hors de ces limites n'est pas allumée : raté,
+  la charge part imbrûlée à l'échappement. Les limites sont fixes **[S]** (ni élargissement avec la
+  température, ni effet de la dilution sur l'allumage).
+- La fin de combustion se juge maintenant sur la masse brûlable au moment de l'étincelle (avant : sur
+  la richesse du réservoir d'admission, qui n'a plus de sens avec une admission d'air pur).
+
+### 28.4 Combustion dans les conduits (retours de flamme, pétarades) [SE]
+
+- **Délai d'auto-inflammation à basse pression** : aucune corrélation publiée n'a été trouvée pour
+  l'iso-octane vers 1 atm. J'ai ajusté par moindres carrés une loi τ = A p^a φ^b X_O2^c exp(T_a/T) sur
+  les 160 mesures de tube à choc au-dessus de 1000 K de la base de Stanford (Davidson, Hanson et al. :
+  Davidson et al. 2002 et Oehlschlaeger et al. 2004 sous argon, 1,1 à 8 atm ; Davidson et al. 2005 et
+  Vasu et al. 2005 dans l'air, 15 à 59 atm ; Li et al. 2014, 1,4 à 3 atm). Résultat : A = 9,292·10⁻¹⁰ s,
+  a = −0,853, b = 0,247, c = −0,523, T_a = 17 361 K. Écart-type du résidu sur ln τ : 0,47, soit un
+  facteur 1,6 ; maximum 1,42. Données et script dans `docs/data/isooctane_ignition_fit.py`. En dessous
+  de 1000 K la loi est extrapolée (zone à coefficient de température négatif non représentée).
+- **Auto-inflammation par cellule** : intégrale de Livengood-Wu transportée avec le gaz (amont du
+  premier ordre **[S]**), avancée seulement au-dessus de 700 K. À 1, la cellule brûle tout son
+  mélange dans le pas (temps de dégagement de chaleur non résolu **[S]**) et lance deux fronts.
+- **Fronts de flamme** : points qui avancent à u ± S_T. S_T = S_L + u′ (Damköhler 1940, grande
+  échelle) avec S_L de Metghalchi et Keck, terme de dilution de Rhodes et Keck, extrapolé au-dessus de
+  700 K **[S]**. u′ = vitesse de frottement |u|·√(f/2) (Blasius), l'intensité turbulente au cœur d'un
+  écoulement en conduite étant de cet ordre (Pope 2000, §7.3) [SE]. Un front consomme le mélange qu'il
+  balaie et meurt dans une cellule non inflammable. Dans la cellule du front, la dilution et la
+  richesse sont celles du gaz devant le front, sans les produits qu'il vient de former **[S]**.
+  L'extinction par dilution n'est pas représentée dans les conduits **[S]** : la diffusion numérique
+  mêle aux cellules en avant du front ses propres produits, et un tel critère éteignait le front à
+  tort. Les fronts traversent jonctions, papillons, orifices et filtres ; ils allument un volume 0D
+  inflammable (combustion à ρ S_L V^{2/3} **[S]**) ; ils meurent aux bouches et aux soupapes **[S]**.
+- **Fronts issus du cylindre** :
+  - si une soupape s'ouvre pendant la combustion et que la charge imbrûlée est encore inflammable, un
+    front entre dans le conduit de ce côté ;
+  - si c'était l'échappement, la flamme reste « vivante » dans le cylindre. À l'ouverture de
+    l'admission, elle allume le conduit d'admission si le gaz du cylindre, mélange de brûlé et
+    d'imbrûlé, reste inflammable et peut propager une flamme malgré sa dilution (vitesse de flamme
+    diluée de Rhodes et Keck positive, fraction brûlée < 0,39, extrapolé). Sans ce critère de
+    dilution, chaque lancement provoquait un retour de flamme dans l'admission prémélangée, et le
+    moteur calait.
+- Combustion = conversion des lots à énergie constante ; température re-résolue par Newton complet.
+  Le bilan masse-énergie du système complet est vérifié à 10⁻¹² près avec pétarades et injection
+  directe (tests `tests/fuel.rs`).
+- **Ce qui émerge** (aucun déclenchement programmé) :
+  - étincelle très retardée (30° après le PMH) : la flamme passe à l'échappement et y brûle 1 à 6 mg
+    de carburant par cycle, avec de petits retours à l'admission ;
+  - pétarades à la décélération du carburateur ;
+  - quelques combustions à l'échappement pendant le lancement, où la combustion est lente.
+- **Coût** : non mesurable à la précision des mesures (29,2 µs par pas contre 28,5 µs avant, sur le
+  4 cylindres, machine chargée) ; une conduite sans mélange chaud ni front est sautée.
+
+### 28.5 Limites connues relevées pendant ce jalon
+
+- **Interfaces de composition dans les conduits** : le schéma conservatif à EOS figée par cellule
+  transporte l'énergie avec la composition moyenne de la cellule mais les espèces avec la composition
+  reconstruite. À une interface entre gaz d'enthalpies de formation différentes (frais / brûlé /
+  carburant), cela crée des oscillations de pression parasites : c'est le défaut connu des schémas
+  conservatifs multi-espèces (Abgrall 1996, J. Comput. Phys. 125 ; Karni 1994). Le test de
+  non-régression des conduits (cellules à 40 % de carburant) montre jusqu'à 9 % d'écart de pression
+  sur une cellule pour un simple décalage de l'enthalpie de formation du carburant de h_fg. L'effet
+  dans un moteur réel (interfaces frais/brûlé au reflux, carburant injecté) reste à mesurer. Ce défaut
+  existait avant ce jalon.
+- Le monocylindre à conduits (prémélangé, inchangé) n'a qu'un rendement volumétrique de 0,46 à
+  7000 tr/min, constaté en préparant le preset carburateur ; à examiner (accord des conduits ou
+  limite numérique).

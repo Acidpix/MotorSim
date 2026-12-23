@@ -464,7 +464,8 @@ impl DuctSystem {
         Ok(Some(sys))
     }
 
-    fn port(&self, s: &str, key: &str) -> Result<PortRef, PresetError> {
+    /// Resolves `"<pipe>:left|right"` (preset key `key`, for error messages).
+    pub fn port(&self, s: &str, key: &str) -> Result<PortRef, PresetError> {
         let (name, end) = s.rsplit_once(':').ok_or_else(|| invalid(key, format!("'{s}': expected '<pipe>:left' or '<pipe>:right'")))?;
         let end = match end {
             "left" => End::Left,

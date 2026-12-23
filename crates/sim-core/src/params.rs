@@ -106,7 +106,9 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
         count("ignition.n_plugs", "Allumage", "Bougies par cylindre", 1.0, 4.0, "Plus de bougies : plus de fronts de flamme, combustion plus rapide, moins de cliquetis."),
         p("ignition.cyclic_variability", "Allumage", "Dispersion cycle à cycle", "σ ln u′", 1.0, 0.0, 0.5, Hot, "Variation aléatoire de la turbulence d'un cycle à l'autre [SE]."),
         p("mixture.octane", "Mélange", "Indice d'octane", "", 1.0, 70.0, 110.0, Hot, "Résistance au cliquetis (délai de Douaud-Eyzat)."),
-        p("mixture.phi", "Mélange", "Richesse", "", 1.0, 0.6, 1.6, Rebuild, "Rapport carburant/air divisé par la stœchiométrie (1 = stœchiométrique, > 1 riche)."),
+        p("mixture.phi", "Mélange", "Richesse", "", 1.0, 0.6, 1.6, Rebuild, "Rapport carburant/air divisé par la stœchiométrie (1 = stœchiométrique, > 1 riche). Mélange préparé : richesse de la charge. Injection : cible du calculateur. Carburateur : sans effet (les gicleurs fixent le mélange)."),
+        ParamSpec { apply: Hot, ..count("mixture.misfire", "Mélange", "Ratés hors limites d'inflammabilité (0/1)", 0.0, 1.0, "Une charge hors des limites d'inflammabilité (iso-octane : 1,1 à 6,0 % en volume, soit une richesse de 0,66 à 3,8 ; fiche ICSC 0496) n'est pas allumée par l'étincelle : raté, la charge part imbrûlée à l'échappement [SE].") },
+        ParamSpec { apply: Hot, ..count("mixture.duct_combustion", "Mélange", "Combustion dans les conduits (0/1)", 0.0, 1.0, "Retours de flamme à l'admission et pétarades à l'échappement : auto-inflammation (délai ajusté sur les mesures de tube à choc de Stanford) et fronts de flamme qui suivent un mélange inflammable dans les conduits [SE].") },
         p("starter.free_speed", "Démarreur", "Vitesse du démarreur (à vide)", "tr/min", RPM, 50.0 / RPM, 1500.0 / RPM, Hot, "Vitesse de lancement à vide, ramenée au vilebrequin."),
         p("starter.stall_torque", "Démarreur", "Couple au calage", "N·m", 1.0, 5.0, 400.0, Hot, "Couple du démarreur au vilebrequin à l'arrêt."),
         p("starter.battery_voltage", "Démarreur", "Tension batterie", "V", 1.0, 6.0, 14.5, Hot, "Tension à vide : une batterie faible lance moins vite."),
@@ -133,6 +135,29 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
         p("simulation.cell_scale", "Simulation", "Taille des mailles des conduits", "×", 1.0, crate::engine::config::MIN_CELL_SCALE, crate::engine::config::MAX_CELL_SCALE, Rebuild, "Facteur sur la longueur des mailles de tous les conduits. Le coût des conduits varie comme 1/facteur² : × 1,5 le divise par environ 2,2 (gros moteurs en temps réel), mais les ondes ne sont bien résolues que jusqu'à une fréquence divisée par le facteur (environ 1,2 kHz à l'admission et 1,6 kHz à l'échappement pour les presets à × 1)."),
         p("simulation.rate_multiplier", "Simulation", "Fréquence interne", "kHz", 48.0, crate::engine::config::MIN_RATE_MULTIPLIER, crate::engine::config::MAX_RATE_MULTIPLIER, Rebuild, "Fréquence du calcul physique, de 20 à 192 kHz. Plus basse : calcul moins coûteux (gros moteurs en temps réel), son limité à 0,45 × la fréquence, précision moindre (PMI à 20 kHz : -0,3 % sur le monocylindre, -3 % sur le 4 cylindres, par rapport à 48 kHz ; 48 kHz lui-même est à environ -1,7 % de la valeur extrapolée sur le 4 cylindres, voir l'étude de convergence). 48 kHz : défaut. Plus haute : plus fin, plus lent (hors ligne). 24, 48, 96 et 192 kHz utilisent des filtres exacts."),
     ];
+    use crate::fuel::FuelSystemKind as K;
+    let fs = &cfg.fuel_system;
+    if let K::Carburettor(_) = fs.kind {
+        r.push(p("fuel_system.main_jet", "Alimentation", "Gicleur principal", "mm", 1e3, 0.3e-3, 4e-3, Hot, "Diamètre du gicleur principal (débouche au col du venturi). Plus gros : plus riche à charge moyenne et forte."));
+        r.push(p("fuel_system.idle_jet", "Alimentation", "Gicleur de ralenti", "mm", 1e3, 0.0, 1.5e-3, Hot, "Alimente le circuit de ralenti et les trous de progression (0 = pas de circuit de ralenti)."));
+        r.push(p("fuel_system.idle_screw", "Alimentation", "Vis de richesse (diamètre effectif)", "mm", 1e3, 0.0, 0.6e-3, Hot, "Section effective de l'orifice de ralenti réglée par la vis de richesse."));
+        r.push(p("fuel_system.float_head", "Alimentation", "Hauteur au-dessus de la cuve", "mm", 1e3, 0.0, 20e-3, Hot, "Hauteur de la sortie des gicleurs au-dessus du niveau de cuve : dépression d'amorçage ρ g h."));
+        r.push(p("fuel_system.pump_volume", "Alimentation", "Pompe de reprise", "cm³", 1e6, 0.0, 3e-6, Hot, "Volume injecté pour une ouverture complète du papillon (proportionnel à l'ouverture)."));
+    }
+    if matches!(fs.kind, K::PortInjection | K::DirectInjection) {
+        let direct = matches!(fs.kind, K::DirectInjection);
+        r.push(p("fuel_system.start_of_injection", "Alimentation", "Début d'injection", "° ap. PMH comb.", DEG, 0.0, 720f64.to_radians(), Hot, "Angle de début d'injection après le PMH combustion du cylindre."));
+        r.push(p("fuel_system.rail_pressure", "Alimentation", "Pression d'injection", "bar", 1e-5, if direct { 20e5 } else { 1e5 }, if direct { 350e5 } else { 10e5 }, Hot, if direct { "Pression de la rampe ; la différence avec la pression du cylindre fixe le débit (loi d'orifice)." } else { "Différence de pression aux bornes de l'injecteur (régulateur référencé au collecteur)." }));
+        r.push(p("fuel_system.dead_time", "Alimentation", "Temps mort injecteur", "ms", 1e3, 0.0, 3e-3, Hot, "Retard d'ouverture de l'injecteur, compensé par le calculateur."));
+    }
+    if matches!(fs.kind, K::PortInjection | K::Carburettor(_)) {
+        r.push(p("fuel_system.film_fraction", "Alimentation", "Film pariétal : fraction déposée", "", 1.0, 0.0, 0.95, Hot, "Modèle X-τ d'Aquino (SAE 810494) [SE] : fraction du carburant qui mouille les parois. 0 = sans film (aucune valeur publiée vérifiée)."));
+        r.push(p("fuel_system.film_time_constant", "Alimentation", "Film pariétal : constante de temps", "s", 1.0, 0.005, 5.0, Hot, "Constante de temps d'évaporation du film."));
+    }
+    if fs.delivers() {
+        r.push(ParamSpec { apply: Hot, ..count("fuel_system.fuel_cut", "Alimentation", "Coupure en décélération (0/1)", 0.0, 1.0, "Pas d'injection papillon relâché au-dessus du régime de coupure (supprime les imbrûlés, donc les pétarades).") });
+        r.push(p("fuel_system.fuel_cut_speed", "Alimentation", "Régime de coupure", "tr/min", RPM, 500.0 / RPM, 6000.0 / RPM, Hot, "Régime au-dessus duquel la coupure en décélération agit."));
+    }
     if let Some(d) = &cfg.ducts {
         for pp in &d.pipes {
             r.push(p(&format!("pipe.{}.length", pp.name), "Conduits", &format!("{} : longueur", pp.name), "mm", 1e3, 10e-3, 3.0, Rebuild, "Longueur du conduit."));
@@ -195,6 +220,9 @@ pub fn get(cfg: &EngineConfig, id: &str) -> Option<f64> {
         "heat.surface_split" => f64::from(u8::from(cfg.surface_split.is_some())),
         "simulation.valve_substeps" => f64::from(u8::from(cfg.valve_substeps)),
         "simulation.thermal_step" => cfg.thermal_step,
+        "mixture.misfire" => f64::from(u8::from(cfg.misfire)),
+        "mixture.duct_combustion" => f64::from(u8::from(cfg.duct_combustion)),
+        id if id.starts_with("fuel_system.") => fuel_get(cfg, id)?,
         _ => {
             let (kind, name, field) = pipe_name(id)?;
             let d = cfg.ducts.as_ref()?;
@@ -218,6 +246,57 @@ pub fn get(cfg: &EngineConfig, id: &str) -> Option<f64> {
     })
 }
 
+/// Fuel-system parameter (SI), if it applies to the configuration's fuel system.
+fn fuel_get(cfg: &EngineConfig, id: &str) -> Option<f64> {
+    use crate::fuel::FuelSystemKind as K;
+    let fs = &cfg.fuel_system;
+    let carb = if let K::Carburettor(k) = &fs.kind { Some(k) } else { None };
+    Some(match id {
+        "fuel_system.main_jet" => carb?.main_jet,
+        "fuel_system.idle_jet" => carb?.idle_jet,
+        "fuel_system.idle_screw" => carb?.idle_screw,
+        "fuel_system.float_head" => carb?.float_head,
+        "fuel_system.pump_volume" => carb?.pump_volume,
+        "fuel_system.start_of_injection" => fs.start_of_injection,
+        "fuel_system.rail_pressure" => fs.rail_pressure,
+        "fuel_system.dead_time" => fs.injector.dead_time,
+        "fuel_system.film_fraction" => fs.film.x,
+        "fuel_system.film_time_constant" => fs.film.tau,
+        "fuel_system.fuel_cut" => f64::from(u8::from(fs.fuel_cut)),
+        "fuel_system.fuel_cut_speed" => fs.fuel_cut_speed,
+        _ => return None,
+    })
+}
+
+/// Writes a fuel-system parameter (SI).
+fn fuel_set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
+    use crate::fuel::FuelSystemKind as K;
+    let fs = &mut cfg.fuel_system;
+    let mut carb = |f: &mut dyn FnMut(&mut crate::fuel::Carburettor)| match &mut fs.kind {
+        K::Carburettor(k) => {
+            f(k);
+            Ok(())
+        }
+        _ => Err(format!("'{id}' needs a carburettor")),
+    };
+    match id {
+        "fuel_system.main_jet" => carb(&mut |k| k.main_jet = v.max(0.0))?,
+        "fuel_system.idle_jet" => carb(&mut |k| k.idle_jet = v.max(0.0))?,
+        "fuel_system.idle_screw" => carb(&mut |k| k.idle_screw = v.max(0.0))?,
+        "fuel_system.float_head" => carb(&mut |k| k.float_head = v.max(0.0))?,
+        "fuel_system.pump_volume" => carb(&mut |k| k.pump_volume = v.max(0.0))?,
+        "fuel_system.start_of_injection" => fs.start_of_injection = v.rem_euclid(4.0 * std::f64::consts::PI),
+        "fuel_system.rail_pressure" => fs.rail_pressure = v.max(0.0),
+        "fuel_system.dead_time" => fs.injector.dead_time = v.max(0.0),
+        "fuel_system.film_fraction" => fs.film.x = v.clamp(0.0, 0.95),
+        "fuel_system.film_time_constant" => fs.film.tau = v.max(1e-4),
+        "fuel_system.fuel_cut" => fs.fuel_cut = v >= 0.5,
+        "fuel_system.fuel_cut_speed" => fs.fuel_cut_speed = v.max(0.0),
+        _ => return Err(format!("unknown parameter '{id}'")),
+    }
+    Ok(())
+}
+
 /// Writes a parameter (SI) into a configuration and re-derives what depends on it.
 pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
     let kin = |cfg: &EngineConfig, bore: f64, stroke: f64, rod: f64, cr: f64| {
@@ -226,6 +305,9 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
     match id {
         "controls.throttle" => cfg.throttle = v.clamp(0.0, 1.0),
         "controls.idle_throttle" => cfg.idle_throttle = v.clamp(0.0, 1.0),
+        "mixture.misfire" => cfg.misfire = v >= 0.5,
+        "mixture.duct_combustion" => cfg.duct_combustion = v >= 0.5,
+        id if id.starts_with("fuel_system.") => fuel_set(cfg, id, v)?,
         "ignition.advance" => cfg.advance = v,
         "ignition.cranking_advance" => cfg.cranking_advance = v,
         "ignition.rev_limit" => cfg.rev_limit = v,
@@ -335,6 +417,12 @@ pub fn apply_hot(e: &mut Engine, id: &str, v: f64) -> bool {
                 d.idle = e.cfg.idle_throttle;
             }
         }
+        "mixture.duct_combustion" => {
+            let lim = e.cfg.duct_combustion.then(|| crate::combustion::flammability::phi_limits(&e.gas));
+            if let Some(d) = &mut e.ducts {
+                d.flame_limits = lim;
+            }
+        }
         "starter.free_speed" => e.starter.free_speed = e.cfg.starter.free_speed,
         "starter.stall_torque" => e.starter.stall_torque = e.cfg.starter.stall_torque,
         "starter.battery_voltage" => e.starter.battery_voltage = e.cfg.starter.battery_voltage,
@@ -371,6 +459,19 @@ mod tests {
             assert!(v.is_finite(), "{}", p.id);
         }
         assert!(r.iter().any(|p| p.id == "pipe.header.length"));
+        // Fuel parameters follow the fuel system.
+        assert!(!r.iter().any(|p| p.id == "fuel_system.main_jet"));
+        let carb = EngineConfig::from_toml(include_str!("../../../presets/single_cylinder_4t_si_carb.toml")).unwrap();
+        let rc = registry(&carb);
+        for p in rc.iter().filter(|p| p.id.starts_with("fuel_system.")) {
+            assert!(get(&carb, &p.id).unwrap().is_finite(), "{}", p.id);
+        }
+        let mut c2 = carb.clone();
+        set(&mut c2, "fuel_system.main_jet", 1.3e-3).unwrap();
+        assert!((get(&c2, "fuel_system.main_jet").unwrap() - 1.3e-3).abs() < 1e-15);
+        assert!(set(&mut c.clone(), "fuel_system.main_jet", 1e-3).is_err());
+        let pfi = EngineConfig::from_toml(include_str!("../../../presets/inline4_4t_si.toml")).unwrap();
+        assert!(registry(&pfi).iter().any(|p| p.id == "fuel_system.start_of_injection"));
     }
 
     #[test]

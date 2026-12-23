@@ -228,6 +228,15 @@ impl App {
                     row("CSE", fmt_or(c.bsfc, 0, "g/kWh"));
                     row("Pression max", fmt_or(c.p_max / 1e5, 1, "bar"));
                     row("Cliquetis", c.knock_angle.map_or("non".into(), |a| format!("oui ({a:.0}° APMH)")));
+                    let afr = sim_core::thermo::mixture::GasModel::new(sim_core::thermo::mixture::FuelSpec::isooctane()).afr_st;
+                    if c.air_mass > 0.0 {
+                        row("Richesse admise", format!("{:.3}", c.fuel_mass / c.air_mass * afr));
+                    }
+                    row("Ratés", format!("{} / {}", c.misfires, c.cylinders.len()));
+                    row(
+                        "Brûlé dans les conduits",
+                        format!("adm. {:.2} mg, éch. {:.2} mg", c.duct_fuel_burned[0] * 1e6, c.duct_fuel_burned[1] * 1e6),
+                    );
                 });
             }
         }

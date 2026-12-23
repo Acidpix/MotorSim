@@ -12,6 +12,7 @@ pub mod cylinder;
 pub mod engine;
 pub mod flow;
 pub mod friction;
+pub mod fuel;
 pub mod head;
 pub mod heat;
 pub mod kinematics;

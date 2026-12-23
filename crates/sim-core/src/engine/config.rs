@@ -5,6 +5,7 @@ use crate::combustion::entrainment::TurbulenceModel;
 use crate::crank::CrankTrain;
 use crate::flow::valve::{CdTable, LiftLaw};
 use crate::friction::chen_flynn::ChenFlynn;
+use crate::fuel::FuelSystem;
 use crate::head::chamber::{Chamber, PistonCrown, RoofShape};
 use crate::head::layout::{default_layout, HeadLayout, LayoutSpec};
 use crate::heat::woschni::Woschni;
@@ -202,8 +203,14 @@ pub struct EngineConfig {
     pub knock: bool,
     /// Fuel octane number.
     pub octane: f64,
-    /// Equivalence ratio of the fresh charge.
+    /// Equivalence ratio of the fresh charge (premixed), or the target of the injection control unit.
     pub phi: f64,
+    /// Fuel delivery (architecture §23.3).
+    pub fuel_system: FuelSystem,
+    /// A charge outside the flammability limits at the spark is not lit (misfire) [SE].
+    pub misfire: bool,
+    /// Combustion of fuel–air mixture in the ducts (backfire, afterfire, architecture §23.4) [SE].
+    pub duct_combustion: bool,
     /// Fuel.
     pub fuel: FuelSpec,
     /// Turbulence correlation of the flame model.
@@ -348,6 +355,8 @@ impl EngineConfig {
         let (cylinders, arrangement) = parse_cylinders(&t, kin.bore.si())?;
         let n_cyl = cylinders.len();
         let precision = bool_or(&t, "simulation.precision", false);
+        let ducts = DuctSystem::from_table(&t, ambient, n_cyl)?;
+        let fuel_system = FuelSystem::from_table(&t, ducts.as_ref(), ambient, fuel.rho_liquid)?;
         Ok(Self {
             name: t.string("name").unwrap_or_else(|_| "unnamed".into()),
             cylinders,
@@ -372,6 +381,9 @@ impl EngineConfig {
             knock: bool_or(&t, "ignition.knock", true),
             octane: t.number_or("mixture.octane", 95.0)?,
             phi: t.number_or("mixture.phi", 1.0)?,
+            fuel_system,
+            misfire: bool_or(&t, "mixture.misfire", true),
+            duct_combustion: bool_or(&t, "mixture.duct_combustion", true),
             fuel,
             turbulence: TurbulenceModel::default(),
             woschni: Woschni::default(),
@@ -391,7 +403,7 @@ impl EngineConfig {
             },
             ambient_temperature: ambient,
             ambient_pressure: t.quantity_or("boundaries.ambient_pressure", Dim::Pressure, crate::units::P_STD.0)?,
-            ducts: DuctSystem::from_table(&t, ambient, n_cyl)?,
+            ducts,
             throttle: t.quantity_or("controls.throttle", Dim::Ratio, 1.0)?.clamp(0.0, 1.0),
             idle_throttle: t.quantity_or("controls.idle_throttle", Dim::Ratio, 0.0)?.clamp(0.0, 1.0),
             cyclic_variability: t.number_or("ignition.cyclic_variability", 0.0)?.max(0.0),

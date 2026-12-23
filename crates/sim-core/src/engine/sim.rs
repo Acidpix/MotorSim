@@ -23,19 +23,22 @@ use super::config::{CombustionKind, EngineConfig, Reservoir, ThermalStart};
 use super::duct_runtime::{DuctRuntime, Mouth, ValveCoupling};
 use super::starter::Starter;
 use crate::combustion::entrainment::{entrainment_rates, EntrainmentInputs, TurbulenceModel};
+use crate::combustion::flammability::{is_flammable, phi_limits};
 use crate::combustion::flame_geometry::FlameTables;
 use crate::combustion::knock::KnockIntegrator;
-use crate::combustion::laminar_speed::laminar_flame_speed_isooctane;
+use crate::combustion::laminar_speed::{laminar_flame_speed_isooctane, laminar_flame_speed_raw};
 use crate::combustion::wiebe::Wiebe;
 use crate::cylinder::{CylinderState, Thermo, ZoneError, ZoneMode};
 use crate::flow::face::{FaceFlux, VolumeState};
 use crate::flow::orifice::{signed_mass_flow, GasState};
 use crate::flow::valve::ValveKind;
 use crate::friction::chen_flynn::ChenFlynn;
+use crate::fuel::{jet_flow_step, orifice_area, FuelSystemKind, Pulse};
 use crate::heat::woschni::{WoschniPhase, WoschniReference};
 use crate::load::Load;
 use crate::network;
 use crate::parallel::SharedMut;
+use crate::pipe::CellSource;
 use crate::thermal::engine_walls::{EngineWalls, EngineWallsSpec, WallValveSpec};
 use crate::thermal::network::NodeId;
 use crate::thermo::mixture::{fractions, total, Composition, GasModel, AIR, BURNED, FUEL};
@@ -215,6 +218,10 @@ struct Aux {
     burn_limited: u32,
     /// Outflow limiter active (count).
     outflow_limited: u32,
+    /// Fuel injected into the cylinder (direct injection), kg/s.
+    fuel_in: f64,
+    /// Enthalpy of that fuel (liquid), W.
+    fuel_h: f64,
 }
 
 impl Aux {
@@ -234,6 +241,8 @@ impl Aux {
             port_area: [0.0; 2],
             burn_limited: 0,
             outflow_limited: 0,
+            fuel_in: 0.0,
+            fuel_h: 0.0,
         }
     }
 
@@ -257,6 +266,8 @@ impl Aux {
         r.torque_gas = 0.5 * (a.torque_gas + b.torque_gas);
         r.burn_limited = a.burn_limited.max(b.burn_limited);
         r.outflow_limited = a.outflow_limited.max(b.outflow_limited);
+        r.fuel_in = 0.5 * (a.fuel_in + b.fuel_in);
+        r.fuel_h = 0.5 * (a.fuel_h + b.fuel_h);
         r
     }
 }
@@ -375,6 +386,8 @@ pub struct CylinderCycle {
     pub wall_heat: f64,
     /// Change of the cylinder gas energy over the cycle, J.
     pub energy_change: f64,
+    /// The spark found a charge outside the flammability limits (misfire).
+    pub misfire: bool,
 }
 
 /// Results of one complete engine cycle (all cylinders).
@@ -422,6 +435,10 @@ pub struct CycleResult {
     pub wall_temperatures: [f64; 6],
     /// Per-cylinder results.
     pub cylinders: Vec<CylinderCycle>,
+    /// Misfired cylinders in this cycle.
+    pub misfires: usize,
+    /// Fuel burned in the intake and exhaust ducts during this cycle (backfire, afterfire), kg.
+    pub duct_fuel_burned: [f64; 2],
 }
 
 #[derive(Debug, Clone, Default)]
@@ -440,6 +457,9 @@ struct CycleAcc {
     knock_angle: Option<f64>,
     residual: f64,
     u_start: f64,
+    misfire: bool,
+    /// Fuel injected directly into the cylinder, kg.
+    fuel_direct: f64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -447,6 +467,8 @@ struct Combustion {
     active: bool,
     /// Charge mass when the spark fired, kg.
     m_charge: f64,
+    /// Burnable fuel mass when the spark fired, kg.
+    burnable0: f64,
     knocking: bool,
     wiebe: Wiebe,
     /// Cycle-to-cycle multiplier of the turbulence intensity u′ (1 without variability).
@@ -482,6 +504,41 @@ struct Cyl {
     impacts: Vec<ImpactEvent>,
     seat_changes: Vec<(usize, bool)>,
     cycle_closed: bool,
+    /// Injection pulse in progress (port or direct injection).
+    pulse: Pulse,
+    /// Direct-injection fuel rate over the current step, kg/s.
+    fuel_rate: f64,
+    /// A flame left the cylinder through the valves of this side (0 intake, 1 exhaust) during the
+    /// last event pass.
+    escape: Option<usize>,
+    /// A flame is still alive in the unburned charge left after the valves opened during combustion
+    /// (very slow or late burns): it lights the intake port when the intake valves open **[S]**.
+    flame_alive: bool,
+}
+
+/// Fuel delivery state of the engine.
+#[derive(Clone, Default)]
+struct FuelState {
+    /// Port injection: (pipe, cell) of each cylinder's injector.
+    injector_cell: Vec<(usize, usize)>,
+    /// Carburettor: (pipe, cell) of the venturi throat, of the inlet and of the idle port.
+    carb_cells: Option<[(usize, usize); 3]>,
+    /// Liquid film mass per delivery point (one per injector; carburettor: venturi, idle), kg.
+    film: Vec<f64>,
+    /// Throttle at the previous step (accelerator pump).
+    prev_throttle: f64,
+    /// Carburettor main and idle jet flows, kg/s (fuel column state).
+    jet_flow: [f64; 2],
+    /// Absolute enthalpy of the liquid fuel at its temperature, J/kg.
+    h_liquid: f64,
+    /// Fuel delivered by the fuel system since construction, kg.
+    delivered: f64,
+    /// Duct-burned fuel at the end of the previous engine cycle (intake, exhaust), kg.
+    duct_burned_prev: [f64; 2],
+    /// Lateral sources of the current step (work buffer).
+    sources: Vec<(usize, usize, CellSource)>,
+    /// Flammable equivalence-ratio range.
+    limits: (f64, f64),
 }
 
 /// Per-step work buffers (kept to avoid allocating in the real-time loop).
@@ -575,6 +632,7 @@ pub struct Engine {
     pub impacts: Vec<ImpactEvent>,
     decompressor_valve: usize,
     scratch: Scratch,
+    fuel: FuelState,
 }
 
 impl Engine {
@@ -638,8 +696,10 @@ impl Engine {
             cfg.intake = Reservoir { p: cfg.ambient_pressure, t: cfg.ambient_temperature };
         }
         // Ports and initial charge: each cylinder at intake conditions with some residual.
-        let y_intake = gas.fresh_mixture(cfg.phi, 0.0);
-        let y_exhaust = fractions(&gas.burn(&y_intake));
+        // With a fuel system the intake draws air; fuel is delivered by the system (architecture §23.3).
+        let y_premixed = gas.fresh_mixture(cfg.phi, 0.0);
+        let y_intake = if cfg.fuel_system.delivers() { [1.0, 0.0, 0.0] } else { y_premixed };
+        let y_exhaust = fractions(&gas.burn(&y_premixed));
         let h_intake = gas.h(&y_intake, cfg.intake.t);
         let h_exhaust = gas.h(&y_exhaust, cfg.exhaust.t);
         let theta0 = -PI; // cylinder 1 at BDC before its firing TDC: compression stroke, valves closed
@@ -655,8 +715,37 @@ impl Engine {
             d.throttle = cfg.throttle;
             d.idle = cfg.idle_throttle;
             d.set_threads(Self::pipe_threads(cfg.threads, d.pipes.iter().map(|p| p.n_cells()).sum()));
+            if cfg.duct_combustion {
+                d.flame_limits = Some(phi_limits(&gas));
+            }
             d
         });
+        let mut fuel = FuelState {
+            prev_throttle: cfg.throttle,
+            h_liquid: gas.fuel_h_liquid(cfg.fuel_system.fuel_temperature),
+            limits: phi_limits(&gas),
+            ..FuelState::default()
+        };
+        if let Some(d) = &ducts {
+            // Cell of pipe end `port` (`dist` m into the pipe from that end).
+            let cell = |port: super::ducts::PortRef, dist: f64| {
+                let p = &d.pipes[port.pipe];
+                let n = p.n_cells();
+                let k = ((dist / p.dx()) as usize).min(n - 1);
+                (port.pipe, if port.end == crate::flow::face::End::Left { k } else { n - 1 - k })
+            };
+            match &cfg.fuel_system.kind {
+                FuelSystemKind::PortInjection => {
+                    fuel.injector_cell = (0..n_cyl).map(|c| cell(d.valve_port[c][0], cfg.fuel_system.injector_distance)).collect();
+                    fuel.film = vec![0.0; n_cyl];
+                }
+                FuelSystemKind::Carburettor(k) => {
+                    fuel.carb_cells = Some([cell(k.venturi, 0.0), cell(k.inlet, 0.0), cell(k.idle_port, 0.0)]);
+                    fuel.film = vec![0.0; 2];
+                }
+                _ => {}
+            }
+        }
         let mut valve_back_share = [0.0; 2];
         let mut cyl = Vec::with_capacity(n_cyl);
         for (c, place) in cfg.cylinders.iter().enumerate() {
@@ -719,6 +808,10 @@ impl Engine {
                 impacts: Vec::with_capacity(8),
                 seat_changes: Vec::with_capacity(8),
                 cycle_closed: false,
+                pulse: Pulse::default(),
+                fuel_rate: 0.0,
+                escape: None,
+                flame_alive: false,
             });
         }
         let phases: Vec<f64> = cyl.iter().map(|c| c.phase).collect();
@@ -785,6 +878,7 @@ impl Engine {
             split_fired: false,
             split_last: [0.0; 3],
             split_raw: [0.0; 3],
+            fuel,
             cfg,
         };
         e.node_energy = vec![0.0; e.walls.net.node_count()];
@@ -1164,9 +1258,16 @@ impl Engine {
             q_u += qu;
         }
 
+        // --- Direct injection: liquid fuel into the unburned charge ---
+        if cy.fuel_rate > 0.0 {
+            d.st.mu[FUEL] += cy.fuel_rate;
+            aux.fuel_in = cy.fuel_rate;
+            aux.fuel_h = cy.fuel_rate * self.fuel.h_liquid;
+        }
+
         // --- Energy, entropy ---
         aux.work = th.p * dvdt;
-        d.st.u = -aux.work - aux.q_total + aux.h_in[0] + aux.h_in[1];
+        d.st.u = -aux.work - aux.q_total + aux.h_in[0] + aux.h_in[1] + aux.fuel_h;
         if cy.mode == ZoneMode::Two {
             let mu = total(&x.st.mu);
             if mu > 0.0 {
@@ -1177,6 +1278,81 @@ impl Engine {
         // --- Torque on the crank ---
         aux.torque_gas = (th.p - CRANKCASE_PRESSURE) * kin.piston_area() * (-kin.ds_dtheta(local));
         Ok((d, aux, th))
+    }
+
+    /// Fuel delivered over the coming step `dt`: direct-injection rates of the cylinders, and the
+    /// lateral sources (pipe, cell, source) of port injectors and carburettor jets in
+    /// `self.fuel.sources`. The fuel enters as vapour at the liquid enthalpy (architecture §23.3).
+    fn fuel_delivery(&mut self, dt: f64) {
+        self.fuel.sources.clear();
+        let fs = &self.cfg.fuel_system;
+        let h = self.fuel.h_liquid;
+        let rho_f = self.gas.fuel.rho_liquid;
+        let fuel_only = [0.0, 1.0, 0.0];
+        let mut direct_in = 0.0;
+        match &fs.kind {
+            FuelSystemKind::Premixed => {}
+            FuelSystemKind::PortInjection | FuelSystemKind::DirectInjection => {
+                let direct = matches!(fs.kind, FuelSystemKind::DirectInjection);
+                for (c, cy) in self.cyl.iter_mut().enumerate() {
+                    let open = cy.pulse.advance(dt);
+                    let dp = if direct { fs.rail_pressure - cy.th.p } else { fs.rail_pressure };
+                    let m = fs.injector.mass_rate(dp) * open;
+                    self.fuel.delivered += m;
+                    if direct {
+                        cy.fuel_rate = m / dt;
+                        direct_in += m;
+                    } else if let Some(&(pipe, cell)) = self.fuel.injector_cell.get(c) {
+                        let vap = fs.film.step(&mut self.fuel.film[c], m, dt);
+                        if vap > 0.0 {
+                            self.fuel.sources.push((pipe, cell, CellSource::inflow(vap / dt, &fuel_only, h)));
+                        }
+                    }
+                }
+            }
+            FuelSystemKind::Carburettor(k) => {
+                let (Some(d), Some(cells)) = (&self.ducts, self.fuel.carb_cells) else { return };
+                let cs = |(pipe, cell): (usize, usize)| d.pipes[pipe].cell_state(cell);
+                let (throat, inlet, idle) = (cs(cells[0]), cs(cells[1]), cs(cells[2]));
+                // Float bowl vented to the inlet stagnation pressure [S].
+                let p_bowl = inlet.p + 0.5 * inlet.rho * inlet.u * inlet.u;
+                let opening = d.throttle.clamp(0.0, 1.0);
+                let plate = d.idle + (1.0 - d.idle) * opening;
+                let jf = &mut self.fuel.jet_flow;
+                jf[0] = jet_flow_step(jf[0], k.jet_cd, orifice_area(k.main_jet), k.jet_length, rho_f, p_bowl - throat.p, k.float_head, dt);
+                jf[1] = jet_flow_step(jf[1], k.jet_cd, k.idle_area(plate), k.jet_length, rho_f, p_bowl - idle.p, k.float_head, dt);
+                let (main, idle_m) = (jf[0] * dt, jf[1] * dt);
+                let pump = rho_f * k.pump_volume * (opening - self.fuel.prev_throttle).max(0.0);
+                self.fuel.prev_throttle = opening;
+                self.fuel.delivered += main + idle_m + pump;
+                let v0 = fs.film.step(&mut self.fuel.film[0], main + pump, dt);
+                let v1 = fs.film.step(&mut self.fuel.film[1], idle_m, dt);
+                for (cell, v) in [(cells[0], v0), (cells[2], v1)] {
+                    if v > 0.0 {
+                        self.fuel.sources.push((cell.0, cell.1, CellSource::inflow(v / dt, &fuel_only, h)));
+                    }
+                }
+            }
+        }
+        // Fuel enters the gas system from outside: counted with the open-end exchanges.
+        if let Some(d) = &mut self.ducts {
+            for (_, _, src) in &self.fuel.sources {
+                d.boundary_mass[FUEL] += src.mass * dt;
+                d.boundary_energy += src.energy * dt;
+            }
+            d.boundary_mass[FUEL] += direct_in;
+            d.boundary_energy += direct_in * h;
+        }
+    }
+
+    /// Fuel delivered by the fuel system since construction (injectors, carburettor jets), kg.
+    pub fn fuel_delivered(&self) -> f64 {
+        self.fuel.delivered
+    }
+
+    /// Liquid fuel held in the wall films, kg.
+    pub fn film_mass(&self) -> f64 {
+        self.fuel.film.iter().sum()
     }
 
     /// Runs `f(i)` for `i` in `0..n` on the duct worker pool if there is one (each item writes its
@@ -1223,7 +1399,13 @@ impl Engine {
 
         // Stage 1 of the cylinders together with the first phase of the ducts (links, perforated
         // sections: they do not depend on the cylinders), in parallel on the duct worker pool.
-        let duct_step = self.ducts.as_mut().map(|d| d.begin_step());
+        self.fuel_delivery(dt);
+        let mut duct_step = self.ducts.as_mut().map(|d| d.begin_step());
+        if let Some(st) = &mut duct_step {
+            for (pipe, cell, src) in &self.fuel.sources {
+                st.add_lateral(*pipe, *cell, src);
+            }
+        }
         {
             let (err, d1, a1, th1, x1) = (SharedMut::new(&mut s.err), SharedMut::new(&mut s.d1), SharedMut::new(&mut s.a1), SharedMut::new(&mut s.th1), SharedMut::new(&mut s.x1));
             let this = &*self;
@@ -1429,6 +1611,10 @@ impl Engine {
                 self.walls.set_valve_seated(c, i, seated);
             }
             self.impacts.extend_from_slice(&cy.impacts);
+            if let (Some(side), Some(d)) = (cy.escape.take(), &mut self.ducts) {
+                let port = d.valve_port[c][side];
+                d.ignite_port(port);
+            }
         }
         if result.is_ok() && self.record_trace && self.trace_cylinder < n {
             result = self.trace_point(&s.a1[self.trace_cylinder]);
@@ -1475,7 +1661,9 @@ impl Engine {
             cy.acc.m_in_intake[k] += a.m_in[0][k] * dt;
             cy.acc.m_in_exhaust[k] += a.m_in[1][k] * dt;
         }
-        self.totals.enthalpy_in += (a.h_in[0] + a.h_in[1]) * dt;
+        self.totals.enthalpy_in += (a.h_in[0] + a.h_in[1] + a.fuel_h) * dt;
+        self.totals.mass_in[FUEL] += a.fuel_in * dt;
+        cy.acc.fuel_direct += a.fuel_in * dt;
         self.totals.work += a.work * dt;
         self.totals.wall_heat += a.q_total * dt;
         cy.acc.work += a.work * dt;
@@ -1577,9 +1765,46 @@ impl Engine {
         }
 
         let open = self.any_valve_open(t1, omega);
-        // A valve opens while two zones exist: merge them (remaining charge leaves unburned).
+        // A valve opens while two zones exist: merge them (the remaining charge leaves unburned). If
+        // that charge is still flammable, the flame follows it into the port (architecture §23.4).
         if cy.mode == ZoneMode::Two && open {
+            let mu = cy.x.st.mu;
+            let burnable = mu[FUEL].min(mu[AIR] / self.gas.afr_st);
+            if self.cfg.duct_combustion && burnable > 1e-3 * cy.comb.burnable0 && is_flammable(&self.gas, &fractions(&mu), self.fuel.limits) {
+                let intake_open = self.cfg.layout.valves.iter().enumerate().any(|(i, vv)| vv.kind == ValveKind::Intake && self.lift_local(i, t1, omega) > 0.0);
+                cy.escape = Some(if intake_open { 0 } else { 1 });
+                cy.flame_alive = !intake_open;
+            }
             self.end_combustion(cy, v)?;
+        }
+        // Intake valve opening with a flame still alive in a flammable charge: intake backfire. The
+        // cylinder gas is then the mean of burned and unburned gas: it must also be able to propagate
+        // a flame despite its dilution (diluted laminar speed of Metghalchi & Keck / Rhodes & Keck
+        // above zero, i.e. burned fraction below 0.39; extrapolated **[SE]**).
+        if cy.flame_alive && Self::crossed(t0, t1, self.cfg.intake_law.valve_opening().si()) {
+            cy.flame_alive = false;
+            let y = fractions(&cy.x.st.mu);
+            if is_flammable(&self.gas, &y, self.fuel.limits) && laminar_flame_speed_raw(self.gas.phi(&y), cy.th.t_u, cy.th.p, y[BURNED]) > 0.0 {
+                cy.escape = Some(0);
+            }
+        }
+
+        // Start of injection: pulse width from the control unit (or the open-loop setting).
+        let fs = &self.cfg.fuel_system;
+        if matches!(fs.kind, FuelSystemKind::PortInjection | FuelSystemKind::DirectInjection) && Self::crossed(t0, t1, fs.start_of_injection) {
+            let throttle = self.ducts.as_ref().map(|d| d.throttle).unwrap_or(self.cfg.throttle);
+            let cut = fs.fuel_cut && throttle <= 0.0 && omega.abs() > fs.fuel_cut_speed;
+            if !cut {
+                let direct = matches!(fs.kind, FuelSystemKind::DirectInjection);
+                // Air of this cylinder's previous cycle (ideal air estimate [S]); first cycle: 80 % of
+                // the displacement at intake density [S].
+                let air = cy.last.map(|l| l.air_mass).filter(|m| *m > 0.0).unwrap_or_else(|| {
+                    0.8 * self.cfg.intake.p / (self.gas.r(&[1.0, 0.0, 0.0]) * self.cfg.intake.t) * self.cfg.kin.displacement()
+                });
+                let dp = if direct { fs.rail_pressure - cy.th.p } else { fs.rail_pressure };
+                let width = fs.pulse_width.unwrap_or_else(|| fs.injector.pulse_width(air * self.cfg.phi / self.gas.afr_st, dp));
+                cy.pulse = Pulse::start(width, fs.injector.dead_time);
+            }
         }
 
         // Intake valve closing: Woschni reference state, density for turbulence, knock integral reset.
@@ -1590,6 +1815,7 @@ impl Engine {
             cy.rho_ivc = cy.x.st.mass() / v;
             cy.knock.reset();
             cy.after_spark = false;
+            cy.flame_alive = false;
             cy.acc.residual = y[BURNED];
         }
 
@@ -1601,7 +1827,11 @@ impl Engine {
             && cy.mode == ZoneMode::Single
             && !open
         {
-            self.start_combustion(cy, v)?;
+            if !self.cfg.misfire || is_flammable(&self.gas, &fractions(&cy.x.st.mu), self.fuel.limits) {
+                self.start_combustion(cy, v)?;
+            } else {
+                cy.acc.misfire = true;
+            }
         }
 
         // Knock integral during the closed part of the cycle.
@@ -1621,7 +1851,6 @@ impl Engine {
 
         // Burn progress and end of combustion.
         if cy.comb.active {
-            let fuel_charge_ratio = self.gas.phi(&self.y_intake).min(1.0) / (1.0 + self.gas.afr_st);
             let xb = total(&cy.x.st.mb) / cy.comb.m_charge;
             for (i, lim) in [0.1, 0.5, 0.9].iter().enumerate() {
                 if cy.acc.burn_angles[i].is_none() && xb >= *lim {
@@ -1630,7 +1859,7 @@ impl Engine {
             }
             let mu = &cy.x.st.mu;
             let burnable = mu[FUEL].min(mu[AIR] / self.gas.afr_st);
-            if burnable <= 1e-4 * cy.comb.m_charge * fuel_charge_ratio {
+            if burnable <= 1e-4 * cy.comb.burnable0 {
                 self.end_combustion(cy, v)?;
             }
         }
@@ -1686,6 +1915,8 @@ impl Engine {
         let rho_u = cy.x.st.unburned_density(gas, &th);
         let m_k = (rho_u * v_k).max(1e-9 * cy.x.st.mass());
         cy.comb.m_charge = cy.x.st.mass();
+        let mu = cy.x.st.mu;
+        cy.comb.burnable0 = mu[FUEL].min(mu[AIR] / gas.afr_st);
         cy.comb.active = true;
         cy.comb.u_factor = u_factor;
         cy.comb.knocking = false;
@@ -1846,13 +2077,14 @@ impl Engine {
             angle_p_max: acc.angle_p_max,
             burn_angles: acc.burn_angles,
             knock_angle: acc.knock_angle,
-            fuel_mass: acc.m_in_intake[FUEL],
+            fuel_mass: acc.m_in_intake[FUEL] + acc.fuel_direct,
             air_mass: acc.m_in_intake[AIR],
             residual_fraction: acc.residual,
             exhaust_temperature: if acc.m_out > 0.0 { acc.mt_out / acc.m_out } else { 0.0 },
             exhaust_mass: acc.m_out,
             wall_heat: acc.wall_heat,
             energy_change: cy.x.st.u - acc.u_start,
+            misfire: acc.misfire,
         });
     }
 
@@ -1869,6 +2101,14 @@ impl Engine {
         if partial || duration <= 0.0 || cyls.len() < self.cyl.len() {
             return;
         }
+        let duct_fuel_burned = match &self.ducts {
+            Some(d) => {
+                let b = d.burned_fuel();
+                let prev = std::mem::replace(&mut self.fuel.duct_burned_prev, b);
+                [b[0] - prev[0], b[1] - prev[1]]
+            }
+            None => [0.0; 2],
+        };
         let n = cyls.len() as f64;
         let kin = &self.cfg.kin;
         let vd = kin.displacement() * n;
@@ -1934,6 +2174,8 @@ impl Engine {
                 w.coolant_temperature().unwrap_or(f64::NAN),
                 w.oil_temperature(),
             ],
+            misfires: cyls.iter().filter(|c| c.misfire).count(),
+            duct_fuel_burned,
             cylinders: cyls,
         });
         self.cycles += 1;

@@ -562,6 +562,41 @@ impl Pipe {
         self.temp[i] = t;
     }
 
+    /// Conserved columns of the cells: gas mass, axial momentum, absolute total energy, fuel-lump mass,
+    /// burned-lump mass, and the temperature (kg, kg·m/s, J, kg, kg, K).
+    pub fn columns(&self) -> [&[f64]; 6] {
+        let n = self.n_cells();
+        [&self.mass[..n], &self.mom[..n], &self.energy[..n], &self.mass_fuel[..n], &self.mass_burned[..n], &self.temp[..n]]
+    }
+
+    /// Cell-centre cross-section of cell `i`, m².
+    pub fn cell_area(&self, i: usize) -> f64 {
+        self.area[i]
+    }
+
+    /// Mean diameter of the pipe, m.
+    pub fn mean_diameter(&self) -> f64 {
+        let (a, b) = self.diameters();
+        0.5 * (a + b)
+    }
+
+    /// Burns `fuel` kg of the fuel lump of cell `i` with its stoichiometric air (complete combustion,
+    /// architecture §4.3): the species change at constant mass, momentum and absolute energy, then the
+    /// temperature is re-solved from the energy (full Newton). Conservative by construction.
+    pub fn burn_cell(&mut self, i: usize, fuel: f64) {
+        if fuel <= 0.0 {
+            return;
+        }
+        let afr = self.gas.afr_st;
+        self.mass_fuel[i] -= fuel;
+        self.mass_burned[i] += fuel * (1.0 + afr);
+        let m = self.mass[i];
+        let y = crate::thermo::mixture::fractions(&[m - self.mass_fuel[i] - self.mass_burned[i], self.mass_fuel[i], self.mass_burned[i]]);
+        let u = self.mom[i] / m;
+        let e = self.energy[i] / m - 0.5 * u * u;
+        self.temp[i] = self.gas.t_from_u(&y, e, self.temp[i]);
+    }
+
     /// Full state of cell `i` (pressure, temperature, composition, γ, h…) for lateral coupling models.
     pub fn cell_state(&self, i: usize) -> CellState {
         let (rho, u, p, t, y) = self.cell_values(i);

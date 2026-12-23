@@ -17,6 +17,7 @@ use crate::flow::valve::ValveKind;
 use crate::network::{self, OpenEnd, Throttle, Volume0D};
 use crate::parallel::{SharedMut, StepPool};
 use crate::pipe::{Boundary, CellSource, ExternalConvection, FrictionModel, Pipe, PipeSpec, PipeWallSpec, WallHeatModel};
+use crate::combustion::duct_flame::{PipeFlame, VolumeFlame};
 use crate::thermo::mixture::{Composition, GasModel};
 
 /// Side of the engine a pipe belongs to (found from the graph).
@@ -92,10 +93,18 @@ pub struct DuctRuntime {
     pub throttle: f64,
     /// Opening left by the idle stop when the throttle is released, 0..1.
     pub idle: f64,
-    /// Cumulative lump masses that entered through the open ends, kg.
+    /// Cumulative lump masses that entered through the open ends and the fuel system, kg.
     pub boundary_mass: Composition,
-    /// Cumulative energy that entered through the open ends, J.
+    /// Cumulative energy that entered through the open ends and the fuel system, J.
     pub boundary_energy: f64,
+    /// Combustion state of each pipe (intake backfire, exhaust afterfire, architecture §23.4).
+    pub flames: Vec<PipeFlame>,
+    /// Combustion state of each volume.
+    pub volume_flames: Vec<VolumeFlame>,
+    /// Flammable equivalence-ratio range; `None` disables combustion in the ducts.
+    pub flame_limits: Option<(f64, f64)>,
+    /// Link using each pipe end (left, right).
+    port_link: Vec<[usize; 2]>,
     ends: Vec<[EndState; 2]>,
     flux: Vec<[FaceFlux; 2]>,
     vol_state: Vec<VolumeState>,
@@ -128,11 +137,19 @@ struct PoolSlot(Option<StepPool>);
 pub struct DuctStep {
     flux: Vec<[FaceFlux; 2]>,
     pipes: Vec<Pipe>,
+    flames: Vec<PipeFlame>,
     link_out: Vec<LinkOut>,
     perf_out: Vec<(CellSource, FaceFlux)>,
     flux_ptr: FluxPtr,
     link_ptr: LinkOutPtr,
     perf_ptr: PerfPtr,
+}
+
+impl DuctStep {
+    /// Adds a lateral source to cell `cell` of pipe `pipe` for this step (fuel delivery).
+    pub fn add_lateral(&mut self, pipe: usize, cell: usize, src: &CellSource) {
+        self.pipes[pipe].add_lateral(cell, src);
+    }
 }
 
 /// Per-link results of phase A that are summed serially afterwards.
@@ -295,6 +312,7 @@ impl DuctRuntime {
             });
         }
         let n = pipes.len();
+        let n_volumes = volumes.len();
         let sys_links_len = sys.links.len();
         let mut rt = DuctRuntime {
             ends: pipes.iter().map(|p| [p.end_state(End::Left), p.end_state(End::Right)]).collect(),
@@ -322,6 +340,10 @@ impl DuctRuntime {
             idle: 0.0,
             boundary_mass: [0.0; 3],
             boundary_energy: 0.0,
+            flames: vec![PipeFlame::default(); n_pipes],
+            volume_flames: vec![VolumeFlame::default(); n_volumes],
+            flame_limits: None,
+            port_link: Vec::new(),
             open,
             throttles,
             link_out: vec![LinkOut::default(); sys_links_len],
@@ -342,6 +364,12 @@ impl DuctRuntime {
             rt.perf_count.push(rt.perf_cells.iter().filter(|(kk, _)| *kk == k).count());
         }
         rt.perf_out = vec![(CellSource::default(), FaceFlux::zero()); rt.perf_cells.len()];
+        rt.port_link = vec![[usize::MAX; 2]; rt.pipes.len()];
+        for (li, l) in rt.sys.links.iter().enumerate() {
+            for p in DuctSystem::link_ports(l) {
+                rt.port_link[p.pipe][idx(p.end)] = li;
+            }
+        }
         rt.pipe_order = (0..rt.pipes.len()).collect();
         rt.pipe_order.sort_by_key(|&i| std::cmp::Reverse(rt.pipes[i].n_cells()));
         // Relative job costs: air filter > other solves > copies; the perforated sections first.
@@ -548,7 +576,9 @@ impl DuctRuntime {
         let pipes = std::mem::take(&mut self.pipes);
         let mut link_out = std::mem::take(&mut self.link_out);
         let mut perf_out = std::mem::take(&mut self.perf_out);
+        let flames = std::mem::take(&mut self.flames);
         DuctStep {
+            flames,
             flux_ptr: FluxPtr(flux.as_mut_ptr() as *mut FaceFlux),
             link_ptr: LinkOutPtr(link_out.as_mut_ptr()),
             perf_ptr: PerfPtr(perf_out.as_mut_ptr()),
@@ -605,7 +635,7 @@ impl DuctRuntime {
         coupling: Option<&[ValveCoupling]>,
         extra: (usize, &(dyn Fn(usize) + Sync)),
     ) {
-        let DuctStep { mut flux, mut pipes, link_out, perf_out, .. } = st;
+        let DuctStep { mut flux, mut pipes, mut flames, link_out, perf_out, .. } = st;
         // Lateral sources of the perforated sections, applied in a fixed order.
         for (&(k, i), (src, _)) in self.perf_cells.iter().zip(&perf_out) {
             pipes[self.sys.perforates[k].pipe].add_lateral(i, src);
@@ -623,6 +653,8 @@ impl DuctRuntime {
         }
         {
             let pipes_ptr = PipesPtr(pipes.as_mut_ptr());
+            let flames_ptr = SharedMut::new(&mut flames);
+            let limits = self.flame_limits;
             let ends_ptr = EndsPtr(ends.as_mut_ptr());
             let means_ptr = SharedMut::new(&mut means);
             let valve_end_of = &self.valve_end_of;
@@ -663,6 +695,10 @@ impl DuctRuntime {
                     }
                     _ => p.step(gas, dt, &flux[i][0], &flux[i][1]),
                 }
+                if let Some(lim) = limits {
+                    // SAFETY: flame state `i` belongs to this item only, as pipe `i`.
+                    unsafe { flames_ptr.get(i).step(p, gas, dt, lim) };
+                }
                 unsafe { *ends_ptr.get().add(i) = [p.end_state(End::Left), p.end_state(End::Right)] };
             });
         }
@@ -694,12 +730,96 @@ impl DuctRuntime {
         for (v, f) in self.volumes.iter_mut().zip(&self.vol_net) {
             v.apply(dt, f);
         }
+        if let Some(lim) = self.flame_limits {
+            for (vf, v) in self.volume_flames.iter_mut().zip(self.volumes.iter_mut()) {
+                vf.step(v, gas, dt, lim);
+            }
+            // Fronts that left a pipe, in pipe order (deterministic).
+            for i in 0..pipes.len() {
+                let exits = std::mem::take(&mut flames[i].exits);
+                for &end in &exits {
+                    self.pass_front(&mut pipes, &mut flames, PortRef { pipe: i, end }, gas, lim);
+                }
+                flames[i].exits = exits;
+            }
+        }
+        self.flames = flames;
         self.flux = flux;
         self.pipes = pipes;
         self.link_out = link_out;
         self.perf_out = perf_out;
         self.ends = ends;
         self.ends_fresh = true;
+    }
+
+    /// A flame front leaves pipe end `from`: it enters the pipes on the other side of a junction,
+    /// throttle, orifice or filter, lights a volume holding a flammable mixture (and through it the
+    /// other pipes opening into it), and dies at open ends, closed ends and valves **[S]**.
+    fn pass_front(&mut self, pipes: &mut [Pipe], flames: &mut [PipeFlame], from: PortRef, gas: &GasModel, lim: (f64, f64)) {
+        let li = self.port_link[from.pipe][idx(from.end)];
+        if li == usize::MAX {
+            return;
+        }
+        let enter = |q: PortRef, pipes: &mut [Pipe], flames: &mut [PipeFlame]| {
+            let p = &pipes[q.pipe];
+            flames[q.pipe].spawn_at_end(q.end, p.dx() * p.n_cells() as f64, p.dx());
+        };
+        match &self.sys.links[li] {
+            DuctLink::Junction { ports } => {
+                for q in ports.iter().filter(|q| **q != from) {
+                    enter(*q, pipes, flames);
+                }
+            }
+            DuctLink::Throttle { a, b, .. } | DuctLink::Orifice { a, b, .. } | DuctLink::Filter { a, b, .. } => {
+                enter(if *a == from { *b } else { *a }, pipes, flames);
+            }
+            DuctLink::Volume { volume, .. } => {
+                let v = *volume;
+                if !self.volume_flames[v].active && VolumeFlame::can_ignite(&self.volumes[v], gas, lim) {
+                    self.volume_flames[v].active = true;
+                    for l in &self.sys.links {
+                        if let DuctLink::Volume { volume, port, .. } = l {
+                            if *volume == v && *port != from {
+                                enter(*port, pipes, flames);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Starts a flame front at pipe end `port`, moving into the pipe (a flame leaving a cylinder
+    /// through an opening valve).
+    pub fn ignite_port(&mut self, port: PortRef) {
+        if self.flame_limits.is_none() {
+            return;
+        }
+        let p = &self.pipes[port.pipe];
+        self.flames[port.pipe].spawn_at_end(port.end, p.dx() * p.n_cells() as f64, p.dx());
+    }
+
+    /// Fuel burned in the ducts since construction, kg: (intake side, exhaust side).
+    pub fn burned_fuel(&self) -> [f64; 2] {
+        let mut out = [0.0; 2];
+        for (f, s) in self.flames.iter().zip(&self.side) {
+            out[(*s == DuctSide::Exhaust) as usize] += f.burned_fuel;
+        }
+        // Volumes: side of the first pipe opening into them.
+        for (v, vf) in self.volume_flames.iter().enumerate() {
+            let side = self.sys.links.iter().find_map(|l| match l {
+                DuctLink::Volume { volume, port, .. } if *volume == v => Some(self.side[port.pipe]),
+                _ => None,
+            });
+            out[(side == Some(DuctSide::Exhaust)) as usize] += vf.burned_fuel;
+        }
+        out
+    }
+
+    /// Autoignitions in the ducts since construction.
+    pub fn autoignitions(&self) -> u64 {
+        self.flames.iter().map(|f| f.autoignitions).sum()
     }
 
     /// Runs the ducts on `threads` participants (the calling thread included); 1 = serial.

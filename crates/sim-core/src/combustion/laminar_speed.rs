@@ -32,6 +32,13 @@ const PHI_M: f64 = 1.13;
 ///
 /// Reference point φ = 1, 298 K, 1 atm, no dilution gives about 0.249 m/s.
 pub fn laminar_flame_speed_isooctane(phi: f64, t_u: f64, p: f64, x_dil: f64) -> f64 {
+    laminar_flame_speed_raw(phi, t_u, p, x_dil).max(MIN_LAMINAR_SPEED)
+}
+
+/// Same correlation without the floor: zero or negative when the dilution term
+/// `1 − 2.06 x_dil^0.77` is (x_dil ≥ 0.39), i.e. when the diluted mixture cannot propagate a flame
+/// according to the correlation (extrapolated beyond its fitted range).
+pub fn laminar_flame_speed_raw(phi: f64, t_u: f64, p: f64, x_dil: f64) -> f64 {
     let phi = phi.clamp(0.6, 1.6);
     let x_dil = x_dil.clamp(0.0, 0.6);
     let dphi = phi - 1.0;
@@ -42,8 +49,7 @@ pub fn laminar_flame_speed_isooctane(phi: f64, t_u: f64, p: f64, x_dil: f64) -> 
     let s_l0 = s_l0_cm * 1e-2; // cm/s -> m/s
     let dilution = 1.0 - 2.06 * x_dil.powf(0.77);
 
-    let s_l = s_l0 * (t_u / T0).powf(alpha) * (p / P0).powf(beta) * dilution;
-    s_l.max(MIN_LAMINAR_SPEED)
+    s_l0 * (t_u / T0).powf(alpha) * (p / P0).powf(beta) * dilution
 }
 
 #[cfg(test)]

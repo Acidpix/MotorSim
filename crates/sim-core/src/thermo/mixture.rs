@@ -11,8 +11,10 @@
 //! neglected **[S]** (peak temperatures overestimated by ~100–200 K, Heywood 1988 §4.9).
 //!
 //! Enthalpies are absolute (formation enthalpies included), so combustion is a mere conversion of
-//! lumps at constant total energy. The fuel's formation enthalpy is anchored on the preset's lower
-//! heating value: the energy released by burning 1 kg of fuel at 298.15 K is exactly `lhv`.
+//! lumps at constant total energy. The fuel-vapour formation enthalpy is anchored on the preset's
+//! lower heating value of the *liquid* fuel plus its heat of vaporization: burning 1 kg of vapour at
+//! 298.15 K releases exactly `lhv + h_fg`, and 1 kg of liquid fuel entering the gas at
+//! [`GasModel::fuel_h_liquid`] releases exactly `lhv` once evaporated and burned.
 
 use super::species::{self, molar_mass, FuelCpFit, Nasa7, R_UNIVERSAL, T_REF};
 
@@ -39,16 +41,39 @@ pub struct FuelSpec {
     pub h: f64,
     /// Oxygen atoms per molecule.
     pub o: f64,
-    /// Lower heating value, J/kg.
+    /// Lower heating value of the liquid fuel at 298.15 K (water as vapour), J/kg.
     pub lhv: f64,
+    /// Heat of vaporization at 298.15 K, J/kg.
+    pub h_fg: f64,
+    /// Liquid density, kg/m³.
+    pub rho_liquid: f64,
+    /// Liquid specific heat, J/(kg·K) (constant **[S]**).
+    pub cp_liquid: f64,
     /// Vapour specific-heat fit.
     pub cp: FuelCpFit,
 }
 
 impl FuelSpec {
-    /// Iso-octane C₈H₁₈ as gasoline surrogate. LHV = 44.3 MJ/kg (Heywood 1988, Table D.4, to verify).
+    /// Iso-octane (2,2,4-trimethylpentane) C₈H₁₈ as gasoline surrogate (NIST Chemistry WebBook,
+    /// <https://webbook.nist.gov/cgi/cbook.cgi?ID=C540841>):
+    /// * LHV of the liquid 44.3 MJ/kg (Heywood 1988, Table D.4), checked against NIST: liquid heat of
+    ///   combustion ΔcH° = −5461.3 kJ/mol (Prosen & Rossini 1945), minus 9 mol of water condensation at
+    ///   43.99 kJ/mol, over M = 114.23 kg/kmol, gives 44.34 MJ/kg;
+    /// * heat of vaporization 35.1 kJ/mol at 298 K (NIST average of 7 values) = 307 kJ/kg;
+    /// * liquid c_p 238.6 J/(mol·K) at 298 K (Osborne & Ginnings 1947, via NIST) = 2089 J/(kg·K);
+    /// * liquid relative density 0.69 (ICSC 0496, International Chemical Safety Cards, 1999).
     pub fn isooctane() -> Self {
-        Self { name: "iso-octane", c: 8.0, h: 18.0, o: 0.0, lhv: 44.3e6, cp: species::ISOOCTANE_CP }
+        Self {
+            name: "iso-octane",
+            c: 8.0,
+            h: 18.0,
+            o: 0.0,
+            lhv: 44.3e6,
+            h_fg: 35.1e6 / 114.23,
+            rho_liquid: 690.0,
+            cp_liquid: 238.6e3 / 114.23,
+            cp: species::ISOOCTANE_CP,
+        }
     }
 
     /// Molar mass, kg/kmol.
@@ -205,8 +230,8 @@ impl GasModel {
         let air_m = molar_mass::O2 + species::AIR_N2_PER_O2 * molar_mass::N2; // per kmol O2
         let afr_st = a * air_m / fuel_m;
         let h = |p: &Nasa7| p.h_r(T_REF) * R_UNIVERSAL;
-        // LHV·M = h_fuel + a·h_O2 − x·h_CO2 − y/2·h_H2O  (all at T_REF, water as vapour)
-        let fuel_h_ref = fuel.lhv * fuel_m + fuel.c * h(&species::CO2) + fuel.h / 2.0 * h(&species::H2O)
+        // (LHV + h_fg)·M = h_fuel,vap + a·h_O2 − x·h_CO2 − y/2·h_H2O  (all at T_REF, water as vapour)
+        let fuel_h_ref = (fuel.lhv + fuel.h_fg) * fuel_m + fuel.c * h(&species::CO2) + fuel.h / 2.0 * h(&species::H2O)
             - a * h(&species::O2);
         let t_mid = air.poly.t_mid;
         assert!((burned.poly.t_mid - t_mid).abs() < 1e-9, "lumps must share t_mid");
@@ -367,6 +392,14 @@ impl GasModel {
         t
     }
 
+    /// Absolute specific enthalpy of liquid fuel at `t` (K), J/kg: the vapour enthalpy at 298.15 K minus
+    /// the heat of vaporization, plus the liquid sensible heat (constant `c_p` **[S]**). Liquid fuel
+    /// added to a gas at this enthalpy evaporates at once **[S]** and cools the gas by exactly the heat
+    /// of vaporization.
+    pub fn fuel_h_liquid(&self, t: f64) -> f64 {
+        self.fuel_h(T_REF) - self.fuel.h_fg + self.fuel.cp_liquid * (t - T_REF)
+    }
+
     /// Mass fractions of a fresh charge of equivalence ratio `phi` diluted by a mass fraction
     /// `residual` of stoichiometric burned gas.
     pub fn fresh_mixture(&self, phi: f64, residual: f64) -> Composition {
@@ -441,7 +474,10 @@ mod tests {
         let y1 = fractions(&p);
         let mt = total(&m);
         let dh = (g.h(&y0, T_REF) - g.h(&y1, T_REF)) * mt;
-        assert!((dh - g.fuel.lhv).abs() / g.fuel.lhv < 1e-12);
+        // Vapour fuel releases LHV + h_fg; liquid fuel (evaporated by the gas) releases the LHV.
+        assert!((dh - g.fuel.lhv - g.fuel.h_fg).abs() / g.fuel.lhv < 1e-12);
+        let dh_liquid = g.h(&[1.0, 0.0, 0.0], T_REF) * g.afr_st + g.fuel_h_liquid(T_REF) - g.h(&y1, T_REF) * mt;
+        assert!((dh_liquid - g.fuel.lhv).abs() / g.fuel.lhv < 1e-12);
         assert!((total(&p) - mt).abs() < 1e-12);
         assert!(p[FUEL].abs() < 1e-12 && p[AIR].abs() < 1e-9);
     }

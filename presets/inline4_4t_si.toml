@@ -57,6 +57,19 @@ cyclic_variability = 0.10       # std. dev. of ln(u') cycle to cycle [SE], tuned
 fuel = "isooctane"
 phi = 1.0
 octane = 95
+misfire = true                  # no ignition outside the flammability limits [SE]
+duct_combustion = true          # backfire / afterfire in the ducts [SE]
+
+[fuel_system]
+type = "port_injection"         # one injector per intake port, aimed at the valves
+injector_flow = "300 cc/min"    # static flow at the rated pressure (injector data sheet)
+rail_pressure = "3 bar"         # regulator referenced to the manifold: constant pressure drop
+dead_time = "0.8 ms"            # opening delay at 14 V (illustrative; from the injector data sheet)
+injector_distance = "60 mm"     # from the intake valves
+start_of_injection = "0 deg"    # after firing TDC (injection on closed valves at part load)
+fuel_cut = true                 # deceleration fuel cut with the throttle released
+fuel_cut_speed = "1500 rpm"
+film_fraction = 0.0             # Aquino X-tau wall film off (no checked published values)
 
 [inertia]
 flywheel = "0.15 kg*m2"         # flywheel + crankshaft + big ends, 2 L car engine (typical, to verify)
