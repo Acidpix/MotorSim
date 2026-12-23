@@ -247,6 +247,13 @@ impl<M: SimModel> State<M> {
             let mix = self.s.mixer.monitor_mix(&self.out);
             let _ = self.s.monitor.push(mix);
         }
+        while self.s.renderer.pull(&mut self.out) {
+            if emit {
+                self.s.sink.push_frame(&self.out);
+                let mix = self.s.mixer.monitor_mix(&self.out);
+                let _ = self.s.monitor.push(mix);
+            }
+        }
         let idx = cycle_index(self.s.model.crank_angle(), self.cycle);
         if idx > self.last_cycle {
             self.last_cycle = idx;

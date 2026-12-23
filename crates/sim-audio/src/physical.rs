@@ -37,7 +37,7 @@
 //! through [`Decimator`]. [`PhysicalRenderer::push`] does not allocate (all buffers are sized at
 //! construction).
 
-use crate::decimate::Decimator;
+use crate::decimate::{Decimator, Interpolator};
 use crate::model::{AcousticFrame, FrameRenderer, ImpactKind, MouthSample, SourceLayout};
 use crate::radiation::{AIR_GAS_CONSTANT, MIN_DISTANCE_M, MonopoleRadiator, speed_of_sound};
 use crate::{AudioError, OUTPUT_RATE_HZ};
@@ -526,11 +526,17 @@ pub struct PhysicalRenderer {
     cyls: Vec<CylChain>,
     bank: ModeBank,
     decimators: Vec<Decimator>,
+    /// ×2 interpolators when the internal rate is 24 kHz (instead of the decimators).
+    interpolators: Vec<Interpolator>,
+    /// Second 48 kHz sample of the last step (24 kHz internal rate), handed out by `pull`.
+    pending: Vec<f32>,
+    has_pending: bool,
     acc: Vec<f64>,
 }
 
 impl PhysicalRenderer {
-    /// Creates the renderer for `layout` at `internal_rate_hz` (1, 2 or 4 times 48 kHz).
+    /// Creates the renderer for `layout` at `internal_rate_hz` (0.5, 1, 2 or 4 times 48 kHz; at
+    /// 24 kHz the sound is computed at 24 kHz and interpolated to 48 kHz).
     ///
     /// # Errors
     /// [`AudioError::UnsupportedRate`] for another rate, [`AudioError::InvalidTemperature`] for a bad
@@ -542,7 +548,8 @@ impl PhysicalRenderer {
     ) -> Result<Self, AudioError> {
         let ff = internal_rate_hz / OUTPUT_RATE_HZ;
         let factor = ff.round();
-        if !(factor == 1.0 || factor == 2.0 || factor == 4.0) || (ff - factor).abs() > 1e-9 {
+        let half = (ff - 0.5).abs() < 1e-9;
+        if !half && (!(factor == 1.0 || factor == 2.0 || factor == 4.0) || (ff - factor).abs() > 1e-9) {
             return Err(AudioError::UnsupportedRate(internal_rate_hz));
         }
         if !(options.ambient_t.is_finite() && options.ambient_t > 0.0) {
@@ -608,10 +615,13 @@ impl PhysicalRenderer {
             });
         }
 
-        let decimators = names
-            .iter()
-            .map(|_| Decimator::new(factor as u32))
-            .collect::<Result<Vec<_>, _>>()?;
+        let decimators = if half {
+            Vec::new()
+        } else {
+            names.iter().map(|_| Decimator::new(factor as u32)).collect::<Result<Vec<_>, _>>()?
+        };
+        let n_tracks = names.len();
+        let interpolators = if half { names.iter().map(|_| Interpolator::new()).collect() } else { Vec::new() };
         Ok(Self {
             opts: options,
             fs,
@@ -627,6 +637,9 @@ impl PhysicalRenderer {
             cyls,
             bank,
             decimators,
+            interpolators,
+            pending: vec![0.0; n_tracks],
+            has_pending: false,
         })
     }
 
@@ -709,6 +722,17 @@ impl FrameRenderer for PhysicalRenderer {
         self.names.clone()
     }
 
+    fn pull(&mut self, out: &mut [f32]) -> bool {
+        if !self.has_pending {
+            return false;
+        }
+        self.has_pending = false;
+        for (o, v) in out.iter_mut().zip(&self.pending) {
+            *o = *v;
+        }
+        true
+    }
+
     fn push(&mut self, frame: &AcousticFrame, out: &mut [f32]) -> bool {
         let o = &self.opts;
         let img = if o.ground { o.ground_reflection } else { 0.0 };
@@ -769,6 +793,17 @@ impl FrameRenderer for PhysicalRenderer {
             self.acc[self.mech_track] += cy.mech_abs.process(p, o.absorption);
         }
 
+        if !self.interpolators.is_empty() {
+            for (t, it) in self.interpolators.iter_mut().enumerate() {
+                let [v0, v1] = it.push(self.acc[t]);
+                if let Some(slot) = out.get_mut(t) {
+                    *slot = (v0 * self.gains[t]) as f32;
+                }
+                self.pending[t] = (v1 * self.gains[t]) as f32;
+            }
+            self.has_pending = true;
+            return true;
+        }
         let mut ready = false;
         for (t, d) in self.decimators.iter_mut().enumerate() {
             if let Some(v) = d.push(self.acc[t]) {

@@ -81,6 +81,11 @@ fn main() {
                 tracks[k].push(*v);
             }
         }
+        while r.pull(&mut out) {
+            for (k, v) in out.iter().enumerate() {
+                tracks[k].push(*v);
+            }
+        }
         if n % (rate as usize / 2) == 0 {
             println!("{t:5.2} s  {:6.0} rpm  throttle {th:.1}", model.engine.omega() * 60.0 / std::f64::consts::TAU);
         }

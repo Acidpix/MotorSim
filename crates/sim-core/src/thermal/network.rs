@@ -18,9 +18,13 @@
 //!
 //! # Solver
 //!
-//! The linear system is solved by dense Gaussian elimination with partial pivoting, O(n³) per step.
-//! This is adequate for the milestone-1 models (≤ ~100 nodes). Milestone 2 may need a sparse solver
-//! (the matrix is sparse, banded in practice, but no sparse crate is used yet).
+//! The matrix (capacities plus a weighted graph Laplacian) is symmetric positive definite and very
+//! sparse: [`ThermalNetwork::step`] solves it matrix-free by conjugate gradients with a Jacobi
+//! preconditioner (Saad, *Iterative Methods for Sparse Linear Systems*, 2003, alg. 9.1), warm-started
+//! from the current temperatures, to a residual of 1e-14 of the right-hand side: the energy balance
+//! stays exact to round-off level. Cost O(links × iterations), a few iterations at the 1 ms engine
+//! step, instead of the O(n³) of dense elimination (which [`ThermalNetwork::solve_steady_state`] still
+//! uses). No allocation per step (work buffers kept in the network).
 
 use crate::thermal::convection::STEFAN_BOLTZMANN;
 
@@ -63,6 +67,20 @@ pub struct ThermalNetwork {
     links: Vec<Link>,
     capacity_scale: f64,
     energy_to_boundaries: f64,
+    work: Work,
+}
+
+/// Work buffers of the conjugate-gradient step.
+#[derive(Debug, Clone, Default)]
+struct Work {
+    g: Vec<f64>,
+    diag: Vec<f64>,
+    rhs: Vec<f64>,
+    x: Vec<f64>,
+    r: Vec<f64>,
+    z: Vec<f64>,
+    p: Vec<f64>,
+    q: Vec<f64>,
 }
 
 impl Default for ThermalNetwork {
@@ -74,7 +92,7 @@ impl Default for ThermalNetwork {
 impl ThermalNetwork {
     /// Empty network with capacity scale k = 1.
     pub fn new() -> Self {
-        Self { nodes: Vec::new(), links: Vec::new(), capacity_scale: 1.0, energy_to_boundaries: 0.0 }
+        Self { nodes: Vec::new(), links: Vec::new(), capacity_scale: 1.0, energy_to_boundaries: 0.0, work: Work::default() }
     }
 
     /// Adds a free node of heat capacity `capacity` (J/K, > 0) at initial temperature `t0` (K).
@@ -140,63 +158,105 @@ impl ThermalNetwork {
     pub fn step(&mut self, dt: f64) {
         assert!(dt > 0.0, "dt must be > 0");
         let n = self.nodes.len();
-        let t_old: Vec<f64> = self.nodes.iter().map(|nd| nd.temperature).collect();
-        let g: Vec<f64> = self.links.iter().map(|l| self.link_conductance(l, &t_old)).collect();
-
-        // Map free nodes to unknown indices.
-        let mut index = vec![usize::MAX; n];
-        let mut m = 0;
-        for (i, nd) in self.nodes.iter().enumerate() {
-            if !nd.boundary {
-                index[i] = m;
-                m += 1;
-            }
+        let mut w = std::mem::take(&mut self.work);
+        for v in [&mut w.diag, &mut w.rhs, &mut w.x, &mut w.r, &mut w.z, &mut w.p, &mut w.q] {
+            v.clear();
+            v.resize(n, 0.0);
         }
-
-        let mut a = vec![0.0; m * m];
-        let mut rhs = vec![0.0; m];
+        w.g.clear();
+        for l in &self.links {
+            w.g.push(self.link_conductance_now(l));
+        }
         let inv_k = 1.0 / self.capacity_scale;
         for (i, nd) in self.nodes.iter().enumerate() {
-            if nd.boundary {
-                continue;
+            w.x[i] = nd.temperature;
+            if !nd.boundary {
+                let c = nd.capacity * inv_k;
+                w.diag[i] = c;
+                w.rhs[i] = c * nd.temperature + nd.deposit;
             }
-            let r = index[i];
-            let c_eff = nd.capacity * inv_k;
-            a[r * m + r] += c_eff;
-            rhs[r] += c_eff * t_old[i] + nd.deposit;
         }
-        for (link, &gl) in self.links.iter().zip(&g) {
+        for (l, &gl) in self.links.iter().zip(&w.g) {
             let gdt = gl * dt;
-            match (self.nodes[link.a].boundary, self.nodes[link.b].boundary) {
-                (false, false) => {
-                    let (ra, rb) = (index[link.a], index[link.b]);
-                    a[ra * m + ra] += gdt;
-                    a[rb * m + rb] += gdt;
-                    a[ra * m + rb] -= gdt;
-                    a[rb * m + ra] -= gdt;
+            let (ba, bb) = (self.nodes[l.a].boundary, self.nodes[l.b].boundary);
+            if !ba {
+                w.diag[l.a] += gdt;
+                if bb {
+                    w.rhs[l.a] += gdt * self.nodes[l.b].temperature;
                 }
-                (false, true) => {
-                    let r = index[link.a];
-                    a[r * m + r] += gdt;
-                    rhs[r] += gdt * t_old[link.b];
+            }
+            if !bb {
+                w.diag[l.b] += gdt;
+                if ba {
+                    w.rhs[l.b] += gdt * self.nodes[l.a].temperature;
                 }
-                (true, false) => {
-                    let r = index[link.b];
-                    a[r * m + r] += gdt;
-                    rhs[r] += gdt * t_old[link.a];
-                }
-                (true, true) => {} // no free node involved
             }
         }
-
-        let x = solve_dense(a, rhs, m);
+        // y = A·v over the free nodes (boundary entries of y are zero).
+        let matvec = |nodes: &[Node], links: &[Link], g: &[f64], diag: &[f64], v: &[f64], y: &mut [f64]| {
+            for i in 0..v.len() {
+                y[i] = if nodes[i].boundary { 0.0 } else { diag[i] * v[i] };
+            }
+            for (l, &gl) in links.iter().zip(g) {
+                if !nodes[l.a].boundary && !nodes[l.b].boundary {
+                    let gdt = gl * dt;
+                    y[l.a] -= gdt * v[l.b];
+                    y[l.b] -= gdt * v[l.a];
+                }
+            }
+        };
+        matvec(&self.nodes, &self.links, &w.g, &w.diag, &w.x, &mut w.q);
+        let mut rr0 = 0.0;
+        for i in 0..n {
+            if !self.nodes[i].boundary {
+                w.r[i] = w.rhs[i] - w.q[i];
+                rr0 += w.rhs[i] * w.rhs[i];
+            }
+        }
+        let tol2 = 1e-28 * rr0;
+        let mut rz = 0.0;
+        for i in 0..n {
+            if !self.nodes[i].boundary {
+                w.z[i] = w.r[i] / w.diag[i];
+                w.p[i] = w.z[i];
+                rz += w.r[i] * w.z[i];
+            }
+        }
+        for _ in 0..10 * n.max(10) {
+            let rr: f64 = w.r.iter().map(|v| v * v).sum();
+            if rr <= tol2 {
+                break;
+            }
+            matvec(&self.nodes, &self.links, &w.g, &w.diag, &w.p, &mut w.q);
+            let pq: f64 = w.p.iter().zip(&w.q).map(|(a, b)| a * b).sum();
+            if pq <= 0.0 {
+                break;
+            }
+            let alpha = rz / pq;
+            for i in 0..n {
+                w.x[i] += alpha * w.p[i];
+                w.r[i] -= alpha * w.q[i];
+            }
+            let mut rz_new = 0.0;
+            for i in 0..n {
+                if !self.nodes[i].boundary {
+                    w.z[i] = w.r[i] / w.diag[i];
+                    rz_new += w.r[i] * w.z[i];
+                }
+            }
+            let beta = rz_new / rz;
+            rz = rz_new;
+            for i in 0..n {
+                w.p[i] = w.z[i] + beta * w.p[i];
+            }
+        }
         for (i, nd) in self.nodes.iter_mut().enumerate() {
             if !nd.boundary {
-                nd.temperature = x[index[i]];
+                nd.temperature = w.x[i];
                 nd.deposit = 0.0;
             }
         }
-
+        let g = std::mem::take(&mut w.g);
         // Energy flowing from free nodes into boundaries, with the same conductances and new temperatures.
         for (link, &gl) in self.links.iter().zip(&g) {
             match (self.nodes[link.a].boundary, self.nodes[link.b].boundary) {
@@ -211,6 +271,8 @@ impl ThermalNetwork {
                 _ => {}
             }
         }
+        w.g = g;
+        self.work = w;
     }
 
     /// Temperature of a node, K.
@@ -341,6 +403,17 @@ impl ThermalNetwork {
     }
 
     /// Conductance of a link for the given node temperatures (K).
+    /// Conductance of a link at the current node temperatures, W/K.
+    fn link_conductance_now(&self, link: &Link) -> f64 {
+        match link.kind {
+            LinkKind::Conductance(g) => g,
+            LinkKind::Radiation { area, emissivity } => {
+                let (ts, tb) = (self.nodes[link.a].temperature, self.nodes[link.b].temperature);
+                emissivity * STEFAN_BOLTZMANN * area * (ts * ts + tb * tb) * (ts + tb)
+            }
+        }
+    }
+
     fn link_conductance(&self, link: &Link, t: &[f64]) -> f64 {
         match link.kind {
             LinkKind::Conductance(g) => g,

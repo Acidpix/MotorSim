@@ -678,9 +678,13 @@ impl DuctRuntime {
 
     /// Advances the pipe walls (except head ports, owned by the engine) by `dt`.
     pub fn step_walls(&mut self, dt: f64) {
-        for p in &mut self.pipes {
-            p.step_walls(dt);
-        }
+        let ptr = PipesPtr(self.pipes.as_mut_ptr());
+        let order = &self.pipe_order;
+        self.run_items(order.len(), &|j| {
+            // SAFETY: one pipe per item (`pipe_order` is a permutation); `run_items` returns after
+            // every item, while `self.pipes` is mutably borrowed.
+            unsafe { (*ptr.get().add(order[j])).step_walls(dt) };
+        });
     }
 
     /// Pipes whose wall belongs to the head port of `kind` of cylinder `cyl`.

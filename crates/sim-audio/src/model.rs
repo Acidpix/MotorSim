@@ -77,6 +77,11 @@ pub trait FrameRenderer: Send {
     /// Consumes one frame at the internal rate. When an output sample (48 kHz) becomes available,
     /// writes the pressure of each track (Pa, after per-track gain) into `out` and returns `true`.
     fn push(&mut self, frame: &AcousticFrame, out: &mut [f32]) -> bool;
+    /// Further output sample produced by the last `push`, if any (renderers running below 48 kHz
+    /// produce more than one output sample per frame); call until it returns `false`.
+    fn pull(&mut self, _out: &mut [f32]) -> bool {
+        false
+    }
 }
 
 /// Commands sent from the UI to the simulation thread. Values are SI.

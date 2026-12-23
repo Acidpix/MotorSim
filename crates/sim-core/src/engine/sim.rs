@@ -348,6 +348,8 @@ struct Combustion {
 /// State of one cylinder.
 #[derive(Clone)]
 struct Cyl {
+    /// Cylinder index, 0-based.
+    index: usize,
     /// Firing angle φ (local angle = θ − φ), rad.
     phase: f64,
     x: CylX,
@@ -365,6 +367,13 @@ struct Cyl {
     last: Option<CylinderCycle>,
     /// Head-port pipes of each side.
     head_ports: [Vec<usize>; 2],
+    /// Random sequence of the cyclic variability of this cylinder (SplitMix64 state).
+    rng: u64,
+    /// Outputs of the last parallel event pass, applied serially by `step`: impacts, valve seat
+    /// changes (valve, seated), and whether the cylinder closed its cycle.
+    impacts: Vec<ImpactEvent>,
+    seat_changes: Vec<(usize, bool)>,
+    cycle_closed: bool,
 }
 
 /// Per-step work buffers (kept to avoid allocating in the real-time loop).
@@ -436,7 +445,6 @@ pub struct Engine {
     pub ignition: bool,
     /// Impacts that happened during the last step.
     pub impacts: Vec<ImpactEvent>,
-    rng: u64,
     decompressor_valve: usize,
     scratch: Scratch,
 }
@@ -509,7 +517,7 @@ impl Engine {
         let theta0 = -PI; // cylinder 1 at BDC before its firing TDC: compression stroke, valves closed
         let y0 = gas.fresh_mixture(cfg.phi, 0.08);
         let t0 = 330.0;
-        let dt = 1.0 / (cfg.rate_multiplier as f64 * BASE_RATE);
+        let dt = 1.0 / (cfg.rate_multiplier * BASE_RATE);
         let ducts = cfg.ducts.clone().map(|sys| {
             let mut d = DuctRuntime::new(sys, &gas, cfg.ambient_pressure, cfg.ambient_temperature, y_intake, y_exhaust, [1.0, 0.0, 0.0]);
             d.set_capacity_scale(cfg.thermal_acceleration);
@@ -559,6 +567,7 @@ impl Engine {
             let guess = Thermo { p: cfg.intake.p, t_u: t0, t_b: t0, t_mean: t0, iterations: 0 };
             let th = st.thermo(&gas, ZoneMode::Single, v0, &guess)?;
             cyl.push(Cyl {
+                index: c,
                 phase: place.firing_angle,
                 x: CylX { st, m_e: 0.0 },
                 mode: ZoneMode::Single,
@@ -574,6 +583,11 @@ impl Engine {
                 acc: CycleAcc { partial: true, u_start: st.u, ..CycleAcc::default() },
                 last: None,
                 head_ports,
+                // One deterministic stream per cylinder (seed and cylinder index mixed).
+                rng: cfg.seed ^ 0x9E37_79B9_7F4A_7C15 ^ (c as u64 + 1).wrapping_mul(0xD1B5_4A32_D192_ED03),
+                impacts: Vec::with_capacity(8),
+                seat_changes: Vec::with_capacity(8),
+                cycle_closed: false,
             });
         }
         let phases: Vec<f64> = cyl.iter().map(|c| c.phase).collect();
@@ -626,7 +640,6 @@ impl Engine {
             starter: cfg.starter,
             ignition: true,
             impacts: Vec::with_capacity(8),
-            rng: cfg.seed ^ 0x9E37_79B9_7F4A_7C15,
             decompressor_valve: cfg.layout.valves.iter().position(|v| v.kind == ValveKind::Exhaust).unwrap_or(usize::MAX),
             scratch,
             cfg,
@@ -1156,12 +1169,35 @@ impl Engine {
             self.book(c, a, dt);
         }
         self.book_engine(friction, dt);
-        let mut result = Ok(());
-        for (c, a) in s.a1.iter().enumerate() {
-            result = self.events(c, theta_prev, a);
-            if result.is_err() {
-                break;
+        // Per-cylinder events in parallel (each touches only its own cylinder), then the shared
+        // effects applied serially in cylinder order.
+        let mut cyls = std::mem::take(&mut self.cyl);
+        {
+            let (cp, err) = (SharedMut::new(&mut cyls), SharedMut::new(&mut s.err));
+            let this = &*self;
+            this.par_items(n, &|c| {
+                // SAFETY: cylinder `c` and `err[c]` belong to this item only.
+                unsafe {
+                    if let Err(e) = this.cyl_events(cp.get(c), theta_prev) {
+                        *err.get(c) = Some(e);
+                    }
+                }
+            });
+        }
+        self.cyl = cyls;
+        let mut result = match s.err.iter_mut().find_map(Option::take) {
+            Some(e) => Err(e),
+            None => Ok(()),
+        };
+        for c in 0..n {
+            let cy = &mut self.cyl[c];
+            for &(i, seated) in &cy.seat_changes {
+                self.walls.set_valve_seated(c, i, seated);
             }
+            self.impacts.extend_from_slice(&cy.impacts);
+        }
+        if result.is_ok() && self.record_trace && self.trace_cylinder < n {
+            result = self.trace_point(&s.a1[self.trace_cylinder]);
         }
         if result.is_ok() && Self::crossed(theta_prev, self.theta, 2.0 * PI) {
             self.finish_cycle();
@@ -1218,23 +1254,30 @@ impl Engine {
         ((cur - target) / CYCLE).floor() > ((prev - target) / CYCLE).floor()
     }
 
-    fn events(&mut self, c: usize, theta_prev: f64, a: &Aux) -> Result<(), SimError> {
-        let phase = self.cyl[c].phase;
+    /// Events of one cylinder after a step (valve seating, slap, IVC, spark, knock, end of
+    /// combustion, end of its cycle). Touches only `cy`; the shared effects are left in its output
+    /// buffers for `step`, so the cylinders run in parallel.
+    fn cyl_events(&self, cy: &mut Cyl, theta_prev: f64) -> Result<(), SimError> {
+        let c_index = cy.index;
+        let phase = cy.phase;
         let (t0, t1) = (theta_prev - phase, self.theta - phase);
         let v = self.cfg.kin.volume(t1);
         let omega = self.omega;
+        cy.impacts.clear();
+        cy.seat_changes.clear();
+        cy.cycle_closed = false;
 
         // Valve seating (thermal contact, seating impact).
-        for i in 0..self.cyl[c].valve_seated.len() {
+        for i in 0..cy.valve_seated.len() {
             let seated = self.lift_local(i, t1, omega) <= 0.0;
-            if seated != self.cyl[c].valve_seated[i] {
-                self.cyl[c].valve_seated[i] = seated;
-                self.walls.set_valve_seated(c, i, seated);
+            if seated != cy.valve_seated[i] {
+                cy.valve_seated[i] = seated;
+                cy.seat_changes.push((i, seated));
                 if seated {
                     let v = &self.cfg.layout.valves[i];
                     let law = if v.kind == ValveKind::Intake { &self.cfg.intake_law } else { &self.cfg.exhaust_law };
                     let velocity = law.seating_velocity() * omega.abs();
-                    self.impacts.push(ImpactEvent { kind: ImpactKind::ValveSeat, cylinder: c, mass: v.mass.si(), velocity });
+                    cy.impacts.push(ImpactEvent { kind: ImpactKind::ValveSeat, cylinder: c_index, mass: v.mass.si(), velocity });
                 }
             }
         }
@@ -1245,31 +1288,28 @@ impl Engine {
         {
             let kin = &self.cfg.kin;
             let accel = kin.d2s_dtheta2(t1) * omega * omega;
-            let f_axial = (self.cyl[c].th.p - CRANKCASE_PRESSURE) * kin.piston_area() + self.cfg.crank.m_alt * accel;
+            let f_axial = (cy.th.p - CRANKCASE_PRESSURE) * kin.piston_area() + self.cfg.crank.m_alt * accel;
             let f_lat = f_axial * kin.rod_angle(t1).tan();
-            if f_lat * self.cyl[c].side_force_prev < 0.0 {
+            if f_lat * cy.side_force_prev < 0.0 {
                 let m_p = PISTON_MASS_SHARE * self.cfg.crank.m_alt;
                 let velocity = (2.0 * f_lat.abs() * PISTON_CLEARANCE / m_p).sqrt();
-                self.impacts.push(ImpactEvent { kind: ImpactKind::PistonSlap, cylinder: c, mass: m_p, velocity });
+                cy.impacts.push(ImpactEvent { kind: ImpactKind::PistonSlap, cylinder: c_index, mass: m_p, velocity });
             }
             if f_lat != 0.0 {
-                self.cyl[c].side_force_prev = f_lat;
+                cy.side_force_prev = f_lat;
             }
         }
 
+        let open = self.any_valve_open(t1, omega);
         // A valve opens while two zones exist: merge them (remaining charge leaves unburned).
-        if self.cyl[c].mode == ZoneMode::Two && self.any_valve_open(t1, omega) {
-            self.end_combustion(c, v)?;
+        if cy.mode == ZoneMode::Two && open {
+            self.end_combustion(cy, v)?;
         }
 
         // Intake valve closing: Woschni reference state, density for turbulence, knock integral reset.
         if Self::crossed(t0, t1, self.cfg.intake_law.closing().si()) {
-            let gamma = {
-                let cy = &self.cyl[c];
-                self.gas.gamma(&fractions(&cy.x.st.mu), cy.th.t_mean)
-            };
-            let cy = &mut self.cyl[c];
             let y = fractions(&cy.x.st.mu);
+            let gamma = self.gas.gamma(&y, cy.th.t_mean);
             cy.ivc_ref = Some(WoschniReference { p_r: cy.th.p, t_r: cy.th.t_mean, v_r: v, gamma });
             cy.rho_ivc = cy.x.st.mass() / v;
             cy.knock.reset();
@@ -1282,34 +1322,30 @@ impl Engine {
             && self.ignition
             && omega < self.cfg.rev_limit
             && Self::crossed(t0, t1, CYCLE - self.cfg.effective_advance(omega))
-            && self.cyl[c].mode == ZoneMode::Single
-            && !self.any_valve_open(t1, omega)
+            && cy.mode == ZoneMode::Single
+            && !open
         {
-            self.start_combustion(c, v)?;
+            self.start_combustion(cy, v)?;
         }
 
         // Knock integral during the closed part of the cycle.
         if self.cfg.knock {
-            let closed = !self.any_valve_open(t1, omega);
             let (dt, octane) = (self.dt, self.cfg.octane);
-            let cy = &mut self.cyl[c];
             if cy.comb.active && !cy.comb.knocking {
                 let onset = cy.knock.step(dt, cy.th.p, cy.th.t_u, octane, t1);
                 if onset || cy.knock.integral >= 1.0 {
                     cy.comb.knocking = true;
                     cy.acc.knock_angle = Some(Self::angle_atdc_deg(t1));
                 }
-            } else if !cy.comb.active && cy.ivc_ref.is_some() && closed {
+            } else if !cy.comb.active && cy.ivc_ref.is_some() && !open {
                 // Pre-spark chemistry also counts towards the Livengood-Wu integral.
                 cy.knock.step(dt, cy.th.p, cy.th.t_u, octane, t1);
             }
         }
 
         // Burn progress and end of combustion.
-        if self.cyl[c].comb.active {
+        if cy.comb.active {
             let fuel_charge_ratio = self.gas.phi(&self.y_intake).min(1.0) / (1.0 + self.gas.afr_st);
-            let afr = self.gas.afr_st;
-            let cy = &mut self.cyl[c];
             let xb = total(&cy.x.st.mb) / cy.comb.m_charge;
             for (i, lim) in [0.1, 0.5, 0.9].iter().enumerate() {
                 if cy.acc.burn_angles[i].is_none() && xb >= *lim {
@@ -1317,51 +1353,59 @@ impl Engine {
                 }
             }
             let mu = &cy.x.st.mu;
-            let burnable = mu[FUEL].min(mu[AIR] / afr);
+            let burnable = mu[FUEL].min(mu[AIR] / self.gas.afr_st);
             if burnable <= 1e-4 * cy.comb.m_charge * fuel_charge_ratio {
-                self.end_combustion(c, v)?;
+                self.end_combustion(cy, v)?;
             }
         }
 
-        // Cylinder cycle boundary at its gas-exchange TDC (360° after its firing TDC), before
-        // recording the trace point so that the step crossing it starts the new trace.
+        // Cylinder cycle boundary at its gas-exchange TDC (360° after its firing TDC); the trace of
+        // the step crossing it starts the new cycle trace (see `trace_point`).
         if Self::crossed(t0, t1, 2.0 * PI) {
-            self.finish_cylinder_cycle(c);
+            self.finish_cylinder_cycle(cy);
+            cy.cycle_closed = true;
         }
-
-        if self.record_trace && c == self.trace_cylinder {
-            let cy = &self.cyl[c];
-            let r = self.flame_radius(cy.mode, &cy.x.st, &cy.th, cy.x.m_e, self.gap(t1));
-            let first = |k: ValveKind| self.cfg.layout.valves.iter().position(|vv| vv.kind == k);
-            let li = first(ValveKind::Intake).map(|i| self.lift_local(i, t1, omega)).unwrap_or(0.0);
-            let le = first(ValveKind::Exhaust).map(|i| self.lift_local(i, t1, omega)).unwrap_or(0.0);
-            let point = TracePoint {
-                angle_deg: Self::angle_atdc_deg(t1),
-                p: cy.th.p,
-                v,
-                t_u: cy.th.t_u,
-                t_b: cy.th.t_b,
-                x_b: if cy.comb.m_charge > 0.0 { total(&cy.x.st.mb) / cy.comb.m_charge } else { 0.0 },
-                flame_radius: r,
-                lift_intake: li,
-                lift_exhaust: le,
-                mdot_intake: total(&a.m_in[0]),
-                mdot_exhaust: total(&a.m_in[1]),
-            };
-            self.trace.push(point);
-        }
-
         Ok(())
     }
 
-    fn start_combustion(&mut self, c: usize, v: f64) -> Result<(), SimError> {
-        let u_factor = (self.cfg.cyclic_variability * self.normal()).exp();
-        let gap = self.gap(self.theta - self.cyl[c].phase);
+    /// Records the trace point of the traced cylinder (serial, after the parallel events).
+    fn trace_point(&mut self, a: &Aux) -> Result<(), SimError> {
+        let c = self.trace_cylinder;
+        if self.cyl[c].cycle_closed {
+            self.last_trace = std::mem::take(&mut self.trace);
+        }
+        let omega = self.omega;
+        let t1 = self.theta - self.cyl[c].phase;
+        let v = self.cfg.kin.volume(t1);
+        let cy = &self.cyl[c];
+        let r = self.flame_radius(cy.mode, &cy.x.st, &cy.th, cy.x.m_e, self.gap(t1));
+        let first = |k: ValveKind| self.cfg.layout.valves.iter().position(|vv| vv.kind == k);
+        let li = first(ValveKind::Intake).map(|i| self.lift_local(i, t1, omega)).unwrap_or(0.0);
+        let le = first(ValveKind::Exhaust).map(|i| self.lift_local(i, t1, omega)).unwrap_or(0.0);
+        let point = TracePoint {
+            angle_deg: Self::angle_atdc_deg(t1),
+            p: cy.th.p,
+            v,
+            t_u: cy.th.t_u,
+            t_b: cy.th.t_b,
+            x_b: if cy.comb.m_charge > 0.0 { total(&cy.x.st.mb) / cy.comb.m_charge } else { 0.0 },
+            flame_radius: r,
+            lift_intake: li,
+            lift_exhaust: le,
+            mdot_intake: total(&a.m_in[0]),
+            mdot_exhaust: total(&a.m_in[1]),
+        };
+        self.trace.push(point);
+        Ok(())
+    }
+
+    fn start_combustion(&self, cy: &mut Cyl, v: f64) -> Result<(), SimError> {
+        let u_factor = (self.cfg.cyclic_variability * normal(&mut cy.rng)).exp();
+        let local = self.theta - cy.phase;
+        let gap = self.gap(local);
         let v_k = self.flame.as_ref().map(|f| f.volume(KERNEL_RADIUS, gap)).unwrap_or(0.0);
         let wiebe = self.cfg.combustion == CombustionKind::Wiebe;
-        let local = self.theta - self.cyl[c].phase;
         let gas = &self.gas;
-        let cy = &mut self.cyl[c];
         let th = cy.th;
         let rho_u = cy.x.st.unburned_density(gas, &th);
         let m_k = (rho_u * v_k).max(1e-9 * cy.x.st.mass());
@@ -1385,16 +1429,14 @@ impl Engine {
         Ok(())
     }
 
-    fn end_combustion(&mut self, c: usize, v: f64) -> Result<(), SimError> {
-        let gas = &self.gas;
-        let cy = &mut self.cyl[c];
+    fn end_combustion(&self, cy: &mut Cyl, v: f64) -> Result<(), SimError> {
         cy.x.st.collapse();
         cy.mode = ZoneMode::Single;
         cy.comb.active = false;
         cy.comb.knocking = false;
         cy.x.m_e = 0.0;
         let guess = Thermo { t_u: cy.th.t_mean, ..cy.th };
-        cy.th = cy.x.st.thermo(gas, ZoneMode::Single, v, &guess)?;
+        cy.th = cy.x.st.thermo(&self.gas, ZoneMode::Single, v, &guess)?;
         Ok(())
     }
 
@@ -1439,20 +1481,6 @@ impl Engine {
         }
     }
 
-    /// Standard normal deviate (Box–Muller on a SplitMix64 sequence: deterministic for a given seed).
-    fn normal(&mut self) -> f64 {
-        let mut next = || {
-            self.rng = self.rng.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut z = self.rng;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            z ^= z >> 31;
-            ((z >> 11) as f64 + 0.5) / (1u64 << 53) as f64
-        };
-        let (u1, u2) = (next(), next());
-        (-2.0 * u1.ln()).sqrt() * (TAU * u2).cos()
-    }
-
     /// Gas state at each mouth during the last step (same order as [`Self::mouths`]).
     pub fn mouth_states(&self, out: &mut Vec<MouthState>) {
         out.clear();
@@ -1482,16 +1510,11 @@ impl Engine {
         self.port_heat
     }
 
-    /// Closes the cycle of cylinder `c` at its gas-exchange TDC.
-    fn finish_cylinder_cycle(&mut self, c: usize) {
+    /// Closes the cycle of a cylinder at its gas-exchange TDC.
+    fn finish_cylinder_cycle(&self, cy: &mut Cyl) {
         let vd = self.cfg.kin.displacement();
-        let record = self.record_trace && c == self.trace_cylinder;
-        let cy = &mut self.cyl[c];
         let acc = std::mem::take(&mut cy.acc);
         cy.acc.u_start = cy.x.st.u;
-        if record {
-            self.last_trace = std::mem::take(&mut self.trace);
-        }
         if acc.partial {
             return; // partial first cycle
         }
@@ -1669,4 +1692,18 @@ impl Engine {
     pub fn wall_temperatures(&self) -> Vec<(&'static str, f64)> {
         (0..self.walls.net.node_count()).map(|n| (self.walls.net.name(n), self.walls.net.temperature(n))).collect()
     }
+}
+
+/// Standard normal deviate (Box–Muller on a SplitMix64 sequence: deterministic for a given seed).
+fn normal(rng: &mut u64) -> f64 {
+    let mut next = || {
+        *rng = rng.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = *rng;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        ((z >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+    };
+    let (u1, u2) = (next(), next());
+    (-2.0 * u1.ln()).sqrt() * (TAU * u2).cos()
 }

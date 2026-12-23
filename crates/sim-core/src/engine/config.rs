@@ -242,7 +242,7 @@ pub struct EngineConfig {
     /// Threads stepping the pipes (0 = automatic from the cell count and the available cores).
     pub threads: usize,
     /// Internal rate = `rate_multiplier` × 48 kHz.
-    pub rate_multiplier: u32,
+    pub rate_multiplier: f64,
     /// Flame table resolution (radius, gap).
     pub flame_table_size: (usize, usize),
 }
@@ -400,7 +400,7 @@ impl EngineConfig {
             thermal_start,
             thermal_acceleration: t.number_or("thermal.acceleration", 1.0)?.max(1.0),
             threads: t.number_or("simulation.threads", 0.0)?.clamp(0.0, 16.0) as usize,
-            rate_multiplier: t.number_or("simulation.rate_multiplier", 2.0)?.clamp(1.0, 8.0) as u32,
+            rate_multiplier: snap_rate(t.number_or("simulation.rate_multiplier", 2.0)?),
             flame_table_size: (64, 32),
         })
     }
@@ -467,7 +467,7 @@ impl EngineConfig {
 /// ```
 fn parse_cylinders(t: &Table, bore: f64) -> Result<(Vec<CylinderPlacement>, Arrangement), PresetError> {
     let invalid = |key: &str, msg: String| PresetError::Invalid { key: key.into(), msg };
-    let n = if t.has("engine.cylinders") { t.count("engine.cylinders", 1, 16)? } else { 1 };
+    let n = if t.has("engine.cylinders") { t.count("engine.cylinders", 1, 32)? } else { 1 };
     let arrangement = match t.choice_or("engine.arrangement", &["inline", "v", "flat"], "inline")?.as_str() {
         "v" => Arrangement::V { bank_angle: t.quantity_or("engine.bank_angle", Dim::Angle, 90f64.to_radians())? },
         "flat" => Arrangement::Flat,
@@ -518,6 +518,24 @@ fn parse_cylinders(t: &Table, bore: f64) -> Result<(Vec<CylinderPlacement>, Arra
         })
         .collect();
     Ok((cylinders, arrangement))
+}
+
+/// Internal rate multiplier of 48 kHz, snapped to {0.5, 1, 2, 4}.
+///
+/// 0.5 (24 kHz) halves the cost of every physical model, for large engines in real time: the gas
+/// dynamics are resolved to ~1.5 kHz by the duct cells anyway, and the sound is computed at 24 kHz
+/// and up-sampled to 48 kHz (half-band interpolator, no content above 12 kHz) **[S]**. 2 and 4 are
+/// finer (offline).
+pub fn snap_rate(x: f64) -> f64 {
+    if x < 0.75 {
+        0.5
+    } else if x < 1.5 {
+        1.0
+    } else if x < 3.0 {
+        2.0
+    } else {
+        4.0
+    }
 }
 
 fn bool_or(t: &Table, path: &str, default: bool) -> bool {

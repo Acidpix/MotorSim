@@ -92,7 +92,7 @@ fn main() {
         cfg.layout.exhaust_valves().count(),
         cfg.layout.plugs.len(),
         cfg.combustion,
-        1e6 / (cfg.rate_multiplier as f64 * 48_000.0)
+        1e6 / (cfg.rate_multiplier * 48_000.0)
     );
 
     // 1. Speed sweep at thermal steady state.

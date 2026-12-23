@@ -126,7 +126,7 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
         p("inertia.flywheel", "Inertie", "Inertie du volant", "kg·cm²", 1e4, 0.005, 1.0, Hot, "Moment d'inertie vilebrequin + volant."),
         ParamSpec { display_offset: -273.15, ..p("thermal.ambient_temperature", "Thermique", "Température ambiante", "°C", 1.0, 233.15, 323.15, Rebuild, "Température de l'air (admission, refroidissement).") },
         p("thermal.acceleration", "Thermique", "Accélération thermique", "×", 1.0, 1.0, 1000.0, Hot, "Divise les capacités thermiques pour chauffer plus vite (transitoire non physique si > 1)."),
-        count("simulation.rate_multiplier", "Simulation", "Fréquence interne (× 48 kHz)", 1.0, 4.0, "1 = temps réel sur un cœur ; 2 ou 4 = plus fin (hors ligne)."),
+        p("simulation.rate_multiplier", "Simulation", "Fréquence interne", "kHz", 48.0, 0.5, 4.0, Rebuild, "Fréquence du calcul physique : 24 kHz (gros moteurs en temps réel, son jusqu'à 12 kHz), 48 kHz (défaut temps réel), 96 ou 192 kHz (plus fin, hors ligne)."),
     ];
     if let Some(d) = &cfg.ducts {
         for pp in &d.pipes {
@@ -184,7 +184,7 @@ pub fn get(cfg: &EngineConfig, id: &str) -> Option<f64> {
         "inertia.flywheel" => cfg.crank.j0,
         "thermal.ambient_temperature" => cfg.ambient_temperature,
         "thermal.acceleration" => cfg.thermal_acceleration,
-        "simulation.rate_multiplier" => cfg.rate_multiplier as f64,
+        "simulation.rate_multiplier" => cfg.rate_multiplier,
         _ => {
             let (kind, name, field) = pipe_name(id)?;
             let d = cfg.ducts.as_ref()?;
@@ -272,10 +272,7 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
         "inertia.flywheel" => cfg.crank.j0 = v,
         "thermal.ambient_temperature" => cfg.ambient_temperature = v,
         "thermal.acceleration" => cfg.thermal_acceleration = v.max(1.0),
-        "simulation.rate_multiplier" => {
-            let n = v.round() as u32;
-            cfg.rate_multiplier = if n >= 3 { 4 } else { n.max(1) };
-        }
+        "simulation.rate_multiplier" => cfg.rate_multiplier = crate::engine::config::snap_rate(v),
         _ => {
             let (kind, name, field) = pipe_name(id).ok_or_else(|| format!("unknown parameter '{id}'"))?;
             let d = cfg.ducts.as_mut().ok_or("no ducts")?;

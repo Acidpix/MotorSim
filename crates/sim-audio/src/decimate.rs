@@ -213,6 +213,63 @@ impl Decimator {
     }
 }
 
+/// Streaming ×2 interpolator from 24 kHz to 48 kHz (internal rate 0.5 × 48 kHz).
+///
+/// Zero-stuffing followed by the same Kaiser half-band design as the decimator, at 48 kHz with its
+/// cutoff at 12 kHz (pass band to 10.5 kHz, stop band from 13.5 kHz, 100 dB), gain 2. The images
+/// of the 24 kHz signal above 12 kHz are removed; nothing above 12 kHz is created.
+#[derive(Debug, Clone)]
+pub struct Interpolator {
+    taps: Vec<f64>,
+    half: usize,
+    ring: Vec<f64>,
+    mask: usize,
+    count: usize,
+}
+
+/// Pass-band edge of the interpolator, Hz.
+pub const INTERP_PASS_HZ: f64 = 10_500.0;
+/// Stop-band edge of the interpolator, Hz.
+pub const INTERP_STOP_HZ: f64 = 13_500.0;
+
+impl Interpolator {
+    /// Creates the interpolator (coefficients designed here).
+    pub fn new() -> Self {
+        let (taps, half, _) = design_half_band(crate::OUTPUT_RATE_HZ, INTERP_PASS_HZ, INTERP_STOP_HZ, DESIGN_ATTENUATION_DB);
+        let cap = (2 * half + 1).next_power_of_two();
+        Self { taps, half, ring: vec![0.0; cap], mask: cap - 1, count: 0 }
+    }
+
+    fn filter_one(&mut self, x: f64) -> f64 {
+        self.ring[self.count & self.mask] = x;
+        let c = self.count;
+        self.count += 1;
+        let mut acc = 0.0;
+        for (i, &h) in self.taps.iter().enumerate() {
+            if h != 0.0 && c >= i {
+                acc += h * self.ring[(c - i) & self.mask];
+            }
+        }
+        acc
+    }
+
+    /// Pushes one 24 kHz sample and returns the two 48 kHz samples. Does not allocate.
+    pub fn push(&mut self, x: f64) -> [f64; 2] {
+        [2.0 * self.filter_one(x), 2.0 * self.filter_one(0.0)]
+    }
+
+    /// Streaming latency, s.
+    pub fn group_delay_s(&self) -> f64 {
+        self.half as f64 / crate::OUTPUT_RATE_HZ
+    }
+}
+
+impl Default for Interpolator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,5 +403,21 @@ mod tests {
         );
         println!("N = 4: group delay {:.1} us", d4.group_delay_s() * 1e6);
         assert!(d2.group_delay_s() > 0.0 && d4.group_delay_s() > d2.group_delay_s());
+    }
+
+    /// A 24 kHz tone below 10 kHz comes out at 48 kHz with unit gain; its image (24 kHz − f) is
+    /// suppressed by the design attenuation.
+    #[test]
+    fn interpolator_passes_tone_and_rejects_image() {
+        let mut it = Interpolator::new();
+        let (f, amp) = (3_000.0, 1.0);
+        let mut y = Vec::new();
+        for n in 0..12_000 {
+            let x = amp * (2.0 * PI * f * n as f64 / 24_000.0).sin();
+            y.extend_from_slice(&it.push(x));
+        }
+        let y = y.split_off(2_000);
+        assert!((amplitude_at(&y, f) - amp).abs() < 1e-3, "{}", amplitude_at(&y, f));
+        assert!(amplitude_at(&y, 24_000.0 - f) < 1e-4, "image {}", amplitude_at(&y, 24_000.0 - f));
     }
 }
