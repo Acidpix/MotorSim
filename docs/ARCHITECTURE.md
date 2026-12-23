@@ -992,5 +992,32 @@ L'interface du jalon 4 est fonctionnelle mais brute. Une refonte est demandée :
     réglables ; boutons pour le reste ;
   - écran d'assignation « appuyez sur une touche » ; profils sauvegardés en TOML.
 - **Ergonomie** : réglages avec recherche, presets favoris, comparaison de configurations.
+- **Maquette de référence** (fournie le 23/12/2026) : [`design/Designer.png`](../design/Designer.png).
+  C'est une **inspiration, pas une spécification** : l'interface n'a pas à la reproduire exactement.
+  Ce qu'on en retient :
+  - **barre de navigation supérieure** à onglets (Accueil, Configuration, Simulation, Analyse,
+    Comparaison, Bibliothèque) et **barre d'état** en bas (état de la simulation, moteur, conditions
+    ambiantes, temps simulé) ;
+  - **grille de cartes** sur fond sombre bleu nuit : titre de carte avec liseré d'accent bleu, coins
+    arrondis, icône d'agrandissement, séparateurs fins ;
+  - **carte « Moteur »** : fiche technique (architecture, cylindrée, alésage, course, rapport
+    volumétrique, distribution, régime maxi) ; **carte « Configuration »** : menu par sous-système
+    (architecture, distribution, admission, alimentation, échappement, électronique) qui ouvre les
+    réglages correspondants ;
+  - **grande vue centrale du moteur** avec sélecteur de vue (ici un rendu 3D ; chez nous la coupe 2D,
+    la culasse, les conduits, la distribution) ;
+  - **rangée d'instruments** : grandes valeurs numériques avec icône et barre de niveau (régime,
+    puissance, couple, températures d'huile et de liquide, pression d'huile, consommation) ;
+  - **carte « Conditions »** (température et pression ambiantes, humidité, température initiale du
+    liquide) ;
+  - **graphes intégrés** : courbes couple/puissance à double axe, données temps réel défilantes avec
+    légende à cases à cocher, CSE en fonction du régime, **carte de rendement** (régime × charge,
+    échelle de couleurs) ;
+  - **contrôle de simulation** compact : lecture/pause/arrêt, régime cible, papillon, durée.
+  Adaptations à MotorSim : les valeurs affichées sont des **résultats de simulation** (jamais des
+  données constructeur), les cartes deviennent des widgets ancrables (point 1), et on ajoute ce que la
+  maquette n'a pas : contrôle du temps (ralenti, pas à pas), pistes audio, spectre, ondes dans les conduits.
+  Les grandeurs absentes du modèle (pression d'huile, humidité) n'apparaissent que lorsqu'elles seront
+  simulées. La carte de rendement demande un balayage régime × charge du banc (extension du §9).
 - **Calendrier** à décider avec l'utilisateur. Le cœur reste découplé de l'affichage (`EngineSnapshot`,
   registre de paramètres), donc la refonte ne touche que la crate `app`.
