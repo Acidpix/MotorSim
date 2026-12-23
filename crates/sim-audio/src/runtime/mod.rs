@@ -1,0 +1,368 @@
+//! Real-time simulation runtime: simulation thread, speed modes, checkpoints, audio output
+//! (milestone 3, architecture §8).
+//!
+//! # Threads and exchanges
+//!
+//! * **Simulation thread** (owned by [`Runtime`]): applies queued commands, steps the
+//!   [`SimModel`], feeds every [`AcousticFrame`](crate::model::AcousticFrame) to the
+//!   [`FrameRenderer`], and pushes the 48 kHz multi-track output (one `f32` per track per frame,
+//!   in Pa) into an `rtrb` ring. In real time it keeps that ring at `target_fill_ms`, which paces
+//!   the simulation on the audio clock. If the device rate is not 48 kHz, resampling (`rubato`) is
+//!   done here, never in the callback.
+//! * **Audio callback** ([`CallbackMixer::process`]): pops frames, applies per-track
+//!   gain/mute/solo and master gain (atomics), converts Pa to output units and writes the mono
+//!   mix to every device channel. No allocation, no lock. Underrun: short fade to zero, event
+//!   counted.
+//! * **UI -> simulation**: one `rtrb` queue of messages (commands, mode changes, rewinds, resets),
+//!   so their order is preserved. **Simulation -> UI**: telemetry through an `rtrb` queue (about
+//!   60 Hz; [`Runtime::try_telemetry`] returns the newest) and statistics through atomics.
+//!
+//! # Sound and speed modes
+//!
+//! Only [`SpeedMode::RealTime`] produces sound. In every other mode the audio gate is closed
+//! immediately by the handle: the callback fades to silence in 20 ms. Playing slowed audio would be
+//! pitch-shifting, which is forbidden. Returning to real time flushes the ring and fades in. The
+//! time step is the same in all modes, so the frames fed to the renderer are identical whatever the
+//! speed (commands are applied between steps, in queue order).
+//!
+//! # Checkpoints
+//!
+//! At each cycle start a clone of the model is stored (ring of the last
+//! [`RuntimeConfig::checkpoint_count`]). [`Runtime::rewind_to_cycle_start`] restores one. The
+//! renderer is not part of a checkpoint (it is not `Clone`): its filter state simply continues, so
+//! a stateful renderer may differ slightly for its first few milliseconds after a rewind.
+
+mod mixer;
+mod output;
+mod sim;
+#[cfg(test)]
+mod tests;
+
+pub use mixer::{CallbackMixer, FADE_SECONDS, MixerShared};
+pub use output::{CpalOutput, NullOutput, OutputBackend, OutputConfig};
+
+use crate::model::{FrameRenderer, ModelCommand, SimModel};
+use rtrb::{Consumer, Producer, RingBuffer};
+use sim::{Msg, RtShared, Sim, Sink};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::thread::JoinHandle;
+
+/// Errors of the runtime.
+#[derive(Debug, thiserror::Error)]
+pub enum RuntimeError {
+    /// The audio device or its backend failed.
+    #[error("audio device: {0}")]
+    Device(String),
+    /// The resampler could not be built.
+    #[error("resampler: {0}")]
+    Resampler(String),
+    /// The renderer declares no track.
+    #[error("the renderer has no output track")]
+    NoTracks,
+    /// The control queue to the simulation thread is full (message dropped).
+    #[error("control queue full")]
+    QueueFull,
+    /// The simulation thread could not be spawned.
+    #[error("cannot spawn the simulation thread: {0}")]
+    Spawn(String),
+}
+
+/// How much to advance in [`SpeedMode::Step`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum StepAmount {
+    /// A number of internal steps.
+    Steps(u64),
+    /// Crank degrees (advance until the crank angle has increased by this much).
+    CrankDegrees(f64),
+    /// Advance to the n-th next cycle start.
+    Cycles(u32),
+}
+
+/// Simulation speed mode (architecture §8.2).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SpeedMode {
+    /// 1x, paced on the audio clock, sound on.
+    RealTime,
+    /// Paced at `k` x real time, `k` in [1e-5, 1); sound fades out and stays silent.
+    SlowMotion {
+        /// Speed ratio.
+        k: f64,
+    },
+    /// No simulation step.
+    Pause,
+    /// Runs the given amount then pauses.
+    Step(StepAmount),
+    /// As fast as the CPU allows, silent.
+    Maximum,
+}
+
+/// Mode as reported in [`RuntimeStats`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ModeKind {
+    /// Real time.
+    RealTime = 0,
+    /// Slowed-down simulation.
+    SlowMotion = 1,
+    /// Paused.
+    Pause = 2,
+    /// Executing a step request.
+    Step = 3,
+    /// Maximum speed.
+    Maximum = 4,
+}
+
+impl ModeKind {
+    fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::RealTime,
+            1 => Self::SlowMotion,
+            3 => Self::Step,
+            4 => Self::Maximum,
+            _ => Self::Pause,
+        }
+    }
+}
+
+/// Runtime statistics (a snapshot of atomics; refreshed about every 250 ms by the simulation thread).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RuntimeStats {
+    /// Current mode.
+    pub mode: ModeKind,
+    /// Internal steps executed since the start (rewinds do not decrease it).
+    pub steps: u64,
+    /// `steps * dt`, s.
+    pub sim_time: f64,
+    /// Achieved real-time factor (simulated seconds per wall second), over the last ~250 ms.
+    pub rtf_achieved: f64,
+    /// Requested factor: 1 in real time, `k` in slow motion, 0 paused or stepping, infinity at maximum.
+    pub rtf_requested: f64,
+    /// Audio ring fill, ms of device-rate audio.
+    pub ring_fill_ms: f64,
+    /// Underrun events counted by the callback.
+    pub underruns: u64,
+    /// Frames written to the device by the callback (device rate).
+    pub frames_played: u64,
+    /// Frames dropped because the ring was full.
+    pub ring_overflows: u64,
+}
+
+/// Runtime configuration.
+#[derive(Debug, Clone)]
+pub struct RuntimeConfig {
+    /// Real-time ring fill the simulation maintains, ms (20-40 recommended).
+    pub target_fill_ms: f64,
+    /// Capacity of the audio ring, ms.
+    pub ring_ms: f64,
+    /// Pressure that maps to digital full scale, Pa (default 20 Pa, about 120 dB SPL).
+    pub pa_per_full_scale: f32,
+    /// Number of cycle-start checkpoints kept.
+    pub checkpoint_count: usize,
+    /// Capacity of the UI -> simulation message queue.
+    pub command_queue: usize,
+    /// Mode at start-up (use [`SpeedMode::Pause`] to queue commands before anything runs).
+    pub initial_mode: SpeedMode,
+}
+
+impl Default for RuntimeConfig {
+    fn default() -> Self {
+        Self {
+            target_fill_ms: 40.0,
+            ring_ms: 120.0,
+            pa_per_full_scale: 20.0,
+            checkpoint_count: 20,
+            command_queue: 4096,
+            initial_mode: SpeedMode::RealTime,
+        }
+    }
+}
+
+/// Handle to the running simulation. Dropping it shuts everything down cleanly.
+pub struct Runtime<M: SimModel> {
+    tx: Producer<Msg<M>>,
+    tel: Consumer<M::Telemetry>,
+    mixer: Arc<MixerShared>,
+    rt: Arc<RtShared>,
+    sim: Option<JoinHandle<()>>,
+    output: Option<Box<dyn Send>>,
+    track_names: Vec<String>,
+    output_config: OutputConfig,
+}
+
+impl<M: SimModel> Runtime<M> {
+    /// Starts the runtime on the default audio device.
+    pub fn start_default(model: M, renderer: Box<dyn FrameRenderer>) -> Result<Self, RuntimeError> {
+        Self::start(model, renderer, Box::new(CpalOutput::new()), RuntimeConfig::default())
+    }
+
+    /// Starts the simulation thread and the output backend.
+    pub fn start(
+        model: M,
+        renderer: Box<dyn FrameRenderer>,
+        mut backend: Box<dyn OutputBackend>,
+        config: RuntimeConfig,
+    ) -> Result<Self, RuntimeError> {
+        let track_names = renderer.track_names();
+        let tracks = track_names.len();
+        if tracks == 0 {
+            return Err(RuntimeError::NoTracks);
+        }
+        let out_cfg = backend.config()?;
+        let capacity_frames = ((config.ring_ms * 1e-3 * out_cfg.sample_rate as f64) as usize).max(256);
+        let (prod, cons) = RingBuffer::<f32>::new(capacity_frames * tracks);
+        let mixer = Arc::new(MixerShared::new(tracks, config.pa_per_full_scale));
+        let cb = CallbackMixer::new(cons, Arc::clone(&mixer), out_cfg.channels, out_cfg.sample_rate);
+        let sink = Sink::new(prod, capacity_frames * tracks, tracks, out_cfg.sample_rate)?;
+        let (tx, msgs) = RingBuffer::<Msg<M>>::new(config.command_queue.max(16));
+        let (tel_tx, tel) = RingBuffer::<M::Telemetry>::new(4);
+        let rt = Arc::new(RtShared::default());
+        let initial_mode = config.initial_mode;
+        let sim_state = Sim {
+            model,
+            renderer,
+            sink,
+            msgs,
+            tel: tel_tx,
+            mixer: Arc::clone(&mixer),
+            rt: Arc::clone(&rt),
+            cfg: config,
+            device_rate: out_cfg.sample_rate,
+            tracks,
+            initial_mode,
+        };
+        let sim = std::thread::Builder::new()
+            .name("motorsim-sim".into())
+            .spawn(move || sim::run(sim_state))
+            .map_err(|e| RuntimeError::Spawn(e.to_string()))?;
+        let output = match backend.start(cb) {
+            Ok(o) => o,
+            Err(e) => {
+                rt.shutdown.store(true, Ordering::Release);
+                let _ = sim.join();
+                return Err(e);
+            }
+        };
+        Ok(Self {
+            tx,
+            tel,
+            mixer,
+            rt,
+            sim: Some(sim),
+            output: Some(output),
+            track_names,
+            output_config: out_cfg,
+        })
+    }
+
+    fn post(&mut self, m: Msg<M>) -> Result<(), RuntimeError> {
+        self.tx.push(m).map_err(|_| RuntimeError::QueueFull)
+    }
+
+    /// Queues a model command (applied between two steps, in order with the other messages).
+    pub fn send(&mut self, cmd: ModelCommand) -> Result<(), RuntimeError> {
+        self.post(Msg::Command(cmd))
+    }
+
+    /// Changes the speed mode. Any mode but real time closes the audio gate immediately.
+    pub fn set_mode(&mut self, mode: SpeedMode) -> Result<(), RuntimeError> {
+        if mode != SpeedMode::RealTime {
+            self.mixer.gate.store(false, Ordering::Release);
+        }
+        self.post(Msg::Mode(mode))
+    }
+
+    /// Runs `amount` then pauses (shorthand for `set_mode(SpeedMode::Step(amount))`).
+    pub fn step(&mut self, amount: StepAmount) -> Result<(), RuntimeError> {
+        self.set_mode(SpeedMode::Step(amount))
+    }
+
+    /// Restores the checkpoint `n_back` cycles before the most recent cycle start (0 = the start
+    /// of the current cycle), clamped to the oldest checkpoint. Audio fades out and back in.
+    pub fn rewind_to_cycle_start(&mut self, n_back: usize) -> Result<(), RuntimeError> {
+        self.mixer.gate.store(false, Ordering::Release);
+        self.post(Msg::Rewind(n_back))
+    }
+
+    /// Replaces the model with `model` without a click (fade out, swap, fade in) and clears the
+    /// checkpoints.
+    pub fn reset(&mut self, model: M) -> Result<(), RuntimeError> {
+        self.mixer.gate.store(false, Ordering::Release);
+        self.post(Msg::Reset(Box::new(model)))
+    }
+
+    /// Names of the output tracks.
+    pub fn track_names(&self) -> &[String] {
+        &self.track_names
+    }
+
+    /// Format of the output device.
+    pub fn output_config(&self) -> OutputConfig {
+        self.output_config
+    }
+
+    /// Sets a track's linear gain.
+    pub fn set_track_gain(&self, track: usize, gain: f32) {
+        self.mixer.set_track_gain(track, gain);
+    }
+
+    /// Mutes or unmutes a track.
+    pub fn set_track_mute(&self, track: usize, mute: bool) {
+        self.mixer.set_track_mute(track, mute);
+    }
+
+    /// Solos or unsolos a track.
+    pub fn set_track_solo(&self, track: usize, solo: bool) {
+        self.mixer.set_track_solo(track, solo);
+    }
+
+    /// Sets the linear master gain.
+    pub fn set_master_gain(&self, gain: f32) {
+        self.mixer.set_master_gain(gain);
+    }
+
+    /// Sets the Pa-per-full-scale calibration.
+    pub fn set_pa_per_full_scale(&self, pa: f32) {
+        self.mixer.set_pa_per_full_scale(pa);
+    }
+
+    /// Snapshot of the runtime statistics.
+    pub fn stats(&self) -> RuntimeStats {
+        let f = |a: &std::sync::atomic::AtomicU64| f64::from_bits(a.load(Ordering::Relaxed));
+        RuntimeStats {
+            mode: ModeKind::from_u8(self.rt.mode.load(Ordering::Relaxed)),
+            steps: self.rt.steps.load(Ordering::Relaxed),
+            sim_time: f(&self.rt.sim_time),
+            rtf_achieved: f(&self.rt.rtf_achieved),
+            rtf_requested: f(&self.rt.rtf_requested),
+            ring_fill_ms: f(&self.rt.fill_ms),
+            underruns: self.mixer.underruns(),
+            frames_played: self.mixer.frames_out(),
+            ring_overflows: self.rt.overflows.load(Ordering::Relaxed),
+        }
+    }
+
+    /// The newest telemetry published since the last call, if any.
+    pub fn try_telemetry(&mut self) -> Option<M::Telemetry> {
+        let mut last = None;
+        while let Ok(t) = self.tel.pop() {
+            last = Some(t);
+        }
+        last
+    }
+
+    /// Stops the simulation thread and the audio output, joining both. Idempotent.
+    pub fn shutdown(&mut self) {
+        self.rt.shutdown.store(true, Ordering::Release);
+        if let Some(j) = self.sim.take() {
+            let _ = j.join();
+        }
+        self.output.take();
+    }
+}
+
+impl<M: SimModel> Drop for Runtime<M> {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
