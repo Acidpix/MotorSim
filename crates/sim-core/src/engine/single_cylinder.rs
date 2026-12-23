@@ -1022,6 +1022,12 @@ impl SingleCylinderEngine {
             }
         }
 
+        // Cycle boundary at the gas-exchange TDC (360° after firing TDC), before recording the
+        // trace point so that the step crossing it starts the new trace.
+        if Self::crossed(t0, t1, 2.0 * PI) {
+            self.finish_cycle();
+        }
+
         if self.record_trace {
             let r = self.flame_radius(&self.x.st, &self.th, self.x.m_e, self.gap(t1));
             let first = |k: ValveKind| self.cfg.layout.valves.iter().position(|vv| std::mem::discriminant(&vv.kind) == std::mem::discriminant(&k));
@@ -1042,10 +1048,6 @@ impl SingleCylinderEngine {
             });
         }
 
-        // Cycle boundary at the gas-exchange TDC (360° after firing TDC).
-        if Self::crossed(t0, t1, 2.0 * PI) {
-            self.finish_cycle();
-        }
         Ok(())
     }
 

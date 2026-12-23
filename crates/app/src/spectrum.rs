@@ -154,11 +154,13 @@ impl Spectrum {
     }
 
     /// Latest spectrum, dB SPL (re 20 µPa) of the RMS amplitude of each bin.
+    #[allow(dead_code)] // used by tests and kept for UI extensions
     pub fn levels_db(&self) -> &[f32] {
         &self.db
     }
 
     /// Peak-hold spectrum, dB SPL.
+    #[allow(dead_code)] // used by tests and kept for UI extensions
     pub fn peak_db(&self) -> &[f32] {
         &self.peak
     }

@@ -17,6 +17,8 @@ pub const PA_FULL_SCALE: f32 = 2000.0;
 pub fn load_config(path: &str) -> Result<EngineConfig, String> {
     let mut cfg = EngineConfig::load(path).map_err(|e| format!("{path}: {e}"))?;
     cfg.thermal_start = ThermalStart::Cold;
+    // The engine starts at rest: throttle released (idle stop only).
+    cfg.throttle = 0.0;
     Ok(cfg)
 }
 

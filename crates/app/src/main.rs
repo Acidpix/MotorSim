@@ -60,6 +60,7 @@ struct App {
     solos: Vec<bool>,
     master: f32,
     spectrum: Spectrum,
+    monitor_buf: Vec<f32>,
 }
 
 impl App {
@@ -91,6 +92,7 @@ impl App {
             solos: Vec::new(),
             master: 1.0,
             spectrum: Spectrum::new(),
+            monitor_buf: Vec::with_capacity(16_384),
         };
         app.start_host();
         app
@@ -173,11 +175,11 @@ impl App {
 
     /// Feeds the spectrum analyser with the output mix.
     fn feed_spectrum(&mut self) {
-        // TODO(integrator): once `Runtime::try_monitor(&mut self, out: &mut Vec<f32>)` exists:
-        //   let mut buf = Vec::new();
-        //   if let Some(h) = &mut self.host { h.runtime.try_monitor(&mut buf); }
-        //   self.spectrum.push(&buf);
-        self.spectrum.push(&[]);
+        self.monitor_buf.clear();
+        if let Some(h) = &mut self.host {
+            h.runtime.try_monitor(&mut self.monitor_buf);
+        }
+        self.spectrum.push(&self.monitor_buf);
     }
 
     fn draw(&mut self, ctx: &egui::Context) {
@@ -240,6 +242,9 @@ fn main() -> eframe::Result<()> {
     });
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1500.0, 900.0]),
+        // wgpu (Direct3D 12 / Vulkan / Metal): the default OpenGL backend left the window blank on
+        // some Windows drivers.
+        renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
     eframe::run_native("MotorSim", options, Box::new(|_cc| Ok(Box::new(App::new(cfg, true)))))

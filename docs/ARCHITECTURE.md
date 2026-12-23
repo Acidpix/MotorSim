@@ -926,3 +926,49 @@ Au jalon 2, le mélange est supposé fait à la bouche d'admission **[S]** ; cet
 - Quelques sous-alimentations audio au lancement, pendant le remplissage initial du tampon.
 - Les chocs sont datés à la fin du pas (fraction 0,5) **[S]**.
 - Le frottement à froid (viscosité de l'huile) n'est pas encore modélisé (§23.6, jalon 6).
+
+---
+
+## 25. Notes d'implémentation — jalon 4
+
+**Réalisé** (`cargo run --release -p app`)
+- **Interfaces côté `sim-core`** (aucune dépendance graphique) :
+  - `EngineGeometry` et `EngineSnapshot` (`engine::snapshot`) : cinématique, levées, zones et rayon de flamme,
+    parois, cellules de chaque conduit, volumes, démarreur, dernier cycle ;
+  - registre de paramètres `params::registry/get/set/apply_hot`, avec des libellés français pour l'interface :
+    environ 30 réglages fixes, plus la longueur et le diamètre de chaque conduit, les volumes et les
+    restrictions ;
+  - les réglages « à chaud » s'appliquent au pas suivant, les autres reconstruisent le moteur à froid.
+- **Application egui** (rendu wgpu ; le rendu OpenGL par défaut laissait la fenêtre blanche sur ce poste) :
+  - **barre de temps** : temps réel, pause, maximum, ralenti logarithmique de 10⁻⁵ à 1, pas à pas (1 pas, 1°,
+    10°, 1 cycle), retour au début du cycle ou au cycle précédent, facteur temps réel et sous-alimentations ;
+  - **conduite** : papillon, démarreur à maintenir ou bouton « Démarrer », contact, tenue de régime (banc) ;
+  - **réglages** générés depuis le registre, avec bornes, unités, infobulles et reconstruction signalée ;
+  - **vue « Moteur »** :
+    - coupe animée : vilebrequin, bielle, piston, soupapes inclinées sur le toit, gaz coloré par
+      température, pression ou composition, zone brûlée autour des bougies, parois en température ;
+    - vue de dessus de la culasse avec les fronts de flamme ;
+    - diagramme de distribution circulaire ;
+    - conduits colorés cellule par cellule : en pression relative, les ondes sont visibles ;
+  - **vue « Cycle »** : P-V (option log-log) avec le point courant ; P-θ et fraction brûlée ; levées et
+    débits ;
+  - **vue « Banc »** : balayage en régime thermique établi, avance optimale limitée par le cliquetis en option,
+    8 courbes, export CSV ;
+  - **vue « Son »** : mixage par piste (gain, sourdine, solo), spectre en dB SPL avec maintien des crêtes,
+    spectrogramme d'environ 10 s ;
+  - **instruments** : régime, pression, températures (liquide, huile, soupape d'échappement, piston, culasse,
+    chemise, conduit), thermostat, batterie, avance utilisée, bilan énergétique du dernier cycle, PMI, PME,
+    couple, puissance, rendement volumétrique, CSE, cliquetis.
+
+**Écarts et points à reprendre**
+- Coupe 2D simplifiée :
+  - la zone brûlée est un disque de rayon r_f (pas une vraie coupe de la sphère) **[S, affichage]** ;
+  - le désaxage d'axe de piston n'est pas dessiné ;
+  - les conduits de culasse sont schématiques.
+- Le nom du temps moteur affiché vient du quadrant d'angle, pas des événements de distribution.
+- Le moniteur de spectre ne reçoit des échantillons qu'en temps réel (silence par construction dans les
+  autres modes).
+- Changer de preset rouvre la sortie audio. Une reconstruction qui changerait le nombre de bouches
+  demanderait de recréer le moteur de rendu (aucun réglage actuel ne le fait).
+- Le « ralenti visuel » (rejouer le dernier cycle pendant que la simulation reste en temps réel, §8.2) n'est
+  pas encore fait : seule la simulation ralentie l'est.

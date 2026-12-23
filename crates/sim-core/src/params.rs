@@ -30,9 +30,9 @@ pub enum ApplyKind {
 pub struct ParamSpec {
     /// Identifier (dotted path, same as the preset key where one exists).
     pub id: String,
-    /// Group shown as a collapsible section in the UI.
+    /// Group shown as a collapsible section in the UI (user-facing text, French).
     pub group: &'static str,
-    /// Short label.
+    /// Short label (user-facing text, French).
     pub label: String,
     /// Display unit.
     pub unit: &'static str,
@@ -98,48 +98,48 @@ fn count(id: &str, group: &'static str, label: &str, min: f64, max: f64, tooltip
 pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
     use ApplyKind::{Hot, Rebuild};
     let mut r = vec![
-        p("controls.throttle", "Controls", "Throttle", "%", 100.0, 0.0, 1.0, Hot, "Butterfly opening command."),
-        p("controls.idle_throttle", "Controls", "Idle stop", "%", 100.0, 0.0, 0.3, Hot, "Opening left by the idle stop screw when the throttle is released."),
-        p("ignition.advance", "Ignition", "Spark advance", "° BTDC", DEG, (-10f64).to_radians(), 60f64.to_radians(), Hot, "Advance from `full advance speed` upwards."),
-        p("ignition.cranking_advance", "Ignition", "Cranking advance", "° BTDC", DEG, (-10f64).to_radians(), 30f64.to_radians(), Hot, "Advance while cranking and at low speed."),
-        p("ignition.rev_limit", "Ignition", "Rev limiter", "rpm", RPM, 1000.0 / RPM, 20_000.0 / RPM, Hot, "Ignition is cut above this speed."),
-        count("ignition.n_plugs", "Ignition", "Spark plugs", 1.0, 4.0, "Plugs per cylinder: more flame fronts, faster combustion, less knock."),
-        p("ignition.cyclic_variability", "Ignition", "Cycle-to-cycle variability", "σ ln u′", 1.0, 0.0, 0.5, Hot, "Random variation of the in-cylinder turbulence from cycle to cycle [SE]."),
-        p("mixture.octane", "Mixture", "Octane number", "", 1.0, 70.0, 110.0, Hot, "Knock resistance (Douaud-Eyzat delay)."),
-        p("mixture.phi", "Mixture", "Equivalence ratio", "", 1.0, 0.6, 1.6, Rebuild, "Fuel/air ratio over stoichiometric (1 = stoichiometric, > 1 rich)."),
-        p("starter.free_speed", "Starter", "Starter speed (no load)", "rpm", RPM, 50.0 / RPM, 1500.0 / RPM, Hot, "No-load cranking speed at the crankshaft."),
-        p("starter.stall_torque", "Starter", "Starter stall torque", "N·m", 1.0, 5.0, 400.0, Hot, "Starter torque at the crankshaft at standstill."),
-        p("starter.battery_voltage", "Starter", "Battery voltage", "V", 1.0, 6.0, 14.5, Hot, "Open-circuit voltage: a weak battery cranks slower."),
-        p("starter.decompressor_lift", "Starter", "Decompressor lift", "mm", 1e3, 0.0, 3e-3, Hot, "Exhaust valve lift during compression below the cut-out speed (0 = no decompressor)."),
-        p("geometry.bore", "Geometry", "Bore", "mm", 1e3, 40e-3, 140e-3, Rebuild, "Cylinder diameter."),
-        p("geometry.stroke", "Geometry", "Stroke", "mm", 1e3, 30e-3, 140e-3, Rebuild, "Piston stroke."),
-        p("geometry.rod_length", "Geometry", "Rod length", "mm", 1e3, 60e-3, 300e-3, Rebuild, "Connecting-rod centre distance."),
-        p("geometry.compression_ratio", "Geometry", "Compression ratio", "", 1.0, 6.0, 16.0, Rebuild, "(V_d + V_c)/V_c."),
-        count("valves.n_intake", "Valves", "Intake valves", 1.0, 5.0, "Intake valves per cylinder."),
-        count("valves.n_exhaust", "Valves", "Exhaust valves", 1.0, 4.0, "Exhaust valves per cylinder."),
-        p("valves.intake_opening", "Valves", "Intake cam event start", "°", DEG, 0.0, 720f64.to_radians(), Hot, "Crank angle (0 = firing TDC) where the intake cam event (with ramps) starts."),
-        p("valves.intake_duration", "Valves", "Intake duration", "°", DEG, 120f64.to_radians(), 360f64.to_radians(), Hot, "Intake cam event duration, ramps included."),
-        p("valves.intake_max_lift", "Valves", "Intake lift", "mm", 1e3, 2e-3, 16e-3, Hot, "Maximum intake valve lift."),
-        p("valves.exhaust_opening", "Valves", "Exhaust cam event start", "°", DEG, 0.0, 720f64.to_radians(), Hot, "Crank angle (0 = firing TDC) where the exhaust cam event starts."),
-        p("valves.exhaust_duration", "Valves", "Exhaust duration", "°", DEG, 120f64.to_radians(), 360f64.to_radians(), Hot, "Exhaust cam event duration, ramps included."),
-        p("valves.exhaust_max_lift", "Valves", "Exhaust lift", "mm", 1e3, 2e-3, 16e-3, Hot, "Maximum exhaust valve lift."),
-        p("inertia.flywheel", "Inertia", "Flywheel inertia", "kg·cm²", 1e4, 0.005, 1.0, Hot, "Crankshaft + flywheel moment of inertia."),
-        ParamSpec { display_offset: -273.15, ..p("thermal.ambient_temperature", "Thermal", "Ambient temperature", "°C", 1.0, 233.15, 323.15, Rebuild, "Air temperature (intake, cooling).") },
-        p("thermal.acceleration", "Thermal", "Thermal acceleration", "×", 1.0, 1.0, 1000.0, Hot, "Divides wall heat capacities to warm up faster (non-physical transient when > 1)."),
-        count("simulation.rate_multiplier", "Simulation", "Internal rate (× 48 kHz)", 1.0, 4.0, "1 = real time on one core; 2 or 4 = finer (offline)."),
+        p("controls.throttle", "Commandes", "Papillon", "%", 100.0, 0.0, 1.0, Hot, "Ouverture commandée du papillon."),
+        p("controls.idle_throttle", "Commandes", "Butée de ralenti", "%", 100.0, 0.0, 0.3, Hot, "Ouverture laissée par la vis de butée quand le papillon est relâché."),
+        p("ignition.advance", "Allumage", "Avance", "° av. PMH", DEG, (-10f64).to_radians(), 60f64.to_radians(), Hot, "Avance à l'allumage au-dessus du régime d'avance complète."),
+        p("ignition.cranking_advance", "Allumage", "Avance au démarrage", "° av. PMH", DEG, (-10f64).to_radians(), 30f64.to_radians(), Hot, "Avance pendant le lancement et à bas régime."),
+        p("ignition.rev_limit", "Allumage", "Limiteur de régime", "tr/min", RPM, 1000.0 / RPM, 20_000.0 / RPM, Hot, "L'allumage est coupé au-dessus de ce régime."),
+        count("ignition.n_plugs", "Allumage", "Bougies par cylindre", 1.0, 4.0, "Plus de bougies : plus de fronts de flamme, combustion plus rapide, moins de cliquetis."),
+        p("ignition.cyclic_variability", "Allumage", "Dispersion cycle à cycle", "σ ln u′", 1.0, 0.0, 0.5, Hot, "Variation aléatoire de la turbulence d'un cycle à l'autre [SE]."),
+        p("mixture.octane", "Mélange", "Indice d'octane", "", 1.0, 70.0, 110.0, Hot, "Résistance au cliquetis (délai de Douaud-Eyzat)."),
+        p("mixture.phi", "Mélange", "Richesse", "", 1.0, 0.6, 1.6, Rebuild, "Rapport carburant/air divisé par la stœchiométrie (1 = stœchiométrique, > 1 riche)."),
+        p("starter.free_speed", "Démarreur", "Vitesse du démarreur (à vide)", "tr/min", RPM, 50.0 / RPM, 1500.0 / RPM, Hot, "Vitesse de lancement à vide, ramenée au vilebrequin."),
+        p("starter.stall_torque", "Démarreur", "Couple au calage", "N·m", 1.0, 5.0, 400.0, Hot, "Couple du démarreur au vilebrequin à l'arrêt."),
+        p("starter.battery_voltage", "Démarreur", "Tension batterie", "V", 1.0, 6.0, 14.5, Hot, "Tension à vide : une batterie faible lance moins vite."),
+        p("starter.decompressor_lift", "Démarreur", "Levée du décompresseur", "mm", 1e3, 0.0, 3e-3, Hot, "Levée de soupape d'échappement pendant la compression à bas régime (0 = sans décompresseur)."),
+        p("geometry.bore", "Géométrie", "Alésage", "mm", 1e3, 40e-3, 140e-3, Rebuild, "Diamètre du cylindre."),
+        p("geometry.stroke", "Géométrie", "Course", "mm", 1e3, 30e-3, 140e-3, Rebuild, "Course du piston."),
+        p("geometry.rod_length", "Géométrie", "Longueur de bielle", "mm", 1e3, 60e-3, 300e-3, Rebuild, "Entraxe de la bielle."),
+        p("geometry.compression_ratio", "Géométrie", "Taux de compression", "", 1.0, 6.0, 16.0, Rebuild, "(V_d + V_c)/V_c."),
+        count("valves.n_intake", "Distribution", "Soupapes d'admission", 1.0, 5.0, "Soupapes d'admission par cylindre."),
+        count("valves.n_exhaust", "Distribution", "Soupapes d'échappement", 1.0, 4.0, "Soupapes d'échappement par cylindre."),
+        p("valves.intake_opening", "Distribution", "Début came admission", "°", DEG, 0.0, 720f64.to_radians(), Hot, "Angle (0 = PMH combustion) où commence la came d'admission, rampes comprises."),
+        p("valves.intake_duration", "Distribution", "Durée admission", "°", DEG, 120f64.to_radians(), 360f64.to_radians(), Hot, "Durée de la came d'admission, rampes comprises."),
+        p("valves.intake_max_lift", "Distribution", "Levée admission", "mm", 1e3, 2e-3, 16e-3, Hot, "Levée maximale des soupapes d'admission."),
+        p("valves.exhaust_opening", "Distribution", "Début came échappement", "°", DEG, 0.0, 720f64.to_radians(), Hot, "Angle (0 = PMH combustion) où commence la came d'échappement."),
+        p("valves.exhaust_duration", "Distribution", "Durée échappement", "°", DEG, 120f64.to_radians(), 360f64.to_radians(), Hot, "Durée de la came d'échappement, rampes comprises."),
+        p("valves.exhaust_max_lift", "Distribution", "Levée échappement", "mm", 1e3, 2e-3, 16e-3, Hot, "Levée maximale des soupapes d'échappement."),
+        p("inertia.flywheel", "Inertie", "Inertie du volant", "kg·cm²", 1e4, 0.005, 1.0, Hot, "Moment d'inertie vilebrequin + volant."),
+        ParamSpec { display_offset: -273.15, ..p("thermal.ambient_temperature", "Thermique", "Température ambiante", "°C", 1.0, 233.15, 323.15, Rebuild, "Température de l'air (admission, refroidissement).") },
+        p("thermal.acceleration", "Thermique", "Accélération thermique", "×", 1.0, 1.0, 1000.0, Hot, "Divise les capacités thermiques pour chauffer plus vite (transitoire non physique si > 1)."),
+        count("simulation.rate_multiplier", "Simulation", "Fréquence interne (× 48 kHz)", 1.0, 4.0, "1 = temps réel sur un cœur ; 2 ou 4 = plus fin (hors ligne)."),
     ];
     if let Some(d) = &cfg.ducts {
         for pp in &d.pipes {
-            r.push(p(&format!("pipe.{}.length", pp.name), "Ducts", &format!("{} length", pp.name), "mm", 1e3, 10e-3, 3.0, Rebuild, "Pipe length."));
-            r.push(p(&format!("pipe.{}.diameter", pp.name), "Ducts", &format!("{} diameter", pp.name), "mm", 1e3, 5e-3, 200e-3, Rebuild, "Mean diameter (tapers keep their ratio)."));
+            r.push(p(&format!("pipe.{}.length", pp.name), "Conduits", &format!("{} : longueur", pp.name), "mm", 1e3, 10e-3, 3.0, Rebuild, "Longueur du conduit."));
+            r.push(p(&format!("pipe.{}.diameter", pp.name), "Conduits", &format!("{} : diamètre", pp.name), "mm", 1e3, 5e-3, 200e-3, Rebuild, "Diamètre moyen (les cônes gardent leur rapport)."));
         }
         for v in &d.volumes {
-            r.push(p(&format!("volume.{}.volume", v.name), "Ducts", &format!("{} volume", v.name), "L", 1e3, 0.05e-3, 100e-3, Rebuild, "Volume of the chamber."));
+            r.push(p(&format!("volume.{}.volume", v.name), "Conduits", &format!("{} : volume", v.name), "L", 1e3, 0.05e-3, 100e-3, Rebuild, "Volume de la chambre."));
         }
         for l in &d.links {
             if let crate::engine::ducts::DuctLink::Orifice { a, .. } = l {
                 let name = &d.pipes[a.pipe].name;
-                r.push(p(&format!("orifice.{name}.diameter"), "Ducts", &format!("Restriction after {name}"), "mm", 1e3, 2e-3, 200e-3, Rebuild, "Diameter of the fixed restriction (silencer core, baffle)."));
+                r.push(p(&format!("orifice.{name}.diameter"), "Conduits", &format!("Restriction après {name}"), "mm", 1e3, 2e-3, 200e-3, Rebuild, "Diamètre de la restriction fixe (silencieux, chicane)."));
             }
         }
     }
