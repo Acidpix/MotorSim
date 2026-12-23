@@ -11,8 +11,11 @@
 
 pub mod decimate;
 pub mod mixer;
+pub mod model;
+pub mod physical;
 pub mod radiation;
 pub mod render;
+pub mod runtime;
 pub mod wav;
 
 pub use decimate::{Decimator, StageInfo};
