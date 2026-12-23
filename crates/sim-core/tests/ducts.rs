@@ -213,3 +213,35 @@ fn precision_profile_and_convergence_study() {
         }
     }
 }
+
+/// Published split of the gas-side wall heat (head 37.6–39.8 %, piston 33.5–34.7 %, liner 26.7–27.7 %,
+/// Broatch et al. SAE 2019-24-0091 via Mills et al. SAE 2021-01-1142): after warm-up the split,
+/// averaged over ten cycles (the net liner heat varies by about ±10 % from cycle to cycle), is within
+/// one point of the mid-range values; plain Woschni over-weights the liner on this engine.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn gas_side_heat_split_follows_the_published_ranges() {
+    let run = |split: bool| {
+        let mut c = cfg();
+        if !split {
+            c.surface_split = None;
+        }
+        let mut e = Engine::new(c, rpm(4000.0)).unwrap();
+        e.warm_up(2).unwrap();
+        e.run_cycles(5).unwrap();
+        let mut mean = [0.0; 3];
+        for _ in 0..10 {
+            e.run_cycles(1).unwrap();
+            for (m, x) in mean.iter_mut().zip(e.surface_split()) {
+                *m += x / 10.0;
+            }
+        }
+        mean
+    };
+    let got = run(true);
+    for (g, t) in got.iter().zip(sim_core::engine::config::SURFACE_SPLIT_LITERATURE) {
+        assert!((g - t).abs() < 0.01, "{got:?}");
+    }
+    let plain = run(false);
+    assert!(plain[2] > 0.30, "plain Woschni liner share {plain:?}");
+}

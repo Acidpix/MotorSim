@@ -125,6 +125,7 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
         p("valves.exhaust_max_lift", "Distribution", "Levée échappement", "mm", 1e3, 2e-3, 16e-3, Hot, "Levée maximale des soupapes d'échappement."),
         p("inertia.flywheel", "Inertie", "Inertie du volant", "kg·cm²", 1e4, 0.005, 1.0, Hot, "Moment d'inertie vilebrequin + volant."),
         ParamSpec { display_offset: -273.15, ..p("thermal.ambient_temperature", "Thermique", "Température ambiante", "°C", 1.0, 233.15, 323.15, Rebuild, "Température de l'air (admission, refroidissement).") },
+        count("heat.surface_split", "Thermique", "Répartition publiée culasse/piston/chemise (0/1)", 0.0, 1.0, "Ajuste à chaque cycle un multiplicateur de Woschni par paroi pour que la chaleur des gaz se répartisse comme dans la littérature (culasse 38,7 %, piston 34,1 %, chemise 27,2 % ; Broatch et al., SAE 2019-24-0091, repris par Mills et al., SAE 2021-01-1142), au même total. 0 : Woschni d'origine, même coefficient sur toutes les parois."),
         p("thermal.acceleration", "Thermique", "Accélération thermique", "×", 1.0, 1.0, 1000.0, Hot, "Divise les capacités thermiques pour chauffer plus vite (transitoire non physique si > 1)."),
         count("simulation.precision", "Simulation", "Mode précision (0 = temps réel, 1 = précision)", 0.0, 1.0, "Profil numérique pour la précision physique au détriment du temps réel (usage scientifique) : 192 kHz, mailles × 0,5 (aucun sous-pas dans les conduits, toutes les faces résolues à chaque pas), parois toutes les 0,1 ms, tables de flamme deux fois plus fines. Environ 16 fois plus coûteux. Le choix règle les paramètres ci-dessous, qui restent ajustables. L'erreur de discrétisation restante se mesure par l'étude de convergence de l'onglet Banc."),
         count("simulation.valve_substeps", "Simulation", "Soupapes recalculées à chaque sous-pas (0/1)", 0.0, 1.0, "Résout les faces de soupape à chaque sous-pas CFL du conduit de culasse (exact en conservation). Sans effet quand les conduits n'ont pas de sous-pas (48 kHz et plus). À 20 kHz : écart de PMI ramené de -6 % à -0,3 % sur le monocylindre."),
@@ -191,6 +192,7 @@ pub fn get(cfg: &EngineConfig, id: &str) -> Option<f64> {
         "simulation.rate_multiplier" => cfg.rate_multiplier,
         "simulation.cell_scale" => cfg.cell_scale,
         "simulation.precision" => f64::from(u8::from(cfg.precision)),
+        "heat.surface_split" => f64::from(u8::from(cfg.surface_split.is_some())),
         "simulation.valve_substeps" => f64::from(u8::from(cfg.valve_substeps)),
         "simulation.thermal_step" => cfg.thermal_step,
         _ => {
@@ -283,6 +285,7 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
         "simulation.rate_multiplier" => cfg.rate_multiplier = crate::engine::config::snap_rate(v),
         "simulation.cell_scale" => cfg.cell_scale = v.clamp(crate::engine::config::MIN_CELL_SCALE, crate::engine::config::MAX_CELL_SCALE),
         "simulation.precision" => cfg.apply_precision(v >= 0.5),
+        "heat.surface_split" => cfg.surface_split = (v >= 0.5).then_some(crate::engine::config::SURFACE_SPLIT_LITERATURE),
         "simulation.valve_substeps" => cfg.valve_substeps = v >= 0.5,
         "simulation.thermal_step" => cfg.thermal_step = v.clamp(1e-5, 1e-2),
         _ => {

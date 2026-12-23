@@ -205,6 +205,9 @@ pub struct EngineConfig {
     pub turbulence: TurbulenceModel,
     /// In-cylinder heat transfer.
     pub woschni: Woschni,
+    /// Target cycle-mean split of the gas-side wall heat over head (with valves), piston and liner, or
+    /// `None` for plain Woschni (one coefficient on every surface). See [`SURFACE_SPLIT_LITERATURE`].
+    pub surface_split: Option<[f64; 3]>,
     /// Friction.
     pub friction: ChenFlynn,
     /// Crank-train inertia.
@@ -367,6 +370,7 @@ impl EngineConfig {
             fuel,
             turbulence: TurbulenceModel::default(),
             woschni: Woschni::default(),
+            surface_split: if bool_or(&t, "heat.surface_split", true) { Some(SURFACE_SPLIT_LITERATURE) } else { None },
             friction: ChenFlynn::default(),
             crank: CrankTrain {
                 j0: t.quantity("inertia.flywheel", Dim::Inertia)?,
@@ -539,6 +543,20 @@ fn parse_cylinders(t: &Table, bore: f64) -> Result<(Vec<CylinderPlacement>, Arra
         .collect();
     Ok((cylinders, arrangement))
 }
+
+/// Published split of the gas-side heat transfer over the combustion chamber walls: head 37.6–39.8 %,
+/// piston 33.5–34.7 %, liner 26.7–27.7 % (mid-range values here: 38.7 / 34.1 / 27.2 %) **[SE]**.
+///
+/// Source: A. Broatch, X. Margot, J. García-Tiscar, J. Escalona, "Validation and Analysis of Heat
+/// Losses Prediction Using Conjugate Heat Transfer Simulation for an Internal Combustion Engine", SAE
+/// Technical Paper 2019-24-0091, 2019 (spark-ignition engine, conjugate heat transfer validated against
+/// measurements), as tabulated and used to tune per-surface Woschni multipliers of a light-duty DISI
+/// engine in Z. Mills, C. Finney, J. A. Haynes, A. Trofimov, H. Wang, D. T. Pierce, "Impact of
+/// Materials Properties on Higher-Temperature Engine Operation", SAE Int. J. Adv. & Curr. Prac. in
+/// Mobility 4(2), 2021, doi:10.4271/2021-01-1142, Table 2 (same tuning procedure as here). The valves
+/// are counted with the head [S]. Woschni (SAE 670931) applies one coefficient to every surface, which
+/// over-weights the liner, exposed longest during the expansion.
+pub const SURFACE_SPLIT_LITERATURE: [f64; 3] = [0.387, 0.341, 0.272];
 
 /// Smallest factor on the pipe cell sizes.
 pub const MIN_CELL_SCALE: f64 = 0.25;

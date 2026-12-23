@@ -1308,3 +1308,50 @@ qu'environ 1,4 kW contre 2,5 kW pour la chemise, car Woschni applique le même c
 surfaces **[SE]** et la chemise est la plus exposée pendant la détente ; le cylindre reçoit en plus
 1 kW du piston par les segments et 2,1 kW de l'huile. Corriger demande une répartition de référence
 (mesures de flux par surface ou bilan thermique publié d'un moteur refroidi par air) : à décider.
+
+### 27.6 Répartition publiée de la chaleur des gaz entre culasse, piston et chemise [SE]
+
+Woschni (SAE 670931) applique le même coefficient à toutes les parois ; la chemise, exposée le plus
+longtemps pendant la détente, prend alors trop de chaleur (monocylindre : 34 à 40 % au lieu d'environ
+27 %). Modèle ajouté, désactivable (`heat.surface_split`, défaut activé) : un multiplicateur de Woschni
+par groupe (culasse avec soupapes, piston, chemise), ajusté à chaque cycle allumé pour que la répartition
+moyenne suive la littérature, au même total que Woschni.
+
+- **Source** : A. Broatch, X. Margot, J. García-Tiscar, J. Escalona, « Validation and Analysis of Heat
+  Losses Prediction Using Conjugate Heat Transfer Simulation for an Internal Combustion Engine », SAE
+  2019-24-0091 (moteur à allumage commandé, transferts conjugués validés par des mesures) : culasse
+  37,6 à 39,8 %, piston 33,5 à 34,7 %, chemise 26,7 à 27,7 % de la chaleur des gaz vers les parois ;
+  valeurs reprises dans Z. Mills et al., « Impact of Materials Properties on Higher-Temperature Engine
+  Operation », SAE Int. J. Adv. & Curr. Prac. in Mobility 4(2), 2021, doi:10.4271/2021-01-1142,
+  tableau 2, qui cale de la même façon des multiplicateurs par paroi d'un moteur essence à injection
+  directe. Valeurs retenues : milieux des plages, 38,7 / 34,1 / 27,2 %. Soupapes comptées avec la culasse
+  **[S]**.
+- **Ajustement** : chaleurs non multipliées `R_g = Q_g / m_g` moyennées exponentiellement sur les cycles
+  allumés (poids 0,2 : la chaleur nette de la chemise varie d'environ ±10 % d'un cycle à l'autre, surtout
+  pendant l'admission où la chemise réchauffe la charge), puis `m_g = cible_g Σ R̄ / R̄_g`. Le point fixe
+  donne exactement la répartition cible. Moyennes remises à zéro après chaque saut thermique de
+  `warm_up`.
+- **Multiplicateurs obtenus** : 4 cylindres à 2000 tr/min 1,12 / 0,96 / 0,91 (Woschni seul y était déjà
+  proche) ; monocylindre à 4000 tr/min 1,26 / 1,06 / 0,73.
+
+**Comparaison aux températures de surface publiées** (Mills et al. 2021, tableau 3, moteur essence léger
+à 2000 tr/min, d'après les références [5–8] de cet article) avec le 4 cylindres 2,0 L à 2000 tr/min,
+11,5 bar de PME, refroidissement liquide :
+
+| Paroi | Simulation | Littérature |
+|---|---|---|
+| Face de culasse | 143 °C | 110 à 180 °C (forte charge) |
+| Soupape d'échappement (moyenne) | 406 à 417 °C | 350 à 410 °C (face, forte charge) |
+| Soupape d'admission (moyenne) | 240 à 245 °C | 210 à 310 °C (face, forte charge) |
+| Chemise | 132 à 140 °C | 90 à 130 °C (faible charge) |
+| Piston | 140 °C | 170 à 190 °C (faible charge) |
+
+Culasse et soupapes dans les plages ; chemise un peu chaude et piston un peu froid, mais les plages
+publiées pour ces deux parois sont à faible charge.
+
+**Refroidissement par air** (monocylindre, 4000 tr/min, soufflante par défaut) : face de culasse 128 °C
+(+14 K), cylindre 137 à 147 °C (−11 K). La culasse reste plus froide que le cylindre : l'écart restant
+vient du côté air et de la structure. En particulier l'huile cède environ 2 kW au nœud « bloc », qui en
+refroidissement par air représente le cylindre ailetté, alors que sur un moteur réel cette chaleur part
+surtout par le carter. Prochaine étape possible : séparer carter et cylindre, et caler les ailettes de
+culasse et de cylindre sur les corrélations séparées de Pinkel et Ellerbrock (NACA Report 683, 1940).

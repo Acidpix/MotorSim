@@ -171,6 +171,17 @@ enum Surface {
     Liner(usize),
 }
 
+impl Surface {
+    /// Group of the surface split (0 head with valves, 1 piston, 2 liner).
+    fn group(self) -> usize {
+        match self {
+            Surface::HeadFace | Surface::Valve(_) => 0,
+            Surface::Piston => 1,
+            Surface::Liner(_) => 2,
+        }
+    }
+}
+
 const MAX_SURFACES: usize = 32;
 
 /// Rates (per second) of one cylinder produced by one derivative evaluation, used for bookkeeping.
@@ -496,6 +507,15 @@ pub struct Engine {
     corrected: Vec<usize>,
     numerics: Numerics,
     numerics_sub0: u64,
+    /// Woschni multipliers per surface group (head with valves, piston, liner).
+    split_mult: [f64; 3],
+    /// Gas-side heat per surface group over the current engine cycle, J.
+    split_acc: [f64; 3],
+    /// A cylinder burned during the current engine cycle.
+    split_fired: bool,
+    split_last: [f64; 3],
+    /// Exponential mean of the unmultiplied gas-side heat per group over fired cycles, J.
+    split_raw: [f64; 3],
     /// Configuration.
     pub cfg: EngineConfig,
     /// Gas model.
@@ -760,6 +780,11 @@ impl Engine {
             corrected: Vec::new(),
             numerics: Numerics::default(),
             numerics_sub0: 0,
+            split_mult: [1.0; 3],
+            split_acc: [0.0; 3],
+            split_fired: false,
+            split_last: [0.0; 3],
+            split_raw: [0.0; 3],
             cfg,
         };
         e.node_energy = vec![0.0; e.walls.net.node_count()];
@@ -1128,12 +1153,13 @@ impl Engine {
                 Surface::Liner(s) => (self.walls.liner_segment_exposed_area(s, gap), wet[2]),
             };
             let tw = self.walls.net.temperature(node);
+            let hs = h * self.split_mult[surf.group()];
             let (qu, qb) = match cy.mode {
-                ZoneMode::Single => (h * area * (th.t_u - tw), 0.0),
-                ZoneMode::Two => (h * area * (1.0 - f) * (th.t_u - tw), h * area * f * (th.t_b - tw)),
+                ZoneMode::Single => (hs * area * (th.t_u - tw), 0.0),
+                ZoneMode::Two => (hs * area * (1.0 - f) * (th.t_u - tw), hs * area * f * (th.t_b - tw)),
             };
             aux.q[j] = qu + qb;
-            aux.ha[j] = h * area;
+            aux.ha[j] = hs * area;
             aux.q_total += qu + qb;
             q_u += qu;
         }
@@ -1466,6 +1492,10 @@ impl Engine {
             w.0 += e;
             w.1 += a.ha[j] * dt;
             w.2 += (a.q[j] + a.ha[j] * tw) * dt;
+            self.split_acc[cy.surfaces[j].0.group()] += e;
+        }
+        if cy.mode == ZoneMode::Two {
+            self.split_fired = true;
         }
         for (i, &seated) in cy.valve_seated.iter().enumerate() {
             if seated {
@@ -1686,6 +1716,51 @@ impl Engine {
         Ok(())
     }
 
+    /// Adjusts the per-group Woschni multipliers once per engine cycle so that the mean split of the
+    /// gas-side heat over head, piston and liner follows `cfg.surface_split`, at the total heat of plain
+    /// Woschni **[SE]**. With `Q_g` the heat of group g over a fired cycle and `m_g` its multiplier, the
+    /// unmultiplied heats `R_g = Q_g / m_g` are averaged exponentially over the fired cycles (weight
+    /// 0.2 per cycle: the net liner heat changes by ±10 % from one cycle to the next, mostly through the
+    /// intake stroke where the liner heats the fresh charge), and the multipliers are
+    /// `m_g = target_g Σ R̄ / R̄_g` (within 0.1–10). Only fired cycles count: the published split is
+    /// for fired operation.
+    fn update_surface_split(&mut self) {
+        const W: f64 = 0.2;
+        let acc = std::mem::take(&mut self.split_acc);
+        let fired = std::mem::replace(&mut self.split_fired, false);
+        if !fired || acc.iter().any(|&q| q.is_nan() || q <= 0.0) {
+            return;
+        }
+        let raw = [acc[0] / self.split_mult[0], acc[1] / self.split_mult[1], acc[2] / self.split_mult[2]];
+        let sum: f64 = acc.iter().sum();
+        let frac = acc.map(|q| q / sum);
+        if self.split_raw[0] == 0.0 {
+            self.split_raw = raw;
+            self.split_last = frac;
+        } else {
+            for g in 0..3 {
+                self.split_raw[g] += W * (raw[g] - self.split_raw[g]);
+                self.split_last[g] += W * (frac[g] - self.split_last[g]);
+            }
+        }
+        let Some(target) = self.cfg.surface_split else { return };
+        let total: f64 = self.split_raw.iter().sum();
+        for g in 0..3 {
+            self.split_mult[g] = (target[g] * total / self.split_raw[g]).clamp(0.1, 10.0);
+        }
+    }
+
+    /// Split of the gas-side wall heat over head (with valves), piston and liner, exponential mean over
+    /// the fired engine cycles (weight 0.2 per cycle; zeros before the first one).
+    pub fn surface_split(&self) -> [f64; 3] {
+        self.split_last
+    }
+
+    /// Per-group multipliers of the Woschni coefficient (head with valves, piston, liner).
+    pub fn surface_split_multipliers(&self) -> [f64; 3] {
+        self.split_mult
+    }
+
     /// Moves the gas heat collected by the head-port pipes to the engine structure: the valve backs
     /// of that side get `valve_back_share`, the port wall node the rest **[S]**.
     fn port_heat_exchange(&mut self) {
@@ -1783,6 +1858,7 @@ impl Engine {
 
     /// Closes the engine cycle at the gas-exchange TDC of cylinder 1.
     fn finish_cycle(&mut self) {
+        self.update_surface_split();
         let duration = self.time - self.cycle_start;
         self.cycle_start = self.time;
         let partial = std::mem::replace(&mut self.cycle_partial, false);
@@ -1961,6 +2037,9 @@ impl Engine {
                     self.walls.set_valve_seated(c, i, seated);
                 }
             }
+            // The walls jumped to a new state: restart the surface-split averages from the next cycle
+            // (the multipliers are kept).
+            self.split_raw = [0.0; 3];
         }
         let k = self.cfg.thermal_acceleration;
         if let Some(d) = &mut self.ducts {
