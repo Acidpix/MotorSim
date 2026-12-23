@@ -984,7 +984,13 @@ L'interface du jalon 4 est fonctionnelle mais brute. Une refonte est demandée :
   - jauges analogiques (compte-tours, manomètres) ;
   - coupe moteur plus réaliste (dégradés, ombrage, pièces texturées), animations fluides ;
   - icônes.
-- **Ergonomie** : raccourcis clavier (papillon, démarreur, pas à pas), réglages avec recherche, presets
-  favoris, comparaison de configurations.
+- **Commande au clavier et à la manette, touches entièrement paramétrables** (demande du 23/12/2026) :
+  - actions : papillon (progressif), démarreur, contact, embrayage et rapports quand le véhicule existera,
+    pause, ralenti, pas à pas, retour au début du cycle, coupure des pistes ;
+  - **clavier** : papillon progressif avec montée et descente réglables ;
+  - **manette** (crate `gilrs`) : gâchette analogique pour le papillon, avec zone morte et courbe de réponse
+    réglables ; boutons pour le reste ;
+  - écran d'assignation « appuyez sur une touche » ; profils sauvegardés en TOML.
+- **Ergonomie** : réglages avec recherche, presets favoris, comparaison de configurations.
 - **Calendrier** à décider avec l'utilisateur. Le cœur reste découplé de l'affichage (`EngineSnapshot`,
   registre de paramètres), donc la refonte ne touche que la crate `app`.
