@@ -255,6 +255,12 @@ pub struct EngineWallsSpec {
     pub guide_contact_h: f64,
     /// Valve guide length, m. Typical 40 mm [typical].
     pub guide_length: f64,
+    /// Effective thickness of a valve head as a fraction of its diameter. Tulip heads are 1.5–2.5 mm
+    /// thick at the margin and thicker towards the stem; 0.1 of the diameter (3.2 mm on a 32 mm head)
+    /// [typical, to verify].
+    pub valve_head_thickness_ratio: f64,
+    /// Free stem length between the valve head and the guide (in the port), m. Typical 30 mm [typical].
+    pub stem_free_length: f64,
     /// Jacket wetted area around the head bulk, m² per cylinder share [typical].
     pub head_jacket_area: f64,
     /// Jacket wetted area around the block, m² per cylinder share [typical].
@@ -346,6 +352,8 @@ impl EngineWallsSpec {
             seat_contact_h: 5.0e4,
             guide_contact_h: 2000.0,
             guide_length: 0.040,
+            valve_head_thickness_ratio: 0.1,
+            stem_free_length: 0.030,
             head_jacket_area: 0.02,
             block_jacket_area: 0.04,
             jacket_flow_area: 3.0e-4,
@@ -581,16 +589,30 @@ impl EngineWalls {
             net.add_conductance(intake_port, head_bulk, spec.port_head_conductance);
             net.add_conductance(exhaust_port, head_bulk, spec.port_head_conductance);
 
-            // Valves: seat (only when seated) and guide (always).
+            // Valves: seat (only when seated) and guide (always), each in series with the conduction
+            // inside the valve from its mean temperature [S, lumped valve node]:
+            // - head disk to the seat rim: the face receives a nearly uniform flux, so the radial
+            //   conduction of a disk of thickness t with uniform generation gives a mean-to-rim
+            //   difference Q / (8 π k t) (T(r) = T_rim + q̇ (R² − r²)/(4k), mean over the area q̇ R²/(8k);
+            //   Incropera 2011 §3.5.2, radial systems with generation), i.e. R_disk = 1/(8 π k t);
+            // - free stem to the guide: R_stem = L / (k π d²/4).
+            // Without them the lumped valve would sit a few kelvins above the head, whereas the seat
+            // path carries about three quarters of the exhaust-valve heat across a temperature drop of
+            // several hundred kelvins (Heywood 1988 §12.7).
             let mut seat_links = Vec::with_capacity(spec.valves.len());
             for (i, v) in spec.valves.iter().enumerate() {
-                let g_seat = spec.seat_contact_h * v.seat_contact_area;
+                let k = if v.exhaust { Material::StainlessSteel } else { Material::CarbonSteel }.conductivity().si();
+                let d_head = (4.0 * v.face_area / PI).sqrt();
+                let r_disk = 1.0 / (8.0 * PI * k * spec.valve_head_thickness_ratio * d_head);
+                let r_stem = spec.stem_free_length / (k * PI * v.stem_diameter * v.stem_diameter / 4.0);
+                let g_contact = spec.seat_contact_h * v.seat_contact_area;
+                let g_seat = 1.0 / (r_disk + 1.0 / g_contact);
                 seat_links.push(net.add_conductance(valves[i], head_bulk, g_seat));
                 if c == 0 {
                     seat_conductance.push(g_seat);
                 }
-                let g_guide = spec.guide_contact_h * PI * v.stem_diameter * spec.guide_length;
-                net.add_conductance(valves[i], head_bulk, g_guide);
+                let g_guide_contact = spec.guide_contact_h * PI * v.stem_diameter * spec.guide_length;
+                net.add_conductance(valves[i], head_bulk, 1.0 / (r_stem + 1.0 / g_guide_contact));
             }
 
             cylinders.push(CylinderWalls { head_face, head_bulk, liner, piston, valves, intake_port, exhaust_port, block });
@@ -677,6 +699,17 @@ impl EngineWalls {
     /// Panics if `cylinder` or `valve` is out of range.
     pub fn set_valve_seated(&mut self, cylinder: usize, valve: usize, seated: bool) {
         let g = if seated { self.seat_conductance[valve] } else { 0.0 };
+        self.net.set_conductance(self.links[cylinder].seat_links[valve], g);
+    }
+
+    /// Sets the seat conductance of valve `valve` of cylinder `cylinder` to `fraction` (0..1) of its
+    /// seated value: the cycle-averaged contact used by the thermal-only steady-state integration
+    /// (fraction of the time the valve is seated).
+    ///
+    /// # Panics
+    /// Panics if `cylinder` or `valve` is out of range.
+    pub fn set_valve_seat_fraction(&mut self, cylinder: usize, valve: usize, fraction: f64) {
+        let g = self.seat_conductance[valve] * fraction.clamp(0.0, 1.0);
         self.net.set_conductance(self.links[cylinder].seat_links[valve], g);
     }
 
@@ -1046,24 +1079,25 @@ mod tests {
     }
 
     /// Recorded from the single-cylinder model (re-recorded when the oil heat paths were revised: oil-block
-    /// 100 W/K, oil-coolant 30 W/K, forced-convection sump) with the
+    /// 100 W/K, oil-coolant 30 W/K, forced-convection sump; and when the valve head and stem conduction
+    /// were put in series with the seat and guide contacts; `PRINT_BASELINE=1` prints it) with the
     /// scenario of `single_cylinder_regression`: temperatures (K) of head face, head bulk, liner 0..2,
     /// piston, valve 0, valve 1, intake port, exhaust port, block, coolant, oil, thermostat opening.
     const BASELINE: [f64; 14] = [
-        3.8793162341491364e2,
-        3.798127775431268e2,
-        3.709823334930962e2,
-        3.709823334930963e2,
-        3.709823334930962e2,
-        3.7079487561185664e2,
-        3.8437667059562574e2,
-        3.9813218744379964e2,
-        3.823058042645305e2,
-        3.8289224538209106e2,
-        3.664810638655084e2,
-        3.6160883130397247e2,
-        3.672796943050241e2,
-        4.1474263352389726e-2,
+        3.8825833173392505e2,
+        3.801489128988187e2,
+        3.709833379064987e2,
+        3.709833379065049e2,
+        3.709833379064987e2,
+        3.707952837482066e2,
+        3.974012410509495e2,
+        7.511152529674919e2,
+        3.8257074840804023e2,
+        3.8315718952560064e2,
+        3.6648293173706656e2,
+        3.6161532472261695e2,
+        3.6727995786829814e2,
+        4.189487209146149e-2,
     ];
 
     #[test]
@@ -1105,6 +1139,11 @@ mod tests {
             w.oil_temperature(),
             w.thermostat_opening().unwrap(),
         ];
+        if std::env::var_os("PRINT_BASELINE").is_some() {
+            for g in &got {
+                println!("BASELINE {g:e}");
+            }
+        }
         for (i, (g, b)) in got.iter().zip(BASELINE).enumerate() {
             assert!((g - b).abs() < 1e-9, "quantity {i}: {g} vs baseline {b}");
         }

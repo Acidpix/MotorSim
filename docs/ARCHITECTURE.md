@@ -1276,3 +1276,35 @@ Sur le 4 cylindres l'ordre observé est proche de 2 (domaine asymptotique) ; sur
 vaut 3,7 à 4,5, ce qui rend l'indice seulement indicatif. Le réglage temps réel du 4 cylindres (48 kHz,
 mailles × 1 : PMI 12,87 bar) est à environ −1,7 % de la valeur extrapolée : c'est l'ordre de grandeur de
 l'erreur de discrétisation du mode temps réel.
+
+### 27.5 Thermique : régime établi et soupapes
+
+- **`warm_up` avec rétroaction de la paroi.** Le point fixe thermique figeait la puissance moyenne reçue
+  par chaque paroi pendant deux cycles, puis intégrait la thermique seule pendant 2 h : une paroi plus
+  chaude recevait autant de chaleur qu'une paroi froide, d'où des itérations oscillantes quand la chaleur
+  s'évacue mal (refroidissement par air). Désormais la chaleur des gaz du cylindre suit la température
+  de paroi : `G (T_eff − T_paroi)` avec la conductance moyenne `G = <h A>` et la température de gaz
+  effective pondérée par h, `T_eff = <h A T_gaz> / <h A>` (Heywood 1988 §12.4). Les autres apports
+  (chaleur des conduits de culasse, frottement) restent à leur puissance moyenne. Le contact de siège est
+  pondéré par la fraction du temps où la soupape est posée (il restait figé dans l'état du dernier pas).
+  Convergence monotone : moins de 2 K d'écart sur la culasse entre 2 et 4 itérations. Le pas de cette
+  intégration garde `G dt / C ≤ 0,2` sur chaque nœud (terme explicite).
+- **Conduction interne des soupapes [S].** Le nœud de soupape (température moyenne) était relié à la
+  culasse par le seul contact du siège et du guide : les soupapes restaient à quelques kelvins de la
+  culasse (toutes vers 430 K). En série avec ces contacts : le disque de tête vers le siège, flux
+  quasi uniforme sur la face, écart moyen–périphérie `Q / (8 π k t)` (conduction radiale avec génération
+  uniforme, Incropera 2011 §3.5.2), épaisseur effective 0,1 × diamètre ; la tige libre vers le guide,
+  `L / (k π d² / 4)`, L = 30 mm. Monocylindre à 4000 tr/min pleine charge : admission environ 520 K,
+  échappement environ 730 K (la littérature donne 900 à 1000 K au centre d'une tête d'échappement, la
+  moyenne du nœud est plus basse).
+
+**Refroidissement par air : écart restant, non corrigé faute de référence.** Avec la soufflante par
+défaut (30 m/s à 3000 tr/min), la culasse refroidie par air est plus froide (371 K) que la culasse
+refroidie par liquide (394 K), et à 15 m/s la culasse (407 K) reste plus froide que le cylindre (480 K)
+et l'huile (470 K). Sur un moteur réel la culasse est la partie la plus chaude. Le bilan des flux montre
+que c'est la répartition qui pèche, pas le total (10,9 kW au refroidissement en liquide, 19 % de
+l'énergie du carburant, dans la plage 15 à 30 % de Heywood) : la face de culasse ne reçoit des gaz
+qu'environ 1,4 kW contre 2,5 kW pour la chemise, car Woschni applique le même coefficient à toutes les
+surfaces **[SE]** et la chemise est la plus exposée pendant la détente ; le cylindre reçoit en plus
+1 kW du piston par les segments et 2,1 kW de l'huile. Corriger demande une répartition de référence
+(mesures de flux par surface ou bilan thermique publié d'un moteur refroidi par air) : à décider.

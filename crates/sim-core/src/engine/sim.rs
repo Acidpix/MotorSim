@@ -188,6 +188,8 @@ struct Aux {
     work: f64,
     /// Heat rate to each surface, W.
     q: [f64; MAX_SURFACES],
+    /// Gas-side conductance `h·A` of each surface, W/K.
+    ha: [f64; MAX_SURFACES],
     /// Total wall heat rate, W.
     q_total: f64,
     /// Gas torque, N·m.
@@ -213,6 +215,7 @@ impl Aux {
             m_exhaust_out: 0.0,
             work: 0.0,
             q: [0.0; MAX_SURFACES],
+            ha: [0.0; MAX_SURFACES],
             q_total: 0.0,
             torque_gas: 0.0,
             port_flux: [FaceFlux::zero(); 2],
@@ -237,6 +240,7 @@ impl Aux {
         r.work = 0.5 * (a.work + b.work);
         for i in 0..MAX_SURFACES {
             r.q[i] = 0.5 * (a.q[i] + b.q[i]);
+            r.ha[i] = 0.5 * (a.ha[i] + b.ha[i]);
         }
         r.q_total = 0.5 * (a.q_total + b.q_total);
         r.torque_gas = 0.5 * (a.torque_gas + b.torque_gas);
@@ -531,6 +535,11 @@ pub struct Engine {
     /// Trace of the last completed cycle (if recording).
     pub last_trace: Vec<TracePoint>,
     node_energy: Vec<f64>,
+    /// Per wall node, since the last reset in `warm_up`: in-cylinder gas heat (J), `∫h·A dt` (J/K) and
+    /// `∫h·A·T_gas dt` (J), for the effective gas temperature and conductance.
+    wall_gas: Vec<(f64, f64, f64)>,
+    /// Time each valve of each cylinder was seated since the last reset in `warm_up`, s.
+    seated_time: Vec<Vec<f64>>,
     friction_energy: f64,
     /// Intake and exhaust ducts (milestone 2); `None` with constant-pressure reservoirs.
     pub ducts: Option<DuctRuntime>,
@@ -736,6 +745,8 @@ impl Engine {
             trace: Vec::new(),
             last_trace: Vec::new(),
             node_energy: Vec::new(),
+            wall_gas: Vec::new(),
+            seated_time: vec![vec![0.0; cfg.layout.valves.len()]; n_cyl],
             friction_energy: 0.0,
             ducts,
             valve_back_share,
@@ -752,6 +763,7 @@ impl Engine {
             cfg,
         };
         e.node_energy = vec![0.0; e.walls.net.node_count()];
+        e.wall_gas = vec![(0.0, 0.0, 0.0); e.walls.net.node_count()];
         e.fmep = e.cfg.friction.fmep(e.p_max_prev, e.cfg.kin.mean_piston_speed(speed));
         if e.cfg.thermal_start == ThermalStart::Warm {
             // Typical warm temperatures as a starting guess, refined by `warm_up`.
@@ -1121,6 +1133,7 @@ impl Engine {
                 ZoneMode::Two => (h * area * (1.0 - f) * (th.t_u - tw), h * area * f * (th.t_b - tw)),
             };
             aux.q[j] = qu + qb;
+            aux.ha[j] = h * area;
             aux.q_total += qu + qb;
             q_u += qu;
         }
@@ -1448,6 +1461,16 @@ impl Engine {
             let e = a.q[j] * dt;
             self.walls.net.deposit(node, e);
             self.node_energy[node] += e;
+            let w = &mut self.wall_gas[node];
+            let tw = self.walls.net.temperature(node);
+            w.0 += e;
+            w.1 += a.ha[j] * dt;
+            w.2 += (a.q[j] + a.ha[j] * tw) * dt;
+        }
+        for (i, &seated) in cy.valve_seated.iter().enumerate() {
+            if seated {
+                self.seated_time[c][i] += dt;
+            }
         }
         if cy.th.p > cy.acc.p_max {
             cy.acc.p_max = cy.th.p;
@@ -1885,22 +1908,58 @@ impl Engine {
         self.run_cycles(2)?;
         for _ in 0..iterations {
             self.node_energy.iter_mut().for_each(|e| *e = 0.0);
+            self.wall_gas.iter_mut().for_each(|w| *w = (0.0, 0.0, 0.0));
+            self.seated_time.iter_mut().for_each(|v| v.iter_mut().for_each(|t| *t = 0.0));
             self.friction_energy = 0.0;
             let t_start = self.time;
             self.run_cycles(2)?;
             let span = self.time - t_start;
-            let powers: Vec<(NodeId, f64)> =
-                self.node_energy.iter().enumerate().filter(|(_, e)| **e != 0.0).map(|(n, e)| (n, e / span)).collect();
+            // Heat from the cylinder gas follows the wall temperature: `G (T_eff − T_w)` with the
+            // cycle-mean conductance `G = <h A>` and the h-weighted effective gas temperature
+            // `T_eff = <h A T_gas> / <h A>` (Heywood 1988 §12.4, cycle-averaged heat transfer). The other
+            // deposits (port gas heat, friction) are held at their mean power.
+            let mut held: Vec<(NodeId, f64)> = Vec::new();
+            let mut live: Vec<(NodeId, f64, f64)> = Vec::new();
+            for (n, (&e_all, &(e_cyl, ha, hat))) in self.node_energy.iter().zip(&self.wall_gas).enumerate() {
+                let other = e_all - e_cyl;
+                if other != 0.0 {
+                    held.push((n, other / span));
+                }
+                if ha > 0.0 {
+                    live.push((n, ha / span, hat / ha));
+                }
+            }
             let p_fric = self.friction_energy / span;
             let air = self.load.air_speed(self.omega);
             let omega = self.omega;
-            // Thermal-only integration over 2 h of simulated time in 1 s steps (implicit, stable).
-            for _ in 0..7200 {
-                for &(n, p) in &powers {
-                    self.walls.net.deposit(n, p);
+            // Seat contact averaged over the cycle (fraction of the time each valve is seated).
+            for c in 0..self.cyl.len() {
+                for i in 0..self.seated_time[c].len() {
+                    self.walls.set_valve_seat_fraction(c, i, self.seated_time[c][i] / span);
                 }
-                self.walls.deposit_friction_heat(p_fric);
-                self.walls.step(1.0, omega, air);
+            }
+            // Thermal-only integration over 2 h of simulated time. The network step is implicit; the
+            // gas-side term is explicit, so the step keeps `G dt / C` at most 0.2 on every node (at most
+            // 1 s, at least 1 ms).
+            let dt_max = live.iter().map(|&(n, g, _)| 0.2 * self.walls.net.effective_capacity(n) / g).fold(1.0, f64::min);
+            let dt_th = dt_max.max(1e-3);
+            let n_steps = (7200.0 / dt_th).ceil() as usize;
+            for _ in 0..n_steps {
+                for &(n, p) in &held {
+                    self.walls.net.deposit(n, p * dt_th);
+                }
+                for &(n, g, t_eff) in &live {
+                    let tw = self.walls.net.temperature(n);
+                    self.walls.net.deposit(n, g * (t_eff - tw) * dt_th);
+                }
+                self.walls.deposit_friction_heat(p_fric * dt_th);
+                self.walls.step(dt_th, omega, air);
+            }
+            for c in 0..self.cyl.len() {
+                for i in 0..self.cyl[c].valve_seated.len() {
+                    let seated = self.cyl[c].valve_seated[i];
+                    self.walls.set_valve_seated(c, i, seated);
+                }
             }
         }
         let k = self.cfg.thermal_acceleration;

@@ -275,7 +275,12 @@ impl ThermalNetwork {
         self.work = w;
     }
 
-    /// Temperature of a node, K.
+    /// Heat capacity of `node` divided by the capacity scale, J/K (infinite for a boundary).
+    pub fn effective_capacity(&self, node: NodeId) -> f64 {
+        self.nodes[node].capacity / self.capacity_scale
+    }
+
+    /// Temperature of `node`, K.
     pub fn temperature(&self, node: NodeId) -> f64 {
         self.nodes[node].temperature
     }
@@ -404,6 +409,15 @@ impl ThermalNetwork {
 
     /// Conductance of a link for the given node temperatures (K).
     /// Conductance of a link at the current node temperatures, W/K.
+    /// Heat flow of every link at the current temperatures, W, as `(a, b, flow from a to b)`
+    /// (diagnostics: heat paths of a steady state).
+    pub fn link_flows(&self) -> Vec<(NodeId, NodeId, f64)> {
+        self.links
+            .iter()
+            .map(|l| (l.a, l.b, self.link_conductance_now(l) * (self.nodes[l.a].temperature - self.nodes[l.b].temperature)))
+            .collect()
+    }
+
     fn link_conductance_now(&self, link: &Link) -> f64 {
         match link.kind {
             LinkKind::Conductance(g) => g,
