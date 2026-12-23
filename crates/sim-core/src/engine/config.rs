@@ -10,6 +10,8 @@ use crate::head::layout::{default_layout, HeadLayout, LayoutSpec};
 use crate::heat::woschni::Woschni;
 use crate::kinematics::SliderCrank;
 use crate::preset::{PresetError, Table};
+use crate::thermal::engine_walls::{AirCooling, Blower, Cooling, ElectricFan, EngineWallsSpec};
+use crate::thermal::materials::Material;
 use crate::thermo::mixture::FuelSpec;
 use crate::units::{Angle, Dim, Length, Mass};
 
@@ -42,11 +44,120 @@ pub struct Reservoir {
     pub t: f64,
 }
 
-/// Complete description of a single-cylinder four-stroke SI engine.
+/// Arrangement of the cylinders around the crankshaft (drawing and source positions only: the
+/// gas and crank dynamics depend on the firing angles alone, rigid crankshaft **[S]**).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Arrangement {
+    /// All cylinders in one bank.
+    Inline,
+    /// Two banks separated by `bank_angle` (rad); odd-numbered cylinders on the left bank.
+    V {
+        /// Angle between the bank axes, rad.
+        bank_angle: f64,
+    },
+    /// Two opposed banks (boxer / flat engine), odd-numbered cylinders on the left.
+    Flat,
+}
+
+/// Engine cooling choice (architecture §23.5), independent of the engine type.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CoolingConfig {
+    /// Liquid or air cooling.
+    pub cooling: Cooling,
+    /// Electric radiator fan with thermoswitch (liquid cooling).
+    pub fan: Option<ElectricFan>,
+}
+
+impl CoolingConfig {
+    /// Copies the choice into the thermal model specification.
+    pub fn apply(&self, spec: &mut EngineWallsSpec) {
+        spec.cooling = self.cooling.clone();
+        spec.fan = self.fan;
+    }
+
+    /// Reads `[cooling]`.
+    ///
+    /// ```toml
+    /// [cooling]
+    /// type = "liquid"              # liquid | air
+    /// fan = true                   # liquid: electric fan with thermoswitch
+    /// fan_on = "98 degC"
+    /// fan_off = "93 degC"
+    /// fan_air_speed = "6 m/s"
+    /// fins_head = 12               # air: fin counts, height, thickness, material
+    /// fins_barrel = 10
+    /// fin_height = "25 mm"
+    /// fin_thickness = "2.5 mm"
+    /// fin_material = "aluminium"
+    /// blower = true                # engine-driven cooling blower (shrouded engines)
+    /// blower_air_speed = "15 m/s"  # air speed over the fins at blower_ref_speed
+    /// blower_ref_speed = "3000 rpm"
+    /// oil_cooler_ua = "0 W/K"
+    /// ```
+    fn from_table(t: &Table) -> Result<Self, PresetError> {
+        let air = t.choice_or("cooling.type", &["liquid", "air"], "liquid")? == "air";
+        let cooling = if air {
+            let material = match t.choice_or("cooling.fin_material", &["aluminium", "cast_iron", "steel"], "aluminium")?.as_str() {
+                "cast_iron" => Material::CastIron,
+                "steel" => Material::CarbonSteel,
+                _ => Material::AluminiumAlloy,
+            };
+            Cooling::Air(AirCooling {
+                // Defaults: motorcycle-type finned aluminium cylinder, fins 20–35 mm high and
+                // 2–3 mm thick at 6–10 mm pitch (Heywood 1988 §12.7 orders of magnitude, to verify).
+                fin_count_head: t.number_or("cooling.fins_head", 12.0)?.max(0.0) as usize,
+                fin_count_barrel: t.number_or("cooling.fins_barrel", 10.0)?.max(0.0) as usize,
+                fin_height: t.quantity_or("cooling.fin_height", Dim::Length, 0.025)?,
+                fin_thickness: t.quantity_or("cooling.fin_thickness", Dim::Length, 0.0025)?,
+                fin_material: material,
+                blower: if t.boolean("cooling.blower").unwrap_or(false) {
+                    Some(Blower {
+                        air_speed_at_ref: t.quantity_or("cooling.blower_air_speed", Dim::Velocity, 15.0)?,
+                        ref_speed: t.quantity_or("cooling.blower_ref_speed", Dim::AngularVelocity, 3000.0 * std::f64::consts::TAU / 60.0)?,
+                    })
+                } else {
+                    None
+                },
+                oil_cooler_ua: t.quantity_or("cooling.oil_cooler_ua", Dim::ThermalConductance, 0.0)?,
+            })
+        } else {
+            Cooling::Liquid
+        };
+        // Usual automotive fan thermoswitch: on ≈ 95–100 °C, off 4–6 K lower (typical, to verify).
+        let fan = (!air && t.boolean("cooling.fan").unwrap_or(false))
+            .then(|| -> Result<ElectricFan, PresetError> {
+                Ok(ElectricFan {
+                    on_temperature: t.quantity_or("cooling.fan_on", Dim::Temperature, 371.15)?,
+                    off_temperature: t.quantity_or("cooling.fan_off", Dim::Temperature, 366.15)?,
+                    air_speed: t.quantity_or("cooling.fan_air_speed", Dim::Velocity, 6.0)?,
+                })
+            })
+            .transpose()?;
+        Ok(Self { cooling, fan })
+    }
+}
+
+/// Place of one cylinder on the crankshaft.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CylinderPlacement {
+    /// Crank angle of this cylinder's firing TDC after the firing TDC of cylinder 1, rad, in
+    /// [0, 4π). Its piston kinematics use the local angle θ − `firing_angle`.
+    pub firing_angle: f64,
+    /// Bank (0 = left / only bank, 1 = right bank).
+    pub bank: usize,
+    /// Position along the crankshaft axis from cylinder 1, m.
+    pub axial: f64,
+}
+
+/// Complete description of a four-stroke SI engine with one or more identical cylinders.
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
     /// Display name.
     pub name: String,
+    /// Cylinders, in numbering order (cylinder 1 first).
+    pub cylinders: Vec<CylinderPlacement>,
+    /// Cylinder arrangement.
+    pub arrangement: Arrangement,
     /// Crank kinematics.
     pub kin: SliderCrank,
     /// Combustion chamber geometry.
@@ -117,6 +228,8 @@ pub struct EngineConfig {
     pub starter: super::starter::Starter,
     /// Automatic decompressor (acts on the first exhaust valve).
     pub decompressor: super::starter::Decompressor,
+    /// Cooling.
+    pub cooling: CoolingConfig,
     /// Thermal start.
     pub thermal_start: ThermalStart,
     /// Thermal acceleration factor (≥ 1).
@@ -206,8 +319,12 @@ impl EngineConfig {
         };
         let ambient = t.quantity_or("thermal.ambient_temperature", Dim::Temperature, 298.15)?;
 
+        let (cylinders, arrangement) = parse_cylinders(&t, kin.bore.si())?;
+        let n_cyl = cylinders.len();
         Ok(Self {
             name: t.string("name").unwrap_or_else(|_| "unnamed".into()),
+            cylinders,
+            arrangement,
             kin,
             chamber,
             layout,
@@ -246,7 +363,7 @@ impl EngineConfig {
             },
             ambient_temperature: ambient,
             ambient_pressure: t.quantity_or("boundaries.ambient_pressure", Dim::Pressure, crate::units::P_STD.0)?,
-            ducts: DuctSystem::from_table(&t, ambient)?,
+            ducts: DuctSystem::from_table(&t, ambient, n_cyl)?,
             throttle: t.quantity_or("controls.throttle", Dim::Ratio, 1.0)?.clamp(0.0, 1.0),
             idle_throttle: t.quantity_or("controls.idle_throttle", Dim::Ratio, 0.0)?.clamp(0.0, 1.0),
             cyclic_variability: t.number_or("ignition.cyclic_variability", 0.0)?.max(0.0),
@@ -272,6 +389,7 @@ impl EngineConfig {
                     ..d
                 }
             },
+            cooling: CoolingConfig::from_table(&t)?,
             thermal_start,
             thermal_acceleration: t.number_or("thermal.acceleration", 1.0)?.max(1.0),
             rate_multiplier: t.number_or("simulation.rate_multiplier", 2.0)?.clamp(1.0, 8.0) as u32,
@@ -326,6 +444,72 @@ impl EngineConfig {
         c.layout = default_layout(&spec).map_err(|e| PresetError::Invalid { key: "valves".into(), msg: e.to_string() })?;
         Ok(c)
     }
+}
+
+/// Reads `[engine]`: cylinder count, arrangement and firing order (defaults: one cylinder).
+///
+/// ```toml
+/// [engine]
+/// cylinders = 4
+/// arrangement = "inline"          # inline | v | flat
+/// bank_angle = "90 deg"           # v only
+/// firing_order = [1, 3, 4, 2]     # even firing: 720°/N between consecutive firings
+/// # firing_angles = ["0 deg", "270 deg", ...]   # per cylinder, overrides firing_order (uneven firing)
+/// cylinder_pitch = "95 mm"        # bore spacing along the crankshaft
+/// ```
+fn parse_cylinders(t: &Table, bore: f64) -> Result<(Vec<CylinderPlacement>, Arrangement), PresetError> {
+    let invalid = |key: &str, msg: String| PresetError::Invalid { key: key.into(), msg };
+    let n = if t.has("engine.cylinders") { t.count("engine.cylinders", 1, 16)? } else { 1 };
+    let arrangement = match t.choice_or("engine.arrangement", &["inline", "v", "flat"], "inline")?.as_str() {
+        "v" => Arrangement::V { bank_angle: t.quantity_or("engine.bank_angle", Dim::Angle, 90f64.to_radians())? },
+        "flat" => Arrangement::Flat,
+        _ => Arrangement::Inline,
+    };
+    let cycle = 4.0 * std::f64::consts::PI;
+    let firing: Vec<f64> = if t.has("engine.firing_angles") {
+        let a = t.strings("engine.firing_angles")?;
+        if a.len() != n {
+            return Err(invalid("engine.firing_angles", format!("{} angles for {n} cylinders", a.len())));
+        }
+        a.iter()
+            .map(|s| {
+                crate::units::parse_quantity(s, Dim::Angle)
+                    .map(|x| x.rem_euclid(cycle))
+                    .map_err(|source| PresetError::Unit { key: "engine.firing_angles".into(), source })
+            })
+            .collect::<Result<_, _>>()?
+    } else {
+        let order: Vec<usize> = if t.has("engine.firing_order") {
+            t.numbers("engine.firing_order")?.iter().map(|&x| x as usize).collect()
+        } else {
+            (1..=n).collect()
+        };
+        let mut sorted = order.clone();
+        sorted.sort_unstable();
+        if sorted != (1..=n).collect::<Vec<_>>() {
+            return Err(invalid("engine.firing_order", format!("must be a permutation of 1..{n}")));
+        }
+        let mut f = vec![0.0; n];
+        for (k, &c) in order.iter().enumerate() {
+            f[c - 1] = k as f64 * cycle / n as f64;
+        }
+        // Cylinder 1 is the angle reference.
+        let f0 = f[0];
+        f.iter().map(|x| (x - f0).rem_euclid(cycle)).collect()
+    };
+    // Bore pitch ≈ 1.1–1.25 B in production blocks (Heywood 1988 §1.8, order of magnitude) [typical].
+    let pitch = t.quantity_or("engine.cylinder_pitch", Dim::Length, 1.15 * bore)?;
+    let two_banks = !matches!(arrangement, Arrangement::Inline);
+    let cylinders = firing
+        .iter()
+        .enumerate()
+        .map(|(i, &firing_angle)| CylinderPlacement {
+            firing_angle,
+            bank: if two_banks { i % 2 } else { 0 },
+            axial: if two_banks { (i / 2) as f64 * pitch + (i % 2) as f64 * 0.5 * pitch } else { i as f64 * pitch },
+        })
+        .collect();
+    Ok((cylinders, arrangement))
 }
 
 fn bool_or(t: &Table, path: &str, default: bool) -> bool {

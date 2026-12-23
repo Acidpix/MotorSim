@@ -1,6 +1,6 @@
 //! Milestone 2: engine with 1D intake and exhaust ducts.
 
-use sim_core::engine::{EngineConfig, SingleCylinderEngine};
+use sim_core::engine::{EngineConfig, Engine};
 use sim_core::units::AngularVelocity;
 
 fn cfg() -> EngineConfig {
@@ -16,9 +16,9 @@ fn rpm(v: f64) -> f64 {
 #[test]
 #[cfg_attr(debug_assertions, ignore)]
 fn ducted_engine_conserves_mass_and_energy() {
-    let mut e = SingleCylinderEngine::new(cfg(), rpm(3000.0)).unwrap();
+    let mut e = Engine::new(cfg(), rpm(3000.0)).unwrap();
     e.run_cycles(1).unwrap();
-    let snap = |e: &SingleCylinderEngine| {
+    let snap = |e: &Engine| {
         let d = e.ducts.as_ref().unwrap();
         let net = &e.walls.net;
         let t = e.totals();
@@ -103,11 +103,11 @@ fn closed_open_tube_resonates_at_quarter_wave() {
     assert!((f - f_th).abs() / f_th < 0.01, "f = {f:.2} Hz, theory {f_th:.2} Hz");
 }
 
-fn crank_for(seconds: f64, ignition: bool) -> SingleCylinderEngine {
+fn crank_for(seconds: f64, ignition: bool) -> Engine {
     let mut cfg = cfg();
     cfg.throttle = 0.0;
     cfg.advance = 12f64.to_radians();
-    let mut e = SingleCylinderEngine::new(cfg, 0.0).unwrap();
+    let mut e = Engine::new(cfg, 0.0).unwrap();
     e.load = sim_core::load::Load::Free;
     e.ignition = ignition;
     e.starter.engaged = true;
@@ -143,7 +143,7 @@ fn cyclic_variability_is_realistic_and_deterministic() {
         let mut c = cfg();
         c.knock = false;
         c.advance = 16f64.to_radians();
-        let mut e = SingleCylinderEngine::new(c, rpm(3000.0)).unwrap();
+        let mut e = Engine::new(c, rpm(3000.0)).unwrap();
         e.run_cycles(6).unwrap();
         (0..30).map(|_| e.run_cycles(1).unwrap().unwrap().imep).collect::<Vec<f64>>()
     };

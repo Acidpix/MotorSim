@@ -4,7 +4,7 @@
 //! release (`cargo test --release`, as in CI).
 
 use sim_core::cylinder::ZoneMode;
-use sim_core::engine::{CombustionKind, EngineConfig, SingleCylinderEngine};
+use sim_core::engine::{CombustionKind, EngineConfig, Engine};
 use sim_core::thermo::mixture::fractions;
 use sim_core::thermo::species::P_REF;
 use sim_core::units::AngularVelocity;
@@ -28,19 +28,19 @@ fn adiabatic_compression_is_isentropic() {
     let mut c = cfg();
     c.combustion = CombustionKind::Motoring;
     c.woschni.scale = 0.0;
-    let mut e = SingleCylinderEngine::new(c, rpm(3000.0)).unwrap();
-    let entropy = |e: &SingleCylinderEngine| {
+    let mut e = Engine::new(c, rpm(3000.0)).unwrap();
+    let entropy = |e: &Engine| {
         let st = e.cylinder();
         let y = fractions(&st.mu);
         let th = e.thermo();
         e.gas.s0(&y, th.t_u) - e.gas.r(&y) * (th.p / P_REF).ln()
     };
     // From after intake valve closing (−130° ATDC + ramps) to firing TDC.
-    while SingleCylinderEngine::angle_atdc_deg(e.theta()) < -100.0 {
+    while Engine::angle_atdc_deg(e.theta()) < -100.0 {
         e.step().unwrap();
     }
     let (s0, p0, u0, w0) = (entropy(&e), e.thermo().p, e.cylinder().u, e.totals().work);
-    while SingleCylinderEngine::angle_atdc_deg(e.theta()) < 0.0 {
+    while Engine::angle_atdc_deg(e.theta()) < 0.0 {
         e.step().unwrap();
     }
     let s1 = entropy(&e);
@@ -56,7 +56,7 @@ fn adiabatic_compression_is_isentropic() {
 #[test]
 #[cfg_attr(debug_assertions, ignore)]
 fn mass_and_energy_are_conserved() {
-    let mut e = SingleCylinderEngine::new(cfg(), rpm(3000.0)).unwrap();
+    let mut e = Engine::new(cfg(), rpm(3000.0)).unwrap();
     e.run_cycles(1).unwrap();
     let m0 = e.cylinder().mass();
     let u0 = e.cylinder().u;
@@ -87,7 +87,7 @@ fn mass_and_energy_are_conserved() {
 #[test]
 #[cfg_attr(debug_assertions, ignore)]
 fn reference_preset_is_realistic() {
-    let mut e = SingleCylinderEngine::new(cfg(), rpm(3000.0)).unwrap();
+    let mut e = Engine::new(cfg(), rpm(3000.0)).unwrap();
     e.warm_up(2).unwrap();
     let r = e.run_until_converged(0.005, 30).unwrap().unwrap();
     assert!(r.bmep > 9e5 && r.bmep < 12e5, "BMEP {}", r.bmep);
@@ -112,7 +112,7 @@ fn second_plug_speeds_up_combustion() {
     for n in [1, 2] {
         let mut c = cfg().with_counts(2, 2, n).unwrap();
         c.knock = false;
-        let mut e = SingleCylinderEngine::new(c, rpm(3000.0)).unwrap();
+        let mut e = Engine::new(c, rpm(3000.0)).unwrap();
         let r = e.run_until_converged(0.005, 30).unwrap().unwrap();
         durations.push(r.burn_angles[2].unwrap() - r.burn_angles[0].unwrap());
     }
@@ -126,7 +126,7 @@ fn more_valves_breathe_better() {
     let mut ve = vec![];
     for n in [1, 2] {
         let c = cfg().with_counts(n, n, 1).unwrap();
-        let mut e = SingleCylinderEngine::new(c, rpm(6500.0)).unwrap();
+        let mut e = Engine::new(c, rpm(6500.0)).unwrap();
         ve.push(e.run_until_converged(0.005, 30).unwrap().unwrap().volumetric_efficiency);
     }
     assert!(ve[1] > ve[0] + 0.1, "{ve:?}");
@@ -141,7 +141,7 @@ fn octane_suppresses_knock() {
         let mut c = cfg();
         c.octane = octane;
         c.advance = 35f64.to_radians();
-        let mut e = SingleCylinderEngine::new(c, rpm(2500.0)).unwrap();
+        let mut e = Engine::new(c, rpm(2500.0)).unwrap();
         let r = e.run_until_converged(0.005, 20).unwrap().unwrap();
         knock.push(r.knock_angle.unwrap_or(f64::INFINITY));
     }
@@ -155,7 +155,7 @@ fn simulation_is_deterministic() {
     let run = || {
         let mut c = cfg();
         c.flame_table_size = (24, 8);
-        let mut e = SingleCylinderEngine::new(c, rpm(4000.0)).unwrap();
+        let mut e = Engine::new(c, rpm(4000.0)).unwrap();
         for _ in 0..3000 {
             e.step().unwrap();
         }

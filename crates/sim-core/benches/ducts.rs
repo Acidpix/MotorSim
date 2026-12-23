@@ -1,7 +1,7 @@
 //! Criterion benchmarks of the 1D gas-dynamics code: pipe step, valve face solve and the ducted
 //! single-cylinder engine (real-time factor at 3000 rpm).
 use criterion::{criterion_group, criterion_main, Criterion};
-use sim_core::engine::{EngineConfig, SingleCylinderEngine};
+use sim_core::engine::{EngineConfig, Engine};
 use sim_core::flow::face::{EndState, FaceFlux, VolumeState};
 use sim_core::network::valve_flux;
 use sim_core::pipe::{ExternalConvection, FrictionModel, Pipe, PipeSpec, PipeWallSpec, WallHeatModel};
@@ -87,7 +87,7 @@ fn valve(c: &mut Criterion) {
 
 fn engine(c: &mut Criterion) {
     let cfg = EngineConfig::from_toml(PRESET).unwrap();
-    let mut e = SingleCylinderEngine::new(cfg, AngularVelocity::from_rpm(3000.0).si()).unwrap();
+    let mut e = Engine::new(cfg, AngularVelocity::from_rpm(3000.0).si()).unwrap();
     e.run_cycles(3).unwrap();
     let cycle_time = 4.0 * std::f64::consts::PI / e.omega();
     let steps = (cycle_time / e.dt()) as u64;

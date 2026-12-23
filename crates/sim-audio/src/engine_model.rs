@@ -1,15 +1,18 @@
-//! [`SimModel`] adapter for the `sim-core` single-cylinder engine.
+//! [`SimModel`] adapter for the `sim-core` engine.
 
 use crate::model::{AcousticFrame, Impact, ImpactKind, ModelCommand, MouthSample, SimModel, SourceLayout};
-use sim_core::engine::single_cylinder::{ImpactKind as CoreImpact, MouthState, CYCLE};
+use sim_core::engine::sim::{ImpactKind as CoreImpact, MouthState, CYCLE};
 use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot};
-use sim_core::engine::{EngineConfig, SingleCylinderEngine, TracePoint};
+use sim_core::engine::{EngineConfig, Engine, TracePoint};
 use std::sync::Arc;
 use sim_core::load::Load;
 
 /// Height of the cylinder head above the crankshaft centre, used as the structure-borne radiation
 /// centre, m (order of magnitude for a 500 cc single) **[S]**.
 const HEAD_HEIGHT: f64 = 0.25;
+
+/// Parameter id selecting the cylinder shown in detail and traced (0-based), handled by the model.
+pub const FOCUS_CYLINDER: &str = "focus_cylinder";
 
 /// State published to the UI (about 60 times per second).
 #[derive(Debug, Clone, PartialEq)]
@@ -26,7 +29,7 @@ pub struct EngineTelemetry {
 #[derive(Clone)]
 pub struct EngineModel {
     /// The simulated engine.
-    pub engine: SingleCylinderEngine,
+    pub engine: Engine,
     mouths: Vec<MouthState>,
     error: Option<String>,
     trace: Arc<Vec<TracePoint>>,
@@ -36,13 +39,13 @@ pub struct EngineModel {
 impl EngineModel {
     /// Builds the engine from a configuration, at rest, ignition on, crank free (no load).
     pub fn new(cfg: EngineConfig) -> Result<Self, String> {
-        let mut engine = SingleCylinderEngine::new(cfg, 0.0).map_err(|e| e.to_string())?;
+        let mut engine = Engine::new(cfg, 0.0).map_err(|e| e.to_string())?;
         engine.load = Load::Free;
         Ok(Self::from_engine(engine))
     }
 
     /// Wraps an existing engine (e.g. warmed up and already running).
-    pub fn from_engine(mut engine: SingleCylinderEngine) -> Self {
+    pub fn from_engine(mut engine: Engine) -> Self {
         engine.record_trace = true;
         EngineModel { engine, mouths: Vec::new(), error: None, trace: Arc::new(Vec::new()), trace_cycle: usize::MAX }
     }
@@ -68,8 +71,19 @@ impl SimModel for EngineModel {
         let (mouths, _) = self.engine.mouths();
         SourceLayout {
             mouths: mouths.iter().map(|m| (m.track.clone(), m.position)).collect(),
-            cylinders: vec![[0.0, 0.0, HEAD_HEIGHT]],
-            bores: vec![self.engine.cfg.kin.bore.si()],
+            cylinders: {
+                // Head of each cylinder: along the crankshaft (x), tilted by half the bank angle
+                // on each side for V and flat engines.
+                let g = self.engine.geometry();
+                g.cylinders
+                    .iter()
+                    .map(|c| {
+                        let tilt = if g.bank_angle > 0.0 { (if c.bank == 0 { -0.5 } else { 0.5 }) * g.bank_angle } else { 0.0 };
+                        [c.axial, HEAD_HEIGHT * tilt.sin(), HEAD_HEIGHT * tilt.cos()]
+                    })
+                    .collect()
+            },
+            bores: vec![self.engine.cfg.kin.bore.si(); self.engine.n_cylinders()],
         }
     }
 
@@ -90,8 +104,11 @@ impl SimModel for EngineModel {
                 MouthSample { mdot_out: m.mdot_out, velocity: m.velocity, density: m.density, temperature: m.temperature, diameter: m.diameter }
             };
         }
-        frame.cylinder_pressure.resize(1, 0.0);
-        frame.cylinder_pressure[0] = if stopped { sim_core::units::P_STD.0 } else { self.engine.thermo().p };
+        let n = self.engine.n_cylinders();
+        frame.cylinder_pressure.resize(n, 0.0);
+        for (c, p) in frame.cylinder_pressure.iter_mut().enumerate() {
+            *p = if stopped { sim_core::units::P_STD.0 } else { self.engine.cylinder_thermo(c).p };
+        }
         if !stopped {
             for i in &self.engine.impacts {
                 frame.impacts.push(Impact {
@@ -99,7 +116,7 @@ impl SimModel for EngineModel {
                         CoreImpact::ValveSeat => ImpactKind::ValveSeat,
                         CoreImpact::PistonSlap => ImpactKind::PistonSlap,
                     },
-                    cylinder: 0,
+                    cylinder: i.cylinder,
                     mass: i.mass,
                     velocity: i.velocity,
                     // Events are detected at the end of the step **[S]** (sub-step timing not resolved).
@@ -127,6 +144,9 @@ impl SimModel for EngineModel {
             ModelCommand::Ignition(on) => e.ignition = *on,
             ModelCommand::HoldSpeed(Some(w)) => e.set_speed(*w),
             ModelCommand::HoldSpeed(None) => e.load = Load::Free,
+            ModelCommand::Param(id, v) if id == FOCUS_CYLINDER => {
+                e.trace_cylinder = (v.max(0.0) as usize).min(e.n_cylinders() - 1);
+            }
             ModelCommand::Param(id, v) => {
                 // Hot parameters of the registry (`sim_core::params`); others need a rebuild by the UI.
                 sim_core::params::apply_hot(e, id, *v);

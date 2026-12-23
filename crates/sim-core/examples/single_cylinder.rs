@@ -5,7 +5,7 @@
 //! Prints a speed sweep at thermal steady state, plug / valve comparisons, a cold-start warm-up and
 //! the energy balance, and writes CSV files (p-θ, p-V, temperatures) into `out/`.
 
-use sim_core::engine::{CombustionKind, CycleResult, EngineConfig, SingleCylinderEngine};
+use sim_core::engine::{CombustionKind, CycleResult, EngineConfig, Engine};
 use sim_core::units::AngularVelocity;
 use std::io::Write;
 use std::time::Instant;
@@ -46,8 +46,8 @@ fn row(r: &CycleResult) {
     );
 }
 
-fn converged(cfg: &EngineConfig, speed_rpm: f64, warm: bool) -> (SingleCylinderEngine, CycleResult) {
-    let mut e = SingleCylinderEngine::new(cfg.clone(), rpm(speed_rpm)).expect("engine");
+fn converged(cfg: &EngineConfig, speed_rpm: f64, warm: bool) -> (Engine, CycleResult) {
+    let mut e = Engine::new(cfg.clone(), rpm(speed_rpm)).expect("engine");
     if warm {
         e.warm_up(3).expect("warm-up");
     }
@@ -196,7 +196,7 @@ fn main() {
     let mut c = cfg.clone();
     c.thermal_start = sim_core::engine::ThermalStart::Cold;
     c.thermal_acceleration = 20.0;
-    let mut e = SingleCylinderEngine::new(c, rpm(3000.0)).unwrap();
+    let mut e = Engine::new(c, rpm(3000.0)).unwrap();
     let mut tf = std::fs::File::create("out/warmup.csv").unwrap();
     writeln!(tf, "time_s,thermal_time_s,coolant_c,oil_c,head_face_c,exhaust_valve_c,piston_c,ve").unwrap();
     println!("{:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>6}", "t_th s", "coolant", "oil", "head", "exh.v", "piston", "VE");

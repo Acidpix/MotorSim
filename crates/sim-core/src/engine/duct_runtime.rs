@@ -75,8 +75,8 @@ pub struct DuctRuntime {
     pub volumes: Vec<Volume0D>,
     /// Side of each pipe.
     pub side: Vec<DuctSide>,
-    /// Pipe end receiving the intake / exhaust valves.
-    pub valve_port: [PortRef; 2],
+    /// Pipe end receiving the intake / exhaust valves of each cylinder.
+    pub valve_port: Vec<[PortRef; 2]>,
     /// Open ends (sound sources), in link order.
     pub mouths: Vec<Mouth>,
     /// Mass flow out of the ducts at each mouth during the last step, kg/s.
@@ -104,10 +104,11 @@ impl DuctRuntime {
     /// `y_fresh`, exhaust-side gas the burned mixture `y_burned`.
     pub fn new(sys: DuctSystem, gas: &GasModel, p_amb: f64, t_amb: f64, y_fresh: Composition, y_burned: Composition, y_air: Composition) -> Self {
         let side = Self::sides(&sys);
-        let mut valve_port = [PortRef { pipe: 0, end: End::Left }; 2];
+        let n_cyl = sys.links.iter().filter_map(|l| if let DuctLink::Valves { cylinder, .. } = l { Some(cylinder + 1) } else { None }).max().unwrap_or(0);
+        let mut valve_port = vec![[PortRef { pipe: 0, end: End::Left }; 2]; n_cyl];
         for l in &sys.links {
-            if let DuctLink::Valves { kind, port } = l {
-                valve_port[matches!(kind, ValveKind::Exhaust) as usize] = *port;
+            if let DuctLink::Valves { cylinder, kind, port } = l {
+                valve_port[*cylinder][matches!(kind, ValveKind::Exhaust) as usize] = *port;
             }
         }
         // Acoustic end correction of open ends: extra pipe length 0.6 r (Levine & Schwinger 1948) [S].
@@ -214,7 +215,7 @@ impl DuctRuntime {
         let n = sys.pipes.len();
         let mut side: Vec<Option<DuctSide>> = vec![None; n];
         for l in &sys.links {
-            if let DuctLink::Valves { kind, port } = l {
+            if let DuctLink::Valves { kind, port, .. } = l {
                 side[port.pipe] = Some(if matches!(kind, ValveKind::Exhaust) { DuctSide::Exhaust } else { DuctSide::Intake });
             }
         }
@@ -266,9 +267,9 @@ impl DuctRuntime {
         &self.ends[port.pipe][idx(port.end)]
     }
 
-    /// Frozen state of the pipe end receiving the valves of `kind`.
-    pub fn valve_end(&self, kind: ValveKind) -> &EndState {
-        self.end(self.valve_port[matches!(kind, ValveKind::Exhaust) as usize])
+    /// Frozen state of the pipe end receiving the valves of `kind` of cylinder `cyl`.
+    pub fn valve_end(&self, cyl: usize, kind: ValveKind) -> &EndState {
+        self.end(self.valve_port[cyl][matches!(kind, ValveKind::Exhaust) as usize])
     }
 
     /// Pressure and temperature of every volume (last snapshot), Pa and K.
@@ -281,17 +282,17 @@ impl DuctRuntime {
         self.pipes.iter().map(Pipe::max_stable_dt).fold(f64::INFINITY, f64::min)
     }
 
-    /// Computes all boundary fluxes (valve fluxes given, into the pipe) and advances pipes and
-    /// volumes by `dt`.
-    pub fn step(&mut self, gas: &GasModel, dt: f64, valve_flux: [FaceFlux; 2]) {
+    /// Computes all boundary fluxes (valve fluxes given per cylinder, into the pipe) and advances
+    /// pipes and volumes by `dt`.
+    pub fn step(&mut self, gas: &GasModel, dt: f64, valve_flux: &[[FaceFlux; 2]]) {
         for f in &mut self.vol_net {
             *f = FaceFlux::zero();
         }
         let mut mouth = 0;
         for (li, link) in self.sys.links.iter().enumerate() {
             match link {
-                DuctLink::Valves { kind, port } => {
-                    self.flux[port.pipe][idx(port.end)] = valve_flux[matches!(kind, ValveKind::Exhaust) as usize];
+                DuctLink::Valves { cylinder, kind, port } => {
+                    self.flux[port.pipe][idx(port.end)] = valve_flux[*cylinder][matches!(kind, ValveKind::Exhaust) as usize];
                 }
                 DuctLink::Open { port, .. } => {
                     let e = &self.ends[port.pipe][idx(port.end)];
@@ -357,13 +358,13 @@ impl DuctRuntime {
         }
     }
 
-    /// Pipes whose wall belongs to the engine head port of `kind`.
-    pub fn head_ports(&self, kind: ValveKind) -> Vec<usize> {
+    /// Pipes whose wall belongs to the head port of `kind` of cylinder `cyl`.
+    pub fn head_ports(&self, cyl: usize, kind: ValveKind) -> Vec<usize> {
         self.sys
             .pipes
             .iter()
             .enumerate()
-            .filter(|(_, d)| d.head_port.map(|k| std::mem::discriminant(&k) == std::mem::discriminant(&kind)).unwrap_or(false))
+            .filter(|(_, d)| d.cylinder == cyl && d.head_port == Some(kind))
             .map(|(i, _)| i)
             .collect()
     }

@@ -156,6 +156,22 @@ impl Table {
         }
     }
 
+    /// Array of numbers (integers accepted).
+    pub fn numbers(&self, path: &str) -> Result<Vec<f64>, PresetError> {
+        match self.get(path) {
+            None => Err(PresetError::Missing(path.into())),
+            Some(toml::Value::Array(items)) => items
+                .iter()
+                .map(|v| match v {
+                    toml::Value::Integer(i) => Ok(*i as f64),
+                    toml::Value::Float(x) => Ok(*x),
+                    _ => Err(PresetError::Type(path.into())),
+                })
+                .collect(),
+            Some(_) => Err(PresetError::Type(path.into())),
+        }
+    }
+
     /// Free string.
     pub fn string(&self, path: &str) -> Result<String, PresetError> {
         match self.get(path) {

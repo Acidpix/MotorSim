@@ -2,7 +2,7 @@
 //! abstract geometry; all drawing happens in the application.
 
 use super::ducts::DuctLink;
-use super::single_cylinder::{CycleResult, SingleCylinderEngine};
+use super::sim::{CycleResult, Engine};
 use crate::cylinder::ZoneMode;
 use crate::flow::face::End;
 use crate::flow::valve::ValveKind;
@@ -54,8 +54,10 @@ pub struct PipeGeom {
 /// A connection of the duct graph, for drawing.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LinkGeom {
-    /// Valves of a side open onto `(pipe, right_end)`.
+    /// Valves of a side of one cylinder open onto `(pipe, right_end)`.
     Valves {
+        /// Cylinder, 0-based.
+        cylinder: usize,
         /// Exhaust valves (false: intake).
         exhaust: bool,
         /// Pipe index and whether it is the right end.
@@ -124,11 +126,49 @@ pub struct EngineGeometry {
     pub volumes: Vec<(String, f64)>,
     /// Duct graph connections.
     pub links: Vec<LinkGeom>,
+    /// Cylinders: firing angle (rad), bank, position along the crankshaft (m).
+    pub cylinders: Vec<CylinderGeom>,
+    /// Angle between the banks, rad (0 for an inline engine, π for a flat engine).
+    pub bank_angle: f64,
     /// Cycle angle, rad (4π).
     pub cycle_angle: f64,
     /// Valve events in degrees relative to firing TDC: (intake opening, intake closing, exhaust
     /// opening, exhaust closing), as lift-off / seating angles.
     pub valve_events_deg: [f64; 4],
+}
+
+/// Place of one cylinder.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CylinderGeom {
+    /// Firing angle after cylinder 1, rad.
+    pub firing_angle: f64,
+    /// Bank (0 left / only, 1 right).
+    pub bank: usize,
+    /// Position along the crankshaft, m.
+    pub axial: f64,
+}
+
+/// Instantaneous state of one cylinder.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CylinderSample {
+    /// Local crank angle relative to this cylinder's firing TDC, deg in (−360, 360].
+    pub angle_atdc_deg: f64,
+    /// Piston distance from TDC, m.
+    pub piston_from_tdc: f64,
+    /// Lift of each valve, m.
+    pub valve_lifts: Vec<f64>,
+    /// Cylinder pressure, Pa.
+    pub p: f64,
+    /// Unburned (or single-zone) temperature, K.
+    pub t_unburned: f64,
+    /// Burned-zone temperature, K.
+    pub t_burned: f64,
+    /// Two-zone combustion in progress.
+    pub burning: bool,
+    /// Burned fraction of the charge.
+    pub burned_fraction: f64,
+    /// Flame radius around each plug, m.
+    pub flame_radius: f64,
 }
 
 /// Gas state of one pipe cell.
@@ -153,15 +193,17 @@ pub struct EngineSnapshot {
     pub time: f64,
     /// Unwrapped crank angle, rad.
     pub theta: f64,
-    /// Crank angle relative to firing TDC, degrees in (−360, 360].
+    /// Cylinder shown in detail (`Engine::trace_cylinder`), 0-based.
+    pub focus: usize,
+    /// Crank angle relative to the focus cylinder's firing TDC, degrees in (−360, 360].
     pub angle_atdc_deg: f64,
     /// Crank speed, rad/s.
     pub omega: f64,
-    /// Piston distance from TDC, m.
+    /// Piston distance from TDC (focus cylinder), m.
     pub piston_from_tdc: f64,
-    /// Lift of every valve, m (order of `EngineGeometry::valves`).
+    /// Lift of every valve of the focus cylinder, m (order of `EngineGeometry::valves`).
     pub valve_lifts: Vec<f64>,
-    /// Cylinder pressure, Pa.
+    /// Focus cylinder pressure, Pa.
     pub p: f64,
     /// Unburned-zone (or single-zone) temperature, K.
     pub t_unburned: f64,
@@ -173,14 +215,20 @@ pub struct EngineSnapshot {
     pub burned_fraction: f64,
     /// Flame radius around every plug, m (0 outside combustion).
     pub flame_radius: f64,
-    /// Wall-node names and temperatures, K.
+    /// Every cylinder.
+    pub cylinders: Vec<CylinderSample>,
+    /// Wall-node names and temperatures of the focus cylinder and of the shared nodes, K.
     pub walls: Vec<(&'static str, f64)>,
-    /// Coolant temperature, K.
-    pub coolant: f64,
+    /// Coolant temperature, K (`None` when air cooled).
+    pub coolant: Option<f64>,
+    /// Mean cylinder-head temperature, K.
+    pub head: f64,
     /// Oil temperature, K.
     pub oil: f64,
-    /// Thermostat opening, 0..1.
-    pub thermostat: f64,
+    /// Thermostat opening, 0..1 (`None` when air cooled).
+    pub thermostat: Option<f64>,
+    /// Electric fan running.
+    pub fan: bool,
     /// Gas in every pipe cell.
     pub pipes: Vec<Vec<CellSample>>,
     /// Wall-node temperatures of every pipe, K.
@@ -207,11 +255,11 @@ fn port(p: &super::ducts::PortRef) -> (usize, bool) {
     (p.pipe, p.end == End::Right)
 }
 
-impl SingleCylinderEngine {
+impl Engine {
     /// Static geometry for drawing.
     pub fn geometry(&self) -> EngineGeometry {
         let cfg = &self.cfg;
-        let deg = |x: f64| SingleCylinderEngine::angle_atdc_deg(x);
+        let deg = |x: f64| Engine::angle_atdc_deg(x);
         let il = &cfg.intake_law;
         let el = &cfg.exhaust_law;
         EngineGeometry {
@@ -267,7 +315,9 @@ impl SingleCylinderEngine {
                         .links
                         .iter()
                         .map(|l| match l {
-                            DuctLink::Valves { kind, port: p } => LinkGeom::Valves { exhaust: *kind == ValveKind::Exhaust, port: port(p) },
+                            DuctLink::Valves { cylinder, kind, port: p } => {
+                                LinkGeom::Valves { cylinder: *cylinder, exhaust: *kind == ValveKind::Exhaust, port: port(p) }
+                            }
                             DuctLink::Open { port: p, .. } => LinkGeom::Open { port: port(p) },
                             DuctLink::Closed { port: p } => LinkGeom::Closed { port: port(p) },
                             DuctLink::Junction { ports } => LinkGeom::Junction { ports: ports.iter().map(port).collect() },
@@ -278,34 +328,74 @@ impl SingleCylinderEngine {
                         .collect()
                 })
                 .unwrap_or_default(),
-            cycle_angle: super::single_cylinder::CYCLE,
+            cylinders: cfg.cylinders.iter().map(|c| CylinderGeom { firing_angle: c.firing_angle, bank: c.bank, axial: c.axial }).collect(),
+            bank_angle: match cfg.arrangement {
+                super::config::Arrangement::Inline => 0.0,
+                super::config::Arrangement::V { bank_angle } => bank_angle,
+                super::config::Arrangement::Flat => std::f64::consts::PI,
+            },
+            cycle_angle: super::sim::CYCLE,
             valve_events_deg: [deg(il.valve_opening().si()), deg(il.closing().si()), deg(el.valve_opening().si()), deg(el.closing().si())],
+        }
+    }
+
+    /// Instantaneous state of cylinder `c`.
+    pub fn cylinder_sample(&self, c: usize) -> CylinderSample {
+        let th = self.cylinder_thermo(c);
+        let local = self.local_theta(c);
+        CylinderSample {
+            angle_atdc_deg: Engine::angle_atdc_deg(local),
+            piston_from_tdc: self.cfg.kin.distance_from_tdc(local),
+            valve_lifts: (0..self.cfg.layout.valves.len()).map(|i| self.cylinder_valve_lift(c, i)).collect(),
+            p: th.p,
+            t_unburned: th.t_u,
+            t_burned: th.t_b,
+            burning: self.cylinder_zone_mode(c) == ZoneMode::Two,
+            burned_fraction: self.burned_fraction(c),
+            flame_radius: self.flame_radius_of(c),
         }
     }
 
     /// Instantaneous state for display.
     pub fn snapshot(&self) -> EngineSnapshot {
-        let th = self.thermo();
-        let st = self.cylinder();
-        let burned = crate::thermo::mixture::total(&st.mb);
+        let focus = self.trace_cylinder.min(self.n_cylinders() - 1);
+        let cylinders: Vec<CylinderSample> = (0..self.n_cylinders()).map(|c| self.cylinder_sample(c)).collect();
+        let f = cylinders[focus].clone();
         let walls = &self.walls;
+        let cw = &walls.cylinders[focus];
+        let t = |n| walls.net.temperature(n);
+        let mut wall_list: Vec<(&'static str, f64)> = vec![("head_face", t(cw.head_face)), ("head_bulk", t(cw.head_bulk))];
+        wall_list.extend(cw.liner.iter().map(|&n| ("liner", t(n))));
+        wall_list.push(("piston", t(cw.piston)));
+        wall_list.extend(cw.valves.iter().map(|&n| ("valve", t(n))));
+        wall_list.push(("intake_port", t(cw.intake_port)));
+        wall_list.push(("exhaust_port", t(cw.exhaust_port)));
+        wall_list.push(("block", t(cw.block)));
+        if let Some(n) = walls.coolant {
+            wall_list.push(("coolant", t(n)));
+        }
+        wall_list.push(("oil", t(walls.oil)));
         EngineSnapshot {
             time: self.time(),
             theta: self.theta(),
-            angle_atdc_deg: SingleCylinderEngine::angle_atdc_deg(self.theta()),
+            focus,
+            angle_atdc_deg: f.angle_atdc_deg,
             omega: self.omega(),
-            piston_from_tdc: self.cfg.kin.distance_from_tdc(self.theta()),
-            valve_lifts: (0..self.cfg.layout.valves.len()).map(|i| self.valve_lift(i)).collect(),
-            p: th.p,
-            t_unburned: th.t_u,
-            t_burned: th.t_b,
-            burning: self.zone_mode() == ZoneMode::Two,
-            burned_fraction: self.burned_fraction(burned),
-            flame_radius: self.current_flame_radius(),
-            walls: (0..walls.net.node_count()).map(|n| (walls.net.name(n), walls.net.temperature(n))).collect(),
+            piston_from_tdc: f.piston_from_tdc,
+            valve_lifts: f.valve_lifts.clone(),
+            p: f.p,
+            t_unburned: f.t_unburned,
+            t_burned: f.t_burned,
+            burning: f.burning,
+            burned_fraction: f.burned_fraction,
+            flame_radius: f.flame_radius,
+            cylinders,
+            walls: wall_list,
             coolant: walls.coolant_temperature(),
+            head: walls.head_temperature(),
             oil: walls.oil_temperature(),
             thermostat: walls.thermostat_opening(),
+            fan: walls.fan_on(),
             pipes: self
                 .ducts
                 .as_ref()

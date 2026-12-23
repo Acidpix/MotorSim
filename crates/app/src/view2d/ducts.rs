@@ -107,7 +107,7 @@ impl Layout {
 fn build_layout(geom: &EngineGeometry, exhaust: bool) -> Layout {
     let mut lay = Layout { visited: vec![false; geom.pipes.len()], ..Default::default() };
     for l in &geom.links {
-        if let LinkGeom::Valves { exhaust: e, port } = l
+        if let LinkGeom::Valves { exhaust: e, port, .. } = l
             && *e == exhaust
         {
             lay.place(geom, port.0, port.1, 0.0, 0.0, 0);

@@ -7,7 +7,7 @@ use std::thread::JoinHandle;
 
 use eframe::egui;
 use egui_plot::{Legend, Line, Plot, PlotPoints, Points};
-use sim_core::engine::{CycleResult, EngineConfig, SingleCylinderEngine, ThermalStart};
+use sim_core::engine::{CycleResult, EngineConfig, Engine, ThermalStart};
 use sim_core::units::AngularVelocity;
 
 use crate::plots::{BLUE, GREEN, ORANGE, PURPLE, RED};
@@ -36,15 +36,15 @@ pub struct Bench {
 const CONV_TOL: f64 = 0.005;
 const CONV_MAX_CYCLES: usize = 30;
 
-fn converge(e: &mut SingleCylinderEngine) -> Option<CycleResult> {
+fn converge(e: &mut Engine) -> Option<CycleResult> {
     e.run_until_converged(CONV_TOL, CONV_MAX_CYCLES).ok().flatten()
 }
 
 /// Knock-limited best advance (degrees BTDC) by hot parameter changes on a warm engine: coarse
 /// scan 4..44 degrees in 4 degree steps, then refinement at +-2 degrees; best BMEP without knock.
-fn search_best_advance(e: &mut SingleCylinderEngine, cancel: &AtomicBool) -> Option<(f64, CycleResult)> {
+fn search_best_advance(e: &mut Engine, cancel: &AtomicBool) -> Option<(f64, CycleResult)> {
     let mut best: Option<(f64, CycleResult)> = None;
-    let eval = |e: &mut SingleCylinderEngine, adv: f64, best: &mut Option<(f64, CycleResult)>| {
+    let eval = |e: &mut Engine, adv: f64, best: &mut Option<(f64, CycleResult)>| {
         e.cfg.advance = adv.to_radians();
         if let Some(r) = converge(e) {
             let better = best.as_ref().is_none_or(|(_, b)| r.bmep > b.bmep);
@@ -78,7 +78,7 @@ fn run_point(cfg: &EngineConfig, rpm: f64, best_advance: bool, cancel: &AtomicBo
     let mut cfg = cfg.clone();
     cfg.thermal_start = ThermalStart::Warm;
     let fixed_advance = cfg.advance;
-    let mut e = SingleCylinderEngine::new(cfg, AngularVelocity::from_rpm(rpm).si()).ok()?;
+    let mut e = Engine::new(cfg, AngularVelocity::from_rpm(rpm).si()).ok()?;
     e.warm_up(2).ok()?;
     if cancel.load(Ordering::Relaxed) {
         return None;
@@ -282,6 +282,7 @@ mod tests {
                 exhaust_temperature: 1100.0,
                 energy_split: [0.3, 0.05, 0.2, 0.45],
                 wall_temperatures: [500.0, 700.0, 450.0, 400.0, 360.0, 370.0],
+                cylinders: Vec::new(),
             },
         }
     }

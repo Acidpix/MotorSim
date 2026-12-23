@@ -130,7 +130,7 @@ fn main() {
                     snap.throttle,
                     if snap.starter { "ON " } else { "off" },
                     snap.battery_voltage,
-                    snap.coolant - 273.15,
+                    snap.coolant.unwrap_or(snap.head) - 273.15,
                     snap.last_cycle.as_ref().map(|c| c.imep / 1e5).unwrap_or(0.0),
                     s.rtf_achieved,
                     s.underruns

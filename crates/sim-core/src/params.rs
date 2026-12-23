@@ -11,7 +11,7 @@
 //! - [`apply_hot`] applies a [`ApplyKind::Hot`] parameter to a running engine without rebuilding it.
 
 use crate::engine::config::EngineConfig;
-use crate::engine::SingleCylinderEngine;
+use crate::engine::Engine;
 use crate::kinematics::SliderCrank;
 use crate::units::{Angle, Length};
 use std::f64::consts::TAU;
@@ -307,7 +307,7 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
 
 /// Applies a [`ApplyKind::Hot`] parameter to a running engine (its configuration copy and the live
 /// state that mirrors it). Returns false if the parameter needs a rebuild or is unknown.
-pub fn apply_hot(e: &mut SingleCylinderEngine, id: &str, v: f64) -> bool {
+pub fn apply_hot(e: &mut Engine, id: &str, v: f64) -> bool {
     let hot = registry(&e.cfg).iter().any(|s| s.id == id && s.apply == ApplyKind::Hot);
     if !hot || set(&mut e.cfg, id, v).is_err() {
         return false;

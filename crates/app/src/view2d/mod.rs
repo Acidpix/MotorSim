@@ -76,14 +76,16 @@ mod tests {
             pipes: vec![pipe("runner", false), pipe("airbox", false), pipe("header", true), pipe("tail", true)],
             volumes: vec![("airbox".into(), 2e-3)],
             links: vec![
-                LinkGeom::Valves { exhaust: false, port: (0, true) },
+                LinkGeom::Valves { cylinder: 0, exhaust: false, port: (0, true) },
                 LinkGeom::Throttle { a: (0, false), b: (1, true) },
                 LinkGeom::Open { port: (1, false) },
-                LinkGeom::Valves { exhaust: true, port: (2, false) },
+                LinkGeom::Valves { cylinder: 0, exhaust: true, port: (2, false) },
                 LinkGeom::Volume { volume: 0, port: (2, true) },
                 LinkGeom::Volume { volume: 0, port: (3, true) },
                 LinkGeom::Open { port: (3, false) },
             ],
+            cylinders: vec![sim_core::engine::snapshot::CylinderGeom { firing_angle: 0.0, bank: 0, axial: 0.0 }],
+            bank_angle: 0.0,
             cycle_angle: 4.0 * std::f64::consts::PI,
             valve_events_deg: [-10.0, 220.0, -250.0, 20.0],
         }

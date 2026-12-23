@@ -1,13 +1,13 @@
 //! Criterion benchmarks of the single-cylinder engine step (architecture §14).
 use criterion::{criterion_group, criterion_main, Criterion};
-use sim_core::engine::{EngineConfig, SingleCylinderEngine};
+use sim_core::engine::{EngineConfig, Engine};
 use sim_core::units::AngularVelocity;
 
 const PRESET: &str = include_str!("../../../presets/single_cylinder_4t_si.toml");
 
 fn engine_step(c: &mut Criterion) {
     let cfg = EngineConfig::from_toml(PRESET).unwrap();
-    let mut e = SingleCylinderEngine::new(cfg, AngularVelocity::from_rpm(3000.0).si()).unwrap();
+    let mut e = Engine::new(cfg, AngularVelocity::from_rpm(3000.0).si()).unwrap();
     e.run_cycles(3).unwrap();
     // One full cycle covers gas exchange, compression, two-zone combustion and expansion.
     let steps_per_cycle = (4.0 * std::f64::consts::PI / e.omega() / e.dt()) as u64;

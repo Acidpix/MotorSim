@@ -168,16 +168,21 @@ impl App {
             ui.label("Pression cylindre");
             ui.label(format!("{:.2} bar", s.p / 1e5));
             ui.end_row();
-            temp(ui, "Liquide de refroidissement", Some(s.coolant - K_ABS));
+            match s.coolant {
+                Some(c) => temp(ui, "Liquide de refroidissement", Some(c - K_ABS)),
+                None => temp(ui, "Culasse (refroidie par air)", Some(s.head - K_ABS)),
+            }
             temp(ui, "Huile", Some(s.oil - K_ABS));
             temp(ui, "Soupape d'échappement", wall("valve"));
             temp(ui, "Piston", wall("piston"));
             temp(ui, "Culasse", wall("head"));
             temp(ui, "Chemise", wall("liner"));
             temp(ui, "Conduit d'échappement", wall("exhaust_port"));
-            ui.label("Thermostat");
-            ui.label(format!("{:.0} %", s.thermostat * 100.0));
-            ui.end_row();
+            if let Some(th) = s.thermostat {
+                ui.label("Thermostat");
+                ui.label(format!("{:.0} %{}", th * 100.0, if s.fan { " · ventilateur" } else { "" }));
+                ui.end_row();
+            }
             ui.label("Batterie");
             ui.label(format!("{:.1} V", s.battery_voltage));
             ui.end_row();

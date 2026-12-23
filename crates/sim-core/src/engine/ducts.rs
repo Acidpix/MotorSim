@@ -15,6 +15,7 @@
 //! heat = "colburn"          # colburn | caton_heywood | adiabatic | "<h> W/m2K"
 //! friction = "blasius"      # blasius | haaland | inviscid
 //! head_port = "intake"      # optional: wall owned by the engine head (intake | exhaust)
+//! cylinder = 1              # cylinder of that head port (1-based, default 1)
 //!
 //! [[volume]]
 //! name = "airbox"
@@ -23,6 +24,12 @@
 //! [[link]]
 //! type = "open"             # open | closed | valves | junction | volume | throttle | orifice
 //! port = "snorkel:left"
+//!
+//! [[link]]
+//! type = "valves"
+//! kind = "intake"
+//! cylinder = 2              # 1-based, default 1; every cylinder needs one intake and one exhaust link
+//! port = "port2:right"
 //! ```
 
 use crate::flow::face::End;
@@ -82,6 +89,8 @@ pub struct DuctPipe {
     pub emissivity: f64,
     /// Port in the cylinder head: its wall is the engine's port wall node instead of its own.
     pub head_port: Option<ValveKind>,
+    /// Cylinder (0-based) whose head carries this port (meaningful with `head_port`).
+    pub cylinder: usize,
     /// Initial gas and wall temperature, K.
     pub initial_temperature: f64,
 }
@@ -109,8 +118,10 @@ pub struct PortRef {
 /// A link of the duct graph.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DuctLink {
-    /// All the cylinder valves of a kind open onto this pipe end (siamese port **[S]**).
+    /// All the valves of a kind of one cylinder open onto this pipe end (siamese port **[S]**).
     Valves {
+        /// Cylinder, 0-based.
+        cylinder: usize,
         /// Intake or exhaust valves.
         kind: ValveKind,
         /// Pipe end.
@@ -188,6 +199,15 @@ fn invalid(key: &str, msg: impl Into<String>) -> PresetError {
     PresetError::Invalid { key: key.into(), msg: msg.into() }
 }
 
+/// 1-based `cylinder` key (default 1) converted to a 0-based index.
+fn cylinder_index(t: &Table, key: &str, cylinders: usize) -> Result<usize, PresetError> {
+    let c = t.number_or("cylinder", 1.0)?;
+    if c < 1.0 || c > cylinders as f64 || c.fract() != 0.0 {
+        return Err(invalid(key, format!("cylinder {c} out of 1..{cylinders}")));
+    }
+    Ok(c as usize - 1)
+}
+
 fn material(t: &Table, key: &str, default: Material) -> Result<Material, PresetError> {
     Ok(match t.choice_or(key, &["cast_iron", "aluminium", "steel", "stainless"], "")?.as_str() {
         "cast_iron" => Material::CastIron,
@@ -201,7 +221,7 @@ fn material(t: &Table, key: &str, default: Material) -> Result<Material, PresetE
 impl DuctSystem {
     /// Reads `[[pipe]]`, `[[volume]]` and `[[link]]`. Returns `None` if the preset has no pipes
     /// (milestone-1 constant-pressure reservoirs).
-    pub fn from_table(t: &Table, ambient_temperature: f64) -> Result<Option<Self>, PresetError> {
+    pub fn from_table(t: &Table, ambient_temperature: f64, cylinders: usize) -> Result<Option<Self>, PresetError> {
         let pipe_tables = t.tables("pipe")?;
         if pipe_tables.is_empty() {
             return Ok(None);
@@ -261,6 +281,7 @@ impl DuctSystem {
                 insulation,
                 emissivity: p.number_or("emissivity", wall.emissivity())?,
                 head_port,
+                cylinder: cylinder_index(p, &key("cylinder"), cylinders)?,
                 initial_temperature: p.quantity_or("initial_temperature", Dim::Temperature, ambient_temperature)?,
             });
         }
@@ -288,6 +309,7 @@ impl DuctSystem {
                 },
                 "closed" => DuctLink::Closed { port: port("port")? },
                 "valves" => DuctLink::Valves {
+                    cylinder: cylinder_index(l, &key("cylinder"), cylinders)?,
                     kind: match l.choice("kind", &["intake", "exhaust"])?.as_str() {
                         "intake" => ValveKind::Intake,
                         _ => ValveKind::Exhaust,
@@ -333,7 +355,7 @@ impl DuctSystem {
             };
             sys.links.push(link);
         }
-        sys.validate()?;
+        sys.validate(cylinders)?;
         Ok(Some(sys))
     }
 
@@ -357,9 +379,9 @@ impl DuctSystem {
         }
     }
 
-    /// Checks that every pipe end is used exactly once, that each valve kind has exactly one port
-    /// and that pipe names are unique.
-    pub fn validate(&self) -> Result<(), PresetError> {
+    /// Checks that every pipe end is used exactly once, that each valve kind of each cylinder has
+    /// exactly one port and that pipe names are unique.
+    pub fn validate(&self, cylinders: usize) -> Result<(), PresetError> {
         for (i, p) in self.pipes.iter().enumerate() {
             if self.pipes[..i].iter().any(|q| q.name == p.name) {
                 return Err(invalid("pipe", format!("duplicate pipe name '{}'", p.name)));
@@ -379,10 +401,16 @@ impl DuctSystem {
                 }
             }
         }
-        for kind in [ValveKind::Intake, ValveKind::Exhaust] {
-            let n = self.links.iter().filter(|l| matches!(l, DuctLink::Valves { kind: k, .. } if *k == kind)).count();
-            if n != 1 {
-                return Err(invalid("link", format!("{kind:?} valves must open onto exactly one pipe end (found {n})")));
+        for c in 0..cylinders {
+            for kind in [ValveKind::Intake, ValveKind::Exhaust] {
+                let n = self
+                    .links
+                    .iter()
+                    .filter(|l| matches!(l, DuctLink::Valves { kind: k, cylinder, .. } if *k == kind && *cylinder == c))
+                    .count();
+                if n != 1 {
+                    return Err(invalid("link", format!("{kind:?} valves of cylinder {} must open onto exactly one pipe end (found {n})", c + 1)));
+                }
             }
         }
         Ok(())
@@ -427,7 +455,7 @@ port = "b:right"
     #[test]
     fn parses_and_validates_a_graph() {
         let t = Table::parse(DOC).unwrap();
-        let s = DuctSystem::from_table(&t, 298.0).unwrap().unwrap();
+        let s = DuctSystem::from_table(&t, 298.0, 1).unwrap().unwrap();
         assert_eq!(s.pipes.len(), 2);
         assert_eq!(s.pipes[1].heat, DuctHeat::Constant(50.0));
         assert!((s.volumes[0].volume - 5e-3).abs() < 1e-12);
@@ -438,7 +466,7 @@ port = "b:right"
     fn dangling_end_is_refused() {
         let doc = DOC.replace("[[link]]\ntype = \"open\"\nport = \"b:right\"\n", "");
         let t = Table::parse(&doc).unwrap();
-        assert!(DuctSystem::from_table(&t, 298.0).is_err());
+        assert!(DuctSystem::from_table(&t, 298.0, 1).is_err());
     }
 
     #[test]
@@ -454,6 +482,6 @@ port = "b:right"
     #[test]
     fn no_pipes_means_reservoirs() {
         let t = Table::parse("name = \"x\"\n").unwrap();
-        assert!(DuctSystem::from_table(&t, 298.0).unwrap().is_none());
+        assert!(DuctSystem::from_table(&t, 298.0, 1).unwrap().is_none());
     }
 }

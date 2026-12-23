@@ -3,9 +3,9 @@
 pub mod config;
 pub mod duct_runtime;
 pub mod ducts;
-pub mod single_cylinder;
+pub mod sim;
 pub mod snapshot;
 pub mod starter;
 
-pub use config::{CombustionKind, EngineConfig, ThermalStart};
-pub use single_cylinder::{CycleResult, SingleCylinderEngine, TracePoint};
+pub use config::{Arrangement, CombustionKind, CoolingConfig, CylinderPlacement, EngineConfig, ThermalStart};
+pub use sim::{CycleResult, CylinderCycle, Engine, TracePoint};
