@@ -111,6 +111,11 @@ impl CoolingConfig {
                 fin_count_barrel: t.number_or("cooling.fins_barrel", 12.0)?.max(0.0) as usize,
                 fin_height: t.quantity_or("cooling.fin_height", Dim::Length, 0.040)?,
                 fin_thickness: t.quantity_or("cooling.fin_thickness", Dim::Length, 0.0025)?,
+                head_fin_width_ratio: if t.has("cooling.head_fin_width_ratio") {
+                    Some(t.number("cooling.head_fin_width_ratio")?.clamp(1.0, 4.0))
+                } else {
+                    None
+                },
                 fin_material: material,
                 blower: if t.boolean("cooling.blower").unwrap_or(false) {
                     Some(Blower {

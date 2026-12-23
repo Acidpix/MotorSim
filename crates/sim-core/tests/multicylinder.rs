@@ -83,8 +83,8 @@ fn cylinders_share_the_load() {
     assert!(r.bmep > 8e5 && r.bmep < 13e5, "BMEP {} bar", r.bmep / 1e5);
 }
 
-/// Air cooling (architecture §23.5): no coolant node, and more cooling air gives a cooler head.
-/// (The absolute temperature level is still to calibrate, see ARCHITECTURE.md §26.)
+/// Air cooling (architecture §23.5): no coolant node, a crankcase node between oil and barrels, and
+/// more cooling air gives a cooler head (head/barrel balance: ARCHITECTURE.md §27.7).
 #[test]
 #[cfg_attr(debug_assertions, ignore)]
 fn air_cooled_engine_has_no_coolant_and_cools_with_air() {
@@ -95,6 +95,7 @@ fn air_cooled_engine_has_no_coolant_and_cools_with_air() {
         assert!(e.walls.coolant.is_none());
         assert!(e.walls.coolant_temperature().is_none());
         e.warm_up(1).unwrap();
+        assert!(e.walls.crankcase.is_some());
         e.walls.head_temperature()
     };
     let (slow, fast) = (head("15 m/s"), head("45 m/s"));

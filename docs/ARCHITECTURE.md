@@ -1355,3 +1355,29 @@ vient du côté air et de la structure. En particulier l'huile cède environ 2 k
 refroidissement par air représente le cylindre ailetté, alors que sur un moteur réel cette chaleur part
 surtout par le carter. Prochaine étape possible : séparer carter et cylindre, et caler les ailettes de
 culasse et de cylindre sur les corrélations séparées de Pinkel et Ellerbrock (NACA Report 683, 1940).
+
+### 27.7 Refroidissement par air : carter séparé du cylindre
+
+- **Nœud carter** (refroidissement par air seulement, partagé) : sur un moteur refroidi par air, le
+  cylindre ailetté est une pièce boulonnée sur le carter, et l'huile éclabousse le carter, pas le
+  cylindre. L'échange huile–paroi (100 W/K par cylindre) va donc au carter ; le carter échange avec
+  l'air par sa surface extérieure (0,08 m² par cylindre [typique, à vérifier], même loi de convection
+  que le puisard) et avec chaque cylindre par l'embase : conduction sur 30 mm d'aluminium à travers un
+  anneau de diamètre extérieur 1,6 alésage [typique], en série avec la résistance de contact d'un joint
+  boulonné aluminium–aluminium, 2,75·10⁻⁴ m²·K/W (Incropera 2011, tableau 3.2, interface remplie d'air).
+  Masse 3 kg par cylindre [typique, à vérifier]. Le refroidissement liquide est inchangé.
+- **Effet** (monocylindre pleine charge, soufflante 30 m/s) : à 4000 tr/min, masse de culasse 110 °C
+  contre cylindre 105 °C (avant : 110 °C contre 115 °C) ; à 2500 tr/min, 106 °C contre 93 °C ; huile
+  146 °C et 120 °C. À 15 m/s les deux sont à égalité (152 °C et 153 °C) : sur un moteur réel la culasse
+  devrait rester nettement plus chaude.
+- **Largeur des ailettes de culasse** : paramètre optionnel `cooling.head_fin_width_ratio` (multiple de
+  l'alésage), par défaut l'ancienne géométrie (alésage + 2 parois). Essayé à 2 alésages : la culasse se
+  refroidit (82 °C), ce qui confirme que l'écart restant vient de la chaleur reçue par la culasse et le
+  cylindre, pas de la surface d'ailettes.
+- **Piste non retenue faute de source fiable** : la part du frottement envoyée au cylindre (50 % en
+  refroidissement par air, répartition **[S]**). La chaleur de frottement des segments se répartit à
+  47 % dans les segments, 21 % dans le film d'huile et 32 % dans la chemise (diesel 6110, Int. J.
+  Automotive Technology 2020, doi:10.1007/s12239-020-0147-z), mais la part du frottement total due à
+  l'ensemble piston-segments varie selon les sources trouvées de 40 % à environ 75 % (cette dernière
+  valeur attribuée à Taylor par un résumé de SAE J2904, citation de seconde main), ce qui donne de 32 %
+  à 59 % pour le cylindre, de part et d'autre de la valeur actuelle. Non modifié.

@@ -112,6 +112,10 @@ pub struct AirCooling {
     pub fin_height: f64,
     /// Fin thickness, m.
     pub fin_thickness: f64,
+    /// Width of the head fins as a multiple of the bore; `None`: bore + 2 liner walls (the earlier
+    /// fixed geometry) [S]. Real air-cooled heads often carry fins over a longer fore-aft extent
+    /// (port bosses included): set it from the part.
+    pub head_fin_width_ratio: Option<f64>,
     /// Fin material (conductivity for the efficiency).
     pub fin_material: Material,
     /// Engine-driven blower, `None` = ram air only.
@@ -131,6 +135,7 @@ impl AirCooling {
             fin_count_barrel: 10,
             fin_height: 0.030,
             fin_thickness: 0.003,
+            head_fin_width_ratio: None,
             fin_material: Material::AluminiumAlloy,
             blower: None,
             oil_cooler_ua: 0.0,
@@ -234,6 +239,18 @@ pub struct EngineWallsSpec {
     /// of the oil-wall coefficients used in warm-up models, e.g. Shayler et al., SAE 931153 and
     /// follow-ups; typical, to verify) gives 60–120 W/K; default 100 W/K.
     pub oil_block_conductance: f64,
+    /// Air cooling only: crankcase mass per cylinder share, kg (aluminium). With air cooling the
+    /// finned barrel is a separate casting bolted on the crankcase, so the oil splashes on the
+    /// crankcase, not on the barrel; the crankcase is its own node. 3 kg per cylinder [typical, to
+    /// verify].
+    pub crankcase_mass: f64,
+    /// Air cooling only: outer crankcase area in contact with air above the sump, m² per cylinder
+    /// share. 0.08 m² [typical, to verify].
+    pub crankcase_outer_area: f64,
+    /// Air cooling only: contact resistance of the bolted barrel–crankcase joint, m²·K/W. Default
+    /// 2.75·10⁻⁴ m²·K/W: aluminium–aluminium interface with air in the gaps (Incropera 2011, Table
+    /// 3.2, 10 µm roughness, 10⁵ N/m²).
+    pub barrel_base_contact_resistance: f64,
     /// Oil–coolant conductance, W/K, per cylinder share (liquid cooling only) [SE, to verify]: the
     /// oil/water heat exchanger and oil galleries cast in the water-cooled block. Sizing from the duty:
     /// passenger-car oil coolers reject ≈ 2–4 kW at full load (≈ 3–5 % of the fuel energy, Taylor,
@@ -345,6 +362,9 @@ impl EngineWallsSpec {
             oil_specific_heat: 2000.0,
             oil_sump_area: 0.10,
             oil_block_conductance: 100.0,
+            crankcase_mass: 3.0,
+            crankcase_outer_area: 0.08,
+            barrel_base_contact_resistance: 2.75e-4,
             oil_coolant_conductance: 30.0,
             oil_jet_conductance: 80.0,
             ring_conductance: 120.0,
@@ -453,6 +473,8 @@ pub struct EngineWalls {
     pub coolant: Option<NodeId>,
     /// Engine oil in the (shared) sump.
     pub oil: NodeId,
+    /// Crankcase (air cooling only, shared).
+    pub crankcase: Option<NodeId>,
     /// Ambient air, a fixed-temperature boundary.
     pub ambient: NodeId,
 
@@ -462,6 +484,7 @@ pub struct EngineWalls {
     liquid: Option<LiquidState>,
     air: Option<AirState>,
     sump_link: LinkId,
+    crankcase_link: Option<LinkId>,
 }
 
 impl EngineWalls {
@@ -497,6 +520,15 @@ impl EngineWalls {
             None
         };
         let oil = net.add_node("oil", spec.oil_mass * spec.oil_specific_heat * n_f, t0);
+        // Air cooling: crankcase node between the oil and the barrels (see `crankcase_mass`).
+        let crankcase = if coolant.is_none() {
+            let alu = crate::thermal::materials::Material::AluminiumAlloy;
+            let cc = net.add_node("crankcase", spec.crankcase_mass * alu.specific_heat().si() * n_f, t0);
+            net.add_conductance(oil, cc, spec.oil_block_conductance * n_f);
+            Some(cc)
+        } else {
+            None
+        };
 
         // Geometry shared by all cylinders.
         let stroke_clearance = spec.stroke + spec.deck_clearance;
@@ -555,8 +587,20 @@ impl EngineWalls {
             }
             net.add_conductance(piston, oil, spec.oil_jet_conductance);
 
-            // Oil contact with this block section.
-            net.add_conductance(oil, block, spec.oil_block_conductance);
+            // Oil contact with this block section (liquid cooling), or barrel base on the crankcase
+            // (air cooling): flange annulus of outer diameter 1.6 bore [typical] conducting over 30 mm
+            // of aluminium [typical], in series with the bolted-joint contact resistance.
+            match crankcase {
+                None => {
+                    net.add_conductance(oil, block, spec.oil_block_conductance);
+                }
+                Some(cc) => {
+                    let area = PI / 4.0 * ((1.6 * spec.bore).powi(2) - spec.bore * spec.bore);
+                    let k_alu = crate::thermal::materials::Material::AluminiumAlloy.conductivity().si();
+                    let r = 0.030 / (k_alu * area) + spec.barrel_base_contact_resistance / area;
+                    net.add_conductance(cc, block, 1.0 / r);
+                }
+            }
             // Oil gallery / oil cooler exchange with the coolant (liquid cooling).
             if let Some(cool) = coolant {
                 if spec.oil_coolant_conductance > 0.0 {
@@ -627,6 +671,7 @@ impl EngineWalls {
 
         // Oil sump to ambient: natural convection on N times the area share.
         let sump_link = net.add_conductance(oil, ambient, spec.ambient_h * spec.oil_sump_area * n_f);
+        let crankcase_link = crankcase.map(|cc| net.add_conductance(cc, ambient, spec.ambient_h * spec.crankcase_outer_area * n_f));
 
         let (liquid, air) = match (&spec.cooling, coolant) {
             (Cooling::Liquid, Some(cool)) => {
@@ -634,8 +679,9 @@ impl EngineWalls {
                 (Some(LiquidState { coolant: cool, radiator_link, thermostat: spec.thermostat, fan_on: false }), None)
             }
             (Cooling::Air(a), _) => {
-                // Head fins: rectangular plates spanning the head width ≈ bore + 2 wall [S].
-                let head_width = spec.bore + 2.0 * spec.liner_wall_thickness;
+                // Head fins: rectangular plates across the head, `head_fin_width_ratio` bores wide, or
+                // bore + 2 walls by default [S].
+                let head_width = a.head_fin_width_ratio.map_or(spec.bore + 2.0 * spec.liner_wall_thickness, |r| r * spec.bore);
                 let r_root = 0.5 * spec.bore + spec.liner_wall_thickness;
                 // Envelope diameter used for h: finned barrel outer diameter.
                 let diameter = 2.0 * (r_root + a.fin_height + 0.5 * a.fin_thickness);
@@ -682,7 +728,7 @@ impl EngineWalls {
         };
 
         let mut walls =
-            Self { net, cylinders, coolant, oil, ambient, spec: spec.clone(), links, seat_conductance, liquid, air, sump_link };
+            Self { net, cylinders, coolant, oil, crankcase, ambient, spec: spec.clone(), links, seat_conductance, liquid, air, sump_link, crankcase_link };
         // Valves start seated.
         for c in 0..n_cyl {
             for v in 0..spec.valves.len() {
@@ -839,6 +885,10 @@ impl EngineWalls {
         let h = self.spec.ambient_h.max(nusselt_to_h(nu, props.conductivity, SUMP_FLOW_LENGTH));
         let n = self.spec.cylinders as f64;
         self.net.set_conductance(self.sump_link, h * self.spec.oil_sump_area * n);
+        if let Some(l) = self.crankcase_link {
+            // Same air flow and law as the sump wall [S].
+            self.net.set_conductance(l, h * self.spec.crankcase_outer_area * n);
+        }
     }
 
     /// Updates the air-cooled conductances; returns the air speed over the engine (m/s).
@@ -948,7 +998,10 @@ mod tests {
         assert_eq!(w3.net.node_count(), 1 + 2 + 3 * 11);
         let wa = EngineWalls::build(&air_spec(2));
         assert!(wa.coolant.is_none() && wa.coolant_temperature().is_none() && wa.thermostat_opening().is_none());
-        assert_eq!(wa.net.node_count(), 1 + 1 + 2 * 11);
+        // ambient + oil + crankcase + 2 × 11 per-cylinder nodes.
+        assert_eq!(wa.net.node_count(), 1 + 1 + 1 + 2 * 11);
+        assert_eq!(wa.net.name(wa.crankcase.unwrap()), "crankcase");
+        assert!(w.crankcase.is_none());
     }
 
     #[test]
