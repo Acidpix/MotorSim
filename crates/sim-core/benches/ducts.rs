@@ -41,6 +41,7 @@ fn pipe_step(c: &mut Criterion) {
     for (name, heat, fr) in [
         ("blasius_adiabatic", WallHeatModel::Adiabatic, FrictionModel::Blasius),
         ("blasius_caton", WallHeatModel::CatonHeywood, FrictionModel::Blasius),
+        ("blasius_colburn", WallHeatModel::Colburn, FrictionModel::Blasius),
     ] {
         let mut p = Pipe::new(&pipe_spec(heat, fr), &gas, 1.0e5, 400.0, y);
         let n = p.n_cells() as u64;

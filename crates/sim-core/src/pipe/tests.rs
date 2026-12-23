@@ -465,6 +465,13 @@ fn regression_matches_recorded_values() {
         }
     }
     assert_eq!(got.len(), RECORDED.len());
+    let mut worst = 0.0_f64;
+    for (c, r) in got.iter().zip(RECORDED.iter()) {
+        for k in 0..3 {
+            worst = worst.max((c[k] - r[k]).abs() / r[k].abs().max(if k == 2 { 1.0 } else { 0.0 }));
+        }
+    }
+    eprintln!("regression: worst relative deviation from the recorded values {worst:.2e}");
     for (i, (c, r)) in got.iter().zip(RECORDED.iter()).enumerate() {
         for k in 0..3 {
             let scale = r[k].abs().max(if k == 2 { 1.0 } else { 0.0 });

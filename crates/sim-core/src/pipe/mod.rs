@@ -156,23 +156,30 @@ pub struct CellView {
 struct Scratch {
     /// Primitive cell values, columns: ρ, u, p, Y_FUEL, Y_BURNED.
     w: [Vec<f64>; 5],
-    /// Limited slopes of the same columns.
-    sig: [Vec<f64>; 5],
     /// Frozen γ per cell.
     gam: Vec<f64>,
+    /// 1/(γ−1) per cell.
+    inv_gm1: Vec<f64>,
+    /// Specific heat at constant pressure per cell, J/(kg·K).
+    cp: Vec<f64>,
+    /// Absolute enthalpies of the AIR, BURNED and FUEL lumps at the cell temperature, J/kg (the fuel one is
+    /// NaN when the cell held no fuel at the start of the step), reused by the temperature inversion.
+    hl: [Vec<f64>; 3],
     /// Frozen energy offset per cell, J/kg.
     off: Vec<f64>,
-    /// Specific heat at constant volume per cell at the start of the step, J/(kg·K) (Newton slope).
-    cv: Vec<f64>,
+    /// 1/c_v per cell at the start of the step, kg·K/J (Newton slope).
+    inv_cv: Vec<f64>,
     /// Fanning friction factor per cell (-).
     fric: Vec<f64>,
     /// Gas-side heat transfer coefficient per cell, W/(m²·K).
     h: Vec<f64>,
     /// Wall heat flow into the gas per unit volume, W/m³ (positive = into the gas).
     q: Vec<f64>,
-    /// Predicted states at the left and right edge of each cell.
-    wl: Vec<Prim>,
-    wr: Vec<Prim>,
+    /// Limited slopes of the primitive columns.
+    sig: [Vec<f64>; 5],
+    /// Predicted states at the left and right edge of each cell, columns: ρ, u, p, Y_FUEL, Y_BURNED, 1/ρ.
+    el: [Vec<f64>; 6],
+    er: [Vec<f64>; 6],
     /// Face rates (not per unit area): mass, momentum, energy, fuel, burned, in +x direction.
     flux: [Vec<f64>; 5],
 }
@@ -246,18 +253,20 @@ impl Pipe {
         let mass_fuel: Vec<f64> = mass.iter().map(|m| m * y[FUEL]).collect();
         let mass_burned: Vec<f64> = mass.iter().map(|m| m * y[BURNED]).collect();
         let walls = WallNodes::new(&spec.wall, &d, dx, !spec.external_wall);
-        let proto = Prim { rho: 1.0, u: 0.0, p: 1.0, yf: 0.0, yb: 0.0, gamma: 1.4, a: 0.0 };
         let scratch = Scratch {
             w: std::array::from_fn(|_| vec![0.0; n]),
-            sig: std::array::from_fn(|_| vec![0.0; n]),
             gam: vec![1.4; n],
             off: vec![0.0; n],
-            cv: vec![1.0; n],
+            inv_cv: vec![1.0; n],
+            inv_gm1: vec![2.5; n],
+            cp: vec![1000.0; n],
+            hl: std::array::from_fn(|_| vec![0.0; n]),
             fric: vec![0.0; n],
             h: vec![0.0; n],
             q: vec![0.0; n],
-            wl: vec![proto; n],
-            wr: vec![proto; n],
+            sig: std::array::from_fn(|_| vec![0.0; n]),
+            el: std::array::from_fn(|_| vec![1.0; n]),
+            er: std::array::from_fn(|_| vec![1.0; n]),
             flux: std::array::from_fn(|_| vec![0.0; n + 1]),
         };
         let air_speed = match spec.wall.external {
@@ -361,11 +370,20 @@ impl Pipe {
 
     /// Largest stable time step, `C·Δx / max(|u|+a)`, s.
     pub fn max_stable_dt(&self) -> f64 {
+        let n = self.n_cells();
+        let (mass, mom, mf, mb, temp) = (&self.mass[..n], &self.mom[..n], &self.mass_fuel[..n], &self.mass_burned[..n], &self.temp[..n]);
         let mut smax = 0.0_f64;
-        for i in 0..self.n_cells() {
-            let (rho, u, p, t, y) = self.cell_values(i);
-            let gam = self.gas.gamma(&y, t);
-            smax = smax.max(u.abs() + (gam * p / rho).sqrt());
+        for i in 0..n {
+            let inv_m = 1.0 / mass[i];
+            let yf = (mf[i] * inv_m).clamp(0.0, 1.0);
+            let yb = (mb[i] * inv_m).clamp(0.0, 1.0 - yf);
+            let y = [1.0 - yf - yb, yf, yb];
+            let t = temp[i];
+            let r = self.gas.r(&y);
+            let cp = self.gas.cp(&y, t);
+            // γ R T = c_p/c_v · p/ρ, with p/ρ = R T.
+            let a2 = cp / (cp - r) * r * t;
+            smax = smax.max((mom[i] * inv_m).abs() + a2.sqrt());
         }
         CFL * self.dx / smax
     }
@@ -489,91 +507,128 @@ impl Pipe {
     /// from them), and the transport properties only when a friction or heat model needs them.
     fn primitives(&mut self, gas: &GasModel) -> f64 {
         let n = self.n_cells();
-        let need_friction = !matches!(self.friction, FrictionModel::Inviscid);
-        let need_heat = !matches!(self.heat, WallHeatModel::Adiabatic);
-        let need_transport = need_friction || matches!(self.heat, WallHeatModel::Colburn | WallHeatModel::CatonHeywood);
-        let need_pr = matches!(self.heat, WallHeatModel::Colburn | WallHeatModel::CatonHeywood);
         let mut smax = 0.0_f64;
-        for i in 0..n {
-            let m = self.mass[i];
-            let inv_m = 1.0 / m;
-            let rho = m * self.inv_vol[i];
-            let u = self.mom[i] * inv_m;
-            let yf = (self.mass_fuel[i] * inv_m).clamp(0.0, 1.0);
-            let yb = (self.mass_burned[i] * inv_m).clamp(0.0, 1.0 - yf);
-            let y = [1.0 - yf - yb, yf, yb];
-            let t = self.temp[i];
-            let r = gas.r(&y);
-            let cp = gas.cp(&y, t);
-            let cv = cp - r;
-            let gam = cp / cv;
-            let off = gas.h(&y, t) - r * t - cv * t;
-            let p = rho * r * t;
+        {
             let s = &mut self.scratch;
-            s.w[0][i] = rho;
-            s.w[1][i] = u;
-            s.w[2][i] = p;
-            s.w[3][i] = yf;
-            s.w[4][i] = yb;
-            s.gam[i] = gam;
-            s.off[i] = off;
-            s.cv[i] = cv;
-            // p/ρ = R·T, so the sound speed needs no division.
-            smax = smax.max(u.abs() + (gam * r * t).sqrt());
-
-            // Wall friction and gas-side heat transfer (architecture §7.1, §6.4).
-            if !need_transport {
-                s.fric[i] = 0.0;
-                s.h[i] = match self.heat {
-                    WallHeatModel::Constant { h } => h,
-                    _ => 0.0,
-                };
-            } else {
-                let d = self.d[i];
-                let speed = u.abs();
-                let mu = closure::viscosity(t);
-                let re = rho * speed * d / mu;
-                let f = fanning_friction(&self.friction, re, d);
-                // The Colburn analogy needs a friction factor even when the pipe is inviscid.
-                let f_heat = match self.friction {
-                    FrictionModel::Inviscid => closure::blasius(re),
-                    _ => f,
-                };
-                let pr = if need_pr { closure::prandtl(cp, t) } else { 0.0 };
-                let g = GasSide { rho, speed, d, re, cp, pr, k: closure::conductivity(t), f: f_heat, t_gas: t };
-                let tw = self.walls.temp[self.walls.cell_node[i]];
-                s.fric[i] = f;
-                s.h[i] = gas_side_h(&self.heat, &g, tw);
-            }
-            if need_heat {
-                let tw = self.walls.temp[self.walls.cell_node[i]];
-                s.q[i] = s.h[i] * (tw - t) * 4.0 * self.inv_d[i];
-            } else {
-                s.q[i] = 0.0;
+            let [w0, w1, w2, w3, w4] = &mut s.w;
+            let (w0, w1, w2, w3, w4) = (&mut w0[..n], &mut w1[..n], &mut w2[..n], &mut w3[..n], &mut w4[..n]);
+            let (gam_s, off_s, icv_s, igm_s, cp_s) =
+                (&mut s.gam[..n], &mut s.off[..n], &mut s.inv_cv[..n], &mut s.inv_gm1[..n], &mut s.cp[..n]);
+            let [ha_s, hb_s, hf_s] = &mut s.hl;
+            let (ha_s, hb_s, hf_s) = (&mut ha_s[..n], &mut hb_s[..n], &mut hf_s[..n]);
+            let (mass, mom, mf, mb) = (&self.mass[..n], &self.mom[..n], &self.mass_fuel[..n], &self.mass_burned[..n]);
+            let (inv_vol, temp) = (&self.inv_vol[..n], &self.temp[..n]);
+            for i in 0..n {
+                let m = mass[i];
+                let inv_m = 1.0 / m;
+                let rho = m * inv_vol[i];
+                let u = mom[i] * inv_m;
+                let yf = (mf[i] * inv_m).clamp(0.0, 1.0);
+                let yb = (mb[i] * inv_m).clamp(0.0, 1.0 - yf);
+                let y = [1.0 - yf - yb, yf, yb];
+                let t = temp[i];
+                let r = gas.r(&y);
+                let ([cpa, cpb], [ha, hb]) = gas.lump_cp_h(t);
+                let mut cp = y[0] * cpa + y[2] * cpb;
+                let mut h_abs = y[0] * ha + y[2] * hb;
+                hf_s[i] = f64::NAN;
+                if yf != 0.0 {
+                    let (cpf, hf) = (gas.fuel_cp(t), gas.fuel_h(t));
+                    cp += yf * cpf;
+                    h_abs += yf * hf;
+                    hf_s[i] = hf;
+                }
+                ha_s[i] = ha;
+                hb_s[i] = hb;
+                let cv = cp - r;
+                // One division for 1/c_v and 1/(γ−1) = c_v/R: d = 1/(c_v R).
+                let d = 1.0 / (cv * r);
+                let inv_cv = r * d;
+                let gam = 1.0 + r * inv_cv; // γ − 1 = R / c_v
+                let rt = r * t;
+                w0[i] = rho;
+                w1[i] = u;
+                w2[i] = rho * rt;
+                w3[i] = yf;
+                w4[i] = yb;
+                gam_s[i] = gam;
+                off_s[i] = h_abs - rt - cv * t;
+                icv_s[i] = inv_cv;
+                igm_s[i] = cv * (cv * d); // 1/(γ − 1) = c_v / R
+                cp_s[i] = cp;
+                // p/ρ = R·T, so the sound speed needs no division.
+                smax = smax.max(u.abs() + (gam * rt).sqrt());
             }
         }
+        self.closures();
         smax
+    }
+
+    /// Wall friction factor, gas-side heat transfer coefficient and wall heat source of every cell
+    /// (architecture §7.1, §6.4) from the primitive columns of [`Pipe::primitives`].
+    fn closures(&mut self) {
+        let n = self.n_cells();
+        let need_heat = !matches!(self.heat, WallHeatModel::Adiabatic);
+        let colburn = matches!(self.heat, WallHeatModel::Colburn);
+        let caton = matches!(self.heat, WallHeatModel::CatonHeywood);
+        let need_friction = !matches!(self.friction, FrictionModel::Inviscid);
+        let need_transport = need_friction || colburn || caton;
+        let s = &mut self.scratch;
+        let (fric, hh, q) = (&mut s.fric[..n], &mut s.h[..n], &mut s.q[..n]);
+        let (rho_s, u_s) = (&s.w[0][..n], &s.w[1][..n]);
+        let (temp, inv_d, dia) = (&self.temp[..n], &self.inv_d[..n], &self.d[..n]);
+        let cell_node = &self.walls.cell_node[..n];
+        let wall_t = &self.walls.temp;
+        if !need_transport {
+            let h_const = match self.heat {
+                WallHeatModel::Constant { h } => h,
+                _ => 0.0,
+            };
+            for i in 0..n {
+                fric[i] = 0.0;
+                hh[i] = h_const;
+                q[i] = if need_heat { h_const * (wall_t[cell_node[i]] - temp[i]) * 4.0 * inv_d[i] } else { 0.0 };
+            }
+            return;
+        }
+        let friction = self.friction;
+        let heat = self.heat;
+        for i in 0..n {
+            let (rho, u, t, d) = (rho_s[i], u_s[i], temp[i], dia[i]);
+            let cp = s.cp[i];
+            let speed = u.abs();
+            let (num, den) = closure::reynolds_parts(rho * speed * d, t);
+            let f = match friction {
+                FrictionModel::Inviscid => 0.0,
+                FrictionModel::Blasius => closure::blasius_parts(num, den),
+                FrictionModel::Haaland { .. } => fanning_friction(&friction, num / den, d),
+            };
+            fric[i] = f;
+            let tw = wall_t[cell_node[i]];
+            hh[i] = match heat {
+                WallHeatModel::Colburn => {
+                    // The Colburn analogy needs a friction factor even when the pipe is inviscid.
+                    let f_heat = if matches!(friction, FrictionModel::Inviscid) { closure::blasius_parts(num, den) } else { f };
+                    closure::colburn_h(rho, speed, cp, closure::prandtl(cp, t), f_heat)
+                }
+                WallHeatModel::CatonHeywood => {
+                    let pr = closure::prandtl(cp, t);
+                    let g = GasSide { rho, speed, d, re: num / den, cp, pr, k: closure::conductivity(t), f, t_gas: t };
+                    gas_side_h(&heat, &g, tw)
+                }
+                WallHeatModel::Constant { h } => h,
+                WallHeatModel::Adiabatic => 0.0,
+            };
+            q[i] = if need_heat { hh[i] * (tw - t) * 4.0 * inv_d[i] } else { 0.0 };
+        }
     }
 
     /// Van Leer limited slopes of the primitive columns (zero in the end cells).
     fn slopes(&mut self) {
         let n = self.n_cells();
         let s = &mut self.scratch;
-        for k in 0..5 {
-            let w = &s.w[k][..n];
-            let sig = &mut s.sig[k][..n];
-            sig[0] = 0.0;
-            sig[n - 1] = 0.0;
-            for i in 1..n.saturating_sub(1) {
-                let dl = w[i] - w[i - 1];
-                let dr = w[i + 1] - w[i];
-                sig[i] = if dl * dr <= 0.0 {
-                    0.0
-                } else {
-                    (dl * dr.abs() + dl.abs() * dr) / (dl.abs() + dr.abs())
-                };
-            }
-        }
+        let [g0, g1, g2, g3, g4] = &mut s.sig;
+        slopes_kernel(&s.w, [&mut g0[..n], &mut g1[..n], &mut g2[..n], &mut g3[..n], &mut g4[..n]]);
     }
 
     /// MUSCL-Hancock half-step predictor: edge states of every cell advanced by `dt/2` with the
@@ -584,76 +639,49 @@ impl Pipe {
         let hdt = 0.5 * dt;
         let fac = 0.5 * dt / self.dx;
         let s = &mut self.scratch;
-        for i in 0..n {
-            let base = [s.w[0][i], s.w[1][i], s.w[2][i], s.w[3][i], s.w[4][i]];
-            let slope = [s.sig[0][i], s.sig[1][i], s.sig[2][i], s.sig[3][i], s.sig[4][i]];
-            let g = s.gam[i];
-            let a = s.off[i];
-            let gm1 = g - 1.0;
-            let inv_gm1 = 1.0 / gm1;
-            let edge = |sgn: f64| {
-                let h = 0.5 * sgn;
-                [
-                    base[0] + h * slope[0],
-                    base[1] + h * slope[1],
-                    base[2] + h * slope[2],
-                    base[3] + h * slope[3],
-                    base[4] + h * slope[4],
-                ]
-            };
-            // Conserved vector and physical flux of an edge state.
-            let cons_flux = |v: &[f64; 5]| {
-                let m = v[0] * v[1];
-                let e = v[0] * (a + 0.5 * v[1] * v[1]) + v[2] * inv_gm1;
-                ([v[0], m, e, v[0] * v[3], v[0] * v[4]], [m, m * v[1] + v[2], v[1] * (e + v[2]), m * v[3], m * v[4]])
-            };
-            let vl = edge(-1.0);
-            let vr = edge(1.0);
-            let (mut cl, fl) = cons_flux(&vl);
-            let (mut cr, fr) = cons_flux(&vr);
-            let (rho, u, p, yf, yb) = (base[0], base[1], base[2], base[3], base[4]);
-            let ar = self.area_ratio[i];
-            let frc = 2.0 * s.fric[i] * self.inv_d[i] * rho * u * u.abs();
-            let etot = rho * (a + 0.5 * u * u) + p * inv_gm1;
-            let ru = rho * u * ar;
-            let src = [-ru, -ru * u - frc, -u * (etot + p) * ar, -ru * yf, -ru * yb];
-            for k in 0..5 {
-                let du = fac * (fl[k] - fr[k]) + hdt * src[k];
-                cl[k] += du;
-                cr[k] += du;
-            }
-            let to_prim = |c: &[f64; 5], fallback: &[f64; 5]| {
-                let rho = c[0];
-                if rho.is_nan() || rho <= 0.0 {
-                    return prim_of(fallback, g, a);
-                }
-                let u = c[1] / rho;
-                let p = gm1 * (c[2] - rho * (a + 0.5 * u * u));
-                if p.is_nan() || p <= 0.0 || !p.is_finite() {
-                    return prim_of(fallback, g, a);
-                }
-                Prim { rho, u, p, yf: c[3] / rho, yb: c[4] / rho, gamma: g, a }
-            };
-            s.wl[i] = to_prim(&cl, &vl);
-            s.wr[i] = to_prim(&cr, &vr);
-        }
+        let [l0, l1, l2, l3, l4, l5] = &mut s.el;
+        let [r0, r1, r2, r3, r4, r5] = &mut s.er;
+        let inp = PredictIn {
+            w: &s.w,
+            sig: &s.sig,
+            gam: &s.gam,
+            off: &s.off,
+            inv_gm1: &s.inv_gm1,
+            fric: &s.fric,
+            area_ratio: &self.area_ratio,
+            inv_d: &self.inv_d,
+        };
+        predict_kernel(
+            &inp,
+            fac,
+            hdt,
+            [&mut l0[..n], &mut l1[..n], &mut l2[..n], &mut l3[..n], &mut l4[..n], &mut l5[..n]],
+            [&mut r0[..n], &mut r1[..n], &mut r2[..n], &mut r3[..n], &mut r4[..n], &mut r5[..n]],
+        );
     }
 
     /// Face rates in +x direction: HLLC between predicted edge states inside the pipe, given
     /// boundary rates at the ends (left: as given; right: inward normal is −x, so all signs flip).
     fn fluxes(&mut self, left: &FaceFlux, right: &FaceFlux) {
         let n = self.n_cells();
-        for k in 1..n {
-            let f = hllc(&self.scratch.wr[k - 1], &self.scratch.wl[k]);
-            for v in 0..5 {
-                self.scratch.flux[v][k] = f[v] * self.area_face[k];
-            }
+        let s = &mut self.scratch;
+        if n > 1 {
+            let [f0, f1, f2, f3, f4] = &mut s.flux;
+            hllc_faces(
+                &s.er,
+                &s.el,
+                &s.gam,
+                &s.off,
+                &s.inv_gm1,
+                &self.area_face,
+                [&mut f0[1..n], &mut f1[1..n], &mut f2[1..n], &mut f3[1..n], &mut f4[1..n]],
+            );
         }
         let lb = boundary_rates(left, End::Left.normal());
         let rb = boundary_rates(right, End::Right.normal());
         for v in 0..5 {
-            self.scratch.flux[v][0] = lb[v];
-            self.scratch.flux[v][n] = rb[v];
+            s.flux[v][0] = lb[v];
+            s.flux[v][n] = rb[v];
         }
     }
 
@@ -662,53 +690,193 @@ impl Pipe {
     fn update(&mut self, gas: &GasModel, dt: f64) {
         let n = self.n_cells();
         let s = &self.scratch;
-        let (f0, f1, f2, f3, f4) = (&s.flux[0], &s.flux[1], &s.flux[2], &s.flux[3], &s.flux[4]);
+        let (w0, w1, w2) = (&s.w[0][..n], &s.w[1][..n], &s.w[2][..n]);
+        let (fric, qs, icv) = (&s.fric[..n], &s.q[..n], &s.inv_cv[..n]);
+        let (hla, hlb, hlf) = (&s.hl[0][..n], &s.hl[1][..n], &s.hl[2][..n]);
+        let [f0, f1, f2, f3, f4] = &s.flux;
+        let (f0, f1, f2, f3, f4) = (&f0[..=n], &f1[..=n], &f2[..=n], &f3[..=n], &f4[..=n]);
+        let (vol, inv_d, area_face) = (&self.vol[..n], &self.inv_d[..n], &self.area_face[..=n]);
+        let (mass, mom, energy) = (&mut self.mass[..n], &mut self.mom[..n], &mut self.energy[..n]);
+        let (mass_fuel, mass_burned, temp) = (&mut self.mass_fuel[..n], &mut self.mass_burned[..n], &mut self.temp[..n]);
+        let cell_node = &self.walls.cell_node[..n];
+        let pending = &mut self.walls.pending;
         for i in 0..n {
-            let rho = s.w[0][i];
-            let u = s.w[1][i];
-            let p = s.w[2][i];
-            let v = self.vol[i];
-            let fric_force = 2.0 * s.fric[i] * self.inv_d[i] * rho * u * u.abs() * v;
-            let q_w = s.q[i] * v; // W, into the gas
-            let dm = dt * (f0[i] - f0[i + 1]);
-            let dmom = dt * (f1[i] - f1[i + 1] + p * (self.area_face[i + 1] - self.area_face[i]) - fric_force);
-            let de = dt * (f2[i] - f2[i + 1] + q_w);
-            let dmf = dt * (f3[i] - f3[i + 1]);
-            let dmb = dt * (f4[i] - f4[i + 1]);
-            self.mass[i] += dm;
-            self.mom[i] += dmom;
-            self.energy[i] += de;
-            self.mass_fuel[i] += dmf;
-            self.mass_burned[i] += dmb;
+            let (rho, u, p) = (w0[i], w1[i], w2[i]);
+            let v = vol[i];
+            let fric_force = 2.0 * fric[i] * inv_d[i] * rho * u * u.abs() * v;
+            let q_w = qs[i] * v; // W, into the gas
+            mass[i] += dt * (f0[i] - f0[i + 1]);
+            mom[i] += dt * (f1[i] - f1[i + 1] + p * (area_face[i + 1] - area_face[i]) - fric_force);
+            energy[i] += dt * (f2[i] - f2[i + 1] + q_w);
+            mass_fuel[i] += dt * (f3[i] - f3[i + 1]);
+            mass_burned[i] += dt * (f4[i] - f4[i + 1]);
             // Exact transfer: the energy the gas loses is the energy the wall gains.
             if q_w != 0.0 {
-                let node = self.walls.cell_node[i];
-                self.walls.pending[node] -= dt * q_w;
+                pending[cell_node[i]] -= dt * q_w;
             }
 
-            let m = self.mass[i];
+            let m = mass[i];
             let inv_m = 1.0 / m;
-            let u = self.mom[i] * inv_m;
-            let yf = (self.mass_fuel[i] * inv_m).clamp(0.0, 1.0);
-            let yb = (self.mass_burned[i] * inv_m).clamp(0.0, 1.0 - yf);
+            let u = mom[i] * inv_m;
+            let yf = (mass_fuel[i] * inv_m).clamp(0.0, 1.0);
+            let yb = (mass_burned[i] * inv_m).clamp(0.0, 1.0 - yf);
             let y = [1.0 - yf - yb, yf, yb];
-            let e = self.energy[i] * inv_m - 0.5 * u * u;
-            let t = self.temp[i];
+            let e = energy[i] * inv_m - 0.5 * u * u;
+            let t = temp[i];
             // One Newton step on u(T) = e, with u = h − R·T. The slope c_v is the one of the cell at the
             // start of the step (before the composition changed by this update): it only sets the
             // convergence of the single warm-started step, not the fixed point.
             let r = gas.r(&y);
-            let du = gas.h(&y, t) - r * t - e;
-            let t = t - du / s.cv[i];
-            self.temp[i] = t.max(20.0);
+            // Mixture enthalpy from the lump enthalpies evaluated at this temperature by `primitives`.
+            let mut h_abs = y[0] * hla[i] + y[2] * hlb[i];
+            if yf != 0.0 {
+                h_abs += yf * if hlf[i].is_nan() { gas.fuel_h(t) } else { hlf[i] };
+            }
+            let du = h_abs - r * t - e;
+            let t = t - du * icv[i];
+            temp[i] = t.max(20.0);
         }
     }
 }
 
-/// Primitive state of a vector `[ρ, u, p, Y_F, Y_B]` with the given frozen EOS.
+/// Read-only inputs of [`predict_kernel`].
+struct PredictIn<'a> {
+    w: &'a [Vec<f64>; 5],
+    sig: &'a [Vec<f64>; 5],
+    gam: &'a [f64],
+    off: &'a [f64],
+    inv_gm1: &'a [f64],
+    fric: &'a [f64],
+    area_ratio: &'a [f64],
+    inv_d: &'a [f64],
+}
+
+/// Van Leer slopes of the five columns `w` into `sig`. A free function with `&mut` parameters so that the
+/// compiler knows the outputs do not alias the inputs (no run-time alias checks, the loops vectorise).
+#[inline(never)]
+fn slopes_kernel(w: &[Vec<f64>; 5], sig: [&mut [f64]; 5]) {
+    for (w, sig) in w.iter().zip(sig) {
+        let n = sig.len();
+        sig[0] = 0.0;
+        sig[n - 1] = 0.0;
+        if n < 3 {
+            continue;
+        }
+        let m = n - 2;
+        let (wm, wc, wp) = (&w[..m], &w[1..=m], &w[2..=m + 1]);
+        for (((o, &a), &b), &c) in sig[1..=m].iter_mut().zip(wm).zip(wc).zip(wp) {
+            *o = van_leer(a, b, c);
+        }
+    }
+}
+
+/// Predictor of every cell (see [`Pipe::predict`]); branch-free body, outputs as `&mut` parameters.
+#[inline(never)]
+#[allow(clippy::many_single_char_names)]
+fn predict_kernel(inp: &PredictIn, fac: f64, hdt: f64, el: [&mut [f64]; 6], er: [&mut [f64]; 6]) {
+    let n = el[0].len();
+    let [b0, b1, b2, b3, b4] = inp.w;
+    let [g0, g1, g2, g3, g4] = inp.sig;
+    let (b0, b1, b2, b3, b4) = (&b0[..n], &b1[..n], &b2[..n], &b3[..n], &b4[..n]);
+    let (g0, g1, g2, g3, g4) = (&g0[..n], &g1[..n], &g2[..n], &g3[..n], &g4[..n]);
+    let (gam, off, igm, fric) = (&inp.gam[..n], &inp.off[..n], &inp.inv_gm1[..n], &inp.fric[..n]);
+    let (area_ratio, inv_d) = (&inp.area_ratio[..n], &inp.inv_d[..n]);
+    let [l0, l1, l2, l3, l4, l5] = el;
+    let [r0, r1, r2, r3, r4, r5] = er;
+    for i in 0..n {
+        let base = [b0[i], b1[i], b2[i], b3[i], b4[i]];
+        let slope = [g0[i], g1[i], g2[i], g3[i], g4[i]];
+        let g = gam[i];
+        let a = off[i];
+        let gm1 = g - 1.0;
+        let inv_gm1 = igm[i];
+        let vl: [f64; 5] = std::array::from_fn(|k| base[k] + -0.5 * slope[k]);
+        let vr: [f64; 5] = std::array::from_fn(|k| base[k] + 0.5 * slope[k]);
+        let (mut cl, fl) = cons_flux(&vl, a, inv_gm1);
+        let (mut cr, fr) = cons_flux(&vr, a, inv_gm1);
+        let (rho, u, p, yf, yb) = (base[0], base[1], base[2], base[3], base[4]);
+        let frc = 2.0 * fric[i] * inv_d[i] * rho * u * u.abs();
+        let etot = rho * (a + 0.5 * u * u) + p * inv_gm1;
+        let ar = area_ratio[i];
+        let ru = rho * u * ar;
+        let src = [-ru, -ru * u - frc, -u * (etot + p) * ar, -ru * yf, -ru * yb];
+        for k in 0..5 {
+            let du = fac * (fl[k] - fr[k]) + hdt * src[k];
+            cl[k] += du;
+            cr[k] += du;
+        }
+        let e = to_prim(&cl, &vl, gm1, a);
+        let f = to_prim(&cr, &vr, gm1, a);
+        (l0[i], l1[i], l2[i], l3[i], l4[i], l5[i]) = (e[0], e[1], e[2], e[3], e[4], e[5]);
+        (r0[i], r1[i], r2[i], r3[i], r4[i], r5[i]) = (f[0], f[1], f[2], f[3], f[4], f[5]);
+    }
+}
+
+/// HLLC rates (times the face area) at the interior faces `1..n`: face `j + 1` joins the right edge state of
+/// cell `j` (`er`) and the left edge state of cell `j + 1` (`el`).
+#[inline(never)]
+fn hllc_faces(
+    er: &[Vec<f64>; 6],
+    el: &[Vec<f64>; 6],
+    gam: &[f64],
+    off: &[f64],
+    inv_gm1: &[f64],
+    area_face: &[f64],
+    out: [&mut [f64]; 5],
+) {
+    let m = out[0].len();
+    let [a0, a1, a2, a3, a4, a5] = er;
+    let [c0, c1, c2, c3, c4, c5] = el;
+    let (a0, a1, a2, a3, a4, a5) = (&a0[..m], &a1[..m], &a2[..m], &a3[..m], &a4[..m], &a5[..m]);
+    let (c0, c1, c2, c3, c4, c5) = (&c0[1..=m], &c1[1..=m], &c2[1..=m], &c3[1..=m], &c4[1..=m], &c5[1..=m]);
+    let (gl, gr, ol, or, il, ir) = (&gam[..m], &gam[1..=m], &off[..m], &off[1..=m], &inv_gm1[..m], &inv_gm1[1..=m]);
+    let af = &area_face[1..=m];
+    let [f0, f1, f2, f3, f4] = out;
+    for j in 0..m {
+        let l = Prim { rho: a0[j], u: a1[j], p: a2[j], yf: a3[j], yb: a4[j], gamma: gl[j], a: ol[j], inv_rho: a5[j], inv_gm1: il[j] };
+        let r = Prim { rho: c0[j], u: c1[j], p: c2[j], yf: c3[j], yb: c4[j], gamma: gr[j], a: or[j], inv_rho: c5[j], inv_gm1: ir[j] };
+        let f = hllc(&l, &r);
+        let a = af[j];
+        f0[j] = f[0] * a;
+        f1[j] = f[1] * a;
+        f2[j] = f[2] * a;
+        f3[j] = f[3] * a;
+        f4[j] = f[4] * a;
+    }
+}
+
+/// Conserved vector and physical flux of an edge state `[ρ, u, p, Y_F, Y_B]` with the frozen EOS.
+#[inline(always)]
+fn cons_flux(v: &[f64; 5], a: f64, inv_gm1: f64) -> ([f64; 5], [f64; 5]) {
+    let m = v[0] * v[1];
+    let e = v[0] * (a + 0.5 * v[1] * v[1]) + v[2] * inv_gm1;
+    ([v[0], m, e, v[0] * v[3], v[0] * v[4]], [m, m * v[1] + v[2], v[1] * (e + v[2]), m * v[3], m * v[4]])
+}
+
+/// Primitive state `[ρ, u, p, Y_F, Y_B, 1/ρ]` of an advanced conserved vector `c`; the unadvanced edge
+/// state `fallback` is used if the result is not physical (non-positive or non-finite ρ or p).
+#[inline(always)]
+fn to_prim(c: &[f64; 5], fallback: &[f64; 5], gm1: f64, a: f64) -> [f64; 6] {
+    let rho = c[0];
+    let inv_rho = 1.0 / rho;
+    let u = c[1] * inv_rho;
+    let p = gm1 * (c[2] - rho * (a + 0.5 * u * u));
+    if rho.is_nan() || rho <= 0.0 || p.is_nan() || p <= 0.0 || !p.is_finite() {
+        return [fallback[0], fallback[1], fallback[2], fallback[3], fallback[4], 1.0 / fallback[0]];
+    }
+    [rho, u, p, c[3] * inv_rho, c[4] * inv_rho, inv_rho]
+}
+
+/// Van Leer limited slope from the three consecutive values `wm`, `w`, `wp` (zero at extrema).
 #[inline]
-fn prim_of(v: &[f64; 5], gamma: f64, a: f64) -> Prim {
-    Prim { rho: v[0], u: v[1], p: v[2], yf: v[3], yb: v[4], gamma, a }
+fn van_leer(wm: f64, w: f64, wp: f64) -> f64 {
+    let dl = w - wm;
+    let dr = wp - w;
+    if dl * dr <= 0.0 {
+        0.0
+    } else {
+        (dl * dr.abs() + dl.abs() * dr) / (dl.abs() + dr.abs())
+    }
 }
 
 /// Face rates in the +x direction (the flux term of the cell update) from a boundary flux given in the
