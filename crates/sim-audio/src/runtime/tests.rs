@@ -1,0 +1,303 @@
+//! Headless tests of the runtime with a dummy model and a decimate-by-2 renderer.
+
+use super::*;
+use crate::model::{AcousticFrame, MouthSample, SourceLayout};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+const DT: f64 = 1.0 / 96_000.0;
+const STEPS_PER_CYCLE: f64 = 1000.0;
+
+/// Sinusoidal mass flow, crank angle advancing at constant speed (1000 steps per 4-stroke cycle).
+#[derive(Clone)]
+struct Dummy {
+    n: u64,
+    amp: f64,
+}
+
+impl Dummy {
+    fn new() -> Self {
+        Self { n: 0, amp: 1.0 }
+    }
+}
+
+impl SimModel for Dummy {
+    type Telemetry = (u64, f64);
+    fn telemetry(&self) -> (u64, f64) {
+        (self.n, self.crank_angle())
+    }
+    fn dt(&self) -> f64 {
+        DT
+    }
+    fn layout(&self) -> SourceLayout {
+        SourceLayout { mouths: vec![("out".into(), [0.0; 3])], cylinders: vec![], bores: vec![] }
+    }
+    fn step(&mut self, frame: &mut AcousticFrame) {
+        self.n += 1;
+        let t = self.n as f64 * DT;
+        frame.mouths.clear();
+        frame.mouths.push(MouthSample {
+            mdot_out: self.amp * (2.0 * std::f64::consts::PI * 200.0 * t).sin() * 5.0,
+            ..Default::default()
+        });
+        frame.omega = 100.0;
+    }
+    fn command(&mut self, cmd: &ModelCommand) {
+        if let ModelCommand::Throttle(x) = cmd {
+            self.amp = *x;
+        }
+    }
+    fn crank_angle(&self) -> f64 {
+        self.n as f64 * self.cycle_angle() / STEPS_PER_CYCLE
+    }
+    fn cycle_angle(&self) -> f64 {
+        4.0 * std::f64::consts::PI
+    }
+}
+
+/// Decimates by 2 (no filter) and records every output sample.
+struct Decim {
+    odd: bool,
+    rec: Arc<Mutex<Vec<f32>>>,
+}
+
+impl FrameRenderer for Decim {
+    fn track_names(&self) -> Vec<String> {
+        vec!["out".into()]
+    }
+    fn push(&mut self, frame: &AcousticFrame, out: &mut [f32]) -> bool {
+        self.odd = !self.odd;
+        if self.odd {
+            return false;
+        }
+        out[0] = frame.mouths[0].mdot_out as f32;
+        self.rec.lock().unwrap().push(out[0]);
+        true
+    }
+}
+
+type Rec = Arc<Mutex<Vec<f32>>>;
+
+fn start(mode: SpeedMode, capture: bool) -> (Runtime<Dummy>, Rec, Option<Rec>) {
+    let rec: Rec = Arc::default();
+    let cap: Option<Rec> = capture.then(Arc::default);
+    let out = NullOutput { capture: cap.clone(), ..Default::default() };
+    let cfg = RuntimeConfig { initial_mode: mode, pa_per_full_scale: 10.0, ..Default::default() };
+    let rt = Runtime::start(
+        Dummy::new(),
+        Box::new(Decim { odd: false, rec: Arc::clone(&rec) }),
+        Box::new(out),
+        cfg,
+    )
+    .unwrap();
+    (rt, rec, cap)
+}
+
+fn wait_until(timeout: Duration, mut f: impl FnMut() -> bool) -> bool {
+    let t0 = Instant::now();
+    while t0.elapsed() < timeout {
+        if f() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    f()
+}
+
+#[test]
+fn real_time_pacing_is_48khz() {
+    let (rt, _rec, _) = start(SpeedMode::RealTime, false);
+    std::thread::sleep(Duration::from_millis(300));
+    let s0 = rt.stats();
+    let t0 = Instant::now();
+    std::thread::sleep(Duration::from_secs(1));
+    let s1 = rt.stats();
+    let dt = t0.elapsed().as_secs_f64();
+    let rate = (s1.frames_played - s0.frames_played) as f64 / dt;
+    assert!((rate - 48_000.0).abs() < 480.0, "output rate {rate}");
+    // The simulation produced as many steps as the audio consumed (2 steps per output sample).
+    let sim_rate = (s1.steps - s0.steps) as f64 / dt / 2.0;
+    assert!((sim_rate - 48_000.0).abs() < 480.0, "sim rate {sim_rate}");
+    assert_eq!(s1.underruns, 0);
+    assert!((s1.rtf_achieved - 1.0).abs() < 0.05, "rtf {}", s1.rtf_achieved);
+    assert_eq!(s1.mode, ModeKind::RealTime);
+    assert!(s1.ring_fill_ms > 10.0 && s1.ring_fill_ms < 130.0, "fill {}", s1.ring_fill_ms);
+}
+
+#[test]
+fn maximum_is_faster_and_pause_stops() {
+    let (mut rt, _rec, _) = start(SpeedMode::Maximum, false);
+    std::thread::sleep(Duration::from_millis(600));
+    let s = rt.stats();
+    assert!(s.rtf_achieved > 2.0, "maximum rtf {}", s.rtf_achieved);
+    assert!(s.rtf_requested.is_infinite());
+    rt.set_mode(SpeedMode::Pause).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let a = rt.stats().steps;
+    std::thread::sleep(Duration::from_millis(150));
+    let b = rt.stats().steps;
+    assert_eq!(a, b, "steps while paused");
+    assert_eq!(rt.stats().mode, ModeKind::Pause);
+    assert!(rt.try_telemetry().is_some());
+}
+
+#[test]
+fn slow_motion_is_silent_and_paced() {
+    let (mut rt, _rec, cap) = start(SpeedMode::RealTime, true);
+    let cap = cap.unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(cap.lock().unwrap().iter().any(|v| v.abs() > 0.01), "no sound in real time");
+    rt.set_mode(SpeedMode::SlowMotion { k: 0.5 }).unwrap();
+    std::thread::sleep(Duration::from_millis(30));
+    let cut = cap.lock().unwrap().len();
+    std::thread::sleep(Duration::from_millis(500));
+    {
+        let v = cap.lock().unwrap();
+        assert!(v.len() > cut + 10_000);
+        assert!(v[cut..].iter().all(|x| x.abs() < 1e-6), "sound after the fade");
+    }
+    // Pacing at k x real time.
+    let s0 = rt.stats();
+    let t0 = Instant::now();
+    std::thread::sleep(Duration::from_secs(1));
+    let s1 = rt.stats();
+    let expected = 0.5 * t0.elapsed().as_secs_f64() / DT;
+    let got = (s1.steps - s0.steps) as f64;
+    assert!((got / expected - 1.0).abs() < 0.05, "steps {got} vs {expected}");
+    assert_eq!(s1.mode, ModeKind::SlowMotion);
+    // Back to real time: sound again.
+    let before = cap.lock().unwrap().len();
+    rt.set_mode(SpeedMode::RealTime).unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(cap.lock().unwrap()[before..].iter().any(|v| v.abs() > 0.01));
+}
+
+fn first_samples(rec: &Rec, n: usize) -> Vec<f32> {
+    assert!(wait_until(Duration::from_secs(5), || rec.lock().unwrap().len() >= n));
+    rec.lock().unwrap()[..n].to_vec()
+}
+
+#[test]
+fn determinism_across_modes() {
+    const N: usize = 2000;
+    let mut runs = Vec::new();
+    for mode in [
+        SpeedMode::RealTime,
+        SpeedMode::Maximum,
+        SpeedMode::SlowMotion { k: 0.9 },
+        SpeedMode::Step(StepAmount::Steps(2 * N as u64)),
+    ] {
+        let (mut rt, rec, _) = start(SpeedMode::Pause, false);
+        rt.send(ModelCommand::Throttle(0.25)).unwrap();
+        rt.send(ModelCommand::Param("ignored".into(), 1.0)).unwrap();
+        rt.set_mode(mode).unwrap();
+        runs.push(first_samples(&rec, N));
+    }
+    for r in &runs[1..] {
+        assert_eq!(&runs[0], r, "frames differ between speed modes");
+    }
+    assert!(runs[0].iter().any(|v| v.abs() > 0.1));
+    assert!(runs[0].iter().all(|v| v.abs() <= 1.25 + 1e-6), "command not applied");
+}
+
+#[test]
+fn rewind_restores_exact_state() {
+    let (mut rt, rec, _) = start(SpeedMode::Pause, false);
+    rt.step(StepAmount::Steps(5000)).unwrap();
+    assert!(wait_until(Duration::from_secs(5), || {
+        let s = rt.stats();
+        s.steps == 5000 && s.mode == ModeKind::Pause
+    }));
+    let first: Vec<f32> = rec.lock().unwrap()[1500..2000].to_vec();
+    assert_eq!(rec.lock().unwrap().len(), 2500);
+    rt.rewind_to_cycle_start(2).unwrap();
+    rt.step(StepAmount::Steps(1000)).unwrap();
+    assert!(wait_until(Duration::from_secs(5), || rec.lock().unwrap().len() >= 3000));
+    let second: Vec<f32> = rec.lock().unwrap()[2500..3000].to_vec();
+    assert_eq!(first, second);
+    // The model is at step 4000 afterwards.
+    assert!(wait_until(Duration::from_secs(2), || rt.try_telemetry().is_some_and(|t| t.0 == 4000)));
+    // Reset goes back to a fresh model.
+    rt.reset(Dummy::new()).unwrap();
+    rt.step(StepAmount::Cycles(1)).unwrap();
+    assert!(wait_until(Duration::from_secs(2), || rt.try_telemetry().is_some_and(|t| t.0 == 1000)));
+}
+
+#[test]
+fn step_by_degrees_and_cycles() {
+    let (mut rt, _rec, _) = start(SpeedMode::Pause, false);
+    rt.step(StepAmount::CrankDegrees(720.0)).unwrap();
+    assert!(wait_until(Duration::from_secs(2), || rt.stats().mode == ModeKind::Pause
+        && rt.stats().steps > 0));
+    assert_eq!(rt.stats().steps, 1000);
+    rt.step(StepAmount::Cycles(2)).unwrap();
+    assert!(wait_until(Duration::from_secs(2), || rt.stats().steps == 3000));
+}
+
+#[test]
+fn resamples_for_44100_device() {
+    let out = NullOutput { sample_rate: 44_100, ..Default::default() };
+    let rec: Rec = Arc::default();
+    let rt = Runtime::start(
+        Dummy::new(),
+        Box::new(Decim { odd: false, rec }),
+        Box::new(out),
+        RuntimeConfig::default(),
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let s0 = rt.stats();
+    std::thread::sleep(Duration::from_millis(1000));
+    let s1 = rt.stats();
+    let sim_audio_rate = (s1.steps - s0.steps) as f64 / 2.0;
+    assert!((sim_audio_rate - 48_000.0).abs() < 1500.0, "{sim_audio_rate}");
+    assert_eq!(s1.underruns, 0);
+}
+
+/// The callback function works on preallocated buffers; here it is exercised directly.
+#[test]
+fn callback_mixing_gain_mute_solo_channels() {
+    let tracks = 2;
+    let (mut prod, cons) = RingBuffer::<f32>::new(4096 * tracks);
+    let shared = Arc::new(MixerShared::new(tracks, 10.0));
+    let mut mixer = CallbackMixer::new(cons, Arc::clone(&shared), 2, 48_000);
+    shared.gate.store(true, Ordering::Release);
+    shared.set_track_gain(1, 0.5);
+    let feed = |prod: &mut Producer<f32>, n: usize| {
+        for _ in 0..n {
+            prod.push(10.0).unwrap(); // track 0: 10 Pa = full scale
+            prod.push(10.0).unwrap(); // track 1
+        }
+    };
+    let mut out = vec![0.0f32; 2 * 2000];
+    feed(&mut prod, 2000);
+    mixer.process(&mut out);
+    let last = &out[out.len() - 2..];
+    assert!((last[0] - 1.0).abs() < 1e-6 && (last[1] - 1.0).abs() < 1e-6, "{last:?}"); // 1 + 0.5 clipped
+    // Mute track 0, master 0.5: 10 * 0.5 (gain) * 0.5 / 10 = 0.25.
+    shared.set_track_mute(0, true);
+    shared.set_master_gain(0.5);
+    feed(&mut prod, 2000);
+    mixer.process(&mut out);
+    assert!((out[out.len() - 1] - 0.25).abs() < 1e-3, "{}", out[out.len() - 1]);
+    // Solo track 0 (muted) wins nothing: muted stays silent.
+    shared.set_track_solo(0, true);
+    feed(&mut prod, 2000);
+    mixer.process(&mut out);
+    assert!(out[out.len() - 1].abs() < 1e-3);
+    shared.set_track_mute(0, false);
+    feed(&mut prod, 2000);
+    mixer.process(&mut out);
+    assert!((out[out.len() - 1] - 0.5).abs() < 1e-3); // only track 0: 10 * 1 * 0.5 / 10
+    // Underrun: ring is empty, output decays to zero and the event is counted once.
+    mixer.process(&mut out);
+    assert_eq!(shared.underruns(), 1);
+    assert!(out[out.len() - 1].abs() < 1e-6);
+    assert!(out[0].abs() > 1e-3 && out[0] < 0.5 + 1e-3);
+    // Gate closed: fade to zero within 20 ms.
+    feed(&mut prod, 2000);
+    shared.gate.store(false, Ordering::Release);
+    let mut out = vec![1.0f32; 2 * 2000];
+    mixer.process(&mut out);
+    assert!(out[2 * 1100..].iter().all(|v| *v == 0.0));
+}

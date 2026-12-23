@@ -13,6 +13,9 @@ serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 thiserror = "2"
 hound = "3.5"
+cpal = "0.18"
+rtrb = "0.4"
+rubato = "4"
 
 [profile.release]
 lto = "thin"
