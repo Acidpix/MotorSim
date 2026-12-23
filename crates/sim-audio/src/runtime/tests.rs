@@ -301,3 +301,26 @@ fn callback_mixing_gain_mute_solo_channels() {
     mixer.process(&mut out);
     assert!(out[2 * 1100..].iter().all(|v| *v == 0.0));
 }
+
+#[test]
+fn monitor_delivers_the_mix() {
+    let (mut rt, rec, _) = start(SpeedMode::RealTime, false);
+    std::thread::sleep(Duration::from_millis(400));
+    let mut v = Vec::new();
+    let mut n = rt.try_monitor(&mut v);
+    n += rt.try_monitor(&mut v);
+    assert_eq!(n, v.len());
+    assert!(n > 5000, "only {n} monitor samples");
+    assert!(v.iter().any(|x| x.abs() > 1.0), "monitor is silent");
+    let peak = v.iter().fold(0.0f32, |a, x| a.max(x.abs()));
+    assert!((peak - 5.0).abs() < 0.5, "peak {peak}");
+    rt.set_track_mute(0, true);
+    std::thread::sleep(Duration::from_millis(100));
+    v.clear();
+    rt.try_monitor(&mut v);
+    v.clear();
+    std::thread::sleep(Duration::from_millis(100));
+    rt.try_monitor(&mut v);
+    assert!(!v.is_empty() && v.iter().all(|x| *x == 0.0), "mute not applied");
+    let _ = rec;
+}

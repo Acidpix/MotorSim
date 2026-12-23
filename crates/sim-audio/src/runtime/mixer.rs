@@ -90,6 +90,24 @@ impl MixerShared {
         self.pa_per_full_scale.store(pa.to_bits(), Ordering::Relaxed);
     }
 
+    /// Mono mix of one 48 kHz frame in Pa after track gain/mute/solo (before master gain and the
+    /// Pa to full-scale conversion). Used by the output monitor; lock-free and allocation-free.
+    pub(crate) fn monitor_mix(&self, frame: &[f32]) -> f32 {
+        let any_solo = self.solo.iter().any(|s| s.load(Ordering::Relaxed));
+        let mut sum = 0.0;
+        for (i, &x) in frame.iter().enumerate().take(self.tracks) {
+            let audible = if any_solo {
+                self.solo[i].load(Ordering::Relaxed)
+            } else {
+                !self.mute[i].load(Ordering::Relaxed)
+            };
+            if audible {
+                sum += x * f32::from_bits(self.gain[i].load(Ordering::Relaxed));
+            }
+        }
+        sum
+    }
+
     /// Number of underrun events since the start.
     pub fn underruns(&self) -> u64 {
         self.underruns.load(Ordering::Relaxed)

@@ -182,6 +182,7 @@ impl Default for RuntimeConfig {
 pub struct Runtime<M: SimModel> {
     tx: Producer<Msg<M>>,
     tel: Consumer<M::Telemetry>,
+    monitor: Consumer<f32>,
     mixer: Arc<MixerShared>,
     rt: Arc<RtShared>,
     sim: Option<JoinHandle<()>>,
@@ -216,6 +217,7 @@ impl<M: SimModel> Runtime<M> {
         let sink = Sink::new(prod, capacity_frames * tracks, tracks, out_cfg.sample_rate)?;
         let (tx, msgs) = RingBuffer::<Msg<M>>::new(config.command_queue.max(16));
         let (tel_tx, tel) = RingBuffer::<M::Telemetry>::new(4);
+        let (monitor_tx, monitor) = RingBuffer::<f32>::new(16_384);
         let rt = Arc::new(RtShared::default());
         let initial_mode = config.initial_mode;
         let sim_state = Sim {
@@ -224,6 +226,7 @@ impl<M: SimModel> Runtime<M> {
             sink,
             msgs,
             tel: tel_tx,
+            monitor: monitor_tx,
             mixer: Arc::clone(&mixer),
             rt: Arc::clone(&rt),
             cfg: config,
@@ -246,6 +249,7 @@ impl<M: SimModel> Runtime<M> {
         Ok(Self {
             tx,
             tel,
+            monitor,
             mixer,
             rt,
             sim: Some(sim),
@@ -349,6 +353,24 @@ impl<M: SimModel> Runtime<M> {
             last = Some(t);
         }
         last
+    }
+
+    /// Appends to `out` the 48 kHz mono mix (Pa, sum of the tracks after gain/mute/solo, before
+    /// master gain and the Pa to full-scale conversion) produced since the last call; returns the
+    /// number of samples appended. Samples are dropped (by the simulation thread) if the UI does
+    /// not drain the 16384-sample ring. Silent (nothing produced) outside real time.
+    pub fn try_monitor(&mut self, out: &mut Vec<f32>) -> usize {
+        let n = self.monitor.slots();
+        if n == 0 {
+            return 0;
+        }
+        out.reserve(n);
+        let mut count = 0;
+        while let Ok(x) = self.monitor.pop() {
+            out.push(x);
+            count += 1;
+        }
+        count
     }
 
     /// Stops the simulation thread and the audio output, joining both. Idempotent.
