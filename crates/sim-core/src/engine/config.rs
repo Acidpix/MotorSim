@@ -243,6 +243,9 @@ pub struct EngineConfig {
     pub threads: usize,
     /// Internal rate = `rate_multiplier` × 48 kHz.
     pub rate_multiplier: f64,
+    /// Factor on every pipe's cell size, in [`MIN_CELL_SCALE`, `MAX_CELL_SCALE`] (see
+    /// [`EngineConfig::scaled_dx`]).
+    pub cell_scale: f64,
     /// Flame table resolution (radius, gap).
     pub flame_table_size: (usize, usize),
 }
@@ -401,6 +404,7 @@ impl EngineConfig {
             thermal_acceleration: t.number_or("thermal.acceleration", 1.0)?.max(1.0),
             threads: t.number_or("simulation.threads", 0.0)?.clamp(0.0, 16.0) as usize,
             rate_multiplier: snap_rate(t.number_or("simulation.rate_multiplier", 2.0)?),
+            cell_scale: t.number_or("simulation.cell_scale", 1.0)?.clamp(MIN_CELL_SCALE, MAX_CELL_SCALE),
             flame_table_size: (64, 32),
         })
     }
@@ -518,6 +522,26 @@ fn parse_cylinders(t: &Table, bore: f64) -> Result<(Vec<CylinderPlacement>, Arra
         })
         .collect();
     Ok((cylinders, arrangement))
+}
+
+/// Smallest factor on the pipe cell sizes.
+pub const MIN_CELL_SCALE: f64 = 0.5;
+/// Largest factor on the pipe cell sizes.
+pub const MAX_CELL_SCALE: f64 = 3.0;
+
+impl EngineConfig {
+    /// Cell size of a pipe of `length` whose preset asks for `dx`, after the global factor
+    /// [`EngineConfig::cell_scale`].
+    ///
+    /// The cost of the 1D solver grows as `1/dx²` (cells times CFL sub-steps), so a factor of 1.5
+    /// divides it by about 2.2, at the price of the acoustic resolution: about ten cells per wavelength
+    /// are needed for plane waves (architecture §7.4), so the highest well-resolved duct frequency falls
+    /// in proportion to the factor **[S]**. A pipe that has at least three cells keeps at least three,
+    /// so short ports and silencer sections keep a resolved interior.
+    pub fn scaled_dx(&self, length: f64, dx: f64) -> f64 {
+        let scaled = dx * self.cell_scale;
+        if length / dx >= 3.0 { scaled.min(length / 3.0) } else { scaled }
+    }
 }
 
 /// Lowest internal rate multiplier (20 kHz).

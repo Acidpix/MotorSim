@@ -122,3 +122,26 @@ fn engine_recovers_after_closed_throttle_deceleration() {
     let r = e.last_cycle.clone().unwrap();
     assert!(r.volumetric_efficiency > 0.4 && r.imep > 3e5, "VE {} IMEP {} bar", r.volumetric_efficiency, r.imep / 1e5);
 }
+
+/// Coarser pipe cells (`simulation.cell_scale` = 2, the large-engine real-time setting): fewer cells,
+/// short pipes keep at least three, and the converged cycle at 4000 rpm stays within 2 % of the preset
+/// mesh (measured -0.5 % IMEP).
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn coarser_cells_keep_the_cycle() {
+    let run = |k: f64| {
+        let mut c = cfg();
+        c.cell_scale = k;
+        let mut e = Engine::new(c, rpm(4000.0)).unwrap();
+        let d = e.ducts.as_ref().unwrap();
+        let cells: usize = d.pipes.iter().map(|p| p.n_cells()).sum();
+        // Every pipe that has at least three cells with the preset mesh keeps at least three.
+        let spec = &cfg().ducts.unwrap().pipes;
+        let min_ok = d.pipes.iter().zip(spec).all(|(p, s)| s.length / s.dx < 3.0 || p.n_cells() >= 3);
+        e.warm_up(2).unwrap();
+        (e.run_until_converged(0.005, 25).unwrap().unwrap(), cells, min_ok)
+    };
+    let ((a, na, _), (b, nb, ok)) = (run(1.0), run(2.0));
+    assert!(nb < na && ok, "{nb} vs {na} cells");
+    assert!((b.imep / a.imep - 1.0).abs() < 0.02, "IMEP {} vs {}", b.imep, a.imep);
+}

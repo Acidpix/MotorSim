@@ -1,7 +1,8 @@
 //! Real-time factor of a preset: cost of one internal step at 4000 rpm.
 //!
-//! `cargo run --release -p sim-core --example realtime -- <preset> [threads] [rate_khz]`
-//! (`threads` 0 = automatic; `rate_khz` from 20 to 192, default the preset's).
+//! `cargo run --release -p sim-core --example realtime -- <preset> [threads] [rate_khz] [cell_scale]`
+//! (`threads` 0 = automatic; `rate_khz` from 20 to 192, default the preset's; `cell_scale` factor
+//! on the pipe cell sizes, default the preset's).
 
 use sim_core::engine::{config::snap_rate, Engine, EngineConfig};
 
@@ -11,6 +12,9 @@ fn main() {
     cfg.threads = std::env::args().nth(2).and_then(|s| s.parse().ok()).unwrap_or(0);
     if let Some(khz) = std::env::args().nth(3).and_then(|s| s.parse::<f64>().ok()) {
         cfg.rate_multiplier = snap_rate(khz / 48.0);
+    }
+    if let Some(k) = std::env::args().nth(4).and_then(|s| s.parse::<f64>().ok()) {
+        cfg.cell_scale = k;
     }
     let t = std::time::Instant::now();
     let mut e = Engine::new(cfg, 4000.0 * std::f64::consts::TAU / 60.0).expect("engine");
@@ -22,6 +26,7 @@ fn main() {
         e.step().expect("step");
     }
     let s0 = substeps(&e);
+    e.reset_profile();
     let n = 10_000;
     let t = std::time::Instant::now();
     for _ in 0..n {
@@ -37,4 +42,7 @@ fn main() {
         e.dt() / per_step,
         (substeps(&e) - s0) as f64 / n as f64
     );
+    let names = ["snapshot", "stage 1", "stage 2", "pipes", "book", "events", "tail"];
+    let parts: Vec<String> = names.iter().zip(e.profile().micros_per_step()).map(|(n, t)| format!("{n} {t:.1}")).collect();
+    println!("  µs/step by phase: {}", parts.join(", "));
 }

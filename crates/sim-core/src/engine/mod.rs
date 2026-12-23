@@ -8,4 +8,4 @@ pub mod snapshot;
 pub mod starter;
 
 pub use config::{Arrangement, CombustionKind, CoolingConfig, CylinderPlacement, EngineConfig, ThermalStart};
-pub use sim::{CycleResult, CylinderCycle, Engine, TracePoint};
+pub use sim::{CycleResult, CylinderCycle, Engine, Phase, StepProfile, TracePoint, N_PHASES};

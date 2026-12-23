@@ -6,7 +6,7 @@
 //! into pressure at a microphone 1.5 m behind and to the side of the engine, above a hard ground.
 //! No sample, loop or pitch shifting is involved.
 //!
-//! Usage: `cargo run --release -p sim-audio --example engine_wav [-- seconds [preset [rate_khz]]]`
+//! Usage: `cargo run --release -p sim-audio --example engine_wav [-- seconds [preset [rate_khz [cell_scale]]]]`
 //! Output: `out/scenario_<preset>_<track>.wav` and `out/scenario_<preset>_mix.wav` (`_<rate>k` is
 //! appended to `<preset>` when a rate is given).
 
@@ -39,6 +39,10 @@ fn main() {
     if let Some(khz) = std::env::args().nth(3).and_then(|s| s.parse::<f64>().ok()) {
         cfg.rate_multiplier = sim_core::engine::config::snap_rate(khz / 48.0);
         stem += &format!("_{khz}k");
+    }
+    if let Some(k) = std::env::args().nth(4).and_then(|s| s.parse::<f64>().ok()) {
+        cfg.cell_scale = k;
+        stem += &format!("_x{k}");
     }
     cfg.throttle = 0.0;
     cfg.thermal_start = sim_core::engine::ThermalStart::Cold;

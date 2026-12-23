@@ -100,6 +100,8 @@ pub struct DuctRuntime {
     /// Cells of the volume-coupled perforated sections: (section, cell), and their results of the
     /// current step (lateral source of the cell, flux into the volume).
     perf_cells: Vec<(usize, usize)>,
+    /// Number of cells of each perforated section (0 for pipe-to-pipe sections).
+    perf_count: Vec<usize>,
     perf_out: Vec<(CellSource, FaceFlux)>,
     ends_fresh: bool,
     /// Pipes by decreasing cell count, and links (index `links.len()` = all perforated sections) by
@@ -307,6 +309,7 @@ impl DuctRuntime {
             throttles,
             link_out: vec![LinkOut::default(); sys_links_len],
             perf_cells: Vec::new(),
+            perf_count: Vec::new(),
             perf_out: Vec::new(),
             ends_fresh: false,
             pipe_order: Vec::new(),
@@ -319,6 +322,7 @@ impl DuctRuntime {
                     rt.perf_cells.push((k, i));
                 }
             }
+            rt.perf_count.push(rt.perf_cells.iter().filter(|(kk, _)| *kk == k).count());
         }
         rt.perf_out = vec![(CellSource::default(), FaceFlux::zero()); rt.perf_cells.len()];
         rt.pipe_order = (0..rt.pipes.len()).collect();
@@ -553,7 +557,7 @@ impl DuctRuntime {
             let pf = &self.sys.perforates[k];
             let PerforateTarget::Volume(v) = pf.target else { return };
             let pipe = &st.pipes[pf.pipe];
-            let n = self.perf_cells.iter().filter(|(kk, _)| *kk == k).count();
+            let n = self.perf_count[k];
             let vs = network::volume_as_cell(&self.vol_state[v], self.volumes[v].mass(), n);
             let out = network::perforate_cell_to_volume(&pf.perforate, &pipe.cell_state(i), pipe.dx(), &self.vol_state[v], &vs, dt);
             // SAFETY: job `j` owns `perf_out[j]`.

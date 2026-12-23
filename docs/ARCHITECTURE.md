@@ -1193,3 +1193,36 @@ Passer de 24 à 20 kHz ne rapporte qu'environ 10 % : le coût des conduits est f
 sur le V24), seuls les cylindres et les frais fixes par pas diminuent. Le V12 et le V24 en temps réel
 demandent donc de réduire le coût des conduits (mailles plus longues à l'échappement) ou les frais fixes
 par pas, ou un poste plus rapide.
+
+### 27.3 Taille des mailles réglable, profil par phase, plus de threads
+
+- **`simulation.cell_scale`** (0,5 à 3, défaut 1 ; reconstruction) multiplie le Δx de tous les conduits.
+  Le coût du solveur 1D varie comme 1/Δx² (cellules × sous-pas CFL). Un conduit qui avait au moins trois
+  cellules en garde au moins trois (conduits de culasse, sections de silencieux). Effet sur le cycle du
+  4 cylindres à ×2 : moins de 1,3 % de PMI jusqu'à 6000 tr/min. Ce qui se dégrade, c'est la résolution
+  des ondes : la fréquence bien résolue dans les conduits est divisée par le facteur **[S]**.
+- **Profil par phase** de `Engine::step` (`Engine::profile`, une lecture d'horloge par phase) et exemple
+  `realtime` (`-- <preset> [threads] [kHz] [mailles]`). V24 à 24 kHz, un thread, par pas : conduits
+  123 µs, liaisons et perforations environ 60 µs (69 liaisons de volume à 0,5 µs, 52 jonctions à 0,4 µs),
+  cylindres 2 × 24 µs, reste 15 µs. Le calcul par cellule coûte 85 à 100 ns quelle que soit la longueur
+  du conduit (primitives 20 à 34, HLLC 26, prédicteur 17, pentes 13, mise à jour 10 ns) : pas de gain
+  facile, le noyau est déjà vectorisé.
+- Un démarrage à chaud des racines (jonctions, liaisons de volume) a été essayé puis retiré : 4,2
+  itérations de Newton par jonction avec ou sans, gain sous le bruit de mesure.
+- Comptage des cellules perforées calculé une fois (il était refait à chaque cellule, en O(n²)).
+- **Threads automatiques : jusqu'à 8** (une par 50 cellules, deux threads logiques laissés à l'audio et
+  à l'interface). Sur ce poste (6 cœurs, 12 threads), 8 est le meilleur réglage pour le V24 ; 10 n'apporte
+  rien et 12 s'effondre (les threads de calcul en attente active concurrencent les autres).
+
+Meilleurs réglages mesurés pour le temps réel (machine non dédiée : ±20 % d'une mesure à l'autre) :
+
+| Moteur | Réglage | Facteur temps réel |
+|---|---|---|
+| 4 cylindres | 48 kHz | 1,05 |
+| V8 | 24 kHz | 1,0 à 1,4 |
+| V12 | 24 kHz, mailles × 1,5 | 1,28 |
+| V24 | 20 kHz, mailles × 2 | 0,92 à 0,99 (scénario complet avec démarrage : 0,83) |
+
+Le V24 est à la limite du temps réel sur ce poste. Pour aller plus loin : recalculer les faces de soupape à
+chaque sous-pas des conduits (descendre sous 20 kHz sans perte de précision), regrouper les petits
+conduits (le V24 en compte 115, 7 cellules en moyenne), ou un poste plus rapide.

@@ -44,6 +44,59 @@ use crate::units::{Angle, P_STD};
 
 /// Base audio rate, Hz (architecture §3.3).
 pub const BASE_RATE: f64 = 48_000.0;
+
+/// Phases of [`Engine::step`], for [`StepProfile`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// End states of the pipes (skipped when the previous step left them fresh).
+    Snapshot = 0,
+    /// Cylinder stage 1 with the links and perforated cells, in parallel.
+    Stage1,
+    /// Cylinder stage 2, in parallel.
+    Stage2,
+    /// Heun update, pipe steps and cylinder thermodynamics, in parallel.
+    Pipes,
+    /// Serial bookkeeping of the energy and mass balances (and the wall thermal step every ~1 ms).
+    Book,
+    /// Per-cylinder events, in parallel.
+    Events,
+    /// Serial tail: seat changes, impacts, trace, end of cycle.
+    Tail,
+}
+
+/// Number of [`Phase`]s.
+pub const N_PHASES: usize = 7;
+
+/// Accumulated wall-clock time per phase of [`Engine::step`] (one clock read per phase, about 25 ns
+/// each).
+#[derive(Debug, Clone, Default)]
+pub struct StepProfile {
+    /// Seconds per phase, indexed by [`Phase`].
+    pub seconds: [f64; N_PHASES],
+    /// Steps measured.
+    pub steps: u64,
+}
+
+impl StepProfile {
+    /// Mean time per step of each phase, µs.
+    pub fn micros_per_step(&self) -> [f64; N_PHASES] {
+        let n = self.steps.max(1) as f64;
+        self.seconds.map(|t| t / n * 1e6)
+    }
+}
+
+struct PhaseClock(std::time::Instant);
+
+impl PhaseClock {
+    fn start() -> Self {
+        Self(std::time::Instant::now())
+    }
+    fn lap(&mut self, p: &mut StepProfile, phase: Phase) {
+        let now = std::time::Instant::now();
+        p.seconds[phase as usize] += (now - self.0).as_secs_f64();
+        self.0 = now;
+    }
+}
 /// Four-stroke cycle angle, rad.
 pub const CYCLE: f64 = 4.0 * PI;
 /// Initial flame-kernel radius at each plug, m **[S]** (architecture §5.2).
@@ -393,6 +446,7 @@ struct Scratch {
 /// The engine simulation.
 #[derive(Clone)]
 pub struct Engine {
+    profile: StepProfile,
     /// Configuration.
     pub cfg: EngineConfig,
     /// Gas model.
@@ -518,7 +572,10 @@ impl Engine {
         let y0 = gas.fresh_mixture(cfg.phi, 0.08);
         let t0 = 330.0;
         let dt = 1.0 / (cfg.rate_multiplier * BASE_RATE);
-        let ducts = cfg.ducts.clone().map(|sys| {
+        let ducts = cfg.ducts.clone().map(|mut sys| {
+            for p in &mut sys.pipes {
+                p.dx = cfg.scaled_dx(p.length, p.dx);
+            }
             let mut d = DuctRuntime::new(sys, &gas, cfg.ambient_pressure, cfg.ambient_temperature, y_intake, y_exhaust, [1.0, 0.0, 0.0]);
             d.set_capacity_scale(cfg.thermal_acceleration);
             d.throttle = cfg.throttle;
@@ -642,6 +699,7 @@ impl Engine {
             impacts: Vec::with_capacity(8),
             decompressor_valve: cfg.layout.valves.iter().position(|v| v.kind == ValveKind::Exhaust).unwrap_or(usize::MAX),
             scratch,
+            profile: StepProfile::default(),
             cfg,
         };
         e.node_energy = vec![0.0; e.walls.net.node_count()];
@@ -658,13 +716,16 @@ impl Engine {
 
     /// Threads for the duct and cylinder work: `requested`, or automatically about one per 50 cells
     /// (one core handles ≈ 140 cells in the 20.8 µs budget of a 48 kHz step, and the links and
-    /// cylinders share the same workers), at most 4 and leaving two cores to the audio and UI threads.
+    /// cylinders share the same workers), at most 8 and leaving two logical cores to the audio and UI
+    /// threads. Measured on 6 cores / 12 threads at 24 kHz: V8 x1.08 real time on 4 threads, x1.24 to
+    /// x1.37 on 6 to 7; V24 best on 8 (10 is no better, 12 collapses: the spinning workers then compete
+    /// with the other threads).
     fn pipe_threads(requested: usize, cells: usize) -> usize {
         if requested > 0 {
             return requested;
         }
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-        (cells / 50).clamp(1, 4).min(cores.saturating_sub(2).max(1))
+        (cells / 50).clamp(1, 8).min(cores.saturating_sub(2).max(1))
     }
 
     /// Internal time step, s.
@@ -1043,6 +1104,7 @@ impl Engine {
 
     /// Advances the simulation by one internal step.
     pub fn step(&mut self) -> Result<(), SimError> {
+        let mut clock = PhaseClock::start();
         self.impacts.clear();
         if let Some(w) = self.load.imposed_speed() {
             self.omega = w;
@@ -1051,6 +1113,7 @@ impl Engine {
         if let Some(d) = &mut self.ducts {
             d.snapshot(&self.gas);
         }
+        clock.lap(&mut self.profile, Phase::Snapshot);
         let mut s = std::mem::take(&mut self.scratch);
         let n = self.cyl.len();
         let (theta0, omega0) = (self.theta, self.omega);
@@ -1093,6 +1156,7 @@ impl Engine {
             self.scratch = s;
             return Err(e);
         }
+        clock.lap(&mut self.profile, Phase::Stage1);
         let tq1: f64 = s.a1.iter().map(|a| a.torque_gas).sum();
         let acc1 = self.crank_accel(theta0, omega0, tq1);
         let (theta1, omega1) = (theta0 + dt * omega0, omega0 + dt * acc1);
@@ -1122,6 +1186,7 @@ impl Engine {
             self.scratch = s;
             return Err(e);
         }
+        clock.lap(&mut self.profile, Phase::Stage2);
         let tq2: f64 = s.a2.iter().map(|a| a.torque_gas).sum();
         let acc2 = self.crank_accel(theta1, omega1, tq2);
 
@@ -1159,6 +1224,7 @@ impl Engine {
             self.scratch = s;
             return Err(e);
         }
+        clock.lap(&mut self.profile, Phase::Pipes);
         for c in 0..n {
             self.cyl[c].th = s.th2[c];
         }
@@ -1173,6 +1239,7 @@ impl Engine {
             self.book(c, a, dt);
         }
         self.book_engine(friction, dt);
+        clock.lap(&mut self.profile, Phase::Book);
         // Per-cylinder events in parallel (each touches only its own cylinder), then the shared
         // effects applied serially in cylinder order.
         let mut cyls = std::mem::take(&mut self.cyl);
@@ -1189,6 +1256,7 @@ impl Engine {
             });
         }
         self.cyl = cyls;
+        clock.lap(&mut self.profile, Phase::Events);
         let mut result = match s.err.iter_mut().find_map(Option::take) {
             Some(e) => Err(e),
             None => Ok(()),
@@ -1207,7 +1275,20 @@ impl Engine {
             self.finish_cycle();
         }
         self.scratch = s;
+        clock.lap(&mut self.profile, Phase::Tail);
+        self.profile.steps += 1;
         result
+    }
+
+    /// Wall-clock time spent in each phase of [`Engine::step`] since construction or the last
+    /// [`Engine::reset_profile`].
+    pub fn profile(&self) -> &StepProfile {
+        &self.profile
+    }
+
+    /// Clears the accumulated [`StepProfile`].
+    pub fn reset_profile(&mut self) {
+        self.profile = StepProfile::default();
     }
 
     fn book(&mut self, c: usize, a: &Aux, dt: f64) {
