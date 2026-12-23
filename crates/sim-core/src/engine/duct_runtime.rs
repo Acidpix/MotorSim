@@ -16,7 +16,7 @@ use crate::flow::face::{End, EndState, FaceFlux, VolumeState};
 use crate::flow::valve::ValveKind;
 use crate::network::{self, OpenEnd, Throttle, Volume0D};
 use crate::parallel::StepPool;
-use crate::pipe::{ExternalConvection, FrictionModel, Pipe, PipeSpec, PipeWallSpec, WallHeatModel};
+use crate::pipe::{CellSource, ExternalConvection, FrictionModel, Pipe, PipeSpec, PipeWallSpec, WallHeatModel};
 use crate::thermo::mixture::{Composition, GasModel};
 
 /// Side of the engine a pipe belongs to (found from the graph).
@@ -97,7 +97,10 @@ pub struct DuctRuntime {
     open: Vec<Option<OpenEnd>>,
     throttles: Vec<Option<Throttle>>,
     link_out: Vec<LinkOut>,
-    perf_out: Vec<FaceFlux>,
+    /// Cells of the volume-coupled perforated sections: (section, cell), and their results of the
+    /// current step (lateral source of the cell, flux into the volume).
+    perf_cells: Vec<(usize, usize)>,
+    perf_out: Vec<(CellSource, FaceFlux)>,
     ends_fresh: bool,
     /// Pipes by decreasing cell count, and links (index `links.len()` = all perforated sections) by
     /// decreasing cost: the claiming order of the parallel jobs.
@@ -118,13 +121,10 @@ pub struct DuctStep {
     flux: Vec<[FaceFlux; 2]>,
     pipes: Vec<Pipe>,
     link_out: Vec<LinkOut>,
-    perf_out: Vec<FaceFlux>,
+    perf_out: Vec<(CellSource, FaceFlux)>,
     flux_ptr: FluxPtr,
-    pipes_ptr: PipesPtr,
     link_ptr: LinkOutPtr,
-    perf_ptr: FluxPtr,
-    n_pipes: usize,
-    n_perf: usize,
+    perf_ptr: PerfPtr,
 }
 
 /// Per-link results of phase A that are summed serially afterwards.
@@ -148,6 +148,16 @@ impl Default for LinkOut {
 struct FluxPtr(*mut FaceFlux);
 #[derive(Clone, Copy)]
 struct LinkOutPtr(*mut LinkOut);
+#[derive(Clone, Copy)]
+struct PerfPtr(*mut (CellSource, FaceFlux));
+impl PerfPtr {
+    fn get(self) -> *mut (CellSource, FaceFlux) {
+        self.0
+    }
+}
+// SAFETY: as the other pointers, disjoint elements per job.
+unsafe impl Send for PerfPtr {}
+unsafe impl Sync for PerfPtr {}
 #[derive(Clone, Copy)]
 struct EndsPtr(*mut [EndState; 2]);
 impl FluxPtr {
@@ -276,7 +286,7 @@ impl DuctRuntime {
             });
         }
         let n = pipes.len();
-        let (sys_links_len, sys_perf_len) = (sys.links.len(), sys.perforates.len());
+        let sys_links_len = sys.links.len();
         let mut rt = DuctRuntime {
             ends: pipes.iter().map(|p| [p.end_state(End::Left), p.end_state(End::Right)]).collect(),
             flux: vec![[FaceFlux::zero(); 2]; n],
@@ -296,12 +306,21 @@ impl DuctRuntime {
             open,
             throttles,
             link_out: vec![LinkOut::default(); sys_links_len],
-            perf_out: vec![FaceFlux::zero(); sys_perf_len],
+            perf_cells: Vec::new(),
+            perf_out: Vec::new(),
             ends_fresh: false,
             pipe_order: Vec::new(),
             link_order: Vec::new(),
             pool: PoolSlot(None),
         };
+        for (k, pf) in rt.sys.perforates.iter().enumerate() {
+            if matches!(pf.target, PerforateTarget::Volume(_)) {
+                for i in Self::perforated_cells(&rt.pipes[pf.pipe], pf.range) {
+                    rt.perf_cells.push((k, i));
+                }
+            }
+        }
+        rt.perf_out = vec![(CellSource::default(), FaceFlux::zero()); rt.perf_cells.len()];
         rt.pipe_order = (0..rt.pipes.len()).collect();
         rt.pipe_order.sort_by_key(|&i| std::cmp::Reverse(rt.pipes[i].n_cells()));
         // Relative job costs: air filter > other solves > copies; the perforated sections first.
@@ -313,9 +332,6 @@ impl DuctRuntime {
         };
         let mut order: Vec<usize> = (0..rt.sys.links.len()).collect();
         order.sort_by_key(|&k| std::cmp::Reverse(cost(&rt.sys.links[k])));
-        if !rt.sys.perforates.is_empty() {
-            order.insert(0, rt.sys.links.len());
-        }
         rt.link_order = order;
         rt.snapshot(gas);
         rt
@@ -467,40 +483,30 @@ impl DuctRuntime {
         out
     }
 
-    /// Lateral sources of every perforated section (sets them on the pipes, through `pipes`), and
-    /// the fluxes into the volumes in `vol_out` (one entry per section).
-    fn perforate_sources(&self, pipes: PipesPtr, n_pipes: usize, dt: f64, vol_out: &mut [FaceFlux]) {
-        // SAFETY: called by a single participant while no other one touches the pipes (phase A
-        // only reads the frozen end states, never the pipes).
-        let pipes = unsafe { std::slice::from_raw_parts_mut(pipes.get(), n_pipes) };
-        for (pf, out) in self.sys.perforates.iter().zip(vol_out.iter_mut()) {
-            let cells = |p: &Pipe, (a, b): (f64, f64)| {
-                let dx = p.dx();
-                let n = p.n_cells();
-                let i0 = ((a / dx).floor() as usize).min(n - 1);
-                let i1 = ((b / dx).ceil() as usize).clamp(i0 + 1, n);
-                i0..i1
+    /// Cells of a pipe covered by the section `(from, to)` (m).
+    fn perforated_cells(p: &Pipe, (a, b): (f64, f64)) -> std::ops::Range<usize> {
+        let dx = p.dx();
+        let n = p.n_cells();
+        let i0 = ((a / dx).floor() as usize).min(n - 1);
+        let i1 = ((b / dx).ceil() as usize).clamp(i0 + 1, n);
+        i0..i1
+    }
+
+    /// Perforated sections between two pipes (serial: both pipes receive lateral sources).
+    fn perforate_pipe_pairs(&self, pipes: &mut [Pipe], dt: f64) {
+        for pf in &self.sys.perforates {
+            let PerforateTarget::Pipe(o) = pf.target else { continue };
+            let r = Self::perforated_cells(&pipes[pf.pipe], pf.range);
+            let n = r.len().min(pipes[o].n_cells());
+            let r = r.start..r.start + n;
+            let (pa, pb) = if pf.pipe < o {
+                let (l, h) = pipes.split_at_mut(o);
+                (&mut l[pf.pipe], &mut h[0])
+            } else {
+                let (l, h) = pipes.split_at_mut(pf.pipe);
+                (&mut h[0], &mut l[o])
             };
-            let r = cells(&pipes[pf.pipe], pf.range);
-            *out = FaceFlux::zero();
-            match pf.target {
-                PerforateTarget::Volume(v) => {
-                    let m = self.volumes[v].mass();
-                    *out = network::perforate_to_volume(&pf.perforate, &mut pipes[pf.pipe], r, &self.vol_state[v], m, dt);
-                }
-                PerforateTarget::Pipe(o) => {
-                    let n = r.len().min(pipes[o].n_cells());
-                    let r = r.start..r.start + n;
-                    let (pa, pb) = if pf.pipe < o {
-                        let (l, h) = pipes.split_at_mut(o);
-                        (&mut l[pf.pipe], &mut h[0])
-                    } else {
-                        let (l, h) = pipes.split_at_mut(pf.pipe);
-                        (&mut h[0], &mut l[o])
-                    };
-                    network::perforate_between(&pf.perforate, pa, r, pb, 0..n, false, dt);
-                }
-            }
+            network::perforate_between(&pf.perforate, pa, r, pb, 0..n, false, dt);
         }
     }
 
@@ -518,16 +524,13 @@ impl DuctRuntime {
     /// of [`DuctRuntime::snapshot`] stay readable).
     pub fn begin_step(&mut self) -> DuctStep {
         let mut flux = std::mem::take(&mut self.flux);
-        let mut pipes = std::mem::take(&mut self.pipes);
+        let pipes = std::mem::take(&mut self.pipes);
         let mut link_out = std::mem::take(&mut self.link_out);
         let mut perf_out = std::mem::take(&mut self.perf_out);
         DuctStep {
             flux_ptr: FluxPtr(flux.as_mut_ptr() as *mut FaceFlux),
-            pipes_ptr: PipesPtr(pipes.as_mut_ptr()),
             link_ptr: LinkOutPtr(link_out.as_mut_ptr()),
-            perf_ptr: FluxPtr(perf_out.as_mut_ptr()),
-            n_pipes: pipes.len(),
-            n_perf: perf_out.len(),
+            perf_ptr: PerfPtr(perf_out.as_mut_ptr()),
             flux,
             pipes,
             link_out,
@@ -537,27 +540,33 @@ impl DuctRuntime {
 
     /// Number of independent jobs of the first phase of a step (links and perforated sections).
     pub fn jobs(&self) -> usize {
-        self.link_order.len()
+        self.perf_cells.len() + self.link_order.len()
     }
 
     /// Job `j` of the first phase (any order, any thread): the flux of one link from the frozen
     /// states, or the lateral sources of all perforated sections. Valve links are filled in by
     /// [`DuctRuntime::finish_step`].
     pub fn job(&self, st: &DuctStep, j: usize, gas: &GasModel, dt: f64) {
-        let k = self.link_order[j];
-        if k < self.sys.links.len() {
-            if matches!(self.sys.links[k], DuctLink::Valves { .. }) {
-                return;
-            }
-            // SAFETY: job `j` owns `link_out[k]` (`link_order` is a permutation).
-            let slot = unsafe { &mut *st.link_ptr.get().add(k) };
-            *slot = self.link_flux(gas, k, st.flux_ptr, slot);
-        } else {
-            // SAFETY: the single perforate job owns `perf_out` and the lateral buffers of the pipes
-            // (no other job of this phase touches the pipes).
-            let out = unsafe { std::slice::from_raw_parts_mut(st.perf_ptr.get(), st.n_perf) };
-            self.perforate_sources(st.pipes_ptr, st.n_pipes, dt, out);
+        if j < self.perf_cells.len() {
+            // One cell of a volume-coupled perforated section: reads the pipe, writes its own slot.
+            let (k, i) = self.perf_cells[j];
+            let pf = &self.sys.perforates[k];
+            let PerforateTarget::Volume(v) = pf.target else { return };
+            let pipe = &st.pipes[pf.pipe];
+            let n = self.perf_cells.iter().filter(|(kk, _)| *kk == k).count();
+            let vs = network::volume_as_cell(&self.vol_state[v], self.volumes[v].mass(), n);
+            let out = network::perforate_cell_to_volume(&pf.perforate, &pipe.cell_state(i), pipe.dx(), &self.vol_state[v], &vs, dt);
+            // SAFETY: job `j` owns `perf_out[j]`.
+            unsafe { *st.perf_ptr.get().add(j) = out };
+            return;
         }
+        let k = self.link_order[j - self.perf_cells.len()];
+        if matches!(self.sys.links[k], DuctLink::Valves { .. }) {
+            return;
+        }
+        // SAFETY: job `j` owns `link_out[k]` (`link_order` is a permutation).
+        let slot = unsafe { &mut *st.link_ptr.get().add(k) };
+        *slot = self.link_flux(gas, k, st.flux_ptr, slot);
     }
 
     /// Ends a step: valve fluxes, pipe steps with their new end states (in parallel), then the volumes
@@ -568,6 +577,11 @@ impl DuctRuntime {
     /// (independent work of the caller, e.g. the cylinders' thermodynamic state).
     pub fn finish_step(&mut self, st: DuctStep, gas: &GasModel, dt: f64, valve_flux: &[[FaceFlux; 2]], extra: (usize, &(dyn Fn(usize) + Sync))) {
         let DuctStep { mut flux, mut pipes, link_out, perf_out, .. } = st;
+        // Lateral sources of the perforated sections, applied in a fixed order.
+        for (&(k, i), (src, _)) in self.perf_cells.iter().zip(&perf_out) {
+            pipes[self.sys.perforates[k].pipe].add_lateral(i, src);
+        }
+        self.perforate_pipe_pairs(&mut pipes, dt);
         for link in &self.sys.links {
             if let DuctLink::Valves { cylinder, kind, port } = link {
                 flux[port.pipe][idx(port.end)] = valve_flux[*cylinder][matches!(kind, ValveKind::Exhaust) as usize];
@@ -612,8 +626,8 @@ impl DuctRuntime {
                 _ => {}
             }
         }
-        for (pf, f) in self.sys.perforates.iter().zip(&perf_out) {
-            if let PerforateTarget::Volume(v) = pf.target {
+        for (&(k, _), (_, f)) in self.perf_cells.iter().zip(&perf_out) {
+            if let PerforateTarget::Volume(v) = self.sys.perforates[k].target {
                 self.vol_net[v] = self.vol_net[v].axpy(1.0, f);
             }
         }

@@ -205,10 +205,9 @@ fn helmholtz_resonator_frequency() {
     let area = PI * a_r * a_r;
     let f_ana = sound_speed(&g) / (2.0 * PI) * (area / (v * l_eff)).sqrt();
     println!("Helmholtz simulated {f_sim:.2} Hz analytical {f_ana:.2} Hz");
-    // The simulated frequency is 4-5 % below the lumped formula, independently of dx and amplitude: the
-    // quasi-steady `volume_pipe_flux` nozzle/expansion face behaves like about 0.5 neck radii of extra
-    // inertance (measured by scanning L and V). Tolerance set accordingly.
-    assert!((f_sim / f_ana - 1.0).abs() < 0.06);
+    // About 2 % below the lumped formula since `volume_pipe_flux` is characteristic-coupled on both
+    // branches (4-5 % with the former nozzle-only inflow).
+    assert!((f_sim / f_ana - 1.0).abs() < 0.03, "{f_sim} vs {f_ana}");
 }
 
 fn perf(porosity: f64, absorbent: Option<Absorbent>) -> Perforate {

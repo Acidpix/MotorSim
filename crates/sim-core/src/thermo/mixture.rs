@@ -88,12 +88,105 @@ pub struct GasModel {
     fuel_r: f64,
     fuel_m: f64,
     /// Absolute molar enthalpy of fuel vapour at T_REF, J/kmol (anchored on the LHV).
+    #[cfg_attr(not(test), allow(dead_code))] // folded into `fast.fuel`; kept as the reference for tests
     fuel_h_ref: f64,
     /// Fuel definition.
     pub fuel: FuelSpec,
     /// Stoichiometric air/fuel mass ratio.
     pub afr_st: f64,
+    /// Precomputed mass-specific polynomials of the lumps (fast path of `cp`, `h`, `cp_h`).
+    fast: FastTables,
 }
+
+/// Mass-specific (per kg) polynomial coefficients of one NASA range of the AIR or BURNED lump:
+/// `cp = Σ cp[k] T^k` and `h = Σ h[k] T^k` (the NASA `a6` constant is `h[0]`); the coefficients already
+/// include the specific gas constant and the 1/(k+1) factors.
+#[derive(Debug, Clone, Copy)]
+struct RangeTab {
+    cp: [f64; 5],
+    /// h = h[0] + h[1] T + h[2] T² + h[3] T³ + h[4] T⁴ + h[5] T⁵.
+    h: [f64; 6],
+}
+
+impl RangeTab {
+    fn new(a: &[f64; 7], r: f64) -> Self {
+        Self {
+            cp: [r * a[0], r * a[1], r * a[2], r * a[3], r * a[4]],
+            h: [r * a[5], r * a[0], r * a[1] / 2.0, r * a[2] / 3.0, r * a[3] / 4.0, r * a[4] / 5.0],
+        }
+    }
+}
+
+/// Precomputed tables for the mixture `cp`/`h` fast path, per temperature range, for AIR and BURNED,
+/// plus the fuel-vapour fit folded into constants.
+#[derive(Debug, Clone)]
+struct FastTables {
+    t_mid: f64,
+    /// `[range][lump]` with range 0 = low, 1 = high; lump 0 = air, 1 = burned.
+    tab: [[RangeTab; 2]; 2],
+    fuel: FuelTab,
+}
+
+/// Fuel vapour fit in mass-specific form: cp, and h = `h_c + hp(x) + cp_lo·min(T,t_min) + cp_hi·max(T−t_max, 0)`,
+/// with `x = clamp(T)/1000`.
+#[derive(Debug, Clone)]
+struct FuelTab {
+    t_min: f64,
+    t_max: f64,
+    /// Fit coefficients A1..A5.
+    a: [f64; 5],
+    /// Antiderivative coefficients A1, A2/2, A3/3, A4/4.
+    ha: [f64; 4],
+    /// cp scale: cal·1000 / M_fuel (J/(kg·K) per cal/(mol·K)).
+    cp_k: f64,
+    /// Primitive scale: 1000·cal·1000 / M_fuel (J/kg per fit unit).
+    h_k: f64,
+    /// cp at `t_min` and `t_max`, J/(kg·K).
+    cp_lo: f64,
+    cp_hi: f64,
+    /// Constant part of h, J/kg: `(h_ref − hp(t0) − cp_lo·min(T_REF, t_min)·M)/M`.
+    h_c: f64,
+}
+
+impl FuelTab {
+    fn new(fit: &FuelCpFit, h_ref: f64, m: f64) -> Self {
+        let cp_k = CAL_J * 1000.0 / m;
+        let h_k = 1000.0 * cp_k;
+        let mut tab = FuelTab { t_min: fit.t_min, t_max: fit.t_max, a: fit.a, ha: [fit.a[0], fit.a[1] / 2.0, fit.a[2] / 3.0, fit.a[3] / 4.0], cp_k, h_k, cp_lo: 0.0, cp_hi: 0.0, h_c: 0.0 };
+        tab.cp_lo = fit.cp_molar(fit.t_min) / m;
+        tab.cp_hi = fit.cp_molar(fit.t_max) / m;
+        let t0 = T_REF.clamp(fit.t_min, fit.t_max);
+        tab.h_c = h_ref / m - tab.hp(t0 / 1000.0) - tab.cp_lo * T_REF.min(fit.t_min);
+        tab
+    }
+
+    /// Antiderivative in `x = T/1000`, J/kg.
+    #[inline]
+    fn hp(&self, x: f64) -> f64 {
+        let a = &self.ha;
+        self.h_k * (x * (a[0] + x * (a[1] + x * (a[2] + x * a[3]))) - self.a[4] / x)
+    }
+
+    #[inline]
+    fn cp(&self, t: f64) -> f64 {
+        let x = t.clamp(self.t_min, self.t_max) * 1e-3;
+        let a = &self.a;
+        (a[0] + x * (a[1] + x * (a[2] + x * a[3])) + a[4] / (x * x)) * self.cp_k
+    }
+
+    #[inline]
+    fn h(&self, t: f64) -> f64 {
+        let x = t.clamp(self.t_min, self.t_max) * 1e-3;
+        let mut h = self.h_c + self.hp(x) + self.cp_lo * t.min(self.t_min);
+        if t > self.t_max {
+            h += self.cp_hi * (t - self.t_max);
+        }
+        h
+    }
+}
+
+/// Thermochemical calorie, J (same as in `species`).
+const CAL_J: f64 = 4.184;
 
 impl GasModel {
     /// Builds the model for a fuel.
@@ -115,7 +208,14 @@ impl GasModel {
         // LHV·M = h_fuel + a·h_O2 − x·h_CO2 − y/2·h_H2O  (all at T_REF, water as vapour)
         let fuel_h_ref = fuel.lhv * fuel_m + fuel.c * h(&species::CO2) + fuel.h / 2.0 * h(&species::H2O)
             - a * h(&species::O2);
-        Self { air, burned, fuel_cp: fuel.cp, fuel_r: R_UNIVERSAL / fuel_m, fuel_m, fuel_h_ref, fuel, afr_st }
+        let t_mid = air.poly.t_mid;
+        assert!((burned.poly.t_mid - t_mid).abs() < 1e-9, "lumps must share t_mid");
+        let range = |low: bool| {
+            let c = |l: &NasaLump| RangeTab::new(if low { &l.poly.low } else { &l.poly.high }, l.r);
+            [c(&air), c(&burned)]
+        };
+        let fast = FastTables { t_mid, tab: [range(true), range(false)], fuel: FuelTab::new(&fuel.cp, fuel_h_ref, fuel_m) };
+        Self { air, burned, fuel_cp: fuel.cp, fuel_r: R_UNIVERSAL / fuel_m, fuel_m, fuel_h_ref, fuel, afr_st, fast }
     }
 
     /// Specific gas constants of the lumps, J/(kg·K).
@@ -133,9 +233,17 @@ impl GasModel {
     /// Specific heat at constant pressure, J/(kg·K).
     #[inline]
     pub fn cp(&self, y: &Composition, t: f64) -> f64 {
-        y[AIR] * self.air.poly.cp_r(t) * self.air.r
-            + y[FUEL] * self.fuel_cp.cp_molar(t) / self.fuel_m
-            + y[BURNED] * self.burned.poly.cp_r(t) * self.burned.r
+        let f = &self.fast;
+        let tab = if t < f.t_mid { &f.tab[0] } else { &f.tab[1] };
+        let t2 = t * t;
+        let (ca, cb) = (&tab[0].cp, &tab[1].cp);
+        let pa = ca[0] + t * ca[1] + t2 * (ca[2] + t * ca[3]) + t2 * t2 * ca[4];
+        let pb = cb[0] + t * cb[1] + t2 * (cb[2] + t * cb[3]) + t2 * t2 * cb[4];
+        let mut cp = y[AIR] * pa + y[BURNED] * pb;
+        if y[FUEL] != 0.0 {
+            cp += y[FUEL] * f.fuel.cp(t);
+        }
+        cp
     }
 
     /// Specific heat at constant volume, J/(kg·K).
@@ -154,9 +262,65 @@ impl GasModel {
     /// Absolute specific enthalpy (formation included), J/kg.
     #[inline]
     pub fn h(&self, y: &Composition, t: f64) -> f64 {
-        y[AIR] * self.air.poly.h_r(t) * self.air.r
-            + y[FUEL] * (self.fuel_h_ref + self.fuel_cp.dh_molar(t)) / self.fuel_m
-            + y[BURNED] * self.burned.poly.h_r(t) * self.burned.r
+        let f = &self.fast;
+        let tab = if t < f.t_mid { &f.tab[0] } else { &f.tab[1] };
+        let mut h = y[AIR] * h_poly(&tab[0].h, t) + y[BURNED] * h_poly(&tab[1].h, t);
+        if y[FUEL] != 0.0 {
+            h += y[FUEL] * f.fuel.h(t);
+        }
+        h
+    }
+
+    /// Specific heats and absolute enthalpies of the AIR and BURNED lumps at `t`: `([cp_air, cp_burned],
+    /// [h_air, h_burned])`, J/(kg·K) and J/kg. Lets a caller that needs the mixture properties of several
+    /// compositions at the same temperature evaluate the polynomials once.
+    #[inline]
+    pub fn lump_cp_h(&self, t: f64) -> ([f64; 2], [f64; 2]) {
+        let f = &self.fast;
+        let tab = if t < f.t_mid { &f.tab[0] } else { &f.tab[1] };
+        let t2 = t * t;
+        let t4 = t2 * t2;
+        let t3 = t2 * t;
+        let t5 = t4 * t;
+        let cp = |c: &[f64; 5]| c[0] + t * c[1] + t2 * (c[2] + t * c[3]) + t4 * c[4];
+        let h = |c: &[f64; 6]| c[0] + t * c[1] + t2 * c[2] + t3 * c[3] + t4 * c[4] + t5 * c[5];
+        ([cp(&tab[0].cp), cp(&tab[1].cp)], [h(&tab[0].h), h(&tab[1].h)])
+    }
+
+    /// Specific heat of the fuel vapour lump at `t`, J/(kg·K).
+    #[inline]
+    pub fn fuel_cp(&self, t: f64) -> f64 {
+        self.fast.fuel.cp(t)
+    }
+
+    /// Absolute specific enthalpy of the fuel vapour lump at `t`, J/kg.
+    #[inline]
+    pub fn fuel_h(&self, t: f64) -> f64 {
+        self.fast.fuel.h(t)
+    }
+
+    /// `(cp, h)` of the mixture at once (shared range selection and powers of `t`).
+    #[inline]
+    pub fn cp_h(&self, y: &Composition, t: f64) -> (f64, f64) {
+        let f = &self.fast;
+        let tab = if t < f.t_mid { &f.tab[0] } else { &f.tab[1] };
+        let t2 = t * t;
+        let t4 = t2 * t2;
+        let (ca, cb) = (&tab[0].cp, &tab[1].cp);
+        let pa = ca[0] + t * ca[1] + t2 * (ca[2] + t * ca[3]) + t4 * ca[4];
+        let pb = cb[0] + t * cb[1] + t2 * (cb[2] + t * cb[3]) + t4 * cb[4];
+        let t3 = t2 * t;
+        let t5 = t4 * t;
+        let (ha, hb) = (&tab[0].h, &tab[1].h);
+        let qa = ha[0] + t * ha[1] + t2 * ha[2] + t3 * ha[3] + t4 * ha[4] + t5 * ha[5];
+        let qb = hb[0] + t * hb[1] + t2 * hb[2] + t3 * hb[3] + t4 * hb[4] + t5 * hb[5];
+        let mut cp = y[AIR] * pa + y[BURNED] * pb;
+        let mut h = y[AIR] * qa + y[BURNED] * qb;
+        if y[FUEL] != 0.0 {
+            cp += y[FUEL] * f.fuel.cp(t);
+            h += y[FUEL] * f.fuel.h(t);
+        }
+        (cp, h)
     }
 
     /// Absolute specific internal energy u = h − R·T, J/kg.
@@ -222,6 +386,13 @@ impl GasModel {
         let fuel_burned = m[FUEL].min(m[AIR] / self.afr_st).max(0.0);
         [m[AIR] - fuel_burned * self.afr_st, m[FUEL] - fuel_burned, m[BURNED] + fuel_burned * (1.0 + self.afr_st)]
     }
+}
+
+/// `Σ c[k] T^k` for the six enthalpy coefficients (pairwise form, short dependency chains).
+#[inline]
+fn h_poly(c: &[f64; 6], t: f64) -> f64 {
+    let t2 = t * t;
+    (c[0] + t * c[1]) + t2 * ((c[2] + t * c[3]) + t2 * (c[4] + t * c[5]))
 }
 
 /// Mass fractions from masses (all zero if the total is zero).
@@ -293,6 +464,26 @@ mod tests {
         for t in [250.0, 800.0, 1500.0, 2800.0] {
             assert!((g.t_from_u(&y, g.u(&y, t), 1000.0) - t).abs() < 1e-6);
             assert!((g.t_from_h(&y, g.h(&y, t), 600.0) - t).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn fast_tables_match_reference_polynomials() {
+        let g = model();
+        let rel = |a: f64, b: f64| ((a - b) / b).abs();
+        for y in [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.7, 0.05, 0.25], [0.2, 0.6, 0.2]] {
+            for t in [150.0, 298.15, 500.0, 999.9, 1000.0, 1200.0, 1500.0, 1700.0, 2800.0, 4000.0] {
+                let cp = y[AIR] * g.air.poly.cp_r(t) * g.air.r
+                    + y[FUEL] * g.fuel_cp.cp_molar(t) / g.fuel_m
+                    + y[BURNED] * g.burned.poly.cp_r(t) * g.burned.r;
+                let h = y[AIR] * g.air.poly.h_r(t) * g.air.r
+                    + y[FUEL] * (g.fuel_h_ref + g.fuel_cp.dh_molar(t)) / g.fuel_m
+                    + y[BURNED] * g.burned.poly.h_r(t) * g.burned.r;
+                assert!(rel(g.cp(&y, t), cp) < 1e-12, "cp {y:?} {t}");
+                assert!(rel(g.h(&y, t), h) < 1e-12 || (g.h(&y, t) - h).abs() < 1e-6, "h {y:?} {t}");
+                let (c2, h2) = g.cp_h(&y, t);
+                assert!(rel(c2, cp) < 1e-12 && (h2 - h).abs() < 1e-9 * h.abs().max(1e5));
+            }
         }
     }
 

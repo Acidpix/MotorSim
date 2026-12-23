@@ -359,8 +359,8 @@ fn network_timing() {
     println!("closed+open end: {:.3} us/call ({acc})", t0.elapsed().as_secs_f64() * 1e6 / (2 * n) as f64);
 }
 
-/// Pipe gas at rest above the volume pressure starts to discharge (the face takes the volume
-/// pressure; it used to act as a wall at the pipe pressure and the pipe stayed frozen).
+/// Pipe gas at rest above the volume pressure discharges into it (face at the volume pressure on the
+/// outgoing characteristic; it used to act as a wall and the pipe stayed frozen).
 #[test]
 fn pipe_at_rest_above_volume_pressure_discharges() {
     let g = gas();
@@ -368,9 +368,14 @@ fn pipe_at_rest_above_volume_pressure_discharges() {
     let end = end_state(&g, 101_325.0, 298.0, 0.0, area);
     let vol = vol_state(&g, 97_000.0, 298.0);
     let f = volume_pipe_flux(&g, &vol, &end, 0.0);
-    assert_eq!(f.mass, 0.0);
-    // Momentum flux into the pipe at the volume pressure: the end cell is pushed towards the volume.
-    assert!((f.momentum - vol.p * area).abs() < 1e-9 * vol.p * area, "{}", f.momentum);
+    assert_consistent(&f);
+    // Expansion wave of the pipe gas to the volume pressure: u = 2(a − a_f)/(γ−1) towards the volume.
+    let gm = end.gamma;
+    let a = end.sound_speed();
+    let a_f = a * (vol.p / end.p).powf((gm - 1.0) / (2.0 * gm));
+    let rho_f = end.rho * (vol.p / end.p).powf(1.0 / gm);
+    let expected = -rho_f * 2.0 * (a - a_f) / (gm - 1.0) * area;
+    assert!(rel(f.mass, expected) < 1e-9, "{} vs {expected}", f.mass);
 }
 
 /// Restriction almost as large as the pipe with a deep vacuum downstream (tip-in from a closed

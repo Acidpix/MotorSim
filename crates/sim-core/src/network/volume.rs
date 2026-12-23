@@ -6,7 +6,6 @@
 //! the temperature follows from `U` by Newton on [`GasModel::u`], warm-started from the last state.
 
 use crate::flow::face::{EndState, FaceFlux, VolumeState};
-use crate::flow::orifice::{critical_pressure_ratio, mass_flow};
 use crate::thermo::mixture::{fractions, total, Composition, GasModel};
 
 /// Fixed-volume 0D node.
@@ -86,41 +85,32 @@ impl Volume0D {
 
 /// Flux into a pipe end that opens directly into a 0D volume (no orifice, flow area = pipe area).
 ///
-/// - Inflow to the pipe: isentropic nozzle from the volume to the end static pressure, with the
-///   loss coefficient `loss` (total-pressure loss `ζ·½ρu²`, area factor `1/√(1+ζ)` **[SE]**). The
-///   face pressure is the end static pressure and the transported gas has the volume's total enthalpy.
-/// - Outflow from the pipe: sudden expansion into the volume. The face pressure is the volume pressure
-///   and the kinetic energy of the outflowing gas is dissipated into the volume (energy is conserved).
+/// - Volume pressure above the end pressure: inflow to the pipe through the valve coupling of
+///   [`super::valve_flux`] (orifice from the volume stagnation state, face on the outgoing
+///   characteristic of the pipe), with the effective area `A/√(1+ζ)` of the loss coefficient `loss`
+///   (total-pressure loss `ζ·½ρu²` **[SE]**). The transported gas has the volume's total enthalpy.
+/// - Otherwise: sudden expansion into the volume (Benson 1982, constant-pressure boundary). The face
+///   static pressure is the volume pressure; the face velocity and density follow from the outgoing
+///   characteristic of the pipe and the isentrope of its end cell, as in the constant-pressure junction.
+///   The outflowing gas carries its total enthalpy, whose kinetic part is dissipated in the volume
+///   (energy is conserved). A pipe at rest above the volume pressure therefore starts to discharge, and
+///   pressure waves reflect as at an open end. If the characteristic asks for inflow at that pressure
+///   (pipe gas moving away from the volume), the face is a wall for this step **[S]**.
 ///
-/// The two one-way parts are added, which is continuous at the switch between them; their simultaneous
-/// action (pipe gas pushing out against a higher volume pressure) is approximate **[S]**.
+/// Both branches are characteristic-coupled: the earlier nozzle-only inflow ignored what the pipe
+/// end could accept and made small, stiff volumes oscillate from step to step.
 pub fn volume_pipe_flux(gas: &GasModel, vol: &VolumeState, end: &EndState, loss: f64) -> FaceFlux {
-    let _ = gas;
     let ap = end.area;
-    let a_nozzle = ap / (1.0 + loss.max(0.0)).sqrt();
-    let m_in = mass_flow(a_nozzle, &vol.gas(), end.p);
-    let w_e = -end.u_in;
-    let m_out = if w_e > 0.0 { end.rho * w_e * ap } else { 0.0 };
-
-    // Exit speed of the nozzle (isentropic from the volume, choked exit pressure at most).
-    let g = vol.gamma;
-    let u_nozzle = if m_in > 0.0 {
-        let p_exit = end.p.max(critical_pressure_ratio(g) * vol.p);
-        let cp = g * vol.r / (g - 1.0);
-        let t_exit = vol.t * (p_exit / vol.p).powf((g - 1.0) / g);
-        (2.0 * cp * (vol.t - t_exit)).max(0.0).sqrt()
-    } else {
-        0.0
-    };
-
-    let mass = m_in - m_out;
-    // Face pressure: the end pressure while the volume feeds the pipe; otherwise (outflow, or pipe
-    // gas at rest against a lower volume pressure) the volume pressure of the sudden expansion, so
-    // that a pipe at rest above the volume pressure starts discharging.
-    let p_face = if m_out > 0.0 || m_in <= 0.0 { vol.p } else { end.p };
-    let momentum = m_in * u_nozzle + m_out * w_e + ap * p_face;
-    let energy = m_in * vol.h - m_out * (end.h + 0.5 * w_e * w_e);
-    let species =
-        [m_in * vol.y[0] - m_out * end.y[0], m_in * vol.y[1] - m_out * end.y[1], m_in * vol.y[2] - m_out * end.y[2]];
-    FaceFlux { mass, momentum, energy, species }
+    if vol.p > end.p {
+        let f = super::valve_flux(gas, ap / (1.0 + loss.max(0.0)).sqrt(), vol, end);
+        if f.mass > 0.0 {
+            return f;
+        }
+    }
+    let (m, u, _) = super::junction::branch_d(end, vol.p);
+    if m.is_nan() || m >= 0.0 {
+        return super::boundary::closed_end(end);
+    }
+    let h0 = end.h + 0.5 * end.u_in * end.u_in;
+    FaceFlux { mass: m, momentum: m * u + ap * vol.p, energy: m * h0, species: [m * end.y[0], m * end.y[1], m * end.y[2]] }
 }

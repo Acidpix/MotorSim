@@ -57,6 +57,7 @@ fn main() {
     let mut last_throttle = -1.0;
     let steps = (seconds * rate) as usize;
     let t0 = std::time::Instant::now();
+    let (mut t_model, mut t_render) = (0.0f64, 0.0f64);
     for n in 0..steps {
         let t = n as f64 / rate;
         let th = throttle(t);
@@ -69,8 +70,13 @@ fn main() {
             starter = false;
             println!("{t:5.2} s  starter released at {:.0} rpm", model.engine.omega() * 60.0 / std::f64::consts::TAU);
         }
+        let ts = std::time::Instant::now();
         model.step(&mut frame);
-        if r.push(&frame, &mut out) {
+        let tr = std::time::Instant::now();
+        t_model += (tr - ts).as_secs_f64();
+        let produced = r.push(&frame, &mut out);
+        t_render += tr.elapsed().as_secs_f64();
+        if produced {
             for (k, v) in out.iter().enumerate() {
                 tracks[k].push(*v);
             }
@@ -79,7 +85,13 @@ fn main() {
             println!("{t:5.2} s  {:6.0} rpm  throttle {th:.1}", model.engine.omega() * 60.0 / std::f64::consts::TAU);
         }
     }
-    println!("simulated {seconds} s in {:.1} s", t0.elapsed().as_secs_f64());
+    println!(
+        "simulated {seconds} s in {:.1} s: engine {:.1} µs/step, renderer {:.1} µs/step (budget {:.1} µs)",
+        t0.elapsed().as_secs_f64(),
+        t_model / steps as f64 * 1e6,
+        t_render / steps as f64 * 1e6,
+        1e6 / rate
+    );
 
     let len = tracks[0].len();
     let mix: Vec<f32> = (0..len).map(|i| tracks.iter().map(|t| t[i]).sum()).collect();

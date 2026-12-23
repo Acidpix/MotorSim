@@ -1049,8 +1049,8 @@ L'interface du jalon 4 est fonctionnelle mais brute. Une refonte est demandée :
     0,1 kg/s) **[SE]** ;
   - validation : perte par transmission d'une chambre d'expansion (m = 4, L = 0,3 m) contre Munjal,
     écart maximal 0,32 dB de 150 à 1100 Hz, première annulation à 570 Hz contre 573 Hz attendus ;
-  - résonateur de Helmholtz 4,4 % sous la formule (tolérance 6 %) : l'écart est attribué au couplage
-    quasi stationnaire volume↔conduit, à reprendre.
+  - résonateur de Helmholtz 1,9 % sous la formule de Rayleigh (tolérance 3 %), après la reprise du
+    couplage volume↔conduit ci-dessous (4,4 % avant).
 - **Refroidissement** (§23.5, sous-agent) :
   - réseau thermique multicylindre : nœuds par cylindre, liquide et huile communs, conduction entre
     cylindres voisins ;
@@ -1086,9 +1086,13 @@ L'interface du jalon 4 est fonctionnelle mais brute. Une refonte est demandée :
   (`cargo run --release -p app -- presets/inline4_4t_si.toml`).
 
 **Corrections de fond trouvées pendant le jalon**
-- `volume_pipe_flux` : un conduit au repos plus haut en pression que le volume restait figé (la face
-  gardait la pression du conduit, comme un mur). La face prend maintenant la pression du volume dès qu'il
-  n'y a pas d'entrée.
+- `volume_pipe_flux` (conduit débouchant dans un volume) entièrement couplé par caractéristiques :
+  - un conduit au repos plus haut en pression que le volume restait figé (la face gardait la pression du
+    conduit, comme un mur ; la boîte à air du 4 cylindres se vidait sans être réalimentée) ;
+  - l'entrée vers le conduit passait par une tuyère qui ignorait ce que le conduit pouvait accepter :
+    instabilité pas à pas sur un petit volume raide ;
+  - désormais : entrée par le couplage de `valve_flux` (aire A/√(1+ζ)), sortie à la pression du volume
+    sur la caractéristique sortante du conduit (Benson 1982, comme la jonction).
 - `valve_flux` (soupapes, papillon, orifices) : avec une aire effective proche de celle du conduit et un
   vide à l'aval (reprise pleins gaz après une décélération), aucune racine subsonique n'existe et la
   résolution aboutissait à un mur (132 MPa dans le boîtier papillon). L'extrémité du conduit s'amorce
@@ -1121,8 +1125,12 @@ au-delà de 2500 tr/min.)
   (corrélation de cylindre en écoulement transverse sur le diamètre d'enveloppe, environ 55 W/m²K à
   20 m/s) et le chemin thermique de l'huile (la moitié du frottement, aucune sortie sans radiateur
   d'huile). Même en refroidissement liquide, l'huile est trop chaude (environ 460 K).
-- **Temps réel du 4 cylindres** : environ 20 à 22 µs par pas sur 4 threads de ce poste (6 cœurs), pour un
-  budget de 20,8 µs, rendu audio non compris : à la limite. L'optimisation du noyau du solveur 1D est
-  en cours.
+- **Temps réel du 4 cylindres pas encore atteint sur ce poste** (6 cœurs, 12 threads) : 22 à 25 µs par
+  pas sur 4 threads (budget 20,8 µs), soit 0,85 à 0,9 × le temps réel ; le rendu audio ne coûte que
+  0,4 µs par pas. Au-delà de 4 threads le gain est faible : la part séquentielle (bilans, événements,
+  intégration de Heun) et les synchronisations dominent. Le monocylindre tourne à 15,7 µs par pas
+  (1,3 × le temps réel). Le noyau du solveur 1D a été optimisé (environ 1,4 × plus rapide par cellule,
+  résultats identiques à 1e-12 près, sous-agent) ; les leviers restants sont un pas d'échappement plus
+  grossier, la parallélisation des événements par cylindre, ou un poste plus rapide.
 - Une reconstruction qui change le nombre de bouches ou de cylindres recrée la sortie audio (le rendu
   physique dépend de la disposition des sources).

@@ -123,6 +123,38 @@ fn cell_geometry(perf: &Perforate, cs: &CellState, dx: f64) -> (f64, f64) {
     (perf.porosity * area_surf, area_surf)
 }
 
+/// State of a 0D volume as seen by one of the `n` cells of a perforated section (it is shared by
+/// the `n` cells: each sees 1/n of its mass, i.e. n-fold compliance and a 1/n donor cap).
+pub fn volume_as_cell(vol: &VolumeState, vol_mass: f64, n: usize) -> CellState {
+    CellState {
+        mass: vol_mass / n.max(1) as f64,
+        area: 0.0,
+        rho: vol.rho(),
+        u: 0.0,
+        p: vol.p,
+        t: vol.t,
+        y: vol.y,
+        r: vol.r,
+        gamma: vol.gamma,
+        h: vol.h,
+    }
+}
+
+/// One cell `cs` of a perforated section (cell length `dx`) exchanging with a volume seen as `vs`
+/// (from [`volume_as_cell`]): the lateral source of the cell and the flux into the volume. Pure
+/// function of the states, so the cells of a section can be evaluated in parallel.
+pub fn perforate_cell_to_volume(perf: &Perforate, cs: &CellState, dx: f64, vol: &VolumeState, vs: &CellState, dt: f64) -> (CellSource, FaceFlux) {
+    let (a_open, a_surf) = cell_geometry(perf, cs, dx);
+    let s = pair_flow(perf, cs, vs, a_open, a_surf, dt);
+    if s >= 0.0 {
+        // Out of the pipe cell into the volume.
+        (CellSource::outflow(s, cs), transport(s, &cs.y, cs.h + 0.5 * cs.u * cs.u))
+    } else {
+        let r = -s;
+        (CellSource::inflow(r, &vol.y, vol.h), transport(-r, &vol.y, vol.h))
+    }
+}
+
 /// Perforated section of `pipe` (cells `cells`) exchanging with a 0D volume of state `vol` and gas mass
 /// `vol_mass` (kg) over the step `dt` (s). Sets the lateral sources of the pipe for its next
 /// [`Pipe::step`] (added to any already present) and returns the flux **into the volume** (mass,
@@ -135,33 +167,11 @@ pub fn perforate_to_volume(
     vol_mass: f64,
     dt: f64,
 ) -> FaceFlux {
-    let n = cells.len().max(1) as f64;
+    let vs = volume_as_cell(vol, vol_mass, cells.len());
     let dx = pipe.dx();
     let mut into_vol = FaceFlux::zero();
-    let vs = CellState {
-        // The volume is shared by the `n` cells: each sees 1/n of its mass (n-fold compliance, 1/n donor cap).
-        mass: vol_mass / n,
-        area: 0.0,
-        rho: vol.rho(),
-        u: 0.0,
-        p: vol.p,
-        t: vol.t,
-        y: vol.y,
-        r: vol.r,
-        gamma: vol.gamma,
-        h: vol.h,
-    };
     for i in cells {
-        let cs = pipe.cell_state(i);
-        let (a_open, a_surf) = cell_geometry(perf, &cs, dx);
-        let s = pair_flow(perf, &cs, &vs, a_open, a_surf, dt);
-        let (src, flux) = if s >= 0.0 {
-            // Out of the pipe cell into the volume.
-            (CellSource::outflow(s, &cs), transport(s, &cs.y, cs.h + 0.5 * cs.u * cs.u))
-        } else {
-            let r = -s;
-            (CellSource::inflow(r, &vol.y, vol.h), transport(-r, &vol.y, vol.h))
-        };
+        let (src, flux) = perforate_cell_to_volume(perf, &pipe.cell_state(i), dx, vol, &vs, dt);
         pipe.add_lateral(i, &src);
         into_vol = into_vol.axpy(1.0, &flux);
     }

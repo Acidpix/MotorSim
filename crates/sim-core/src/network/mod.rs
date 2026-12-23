@@ -30,7 +30,7 @@ mod silencer_tests;
 pub use boundary::{closed_end, OpenEnd};
 pub use filter::{air_filter_between, air_filter_between_from, AirFilter};
 pub use junction::junction_fluxes;
-pub use perforate::{perforate_between, perforate_to_volume, series_flow, Absorbent, Perforate};
+pub use perforate::{perforate_between, perforate_cell_to_volume, perforate_to_volume, series_flow, volume_as_cell, Absorbent, Perforate};
 pub use throttle::{orifice_between, Throttle};
 pub use valve::valve_flux;
 pub use volume::{volume_pipe_flux, Volume0D};
