@@ -1,0 +1,104 @@
+//! Milestone 2: engine with 1D intake and exhaust ducts.
+
+use sim_core::engine::{EngineConfig, SingleCylinderEngine};
+use sim_core::units::AngularVelocity;
+
+fn cfg() -> EngineConfig {
+    EngineConfig::load(concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/single_cylinder_4t_si_ducts.toml")).unwrap()
+}
+
+fn rpm(v: f64) -> f64 {
+    AngularVelocity::from_rpm(v).0
+}
+
+/// Whole system (cylinder gas + duct gas + engine structure + duct walls): the only exchanges with
+/// the outside are the open ends, the piston work and the heat to ambient/radiator, all tracked.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn ducted_engine_conserves_mass_and_energy() {
+    let mut e = SingleCylinderEngine::new(cfg(), rpm(3000.0)).unwrap();
+    e.run_cycles(1).unwrap();
+    let snap = |e: &SingleCylinderEngine| {
+        let d = e.ducts.as_ref().unwrap();
+        let net = &e.walls.net;
+        let t = e.totals();
+        let mass = e.cylinder().mass() + d.gas_mass() - d.boundary_mass.iter().sum::<f64>();
+        let energy = e.cylinder().u + d.gas_energy() + net.stored_energy() + net.energy_to_boundaries() + net.pending_deposits() + d.wall_side_energy()
+            - d.boundary_energy
+            + t.work
+            - t.friction;
+        (mass, energy, e.cylinder().u.abs() + d.gas_energy().abs() + net.stored_energy().abs() + d.wall_side_energy().abs())
+    };
+    let (m0, e0, scale) = snap(&e);
+    e.run_cycles(3).unwrap();
+    let (m1, e1, _) = snap(&e);
+    assert!((m1 - m0).abs() < 1e-11 * m0, "mass drift {} kg of {m0}", m1 - m0);
+    assert!((e1 - e0).abs() < 1e-13 * scale, "energy drift {} J (scale {scale})", e1 - e0);
+}
+
+/// Closed–open tube: fundamental (2n−1)·a/(4L′) with L′ = L + 0.6 r (architecture §15).
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn closed_open_tube_resonates_at_quarter_wave() {
+    use sim_core::flow::face::{End, FaceFlux};
+    use sim_core::network::{closed_end, OpenEnd};
+    use sim_core::pipe::{ExternalConvection, FrictionModel, Pipe, PipeSpec, PipeWallSpec, WallHeatModel};
+    use sim_core::thermal::materials::Material;
+    use sim_core::thermo::mixture::{FuelSpec, GasModel};
+
+    let gas = GasModel::new(FuelSpec::isooctane());
+    let air = [1.0, 0.0, 0.0];
+    let (t0, p0, l, d) = (293.15, 101_325.0, 1.0, 0.04);
+    let open = OpenEnd { p_amb: p0, t_amb: t0, y_amb: air, end_correction: true };
+    let area = std::f64::consts::PI * d * d / 4.0;
+    let l_eff = l + open.length_correction(area);
+    let spec = PipeSpec {
+        name: "tube".into(),
+        length: l_eff,
+        d_left: d,
+        d_right: d,
+        dx_target: 0.01,
+        friction: FrictionModel::Inviscid,
+        heat: WallHeatModel::Adiabatic,
+        wall: PipeWallSpec {
+            material: Material::CarbonSteel,
+            thickness: 1e-3,
+            insulation: None,
+            emissivity: 0.8,
+            segment_length: 0.05,
+            external: ExternalConvection::Natural,
+            ambient_temperature: t0,
+            initial_temperature: t0,
+        },
+        external_wall: false,
+    };
+    let mut pipe = Pipe::new(&spec, &gas, p0, t0, air);
+    let dt = 1.0 / 96_000.0;
+    let h = gas.h(&air, t0);
+    let mut p_hist = Vec::new();
+    for n in 0..48_000 {
+        let left_state = pipe.end_state(End::Left);
+        let left = if n < 48 { FaceFlux::advective(2e-3, &air, h, 0.0, left_state.p, area) } else { closed_end(&left_state) };
+        let right = open.flux(&gas, &pipe.end_state(End::Right));
+        pipe.step(&gas, dt, &left, &right);
+        p_hist.push(pipe.end_state(End::Left).p);
+    }
+    // Fundamental = strongest spectral line between 40 and 200 Hz (DFT scanned in 0.05 Hz steps;
+    // an impulse excites all odd harmonics, so zero crossings are not usable).
+    let tail = &p_hist[2_000..];
+    let mean = tail.iter().sum::<f64>() / tail.len() as f64;
+    let power = |f: f64| {
+        let w = std::f64::consts::TAU * f * dt;
+        let (mut c, mut s) = (0.0, 0.0);
+        for (i, p) in tail.iter().enumerate() {
+            let x = p - mean;
+            c += x * (w * i as f64).cos();
+            s += x * (w * i as f64).sin();
+        }
+        c * c + s * s
+    };
+    let f = (0..3200).map(|k| 40.0 + 0.05 * k as f64).max_by(|a, b| power(*a).total_cmp(&power(*b))).unwrap();
+    let a = (gas.gamma(&air, t0) * gas.r(&air) * t0).sqrt();
+    let f_th = a / (4.0 * l_eff);
+    assert!((f - f_th).abs() / f_th < 0.01, "f = {f:.2} Hz, theory {f_th:.2} Hz");
+}

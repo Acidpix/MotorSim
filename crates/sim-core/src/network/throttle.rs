@@ -30,17 +30,17 @@ pub struct Throttle {
 impl Throttle {
     /// Geometric flow area at opening `opening` (rad), m².
     ///
-    /// `A = (πD²/4)(1 − cos ψ / cos ψ₀) − d_s·D·sin ψ`, clamped to `[0, ..]` and to the bore for
-    /// `ψ ∈ [ψ₀, π/2]`. The first term is the elliptical opening of a disc plate (Heywood 1988, eq. 7.x,
-    /// to verify); the second is the blockage of the spindle, taken as a strip of width `d_s` across the
-    /// bore, projected on the flow direction (**[S]**, to verify). Zero at the closed angle and
+    /// `A = (πD²/4 − d_s·D)(1 − cos ψ / cos ψ₀)` for `ψ ∈ [ψ₀, π/2]`. The factor `1 − cos ψ/cos ψ₀` is
+    /// the elliptical opening of a thin disc plate (Heywood 1988 §7.2.1); the spindle blockage `d_s·D`
+    /// (its projection when the plate is parallel to the flow) is scaled by the same factor so that it
+    /// vanishes in the closed position, where the spindle is hidden by the plate **[S]**, to verify
+    /// against Heywood's exact expression with the spindle term. Zero at the closed angle, monotonic,
     /// `πD²/4 − d_s·D` fully open.
     pub fn area(&self, opening: f64) -> f64 {
         let psi = opening.clamp(self.closed_angle, FRAC_PI_2);
         let disc = PI * self.bore * self.bore / 4.0;
-        let geometric = disc * (1.0 - psi.cos() / self.closed_angle.cos());
-        let shaft = self.shaft_diameter * self.bore * psi.sin();
-        (geometric - shaft).max(0.0)
+        let open = (disc - self.shaft_diameter * self.bore).max(0.0);
+        open * (1.0 - psi.cos() / self.closed_angle.cos()).max(0.0)
     }
 
     /// Discharge coefficient at opening `opening` (rad) [SE]: linear interpolation of [`CD_TABLE`],

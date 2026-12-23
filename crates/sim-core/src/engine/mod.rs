@@ -1,6 +1,7 @@
 //! Engine assembly: configuration from presets and the simulation loop.
 
 pub mod config;
+pub mod duct_runtime;
 pub mod ducts;
 pub mod single_cylinder;
 

@@ -2,7 +2,8 @@
 //! Schwinger 1948 for the end correction).
 
 use super::common::{flux, isentropic_density, isentropic_sound, outgoing_invariant};
-use crate::flow::face::{EndState, FaceFlux};
+use super::valve::valve_flux;
+use crate::flow::face::{EndState, FaceFlux, VolumeState};
 use crate::thermo::mixture::{Composition, GasModel};
 use std::f64::consts::PI;
 
@@ -58,7 +59,6 @@ impl OpenEnd {
     ///   as the only pipe-side condition. Stagnation state of the inflowing gas = ambient.
     pub fn flux(&self, gas: &GasModel, end: &EndState) -> FaceFlux {
         let g = end.gamma;
-        let r = end.r;
         let a_e = end.sound_speed();
         let r_out = outgoing_invariant(end);
         let a_sub = isentropic_sound(a_e, end.p, self.p_amb, g);
@@ -66,34 +66,42 @@ impl OpenEnd {
         let w_sub = r_out - 2.0 * a_sub / (g - 1.0);
 
         if w_sub >= a_sub {
-            // Choked exit: sonic state from the stagnation of the end cell, a* = a0·√(2/(γ+1)) **[S]**.
-            // The characteristic at M = 1 would give a different sonic speed (steady flow is not a simple
-            // wave), so the critical state is taken from the steady isentropic relation.
-            let u_e = end.u_in;
-            let a0 = (end.sound_speed().powi(2) + 0.5 * (g - 1.0) * u_e * u_e).sqrt();
-            let a_s = a0 * (2.0 / (g + 1.0)).sqrt();
-            let p_s = end.p * (a_s / end.sound_speed()).powf(2.0 * g / (g - 1.0));
+            let u_out = -end.u_in;
+            if u_out >= a_e {
+                // Supersonic outflow: nothing travels upstream, the face carries the cell state.
+                let mass = -end.rho * u_out * end.area;
+                return flux(mass, &end.y, end.h + 0.5 * u_out * u_out, end.u_in, end.p, end.area);
+            }
+            // Choked subsonic cell: sonic face on the outgoing characteristic (Benson 1982),
+            // u_f = a_f = (γ−1)/(γ+1)·(u_out + 2a/(γ−1)), isentropic from the cell. a_f lies between
+            // u_out and a, so the face pressure stays below the cell pressure (bounded) **[S]**.
+            let a_s = (g - 1.0) / (g + 1.0) * r_out;
+            let p_s = end.p * (a_s / a_e).powf(2.0 * g / (g - 1.0));
             let rho_s = g * p_s / (a_s * a_s);
             let mass = -rho_s * a_s * end.area;
-            let h_tot = end.h + 0.5 * u_e * u_e;
+            // Energy: stagnation enthalpy of the cell gas is conserved along the steady nozzle.
+            let h_tot = end.h + 0.5 * end.u_in * end.u_in;
             flux(mass, &end.y, h_tot, -a_s, p_s, end.area)
         } else if w_sub >= 0.0 {
             let mass = -rho_sub * w_sub * end.area;
             let h_tot = end.h + 0.5 * end.u_in * end.u_in;
             flux(mass, &end.y, h_tot, -w_sub, self.p_amb, end.area)
         } else {
-            // Inflow: isentropic from the reservoir (a0, p_amb) and outgoing invariant R. Solving
-            // a² + (γ−1)/2·w² = a0² with w = R − 2a/(γ−1) gives a closed quadratic in a.
-            let a0 = (g * r * self.t_amb).sqrt();
-            let disc = ((1.0 - g) * r * r / 2.0 + (g + 1.0) * a0 * a0 / (g - 1.0)).max(0.0);
-            let s = disc.sqrt();
-            let a_f = (g - 1.0) / (g + 1.0) * (r_out + s);
-            let u_in = ((2.0 * s - (g - 1.0) * r_out) / (g + 1.0)).max(0.0);
-            let p_f = self.p_amb * (a_f / a0).powf(2.0 * g / (g - 1.0));
-            let rho_f = g * p_f / (a_f * a_f);
-            let mass = rho_f * u_in * end.area;
-            let h_amb = gas.h(&self.y_amb, self.t_amb);
-            flux(mass, &self.y_amb, h_amb, u_in, p_f, end.area)
+            // Inflow: the atmosphere is a stagnation reservoir feeding the end through a loss-free
+            // orifice of the pipe area, coupled to the pipe's outgoing characteristic by the same
+            // bracketed face solve as a valve. This stays consistent when the pipe gas and the
+            // ambient air have different entropies (hot exhaust drawing in cold air), where the
+            // closed-form single-isentrope solution does not exist.
+            let y = self.y_amb;
+            let amb = VolumeState {
+                p: self.p_amb,
+                t: self.t_amb,
+                y,
+                r: gas.r(&y),
+                gamma: gas.gamma(&y, self.t_amb),
+                h: gas.h(&y, self.t_amb),
+            };
+            valve_flux(gas, end.area, &amb, end)
         }
     }
 }

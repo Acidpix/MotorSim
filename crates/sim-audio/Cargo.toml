@@ -9,3 +9,6 @@ rust-version.workspace = true
 [dependencies]
 hound.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+sim-core = { path = "../sim-core" }

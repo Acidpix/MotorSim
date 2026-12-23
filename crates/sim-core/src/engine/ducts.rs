@@ -21,7 +21,7 @@
 //! volume = "5 L"
 //!
 //! [[link]]
-//! type = "open"             # open | closed | valves | junction | volume | throttle
+//! type = "open"             # open | closed | valves | junction | volume | throttle | orifice
 //! port = "snorkel:left"
 //! ```
 
@@ -159,6 +159,18 @@ pub enum DuctLink {
         /// Plate angle when closed, rad (from the plane normal to the bore axis).
         closed_angle: f64,
     },
+    /// Fixed restriction (calibrated orifice, restrictive silencer core, baffle) between two pipe
+    /// ends: quasi-steady orifice of effective area `cd · πd²/4` **[S]**.
+    Orifice {
+        /// Upstream pipe end.
+        a: PortRef,
+        /// Downstream pipe end.
+        b: PortRef,
+        /// Orifice diameter, m.
+        diameter: f64,
+        /// Discharge coefficient.
+        cd: f64,
+    },
 }
 
 /// A complete duct system (intake and exhaust in one graph).
@@ -262,7 +274,7 @@ impl DuctSystem {
         for (i, l) in t.tables("link")?.iter().enumerate() {
             let key = |k: &str| format!("link[{i}].{k}");
             let port = |k: &str| -> Result<PortRef, PresetError> { sys.port(&l.string(k).map_err(|_| PresetError::Missing(key(k)))?, &key(k)) };
-            let kinds = ["open", "closed", "valves", "junction", "volume", "throttle"];
+            let kinds = ["open", "closed", "valves", "junction", "volume", "throttle", "orifice"];
             let link = match l.choice("type", &kinds)?.as_str() {
                 "open" => DuctLink::Open {
                     port: port("port")?,
@@ -301,6 +313,14 @@ impl DuctSystem {
                         .ok_or_else(|| invalid(&key("volume"), format!("unknown volume '{name}'")))?;
                     DuctLink::Volume { volume, port: port("port")?, loss: l.number_or("loss", 0.0)? }
                 }
+                "orifice" => DuctLink::Orifice {
+                    a: port("upstream")?,
+                    b: port("downstream")?,
+                    diameter: l.quantity("diameter", Dim::Length)?,
+                    // Sharp-edged thin orifice, Cd ≈ 0.61 at high Reynolds number (ISO 5167-2;
+                    // Idelchik, Handbook of Hydraulic Resistance, §4).
+                    cd: l.number_or("cd", 0.61)?,
+                },
                 _ => DuctLink::Throttle {
                     a: port("upstream")?,
                     b: port("downstream")?,
@@ -333,7 +353,7 @@ impl DuctSystem {
         match link {
             DuctLink::Valves { port, .. } | DuctLink::Open { port, .. } | DuctLink::Closed { port } | DuctLink::Volume { port, .. } => vec![*port],
             DuctLink::Junction { ports } => ports.clone(),
-            DuctLink::Throttle { a, b, .. } => vec![*a, *b],
+            DuctLink::Throttle { a, b, .. } | DuctLink::Orifice { a, b, .. } => vec![*a, *b],
         }
     }
 

@@ -360,6 +360,7 @@ name = "sim-audio"
 version = "0.1.0"
 dependencies = [
  "hound",
+ "sim-core",
  "thiserror",
 ]
 

@@ -118,7 +118,12 @@ impl CylinderState {
             // Damped update keeping temperatures physical.
             tu = (tu - dtu).clamp(150.0, 4000.0);
             tb = (tb - dtb).clamp(150.0, 6000.0);
-            if dtu.abs() < 1e-9 * tu && dtb.abs() < 1e-7 * tb {
+            // Converged on the increments, or on the residuals: when the unburned zone is nearly
+            // consumed (end of combustion, knock) its temperature hardly affects the residuals and
+            // the increments of T_u can oscillate at the 1e-6 level while p and U are exact.
+            let small_steps = dtu.abs() < 1e-9 * tu && dtb.abs() < 1e-7 * tb;
+            let small_residuals = r1.abs() < 1e-9 * cpu && r2.abs() < 1e-9 * cvb * tb && dtb.abs() < 1e-5 * tb;
+            if small_steps || (it > 8 && small_residuals) || (mu < 1e-9 * (mu + mb) && dtb.abs() < 1e-7 * tb) {
                 let p = (mu * ru * tu + mb * rb * tb) / v;
                 let t_mean = p * v / ((mu + mb) * gas.r(&fractions(&self.masses())));
                 return Ok(Thermo { p, t_u: tu, t_b: tb, t_mean, iterations: it });

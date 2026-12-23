@@ -166,8 +166,8 @@ fn network_open_end_choked_exit_is_sonic() {
     let open = OpenEnd { p_amb: 1.0e4, t_amb: 300.0, y_amb: MIX, end_correction: false };
     let f = open.flux(&g, &end);
     assert!(f.mass < 0.0);
-    // Sonic exit from the stagnation of the end cell (fluid at rest: a0 = a_e).
-    let a_s = end.sound_speed() * (2.0 / (end.gamma + 1.0)).sqrt();
+    // Sonic face on the outgoing characteristic (fluid at rest: a* = 2 a_e/(γ+1), Benson 1982).
+    let a_s = end.sound_speed() * 2.0 / (end.gamma + 1.0);
     let p_s = end.p * (a_s / end.sound_speed()).powf(2.0 * end.gamma / (end.gamma - 1.0));
     assert!(p_s > open.p_amb);
     let rho_s = end.gamma * p_s / (a_s * a_s);

@@ -15,7 +15,9 @@
 
 use std::f64::consts::{PI, TAU};
 
-use super::config::{CombustionKind, EngineConfig, ThermalStart};
+use super::config::{CombustionKind, EngineConfig, Reservoir, ThermalStart};
+use super::duct_runtime::{DuctRuntime, Mouth};
+use crate::flow::face::{FaceFlux, VolumeState};
 use crate::combustion::entrainment::{entrainment_rates, EntrainmentInputs, TurbulenceModel};
 use crate::combustion::flame_geometry::FlameTables;
 use crate::combustion::knock::KnockIntegrator;
@@ -27,6 +29,7 @@ use crate::flow::valve::ValveKind;
 use crate::friction::chen_flynn::ChenFlynn;
 use crate::heat::woschni::{WoschniPhase, WoschniReference};
 use crate::load::Load;
+use crate::network;
 use crate::thermal::engine_walls::{EngineWalls, EngineWallsSpec, WallValveSpec};
 use crate::thermal::network::NodeId;
 use crate::thermo::mixture::{fractions, total, Composition, GasModel, AIR, BURNED, FUEL};
@@ -129,11 +132,13 @@ struct Aux {
     torque_gas: f64,
     /// Friction power, W.
     friction: f64,
+    /// Flux into the intake / exhaust port pipes (ducted engines), along the pipe inward normal.
+    port_flux: [FaceFlux; 2],
 }
 
 impl Aux {
     fn zero() -> Self {
-        Aux { m_in: [[0.0; 3]; 2], h_in: [0.0; 2], mt_exhaust_out: 0.0, m_exhaust_out: 0.0, work: 0.0, q: [0.0; MAX_SURFACES], q_total: 0.0, torque_gas: 0.0, friction: 0.0 }
+        Aux { m_in: [[0.0; 3]; 2], h_in: [0.0; 2], mt_exhaust_out: 0.0, m_exhaust_out: 0.0, work: 0.0, q: [0.0; MAX_SURFACES], q_total: 0.0, torque_gas: 0.0, friction: 0.0, port_flux: [FaceFlux::zero(); 2] }
     }
 
     fn avg(a: &Aux, b: &Aux) -> Aux {
@@ -153,6 +158,9 @@ impl Aux {
         r.q_total = 0.5 * (a.q_total + b.q_total);
         r.torque_gas = 0.5 * (a.torque_gas + b.torque_gas);
         r.friction = 0.5 * (a.friction + b.friction);
+        for s in 0..2 {
+            r.port_flux[s] = a.port_flux[s].scaled(0.5).axpy(0.5, &b.port_flux[s]);
+        }
         r
     }
 }
@@ -316,6 +324,13 @@ pub struct SingleCylinderEngine {
     pub last_trace: Vec<TracePoint>,
     node_energy: Vec<f64>,
     friction_energy: f64,
+    /// Intake and exhaust ducts (milestone 2); `None` with constant-pressure reservoirs.
+    pub ducts: Option<DuctRuntime>,
+    /// Head-port pipes of each side and the share of their wall heat received by the valve backs.
+    head_ports: [Vec<usize>; 2],
+    valve_back_share: [f64; 2],
+    /// Cumulative heat from the head-port gas to the engine structure, J.
+    port_heat: f64,
 }
 
 impl SingleCylinderEngine {
@@ -377,6 +392,11 @@ impl SingleCylinderEngine {
             return Err(SimError::Config("too many wall surfaces".into()));
         }
 
+        // With ducts, the reference intake state (volumetric efficiency, initial charge) is ambient.
+        let mut cfg = cfg;
+        if cfg.ducts.is_some() {
+            cfg.intake = Reservoir { p: cfg.ambient_pressure, t: cfg.ambient_temperature };
+        }
         // Ports and initial charge: cylinder at BDC-like intake conditions with some residual.
         let y_intake = gas.fresh_mixture(cfg.phi, 0.0);
         let y_exhaust = fractions(&gas.burn(&y_intake));
@@ -391,6 +411,30 @@ impl SingleCylinderEngine {
         let th = Thermo { p: cfg.intake.p, t_u: t0, t_b: t0, t_mean: t0, iterations: 0 };
         let dt = 1.0 / (cfg.rate_multiplier as f64 * BASE_RATE);
         let n_valves = cfg.layout.valves.len();
+        let ducts = cfg.ducts.clone().map(|sys| {
+            let mut d = DuctRuntime::new(sys, &gas, cfg.ambient_pressure, cfg.ambient_temperature, y_intake, y_exhaust, [1.0, 0.0, 0.0]);
+            d.set_capacity_scale(cfg.thermal_acceleration);
+            d.throttle = cfg.throttle;
+            d
+        });
+        let mut head_ports = [Vec::new(), Vec::new()];
+        let mut valve_back_share = [0.0; 2];
+        if let Some(d) = &ducts {
+            for (s, kind) in [ValveKind::Intake, ValveKind::Exhaust].into_iter().enumerate() {
+                head_ports[s] = d.head_ports(kind);
+                // Share of the port gas heat taken by the valve tulips and stems: their wetted area
+                // (≈ face area, back of the tulip) over the total wetted area of the port **[S]**.
+                let backs: f64 = cfg.layout.valves.iter().filter(|v| v.kind == kind).map(|v| v.face_area()).sum();
+                let wall: f64 = head_ports[s]
+                    .iter()
+                    .map(|&i| {
+                        let p = &d.sys.pipes[i];
+                        PI * 0.5 * (p.d_left + p.d_right) * p.length
+                    })
+                    .sum();
+                valve_back_share[s] = if wall + backs > 0.0 { backs / (wall + backs) } else { 0.0 };
+            }
+        }
 
         let mut e = Self {
             gas,
@@ -427,6 +471,10 @@ impl SingleCylinderEngine {
             last_trace: Vec::new(),
             node_energy: Vec::new(),
             friction_energy: 0.0,
+            ducts,
+            head_ports,
+            valve_back_share,
+            port_heat: 0.0,
             cfg,
         };
         e.node_energy = vec![0.0; e.walls.net.node_count()];
@@ -542,7 +590,42 @@ impl SingleCylinderEngine {
         let sp = kin.mean_piston_speed(omega.abs());
 
         // --- Gas exchange (single-zone only; two zones are collapsed before any valve opens) ---
-        if self.mode == ZoneMode::Single {
+        if let Some(ducts) = &self.ducts {
+            // All valves of a side open onto one port pipe end: one face solve with their summed
+            // effective area (the face pressure is common, so fluxes cannot be added per valve).
+            let y = fractions(&x.st.mu);
+            let vs = VolumeState { p: th.p, t: th.t_u, y, r: gas.r(&y), gamma: gas.gamma(&y, th.t_u), h: gas.h(&y, th.t_u) };
+            for (s, kind) in [ValveKind::Intake, ValveKind::Exhaust].into_iter().enumerate() {
+                let end = ducts.valve_end(kind);
+                let area: f64 = if self.mode == ZoneMode::Single {
+                    let cd = if s == 0 { &self.cfg.cd_intake } else { &self.cfg.cd_exhaust };
+                    self.cfg
+                        .layout
+                        .valves
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, v)| v.kind == kind)
+                        .map(|(i, v)| {
+                            let l = self.lift(i, theta);
+                            if l > 0.0 { v.effective_area(l, cd) } else { 0.0 }
+                        })
+                        .sum()
+                } else {
+                    0.0
+                };
+                let f = if area > 0.0 { network::valve_flux(gas, area, &vs, end) } else { network::closed_end(end) };
+                aux.port_flux[s] = f;
+                for k in 0..3 {
+                    aux.m_in[s][k] -= f.species[k];
+                    d.st.mu[k] -= f.species[k];
+                }
+                aux.h_in[s] -= f.energy;
+                if s == 1 && f.mass > 0.0 {
+                    aux.m_exhaust_out += f.mass;
+                    aux.mt_exhaust_out += f.mass * th.t_u;
+                }
+            }
+        } else if self.mode == ZoneMode::Single {
             let y = fractions(&x.st.mu);
             let cyl = GasState { p: th.p, t: th.t_u, r: gas.r(&y), gamma: gas.gamma(&y, th.t_u) };
             let h_cyl = gas.h(&y, th.t_u);
@@ -690,12 +773,18 @@ impl SingleCylinderEngine {
             self.x.omega = w;
         }
         let dt = self.dt;
+        if let Some(d) = &mut self.ducts {
+            d.snapshot(&self.gas);
+        }
         let (d1, a1, th1) = self.deriv(&self.x, &self.th)?;
         let x1 = self.x.axpy(dt, &d1);
         let (d2, a2, _) = self.deriv(&x1, &th1)?;
         let prev = self.x;
         self.x = self.x.axpy(0.5 * dt, &d1).axpy(0.5 * dt, &d2);
         let a = Aux::avg(&a1, &a2);
+        if let Some(d) = &mut self.ducts {
+            d.step(&self.gas, dt, a.port_flux);
+        }
         self.time += dt;
         if self.load.imposed_speed().is_none() {
             self.load.torque(self.x.omega, dt); // advance controller state
@@ -733,8 +822,14 @@ impl SingleCylinderEngine {
         self.friction_energy += a.friction * dt;
         self.thermal_counter += 1;
         if self.thermal_counter >= self.thermal_every {
+            let span = self.thermal_counter as f64 * dt;
+            self.port_heat_exchange();
             let air = self.load.air_speed(self.x.omega);
-            self.walls.step(self.thermal_counter as f64 * dt, self.x.omega, air);
+            self.walls.step(span, self.x.omega, air);
+            self.sync_port_walls();
+            if let Some(d) = &mut self.ducts {
+                d.step_walls(span);
+            }
             self.thermal_counter = 0;
         }
         if self.th.p > self.acc.p_max {
@@ -876,6 +971,54 @@ impl SingleCylinderEngine {
         Ok(())
     }
 
+    /// Moves the gas heat collected by the head-port pipes to the engine structure: the valve backs
+    /// of that side get `valve_back_share`, the port wall node the rest **[S]**.
+    fn port_heat_exchange(&mut self) {
+        let Some(d) = &mut self.ducts else { return };
+        for (s, kind) in [ValveKind::Intake, ValveKind::Exhaust].into_iter().enumerate() {
+            let q: f64 = self.head_ports[s].iter().map(|&i| d.pipes[i].take_wall_heat()).sum();
+            if q == 0.0 {
+                continue;
+            }
+            self.port_heat += q;
+            let valves: Vec<usize> = (0..self.cfg.layout.valves.len()).filter(|&i| self.cfg.layout.valves[i].kind == kind).collect();
+            let q_v = q * self.valve_back_share[s] / valves.len().max(1) as f64;
+            for &i in &valves {
+                let n = self.walls.valves[i];
+                self.walls.net.deposit(n, q_v);
+                self.node_energy[n] += q_v;
+            }
+            let port = if s == 0 { self.walls.intake_port } else { self.walls.exhaust_port };
+            let q_p = q - q_v * valves.len() as f64;
+            self.walls.net.deposit(port, q_p);
+            self.node_energy[port] += q_p;
+        }
+    }
+
+    /// Head-port pipe walls follow the engine's port wall nodes.
+    fn sync_port_walls(&mut self) {
+        let Some(d) = &mut self.ducts else { return };
+        for (s, node) in [self.walls.intake_port, self.walls.exhaust_port].into_iter().enumerate() {
+            let t = self.walls.net.temperature(node);
+            for &i in &self.head_ports[s] {
+                d.pipes[i].set_wall_temperature(t);
+            }
+        }
+    }
+
+    /// Mouths (open pipe ends) and the mass flow leaving through each during the last step, kg/s.
+    pub fn mouths(&self) -> (&[Mouth], &[f64]) {
+        match &self.ducts {
+            Some(d) => (&d.mouths, &d.mouth_flow),
+            None => (&[], &[]),
+        }
+    }
+
+    /// Cumulative heat given by the head-port gas to the engine structure, J.
+    pub fn port_heat(&self) -> f64 {
+        self.port_heat
+    }
+
     fn finish_cycle(&mut self) {
         let acc = std::mem::take(&mut self.acc);
         self.acc.start_time = self.time;
@@ -987,6 +1130,12 @@ impl SingleCylinderEngine {
     /// (architecture §6.5): alternate gas cycles (mean heat flux to each node) and long thermal-only
     /// integrations with those mean fluxes.
     pub fn warm_up(&mut self, iterations: usize) -> Result<(), SimError> {
+        // Pipe walls (time constants of minutes) warm up during the gas cycles with their capacity
+        // divided by this factor; the steady state does not depend on it.
+        const PIPE_WARMUP_SCALE: f64 = 3000.0;
+        if let Some(d) = &mut self.ducts {
+            d.set_capacity_scale(PIPE_WARMUP_SCALE);
+        }
         self.run_cycles(2)?;
         for _ in 0..iterations {
             self.node_energy.iter_mut().for_each(|e| *e = 0.0);
@@ -1007,6 +1156,10 @@ impl SingleCylinderEngine {
                 self.walls.deposit_friction_heat(p_fric);
                 self.walls.step(1.0, omega, air);
             }
+        }
+        let k = self.cfg.thermal_acceleration;
+        if let Some(d) = &mut self.ducts {
+            d.set_capacity_scale(k);
         }
         self.run_cycles(2)?;
         Ok(())

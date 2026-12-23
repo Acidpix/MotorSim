@@ -669,3 +669,210 @@ effectif 25 à 35 %, liquide 15 à 30 %, échappement 30 à 45 %.
   C_l de la turbulence, propriétés du liquide de refroidissement, conductances de contact.
 - **Performance** : 1,6 µs par pas pour le monocylindre complet (critère : `cargo bench -p sim-core`),
   soit un facteur temps réel ≈ 6,5 à 96 kHz.
+
+---
+
+## 22. Notes d'implémentation — jalon 2
+
+**Réalisé**
+- Solveur quasi-1D MUSCL-Hancock + HLLC (`sim_core::pipe`) :
+  - énergie absolue, une itération de Newton par pas sur `GasModel::u`, γ figé par cellule ;
+  - frottement Blasius ou Haaland, échange gaz → paroi par Colburn ;
+  - parois de conduit thermiques : nœuds de 5 cm, conduction axiale, convection naturelle ou forcée et
+    rayonnement vers l'ambiance, pas implicite toutes les 1 ms.
+- Conditions aux limites et volumes (`sim_core::network`) :
+  - soupape ↔ conduit : orifice quasi stationnaire couplé à la caractéristique sortante, résolution bracketée
+    d'Illinois ;
+  - extrémité ouverte avec correction de longueur 0,6 r ; jonction à pression constante ; volume 0D ;
+    papillon ; orifice entre deux conduits.
+- Description des conduits dans le preset (`[[pipe]]`, `[[volume]]`, `[[link]]`) et graphe vérifié : chaque
+  bout de conduit est utilisé une fois et une seule.
+- Preset de référence `presets/single_cylinder_4t_si_ducts.toml` :
+  - admission : bouche, snorkel, boîte à air 6 L, boîtier et papillon, pipe, conduit de culasse ;
+  - échappement : conduit de culasse, collecteur, tube de sortie ouvert.
+- Les conduits de culasse cèdent leur chaleur aux nœuds de culasse du modèle moteur. Une part, au prorata
+  des surfaces mouillées, va aux tulipes des soupapes **[S]**.
+- Acoustique hors ligne (`sim-audio`) :
+  - monopôle par bouche, dérivée centrée d'ordre 4, retard fractionnaire de Lagrange d'ordre 3 ;
+  - décimation demi-bande avec fenêtre de Kaiser : ondulation inférieure à 10⁻³ dB jusqu'à 20 kHz,
+    réjection d'au moins 99 dB ;
+  - export WAV en flottant 32 bits, une piste par source plus le mixage.
+  - Exemple : `cargo run --release -p sim-audio --example engine_wav -- 2000 7000 6`.
+- Validation :
+  - tube à choc de Sod (ordre 0,91, erreur L1 relative de 0,8 %) ;
+  - résonance fermé-fermé (0,007 %) et fermé-ouvert avec correction de longueur (moins de 1 %) ;
+  - conduit à paroi isotherme (0,6 %) ;
+  - conservation du système complet (cylindre, conduits, structure, parois de conduits, ambiance) à 10⁻¹³ ;
+  - débit d'un conduit court vers un orifice égal à la formule d'orifice à 2 % près.
+
+**Écarts et points à reprendre**
+- **Rendement volumétrique à haut régime** : avec conduits, il chute au-delà de 5000 tr/min (0,56 à 6000 tr/min
+  au lieu de 0,80 avec les réservoirs du jalon 1). Causes identifiées :
+  - Les réservoirs du jalon 1 surestimaient le remplissage : les gaz brûlés refoulés à l'admission y
+    étaient perdus et remplacés par du mélange frais. Avec les conduits, ils sont réaspirés.
+  - Les longueurs de conduits produisent des effets d'accord marqués (bosse à 4000 tr/min, creux vers
+    6000 tr/min). Ils se déplacent avec les longueurs, comme attendu.
+  - La distribution modérée du preset ferme l'échappement tôt : recompression des résiduels jusqu'à 4 bar au
+    PMH à 6000 tr/min.
+  - À valider sur des mesures de référence : l'ampleur exacte des pertes du couplage quasi stationnaire
+    soupape ↔ conduit.
+- **Papillon et orifices** : la loi d'orifice pousse le débit de la pression d'arrêt amont vers la pression
+  statique aval. Pour ne pas perdre toute la pression dynamique du jet, la section est remplacée par une
+  section équivalente à la perte de Borda-Carnot `K = (A_p/A_c − 1)²` **[S]**. Le couplage du côté aval de
+  `orifice_between` passe seulement par son état d'arrêt **[S]**.
+- **Loi de section du papillon** : forme simplifiée (πD²/4 − d·D)(1 − cos ψ/cos ψ₀) **[S]**, à vérifier
+  sur l'expression exacte de Heywood avec l'axe.
+- **Extrémité ouverte** :
+  - l'air entrant est résolu comme une soupape de la section du tube alimentée par l'ambiance, ce qui reste
+    valable quand les entropies diffèrent (pot chaud qui aspire de l'air froid) ;
+  - en sortie sonique, état sonique pris sur la caractéristique (Benson 1982).
+- **Corrélation de Caton et Heywood** : remplacée provisoirement par Dittus-Boelter (constantes de Caton et
+  Heywood non vérifiées).
+- **Frottement de conduit** : n'échauffe pas le gaz (terme absent de l'équation d'énergie) **[S]**.
+- **Sous-cyclage CFL** : le flux de frontière reste figé pendant les sous-pas. Avec des cellules très petites
+  (moins de 5 mm à 96 kHz) la condition de bout devient instable. Les presets utilisent des cellules de 12 à
+  20 mm.
+- **Mélange** : il est fait à la bouche d'admission (carburant déjà vaporisé partout dans l'admission) **[S]**,
+  jusqu'au jalon d'alimentation (§23.3).
+- **Performance** : environ 360 ns par cellule et par pas. Le monocylindre avec ses 7 conduits (≈ 110 cellules)
+  tourne à 0,3 × temps réel. Il faut gagner un facteur 4 au moins au jalon 3 (SoA vectorisée, moins
+  d'appels à `GasModel`, Δx au plus juste, parallélisme par conduit).
+
+---
+
+## 23. Révision 3 (proposition du 23/12/2026, à valider) — admission, silencieux, alimentation, retours de flamme, refroidissement
+
+Demandes : ne pas négliger le bruit d'admission (tubes, boîte à air) ; silencieux d'échappement présent ou
+non, plus ou moins restrictif ; retours de flamme ; refroidissement par eau **ou** par air ; alimentation par
+**carburateur ou injection**, toutes deux réglables.
+
+### 23.1 Bruit d'admission (déjà en place au jalon 2)
+
+La bouche d'admission (entrée du snorkel) est une source monopôle sur sa propre piste « intake ». Le bruit
+traverse réellement la chaîne bouche → snorkel → boîte à air (volume 0D) → boîtier papillon → papillon →
+pipe → conduit de culasse → soupapes. La boîte à air filtre les pulsations et le papillon les atténue
+lorsqu'il se ferme. À compléter au jalon 5 :
+- résonateur de Helmholtz sur la boîte à air (col = conduit 1D, cavité = volume 0D) ;
+- perte de charge du filtre à air [SE] : Δp = K₁ μ u + K₂ ρ u² (loi de Darcy-Forchheimer, coefficients
+  issus de la perméabilité du média, à vérifier), désactivable.
+
+### 23.2 Échappement : silencieux présent ou non, restriction réglable
+
+- **Dès le jalon 2** : lien `orifice` (orifice calibré, C_D ≈ 0,61 pour un orifice mince à arête vive,
+  ISO 5167-2) placé entre deux conduits. Son diamètre règle la restriction. La contre-pression, la perte de
+  puissance et l'atténuation sonore en découlent ; elles ne sont pas imposées.
+- **Jalon 5** (inchangé, détaillé) : silencieux assemblés depuis des briques réglables.
+  - Chambres d'expansion (volumes 0D ou conduits 1D de grand diamètre).
+  - Tubes perforés : rangées d'orifices répartis **[S]**, porosité réglable.
+  - Absorbant (laine de roche) : dissipation équivalente de Delany et Bazley 1970 (Appl. Acoust. 3) [SE].
+  - Résonateurs, chicanes.
+  - Option « sans silencieux », c'est-à-dire tube droit.
+  - Validation : perte par transmission comparée à Munjal 2014.
+
+### 23.3 Alimentation en carburant (nouveau, réglable)
+
+Choix par moteur : `[fuel_system] type = "carburettor" | "port_injection" | "direct_injection"`.
+Au jalon 2, le mélange est supposé fait à la bouche d'admission **[S]** ; cette simplification disparaît.
+
+**Carburateur** (Heywood 1988 §7.3) [SE] :
+- **Venturi** : orifice compressible entre deux conduits. Dépression au col Δp_v = p₀ − p_col, calculée par
+  l'écoulement isentropique.
+- **Gicleur principal** : ṁ_f = C_D,j A_j √(2 ρ_f (Δp_v − ρ_f g Δh_cuve)), où Δh_cuve est le niveau de cuve
+  sous le gicleur (Heywood éq. 7.x, à vérifier). Le débit s'annule sous la dépression d'amorçage.
+- **Circuit de ralenti** : orifices après le papillon, débit selon la dépression collecteur, vis de
+  richesse.
+- **Carburateur à boisseau ou à dépression (CV)** : la levée du boisseau suit la dépression (équilibre ressort
+  / membrane). Le profil de l'aiguille fixe la section effective du gicleur selon la levée.
+- **Réglages** : diamètre du venturi, gicleurs principal et de ralenti, position de l'aiguille (cran), hauteur
+  de cuve, starter (enrichissement), pompe de reprise (carburant ∝ vitesse d'ouverture du papillon).
+
+**Injection** :
+- Injection indirecte (dans le conduit) ou directe (dans le cylindre).
+- ṁ_inj = C_d A_n √(2 ρ_f Δp_rail), avec débit statique, temps mort, pression de rampe et nombre d'injecteurs.
+- **Commande** : temps d'injection direct, ou boucle « calculateur » visant un λ à partir de l'air estimé au
+  cycle précédent (cartographie λ(régime, charge) réglable). Phase d'injection (début ou fin, en °V).
+- **Coupure en décélération** activable : elle supprime l'essence imbrûlée, donc les pétarades.
+
+**Carburant liquide et film pariétal** — Aquino 1981 (SAE 810494) [SE] :
+- une fraction X du carburant se dépose en film sur les parois du conduit ;
+- le film s'évapore avec une constante de temps τ (X et τ réglables, valeurs indicatives à vérifier) ;
+- les transitoires pauvres ou riches à l'ouverture ou à la fermeture du papillon en découlent ;
+- l'évaporation refroidit la charge (h_liq = h_vap − h_fg).
+
+**Mécanique** :
+- Le carburant est un terme source d'espèce (et d'énergie) dans la cellule du conduit où il est introduit, ou
+  dans le cylindre en injection directe.
+- Le mélange devient non uniforme et varie d'un cycle à l'autre, de façon émergente.
+- Hors des limites d'inflammabilité (φ < 0,6 environ ou φ > 1,7 environ, Heywood §9.4, à vérifier) [SE], la
+  charge ne s'allume pas : c'est un **raté**, et la charge part imbrûlée à l'échappement.
+
+### 23.4 Combustions anormales dans les conduits (nouveau) [SE, désactivables]
+
+**Modèle de réaction par cellule de conduit.**
+- Une cellule qui contient un mélange inflammable s'enflamme dans deux cas :
+  - **auto-inflammation** : intégrale de Livengood-Wu ∫ dt/τ(p, T, φ) = 1 suivie cellule par cellule, avec un
+    délai d'Arrhenius, valeurs de l'iso-octane à vérifier ;
+  - **propagation** : contact avec une cellule voisine en combustion ou avec des gaz brûlés chauds.
+- Le front avance à S_T = S_L(φ, T, p)·(1 + C·u′/S_L), avec u′ tiré de la vitesse et de la turbulence de
+  conduit [SE]. Une cellule brûle en Δx/S_T.
+- La combustion est une conversion d'espèces à énergie constante, comme dans le cylindre, donc conservative.
+
+**Phénomènes attendus.** Ils doivent émerger du modèle, pas être programmés.
+- **Retour de flamme à l'admission** : la soupape d'admission s'ouvre alors que la combustion n'est pas finie
+  (mélange très pauvre, combustion lente, grand croisement, raté partiel). Le front entre dans le conduit de
+  culasse et remonte un mélange inflammable (carburateur : tout le conduit ; injection indirecte : seulement
+  près de l'injecteur ; injection directe : rien). On entend une détonation à la bouche d'admission.
+- **Retour de flamme et pétarades à l'échappement** : des imbrûlés arrivent à l'échappement (raté, mélange
+  riche, avance très retardée, décélération papillon fermé sur carburateur). Ils s'enflamment au contact des
+  gaz chauds ou par auto-inflammation, ce qui crée un pic de pression dans la ligne et une détonation
+  rayonnée par la sortie.
+- Un refroidissement de la ligne ou une coupure d'injection en décélération les fait disparaître, là encore de
+  façon émergente.
+
+### 23.5 Refroidissement par eau ou par air, pour tous les moteurs
+
+`[cooling] type = "liquid" | "air"`, indépendant du type de moteur.
+- **Air** :
+  - ailettes sur le cylindre et la culasse : nombre, hauteur, épaisseur, pas ; rendement η = tanh(mL)/(mL)
+    (Incropera §3.6) ;
+  - convection forcée selon la vitesse d'air (véhicule, ventilateur ou turbine de refroidissement), corrélation
+    de Churchill-Bernstein ; convection naturelle au ralenti (Churchill-Chu) ; rayonnement ;
+  - pas de liquide : l'huile porte une part plus grande de la chaleur, avec un radiateur d'huile optionnel.
+- **Eau** : modèle actuel (pompe, thermostat, radiateur, ventilateur).
+- Avec l'air, le moteur chauffe à l'arrêt et le jeu des températures change ; le cliquetis augmente quand la
+  culasse est chaude, ce qui découle de T_u et des parois.
+
+### 23.6 Démarrage réaliste, vitesse du démarreur réglable
+
+- **Démarreur électrique** [SE] :
+  - moteur à courant continu à caractéristique linéaire, T_d(ω_d) = T_calage·(1 − ω_d/ω_0) ;
+  - réduction i jusqu'à la couronne du volant, roue libre : le démarreur se désaccouple dès que le moteur
+    le dépasse ;
+  - batterie de tension à vide U₀ et de résistance interne R_i : la tension s'effondre au calage ;
+  - réglables : vitesse de lancement à vide (via ω_0/i), couple au calage, tension et état de charge de la
+    batterie, durée d'appui.
+- **Kick** (option moto) : impulsion de couple sur une fraction de tour, énergie réglable.
+- **Phases émergentes**, rien n'est scripté :
+  - lancement à 150–300 tr/min environ, avec des oscillations de vitesse à chaque compression, issues de
+    J(θ), du couple de gaz et de la chute de tension ;
+  - premières combustions, emballement, désaccouplement ;
+  - stabilisation au ralenti par la butée de papillon ou l'air additionnel.
+  - Un moteur noyé, trop pauvre, sans étincelle ou décompressé ne démarre pas, ou démarre mal.
+- **Frottement à froid** [SE] : terme de Chen-Flynn pondéré par la viscosité de l'huile selon sa température
+  (loi de Vogel, coefficients à vérifier). Le démarreur peine donc à froid.
+- **Calendrier** : démarreur, kick, vilebrequin libre et butée de ralenti au jalon 3, pour entendre le démarrage
+  en temps réel ; starter, enrichissement à froid et ratés de démarrage au jalon 6, avec l'alimentation.
+
+### 23.7 Répartition par jalon proposée (remplace §17 si validée)
+
+| Jalon | Contenu |
+|---|---|
+| 1 | fait |
+| 2 | conduits 1D, boîte à air, papillon, **orifice de restriction**, bouches admission et échappement, WAV (en cours) |
+| 3 | temps réel (avec l'optimisation du solveur 1D, aujourd'hui 0,3 × temps réel), **démarreur électrique ou kick réglable, phase de démarrage et ralenti** |
+| 4 | UI, vue 2D, réglages, banc |
+| 5 | multicylindre, collecteurs, **silencieux d'échappement et d'admission réglables**, filtre à air, **refroidissement par air ou eau pour tous les moteurs** |
+| 6 | **nouveau : alimentation (carburateur réglable, injection indirecte ou directe réglable, film pariétal, ratés) et combustions anormales dans les conduits (retours de flamme admission, pétarades échappement)** |
+| 7 | 2 temps (réutilise carburateur et refroidissement par air) |
+| 8 | diesel (réutilise l'injection) |
+| 9 | turbo et son complet |
