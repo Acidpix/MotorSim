@@ -1042,7 +1042,7 @@ mod tests {
     fn impact_rings_at_modes_with_quadratic_energy() {
         let energy = |mv_scale: f64| {
             let mut r = PhysicalRenderer::new(&layout([5.0; 3], true), FS, structure_opts()).unwrap();
-            let v = run(&mut r, "mechanical", (0.1 * FS) as usize, |n, fr| {
+            run(&mut r, "mechanical", (0.1 * FS) as usize, |n, fr| {
                 fr.cylinder_pressure = vec![0.0];
                 fr.mouths = vec![MouthSample::default()];
                 if n == 1000 {
@@ -1054,8 +1054,7 @@ mod tests {
                         fraction: 0.37,
                     });
                 }
-            });
-            v
+            })
         };
         let v1 = energy(1.0);
         let v2 = energy(2.0);
