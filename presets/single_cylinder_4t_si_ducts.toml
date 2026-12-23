@@ -1,0 +1,199 @@
+# Generic single-cylinder four-stroke spark-ignition engine, ~500 cc, 4 valves, pent-roof chamber.
+# Reference preset of milestone 2 (milestone-1 engine + 1D intake and exhaust ducts). Dimensions are typical of large-bore single-cylinder motorcycle
+# engines (not a specific product). Crank angles: 0 deg = firing TDC, cycle = 720 deg.
+
+name = "Single-cylinder 4T SI 500 cc 4V, airbox + open exhaust (generic)"
+
+[geometry]
+bore = "86 mm"
+stroke = "86 mm"
+rod_length = "143 mm"           # rod/crank ratio 3.3, typical 3-4 (Heywood 1988 §2.2)
+pin_offset = "0 mm"
+compression_ratio = 10.5        # typical NA SI 8.5-12 (Heywood 1988 §1.8)
+
+[chamber]
+roof = "pent_roof"              # flat | pent_roof | hemispherical
+roof_angle = "18 deg"           # each roof plane vs deck plane
+crown = "flat"
+
+[valves]
+n_intake = 2
+n_exhaust = 2
+intake_diameter = "32 mm"       # ~0.37 B per valve for 4V heads (Heywood 1988 §6.3, typical)
+exhaust_diameter = "27 mm"
+intake_valve_mass = "45 g"
+exhaust_valve_mass = "40 g"
+min_bridge = "3 mm"
+# Cam events include lash ramps. Valve lift-off/seating are about 15 deg inside the event:
+# IVO ~ 10 deg BTDC (350 deg), IVC ~ 50 deg ABDC (590 deg), EVO ~ 50 deg BBDC (130 deg),
+# EVC ~ 10 deg ATDC (370 deg): moderate timing of Heywood 1988 §6.3.
+intake_opening = "335 deg"
+intake_duration = "270 deg"
+intake_max_lift = "9.5 mm"
+exhaust_opening = "115 deg"
+exhaust_duration = "270 deg"
+exhaust_max_lift = "8.5 mm"
+lash = "0.15 mm"
+ramp_height = "0.30 mm"
+ramp_duration = "20 deg"
+
+[ignition]
+model = "flame"                 # flame (turbulent entrainment, N plugs) | wiebe | motoring
+n_plugs = 1
+plug_hole_diameter = "12 mm"    # M12 plugs, common on 4-valve heads
+advance = "26 deg"              # BTDC
+wiebe_duration = "60 deg"       # used by the wiebe model only
+knock = true
+
+[mixture]
+fuel = "isooctane"
+phi = 1.0
+octane = 95
+
+[inertia]
+flywheel = "0.06 kg*m2"         # flywheel + crankshaft + big-end share (typical single-cylinder)
+reciprocating_mass = "550 g"    # piston assembly + 1/3 of the rod (two-mass rod model [S])
+
+[boundaries]
+ambient_pressure = "1.0 atm"
+
+[controls]
+throttle = 1.0                  # 0 closed .. 1 wide open
+
+# ---------------------------------------------------------------- intake --------------
+# Mouth -> snorkel -> airbox -> throttle body -> butterfly -> runner -> head port -> 2 valves.
+# The charge is premixed at the mouth (carburettor-like, fuel already vapour) [S].
+[[pipe]]
+name = "snorkel"
+length = "150 mm"
+diameter = "38 mm"
+dx = "12 mm"
+heat = "adiabatic"              # plastic duct: negligible heat exchange [S]
+friction = "blasius"
+
+[[volume]]
+name = "airbox"
+volume = "6 L"                  # ~12 x displacement, usual for single-cylinder airboxes
+
+[[pipe]]
+name = "throttle_body"
+length = "80 mm"
+diameter = "42 mm"
+dx = "12 mm"
+wall = "aluminium"
+wall_thickness = "3 mm"
+
+[[pipe]]
+name = "runner"
+length = "180 mm"
+diameter_left = "40 mm"
+diameter_right = "36 mm"
+dx = "12 mm"
+wall = "aluminium"
+wall_thickness = "3 mm"
+
+[[pipe]]
+name = "intake_port"
+length = "90 mm"
+diameter_left = "34 mm"
+diameter_right = "30 mm"
+dx = "12 mm"
+heat = "caton_heywood"
+head_port = "intake"            # wall = head intake-port node of the engine thermal model
+
+[[link]]
+type = "open"
+port = "snorkel:left"
+track = "intake"
+end_correction = true
+x = "0.25 m"
+y = "0.45 m"
+z = "0.20 m"
+
+[[link]]
+type = "volume"
+volume = "airbox"
+port = "snorkel:right"
+
+[[link]]
+type = "volume"
+volume = "airbox"
+port = "throttle_body:left"
+loss = 0.05                     # bell-mouthed entry, K ~ 0.03-0.05 (Idelchik, Handbook of Hydraulic Resistance, §3)
+
+[[link]]
+type = "throttle"
+upstream = "throttle_body:right"
+downstream = "runner:left"
+bore = "42 mm"
+shaft_diameter = "8 mm"
+closed_angle = "8 deg"
+
+[[link]]
+type = "junction"
+ports = ["runner:right", "intake_port:left"]
+
+[[link]]
+type = "valves"
+kind = "intake"
+port = "intake_port:right"
+
+# ---------------------------------------------------------------- exhaust -------------
+# 2 valves -> head port -> header -> tailpipe -> open end (no silencer before milestone 5).
+[[pipe]]
+name = "exhaust_port"
+length = "80 mm"
+diameter_left = "30 mm"
+diameter_right = "32 mm"
+dx = "20 mm"
+heat = "caton_heywood"
+head_port = "exhaust"
+initial_temperature = "700 K"
+
+[[pipe]]
+name = "header"
+length = "650 mm"
+diameter = "38 mm"
+dx = "20 mm"
+wall = "steel"
+wall_thickness = "1.2 mm"
+initial_temperature = "650 K"
+
+[[pipe]]
+name = "tailpipe"
+length = "450 mm"
+diameter = "45 mm"
+dx = "20 mm"
+wall = "stainless"
+wall_thickness = "1.0 mm"
+initial_temperature = "550 K"
+
+[[link]]
+type = "valves"
+kind = "exhaust"
+port = "exhaust_port:left"
+
+[[link]]
+type = "junction"
+ports = ["exhaust_port:right", "header:left"]
+
+[[link]]
+type = "junction"
+ports = ["header:right", "tailpipe:left"]
+
+[[link]]
+type = "open"
+port = "tailpipe:right"
+track = "exhaust"
+end_correction = true
+x = "-0.70 m"
+y = "-0.30 m"
+z = "0.15 m"
+
+[thermal]
+start = "warm"                  # warm (steady state) | cold (ambient)
+ambient_temperature = "25 degC"
+acceleration = 1.0
+
+[simulation]
+rate_multiplier = 2             # internal step = 1 / (2 x 48 kHz)

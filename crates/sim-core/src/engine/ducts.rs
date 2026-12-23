@@ -1,0 +1,439 @@
+//! Description of the intake and exhaust duct systems of an engine, read from the preset
+//! (milestone 2, architecture §3.2, §6.4, §7).
+//!
+//! A duct system is a graph of 1D pipes and 0D volumes joined by links. Every pipe end must be used
+//! by exactly one link. TOML layout:
+//!
+//! ```toml
+//! [[pipe]]
+//! name = "runner"
+//! length = "200 mm"
+//! diameter = "36 mm"        # or diameter_left / diameter_right (linear taper)
+//! dx = "12 mm"              # target cell length
+//! wall = "aluminium"        # cast_iron | aluminium | steel | stainless
+//! wall_thickness = "3 mm"
+//! heat = "colburn"          # colburn | caton_heywood | adiabatic | "<h> W/m2K"
+//! friction = "blasius"      # blasius | haaland | inviscid
+//! head_port = "intake"      # optional: wall owned by the engine head (intake | exhaust)
+//!
+//! [[volume]]
+//! name = "airbox"
+//! volume = "5 L"
+//!
+//! [[link]]
+//! type = "open"             # open | closed | valves | junction | volume | throttle
+//! port = "snorkel:left"
+//! ```
+
+use crate::flow::face::End;
+use crate::flow::valve::ValveKind;
+use crate::preset::{PresetError, Table};
+use crate::thermal::materials::Material;
+use crate::units::Dim;
+
+/// Friction model of a pipe.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DuctFriction {
+    /// No wall friction.
+    Inviscid,
+    /// Blasius smooth-pipe law.
+    Blasius,
+    /// Haaland 1983 with a wall roughness, m.
+    Haaland(f64),
+}
+
+/// Gas-side wall heat transfer model of a pipe.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DuctHeat {
+    /// No heat transfer.
+    Adiabatic,
+    /// Constant coefficient, W/(m²·K).
+    Constant(f64),
+    /// Colburn analogy.
+    Colburn,
+    /// Caton & Heywood 1981 port correlation.
+    CatonHeywood,
+}
+
+/// One pipe of the duct system.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DuctPipe {
+    /// Unique name.
+    pub name: String,
+    /// Length, m.
+    pub length: f64,
+    /// Diameter at the left end, m.
+    pub d_left: f64,
+    /// Diameter at the right end, m.
+    pub d_right: f64,
+    /// Target cell length, m.
+    pub dx: f64,
+    /// Friction model.
+    pub friction: DuctFriction,
+    /// Heat transfer model.
+    pub heat: DuctHeat,
+    /// Wall material.
+    pub wall: Material,
+    /// Wall thickness, m.
+    pub wall_thickness: f64,
+    /// Optional insulation (conductivity W/(m·K), thickness m).
+    pub insulation: Option<(f64, f64)>,
+    /// Outer emissivity (defaults to the material value).
+    pub emissivity: f64,
+    /// Port in the cylinder head: its wall is the engine's port wall node instead of its own.
+    pub head_port: Option<ValveKind>,
+    /// Initial gas and wall temperature, K.
+    pub initial_temperature: f64,
+}
+
+/// One 0D volume (airbox, plenum, expansion chamber).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DuctVolume {
+    /// Unique name.
+    pub name: String,
+    /// Volume, m³.
+    pub volume: f64,
+    /// Initial temperature, K.
+    pub initial_temperature: f64,
+}
+
+/// A pipe end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PortRef {
+    /// Pipe index.
+    pub pipe: usize,
+    /// End of the pipe.
+    pub end: End,
+}
+
+/// A link of the duct graph.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DuctLink {
+    /// All the cylinder valves of a kind open onto this pipe end (siamese port **[S]**).
+    Valves {
+        /// Intake or exhaust valves.
+        kind: ValveKind,
+        /// Pipe end.
+        port: PortRef,
+    },
+    /// Open end to the atmosphere; an acoustic source.
+    Open {
+        /// Pipe end.
+        port: PortRef,
+        /// Apply the 0.6 r end correction.
+        end_correction: bool,
+        /// Sound track the mouth radiates into.
+        track: String,
+        /// Mouth position relative to the crankshaft centre, m.
+        position: [f64; 3],
+    },
+    /// Closed (reflecting) end.
+    Closed {
+        /// Pipe end.
+        port: PortRef,
+    },
+    /// Constant-pressure junction of several pipe ends.
+    Junction {
+        /// Pipe ends.
+        ports: Vec<PortRef>,
+    },
+    /// Pipe end opening into a 0D volume.
+    Volume {
+        /// Volume index.
+        volume: usize,
+        /// Pipe end.
+        port: PortRef,
+        /// Inflow loss coefficient (pipe drawing from the volume).
+        loss: f64,
+    },
+    /// Butterfly throttle between two pipe ends.
+    Throttle {
+        /// Upstream pipe end.
+        a: PortRef,
+        /// Downstream pipe end.
+        b: PortRef,
+        /// Throttle bore, m.
+        bore: f64,
+        /// Spindle diameter, m.
+        shaft_diameter: f64,
+        /// Plate angle when closed, rad (from the plane normal to the bore axis).
+        closed_angle: f64,
+    },
+}
+
+/// A complete duct system (intake and exhaust in one graph).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DuctSystem {
+    /// Pipes.
+    pub pipes: Vec<DuctPipe>,
+    /// Volumes.
+    pub volumes: Vec<DuctVolume>,
+    /// Links.
+    pub links: Vec<DuctLink>,
+}
+
+fn invalid(key: &str, msg: impl Into<String>) -> PresetError {
+    PresetError::Invalid { key: key.into(), msg: msg.into() }
+}
+
+fn material(t: &Table, key: &str, default: Material) -> Result<Material, PresetError> {
+    Ok(match t.choice_or(key, &["cast_iron", "aluminium", "steel", "stainless"], "")?.as_str() {
+        "cast_iron" => Material::CastIron,
+        "aluminium" => Material::AluminiumAlloy,
+        "steel" => Material::CarbonSteel,
+        "stainless" => Material::StainlessSteel,
+        _ => default,
+    })
+}
+
+impl DuctSystem {
+    /// Reads `[[pipe]]`, `[[volume]]` and `[[link]]`. Returns `None` if the preset has no pipes
+    /// (milestone-1 constant-pressure reservoirs).
+    pub fn from_table(t: &Table, ambient_temperature: f64) -> Result<Option<Self>, PresetError> {
+        let pipe_tables = t.tables("pipe")?;
+        if pipe_tables.is_empty() {
+            return Ok(None);
+        }
+        let mut sys = DuctSystem::default();
+        for (i, p) in pipe_tables.iter().enumerate() {
+            let key = |k: &str| format!("pipe[{i}].{k}");
+            let name = p.string("name").map_err(|_| PresetError::Missing(key("name")))?;
+            let (d_left, d_right) = if p.has("diameter") {
+                let d = p.quantity("diameter", Dim::Length)?;
+                (d, d)
+            } else {
+                (p.quantity("diameter_left", Dim::Length)?, p.quantity("diameter_right", Dim::Length)?)
+            };
+            let length = p.quantity("length", Dim::Length)?;
+            if length <= 0.0 || d_left <= 0.0 || d_right <= 0.0 {
+                return Err(invalid(&key("length"), "length and diameters must be positive"));
+            }
+            let friction = match p.choice_or("friction", &["blasius", "haaland", "inviscid"], "blasius")?.as_str() {
+                "inviscid" => DuctFriction::Inviscid,
+                // Drawn steel tube roughness ≈ 0.0015 mm, commercial steel 0.045 mm
+                // (Moody chart values, White, Fluid Mechanics, Table 6.1).
+                "haaland" => DuctFriction::Haaland(p.quantity_or("roughness", Dim::Length, 0.045e-3)?),
+                _ => DuctFriction::Blasius,
+            };
+            let heat = match p.string("heat").unwrap_or_else(|_| "colburn".into()).as_str() {
+                "colburn" => DuctHeat::Colburn,
+                "caton_heywood" => DuctHeat::CatonHeywood,
+                "adiabatic" => DuctHeat::Adiabatic,
+                other => DuctHeat::Constant(
+                    crate::units::parse_quantity(other, Dim::HeatTransferCoeff)
+                        .map_err(|source| PresetError::Unit { key: key("heat"), source })?,
+                ),
+            };
+            let head_port = match p.choice_or("head_port", &["intake", "exhaust", "none"], "none")?.as_str() {
+                "intake" => Some(ValveKind::Intake),
+                "exhaust" => Some(ValveKind::Exhaust),
+                _ => None,
+            };
+            let wall = material(p, "wall", Material::CarbonSteel)?;
+            let insulation = if p.has("insulation_thickness") {
+                Some((p.quantity("insulation_conductivity", Dim::ThermalConductivity)?, p.quantity("insulation_thickness", Dim::Length)?))
+            } else {
+                None
+            };
+            sys.pipes.push(DuctPipe {
+                name,
+                length,
+                d_left,
+                d_right,
+                dx: p.quantity_or("dx", Dim::Length, 0.015)?,
+                friction,
+                heat,
+                wall,
+                // 1.5 mm: typical motorcycle header tube wall (order of magnitude).
+                wall_thickness: p.quantity_or("wall_thickness", Dim::Length, 1.5e-3)?,
+                insulation,
+                emissivity: p.number_or("emissivity", wall.emissivity())?,
+                head_port,
+                initial_temperature: p.quantity_or("initial_temperature", Dim::Temperature, ambient_temperature)?,
+            });
+        }
+        for (i, v) in t.tables("volume")?.iter().enumerate() {
+            sys.volumes.push(DuctVolume {
+                name: v.string("name").map_err(|_| PresetError::Missing(format!("volume[{i}].name")))?,
+                volume: v.quantity("volume", Dim::Volume)?,
+                initial_temperature: v.quantity_or("initial_temperature", Dim::Temperature, ambient_temperature)?,
+            });
+        }
+        for (i, l) in t.tables("link")?.iter().enumerate() {
+            let key = |k: &str| format!("link[{i}].{k}");
+            let port = |k: &str| -> Result<PortRef, PresetError> { sys.port(&l.string(k).map_err(|_| PresetError::Missing(key(k)))?, &key(k)) };
+            let kinds = ["open", "closed", "valves", "junction", "volume", "throttle"];
+            let link = match l.choice("type", &kinds)?.as_str() {
+                "open" => DuctLink::Open {
+                    port: port("port")?,
+                    end_correction: l.boolean("end_correction").unwrap_or(false),
+                    track: l.string("track").unwrap_or_else(|_| "exhaust".into()),
+                    position: [
+                        l.quantity_or("x", Dim::Length, 0.0)?,
+                        l.quantity_or("y", Dim::Length, 0.0)?,
+                        l.quantity_or("z", Dim::Length, 0.0)?,
+                    ],
+                },
+                "closed" => DuctLink::Closed { port: port("port")? },
+                "valves" => DuctLink::Valves {
+                    kind: match l.choice("kind", &["intake", "exhaust"])?.as_str() {
+                        "intake" => ValveKind::Intake,
+                        _ => ValveKind::Exhaust,
+                    },
+                    port: port("port")?,
+                },
+                "junction" => {
+                    let names = match l.has("ports") {
+                        true => l.strings("ports")?,
+                        false => return Err(PresetError::Missing(key("ports"))),
+                    };
+                    if names.len() < 2 {
+                        return Err(invalid(&key("ports"), "a junction needs at least two pipe ends"));
+                    }
+                    DuctLink::Junction { ports: names.iter().map(|n| sys.port(n, &key("ports"))).collect::<Result<_, _>>()? }
+                }
+                "volume" => {
+                    let name = l.string("volume").map_err(|_| PresetError::Missing(key("volume")))?;
+                    let volume = sys
+                        .volumes
+                        .iter()
+                        .position(|v| v.name == name)
+                        .ok_or_else(|| invalid(&key("volume"), format!("unknown volume '{name}'")))?;
+                    DuctLink::Volume { volume, port: port("port")?, loss: l.number_or("loss", 0.0)? }
+                }
+                _ => DuctLink::Throttle {
+                    a: port("upstream")?,
+                    b: port("downstream")?,
+                    bore: l.quantity("bore", Dim::Length)?,
+                    shaft_diameter: l.quantity_or("shaft_diameter", Dim::Length, 0.0)?,
+                    // 5–10° closed angle is usual so that the plate does not jam
+                    // (Heywood 1988 §7.2.1).
+                    closed_angle: l.quantity_or("closed_angle", Dim::Angle, 8f64.to_radians())?,
+                },
+            };
+            sys.links.push(link);
+        }
+        sys.validate()?;
+        Ok(Some(sys))
+    }
+
+    fn port(&self, s: &str, key: &str) -> Result<PortRef, PresetError> {
+        let (name, end) = s.rsplit_once(':').ok_or_else(|| invalid(key, format!("'{s}': expected '<pipe>:left' or '<pipe>:right'")))?;
+        let end = match end {
+            "left" => End::Left,
+            "right" => End::Right,
+            _ => return Err(invalid(key, format!("'{s}': end must be 'left' or 'right'"))),
+        };
+        let pipe = self.pipes.iter().position(|p| p.name == name).ok_or_else(|| invalid(key, format!("unknown pipe '{name}'")))?;
+        Ok(PortRef { pipe, end })
+    }
+
+    /// Pipe ends used by a link.
+    pub fn link_ports(link: &DuctLink) -> Vec<PortRef> {
+        match link {
+            DuctLink::Valves { port, .. } | DuctLink::Open { port, .. } | DuctLink::Closed { port } | DuctLink::Volume { port, .. } => vec![*port],
+            DuctLink::Junction { ports } => ports.clone(),
+            DuctLink::Throttle { a, b, .. } => vec![*a, *b],
+        }
+    }
+
+    /// Checks that every pipe end is used exactly once, that each valve kind has exactly one port
+    /// and that pipe names are unique.
+    pub fn validate(&self) -> Result<(), PresetError> {
+        for (i, p) in self.pipes.iter().enumerate() {
+            if self.pipes[..i].iter().any(|q| q.name == p.name) {
+                return Err(invalid("pipe", format!("duplicate pipe name '{}'", p.name)));
+            }
+        }
+        let mut used = vec![[0usize; 2]; self.pipes.len()];
+        for l in &self.links {
+            for p in Self::link_ports(l) {
+                used[p.pipe][(p.end == End::Right) as usize] += 1;
+            }
+        }
+        for (i, u) in used.iter().enumerate() {
+            for (e, n) in u.iter().enumerate() {
+                if *n != 1 {
+                    let end = if e == 0 { "left" } else { "right" };
+                    return Err(invalid("link", format!("pipe end '{}:{end}' is used by {n} links (exactly one required)", self.pipes[i].name)));
+                }
+            }
+        }
+        for kind in [ValveKind::Intake, ValveKind::Exhaust] {
+            let n = self.links.iter().filter(|l| matches!(l, DuctLink::Valves { kind: k, .. } if *k == kind)).count();
+            if n != 1 {
+                return Err(invalid("link", format!("{kind:?} valves must open onto exactly one pipe end (found {n})")));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DOC: &str = r#"
+[[pipe]]
+name = "a"
+length = "300 mm"
+diameter = "36 mm"
+[[pipe]]
+name = "b"
+length = "500 mm"
+diameter_left = "30 mm"
+diameter_right = "40 mm"
+heat = "50 W/m2K"
+[[volume]]
+name = "box"
+volume = "5 L"
+[[link]]
+type = "valves"
+kind = "intake"
+port = "a:right"
+[[link]]
+type = "volume"
+volume = "box"
+port = "a:left"
+[[link]]
+type = "valves"
+kind = "exhaust"
+port = "b:left"
+[[link]]
+type = "open"
+port = "b:right"
+"#;
+
+    #[test]
+    fn parses_and_validates_a_graph() {
+        let t = Table::parse(DOC).unwrap();
+        let s = DuctSystem::from_table(&t, 298.0).unwrap().unwrap();
+        assert_eq!(s.pipes.len(), 2);
+        assert_eq!(s.pipes[1].heat, DuctHeat::Constant(50.0));
+        assert!((s.volumes[0].volume - 5e-3).abs() < 1e-12);
+        assert_eq!(s.links.len(), 4);
+    }
+
+    #[test]
+    fn dangling_end_is_refused() {
+        let doc = DOC.replace("[[link]]\ntype = \"open\"\nport = \"b:right\"\n", "");
+        let t = Table::parse(&doc).unwrap();
+        assert!(DuctSystem::from_table(&t, 298.0).is_err());
+    }
+
+    #[test]
+    fn reference_preset_ducts_are_valid() {
+        let text = include_str!("../../../../presets/single_cylinder_4t_si_ducts.toml");
+        let cfg = crate::engine::EngineConfig::from_toml(text).unwrap();
+        let d = cfg.ducts.expect("ducted preset");
+        assert_eq!(d.pipes.len(), 7);
+        assert_eq!(d.volumes.len(), 1);
+        assert!(d.links.iter().any(|l| matches!(l, DuctLink::Throttle { .. })));
+    }
+
+    #[test]
+    fn no_pipes_means_reservoirs() {
+        let t = Table::parse("name = \"x\"\n").unwrap();
+        assert!(DuctSystem::from_table(&t, 298.0).unwrap().is_none());
+    }
+}

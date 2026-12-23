@@ -1,5 +1,6 @@
 //! Engine configuration built from a TOML preset.
 
+use super::ducts::DuctSystem;
 use crate::combustion::entrainment::TurbulenceModel;
 use crate::crank::CrankTrain;
 use crate::flow::valve::{CdTable, LiftLaw};
@@ -90,6 +91,13 @@ pub struct EngineConfig {
     pub exhaust: Reservoir,
     /// Ambient temperature, K.
     pub ambient_temperature: f64,
+    /// Ambient pressure, Pa (open pipe ends).
+    pub ambient_pressure: f64,
+    /// Intake and exhaust ducts (milestone 2). `None`: the ports open onto the constant-pressure
+    /// reservoirs `intake` / `exhaust` (milestone 1).
+    pub ducts: Option<DuctSystem>,
+    /// Throttle opening, 0 (closed) to 1 (wide open).
+    pub throttle: f64,
     /// Thermal start.
     pub thermal_start: ThermalStart,
     /// Thermal acceleration factor (≥ 1).
@@ -204,14 +212,17 @@ impl EngineConfig {
                 m_alt: t.quantity("inertia.reciprocating_mass", Dim::Mass)?,
             },
             intake: Reservoir {
-                p: t.quantity("boundaries.intake_pressure", Dim::Pressure)?,
-                t: t.quantity("boundaries.intake_temperature", Dim::Temperature)?,
+                p: t.quantity_or("boundaries.intake_pressure", Dim::Pressure, crate::units::P_STD.0)?,
+                t: t.quantity_or("boundaries.intake_temperature", Dim::Temperature, ambient)?,
             },
             exhaust: Reservoir {
-                p: t.quantity("boundaries.exhaust_pressure", Dim::Pressure)?,
-                t: t.quantity("boundaries.exhaust_temperature", Dim::Temperature)?,
+                p: t.quantity_or("boundaries.exhaust_pressure", Dim::Pressure, crate::units::P_STD.0)?,
+                t: t.quantity_or("boundaries.exhaust_temperature", Dim::Temperature, 900.0)?,
             },
             ambient_temperature: ambient,
+            ambient_pressure: t.quantity_or("boundaries.ambient_pressure", Dim::Pressure, crate::units::P_STD.0)?,
+            ducts: DuctSystem::from_table(&t, ambient)?,
+            throttle: t.quantity_or("controls.throttle", Dim::Ratio, 1.0)?.clamp(0.0, 1.0),
             thermal_start,
             thermal_acceleration: t.number_or("thermal.acceleration", 1.0)?.max(1.0),
             rate_multiplier: t.number_or("simulation.rate_multiplier", 2.0)?.clamp(1.0, 8.0) as u32,

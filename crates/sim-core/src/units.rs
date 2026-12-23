@@ -218,6 +218,8 @@ pub enum Dim {
     HeatTransferCoeff,
     /// Thermal conductance.
     ThermalConductance,
+    /// Thermal conductivity.
+    ThermalConductivity,
     /// Specific energy.
     SpecificEnergy,
     /// Torque.
@@ -244,6 +246,7 @@ impl Dim {
             Dim::Velocity => "velocity",
             Dim::HeatTransferCoeff => "heat transfer coefficient",
             Dim::ThermalConductance => "thermal conductance",
+            Dim::ThermalConductivity => "thermal conductivity",
             Dim::SpecificEnergy => "specific energy",
             Dim::Torque => "torque",
             Dim::Power => "power",
@@ -267,6 +270,7 @@ impl Dim {
             Dim::Velocity => &[("m/s", 1.0, 0.0), ("km/h", 1.0 / 3.6, 0.0)],
             Dim::HeatTransferCoeff => &[("W/m2K", 1.0, 0.0)],
             Dim::ThermalConductance => &[("W/K", 1.0, 0.0)],
+            Dim::ThermalConductivity => &[("W/mK", 1.0, 0.0)],
             Dim::SpecificEnergy => &[("J/kg", 1.0, 0.0), ("kJ/kg", 1e3, 0.0), ("MJ/kg", 1e6, 0.0)],
             Dim::Torque => &[("N*m", 1.0, 0.0), ("Nm", 1.0, 0.0)],
             Dim::Power => &[("W", 1.0, 0.0), ("kW", 1e3, 0.0)],

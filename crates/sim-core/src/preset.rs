@@ -129,6 +129,33 @@ impl Table {
         }
     }
 
+    /// Array of tables (`[[name]]` sections); empty if the key is absent.
+    pub fn tables(&self, path: &str) -> Result<Vec<Table>, PresetError> {
+        match self.get(path) {
+            None => Ok(Vec::new()),
+            Some(toml::Value::Array(items)) => items
+                .iter()
+                .map(|v| match v {
+                    toml::Value::Table(m) => Ok(Table(m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())),
+                    _ => Err(PresetError::Type(path.into())),
+                })
+                .collect(),
+            Some(_) => Err(PresetError::Type(path.into())),
+        }
+    }
+
+    /// Array of strings.
+    pub fn strings(&self, path: &str) -> Result<Vec<String>, PresetError> {
+        match self.get(path) {
+            None => Err(PresetError::Missing(path.into())),
+            Some(toml::Value::Array(items)) => items
+                .iter()
+                .map(|v| v.as_str().map(str::to_owned).ok_or_else(|| PresetError::Type(path.into())))
+                .collect(),
+            Some(_) => Err(PresetError::Type(path.into())),
+        }
+    }
+
     /// Free string.
     pub fn string(&self, path: &str) -> Result<String, PresetError> {
         match self.get(path) {
