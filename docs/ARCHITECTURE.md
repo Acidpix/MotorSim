@@ -876,3 +876,53 @@ Au jalon 2, le mélange est supposé fait à la bouche d'admission **[S]** ; cet
 | 7 | 2 temps (réutilise carburateur et refroidissement par air) |
 | 8 | diesel (réutilise l'injection) |
 | 9 | turbo et son complet |
+
+---
+
+## 24. Notes d'implémentation — jalon 3
+
+**Réalisé**
+- **Moteur d'exécution temps réel** (`sim_audio::runtime`) :
+  - fil de simulation, files `rtrb` (commandes, télémétrie à 60 Hz, audio multipiste en Pa) ;
+  - sortie `cpal` sur un fil propriétaire, rappel audio sans allocation ni verrou ;
+  - ré-échantillonnage `rubato` dans le fil de simulation si la carte n'est pas à 48 kHz.
+- **Modes de vitesse** : temps réel, simulation ralentie k ∈ [10⁻⁵ ; 1[ (son coupé par fondu), pause, pas à
+  pas (pas, degrés, cycles), maximum. Points de reprise à chaque début de cycle (20 derniers) et retour au
+  début d'un cycle. Mêmes trames bit à bit quel que soit le mode.
+- **Rendu acoustique physique** (`sim_audio::physical`) :
+  - monopôles des bouches, avec réflexion sur le sol (source image, R constant **[S]**) ;
+  - absorption atmosphérique ISO 9613-1 (filtre du premier ordre ajusté à 4 kHz **[S]**) ;
+  - **bruit de jet** turbulent [SE] : loi de Lighthill W = K ρ_j U⁸ D²/a₀⁵ (K = 5·10⁻⁵, à vérifier), spectre
+    centré sur St = f D/U = 0,25, bruit pseudo-aléatoire déterministe ;
+  - **bruit de structure** [SE] : force de gaz → 5 modes de bloc de 800 à 5000 Hz. Gains recalés pour
+    environ 80 dB SPL à 1,5 m, à vérifier (Austen et Priede).
+  - **chocs** [SE] : pose de chaque soupape (m·v de pose) et claquement de piston (inversion de l'effort
+    latéral, vitesse √(2F·c/m), jeu c = 30 µm) ; gain à vérifier.
+- **Dispersion cycle à cycle** [SE] : σ(ln u′) = 0,10 tiré à chaque cycle (SplitMix64 + Box-Muller, graine du
+  preset), ce qui donne un COV de PMI de 1 à 5 % (testé) et casse la périodicité parfaite du son.
+- **Démarrage** :
+  - démarreur à courant continu (droite couple-vitesse, chute de tension de batterie, roue libre),
+    réglable : vitesse de lancement à vide, couple au calage, tension de batterie ;
+  - décompresseur automatique réglable (levée, fenêtre, régime de coupure) ;
+  - courbe d'avance (8° au lancement, avance nominale à partir de 1800 tr/min) ;
+  - butée de ralenti, contact d'allumage, limiteur de régime par coupure d'allumage.
+  - Le moteur se lance entre 230 et 310 tr/min, démarre en moins de 0,3 s et tient un ralenti vers
+    1350 tr/min (testé). Sans le décompresseur, un démarreur de 60 N·m cale sur la compression, comme sur un
+    vrai gros monocylindre.
+- **Performance** :
+  - conduits environ 2× plus rapides et `valve_flux` environ 2,5× plus rapide ;
+  - preset de référence à N = 1 (48 kHz interne) avec des cellules de 16 mm à l'admission et 30 mm à
+    l'échappement : 1,35 × temps réel. Résultats moteur inchangés à 0,2 % près (PMI 12,45 contre 12,47 bar).
+- **Exemples** : `realtime` (son en direct, commandes au clavier) ; `engine_wav` (scénario démarrage, ralenti,
+  coups de gaz, montée en régime, rendu en WAV).
+
+**Écarts et points à reprendre**
+- La marge temps réel est faible (1,35 × pour un monocylindre). Le multicylindre du jalon 5 demandera un
+  parallélisme par conduit, ou le pas de conduit à sa CFL avec flux de soupape moyennés.
+- L'état du moteur de rendu n'est pas sauvegardé dans les points de reprise : quelques millisecondes de
+  transitoire de filtre après un retour arrière.
+- Les commandes envoyées en temps réel s'appliquent à un pas qui dépend de la cadence : le déterminisme est
+  exact seulement pour des commandes mises en file en pause ou en pas à pas.
+- Quelques sous-alimentations audio au lancement, pendant le remplissage initial du tampon.
+- Les chocs sont datés à la fin du pas (fraction 0,5) **[S]**.
+- Le frottement à froid (viscosité de l'huile) n'est pas encore modélisé (§23.6, jalon 6).

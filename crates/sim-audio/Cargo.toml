@@ -1,6 +1,6 @@
 [package]
 name = "sim-audio"
-description = "Offline acoustic rendering: monopole radiation, decimation, mixing and WAV export (milestone 2)."
+description = "Real-time runtime and physical acoustic rendering: radiation, jet and structure noise, mixing, WAV export."
 edition.workspace = true
 license.workspace = true
 version.workspace = true
@@ -12,6 +12,5 @@ thiserror.workspace = true
 cpal.workspace = true
 rtrb.workspace = true
 rubato.workspace = true
-
-[dev-dependencies]
 sim-core = { path = "../sim-core" }
+

@@ -65,8 +65,16 @@ pub struct EngineConfig {
     pub cd_exhaust: CdTable,
     /// Combustion model.
     pub combustion: CombustionKind,
-    /// Spark advance before firing TDC, rad.
+    /// Spark advance before firing TDC at and above `advance_full_speed`, rad.
     pub advance: f64,
+    /// Ignition cut above this speed (rev limiter), rad/s; infinite when absent.
+    pub rev_limit: f64,
+    /// Spark advance while cranking and at low speed (below `advance_start_speed`), rad.
+    pub cranking_advance: f64,
+    /// Speed below which `cranking_advance` applies, rad/s.
+    pub advance_start_speed: f64,
+    /// Speed from which `advance` applies (linear in between), rad/s.
+    pub advance_full_speed: f64,
     /// Wiebe 0–100 % duration for a single central plug, rad.
     pub wiebe_duration: f64,
     /// Knock model enabled.
@@ -210,6 +218,12 @@ impl EngineConfig {
             cd_exhaust: CdTable::default_exhaust(),
             combustion,
             advance: t.quantity("ignition.advance", Dim::Angle)?,
+            // Ignition systems retard the spark at cranking so that early combustion does not kick
+            // the engine backwards (typical 5–10° BTDC; manufacturer advance curves, to verify).
+            rev_limit: t.quantity_or("ignition.rev_limit", Dim::AngularVelocity, f64::INFINITY)?,
+            cranking_advance: t.quantity_or("ignition.cranking_advance", Dim::Angle, 8f64.to_radians())?,
+            advance_start_speed: t.quantity_or("ignition.advance_start_speed", Dim::AngularVelocity, 800.0 * std::f64::consts::TAU / 60.0)?,
+            advance_full_speed: t.quantity_or("ignition.advance_full_speed", Dim::AngularVelocity, 1800.0 * std::f64::consts::TAU / 60.0)?,
             wiebe_duration: t.quantity_or("ignition.wiebe_duration", Dim::Angle, 60f64.to_radians())?,
             knock: bool_or(&t, "ignition.knock", true),
             octane: t.number_or("mixture.octane", 95.0)?,
@@ -263,6 +277,19 @@ impl EngineConfig {
             rate_multiplier: t.number_or("simulation.rate_multiplier", 2.0)?.clamp(1.0, 8.0) as u32,
             flame_table_size: (64, 32),
         })
+    }
+
+    /// Spark advance at crank speed `omega` (rad/s): advance curve of the ignition system.
+    pub fn effective_advance(&self, omega: f64) -> f64 {
+        let w = omega.abs();
+        if w <= self.advance_start_speed || self.advance_full_speed <= self.advance_start_speed {
+            if w <= self.advance_start_speed { self.cranking_advance } else { self.advance }
+        } else if w >= self.advance_full_speed {
+            self.advance
+        } else {
+            let x = (w - self.advance_start_speed) / (self.advance_full_speed - self.advance_start_speed);
+            self.cranking_advance + x * (self.advance - self.cranking_advance)
+        }
     }
 
     /// Loads a preset file.

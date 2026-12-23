@@ -41,7 +41,8 @@ ramp_duration = "20 deg"
 model = "flame"                 # flame (turbulent entrainment, N plugs) | wiebe | motoring
 n_plugs = 1
 plug_hole_diameter = "12 mm"    # M12 plugs, common on 4-valve heads
-advance = "26 deg"              # BTDC
+advance = "26 deg"              # BTDC, from 1800 rpm (8 deg cranking advance below 800 rpm)
+rev_limit = "8000 rpm"          # ignition cut
 wiebe_duration = "60 deg"       # used by the wiebe model only
 knock = true
 cyclic_variability = 0.10       # std. dev. of ln(u') cycle to cycle [SE], tuned for COV(IMEP) ~2-3 %
@@ -80,7 +81,7 @@ decompressor_cut_out = "800 rpm"
 name = "snorkel"
 length = "150 mm"
 diameter = "38 mm"
-dx = "12 mm"
+dx = "16 mm"
 heat = "adiabatic"              # plastic duct: negligible heat exchange [S]
 friction = "blasius"
 
@@ -92,7 +93,7 @@ volume = "6 L"                  # ~12 x displacement, usual for single-cylinder 
 name = "throttle_body"
 length = "80 mm"
 diameter = "42 mm"
-dx = "12 mm"
+dx = "16 mm"
 wall = "aluminium"
 wall_thickness = "3 mm"
 
@@ -101,7 +102,7 @@ name = "runner"
 length = "180 mm"
 diameter_left = "42 mm"
 diameter_right = "40 mm"
-dx = "12 mm"
+dx = "16 mm"
 wall = "aluminium"
 wall_thickness = "3 mm"
 
@@ -112,7 +113,7 @@ length = "90 mm"
 # usual port sizing rule (Heywood 1988 §6.3; Blair 1999 ch. 6).
 diameter_left = "40 mm"
 diameter_right = "38 mm"
-dx = "12 mm"
+dx = "16 mm"
 heat = "caton_heywood"
 head_port = "intake"            # wall = head intake-port node of the engine thermal model
 
@@ -160,7 +161,7 @@ name = "exhaust_port"
 length = "80 mm"
 diameter_left = "34 mm"
 diameter_right = "36 mm"
-dx = "20 mm"
+dx = "30 mm"
 heat = "caton_heywood"
 head_port = "exhaust"
 initial_temperature = "700 K"
@@ -169,7 +170,7 @@ initial_temperature = "700 K"
 name = "header"
 length = "650 mm"
 diameter = "40 mm"
-dx = "20 mm"
+dx = "30 mm"
 wall = "steel"
 wall_thickness = "1.2 mm"
 initial_temperature = "650 K"
@@ -178,7 +179,7 @@ initial_temperature = "650 K"
 name = "tailpipe"
 length = "450 mm"
 diameter = "45 mm"
-dx = "20 mm"
+dx = "30 mm"
 wall = "stainless"
 wall_thickness = "1.0 mm"
 initial_temperature = "550 K"
@@ -211,4 +212,4 @@ ambient_temperature = "25 degC"
 acceleration = 1.0
 
 [simulation]
-rate_multiplier = 2             # internal step = 1 / (2 x 48 kHz)
+rate_multiplier = 1             # internal step 1/48 kHz: real time on one core (architecture §3.3, N = 1)

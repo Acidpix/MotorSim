@@ -65,6 +65,7 @@ fn idx(end: End) -> usize {
 }
 
 /// Live duct system.
+#[derive(Clone)]
 pub struct DuctRuntime {
     /// Description.
     pub sys: DuctSystem,

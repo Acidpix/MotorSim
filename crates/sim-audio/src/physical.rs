@@ -155,14 +155,17 @@ impl Default for StructureOptions {
             zeta: 0.03,
             attenuation_db: a,
         };
+        // Calibrated so that the structure-borne combustion noise of a 500 cc single at 1.5 m is of
+        // order 75–85 dB SPL at mid speed, the usual engine-noise level without intake and exhaust
+        // (Heywood 1988 §13.x / Austen & Priede 1959 order of magnitude) [SE], to verify.
         Self {
             enabled: true,
             modes: vec![
-                m(800.0, 100.0),
-                m(1500.0, 104.0),
-                m(2500.0, 108.0),
-                m(3500.0, 112.0),
-                m(5000.0, 116.0),
+                m(800.0, 88.0),
+                m(1500.0, 92.0),
+                m(2500.0, 96.0),
+                m(3500.0, 100.0),
+                m(5000.0, 104.0),
             ],
         }
     }
@@ -214,7 +217,9 @@ impl Default for AcousticOptions {
             jet: JetOptions::default(),
             structure: StructureOptions::default(),
             impacts: true,
-            impact_gain: 1.0,
+            // Calibrated for valve-train and piston-slap noise of order 70–80 dB SPL at 1.5 m [SE],
+            // to verify.
+            impact_gain: 5.0,
         }
     }
 }
@@ -360,6 +365,11 @@ impl Absorber {
             // |H|^2 = 1 / (1 + (f/fc)^2) = 10^(-att/10) at the match frequency.
             let ratio2 = 10f64.powf(att_db / 10.0) - 1.0;
             let fc = ABSORPTION_MATCH_HZ / ratio2.sqrt();
+            // Above ~0.45 fs the pre-warped bilinear pole would wrap (tan changes sign) and the
+            // filter would become unstable; the attenuation is then negligible in band: bypass.
+            if fc >= 0.45 * fs {
+                return s;
+            }
             let wc = (PI * fc / fs).tan();
             s.active = true;
             s.a = (1.0 - wc) / (1.0 + wc);
@@ -1068,6 +1078,22 @@ mod tests {
         // Spectral content at the mode frequency far above the off-mode one.
         let seg = &v1[500..2500];
         assert!(amp_at(seg, 1500.0, 48_000.0) > 5.0 * amp_at(seg, 1150.0, 48_000.0));
+    }
+
+    #[test]
+    fn absorber_is_stable_at_every_rate() {
+        // Short paths give a cut-off above Nyquist: the filter must bypass, not blow up.
+        let o = AcousticOptions::default();
+        for fs in [48_000.0, 96_000.0, 192_000.0] {
+            for r in [0.5, 2.0, 10.0, 100.0] {
+                let mut a = Absorber::new(fs, r, &o);
+                let mut y = 0.0;
+                for n in 0..10_000 {
+                    y = a.process(if n % 2 == 0 { 1.0 } else { -1.0 }, true);
+                }
+                assert!(y.is_finite() && y.abs() <= 1.0 + 1e-9, "fs {fs} r {r}: {y}");
+            }
+        }
     }
 
     #[test]

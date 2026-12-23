@@ -324,6 +324,7 @@ struct Combustion {
 }
 
 /// The single-cylinder engine simulation.
+#[derive(Clone)]
 pub struct SingleCylinderEngine {
     /// Configuration.
     pub cfg: EngineConfig,
@@ -965,7 +966,8 @@ impl SingleCylinderEngine {
         // Spark.
         if self.cfg.combustion != CombustionKind::Motoring
             && self.ignition
-            && Self::crossed(t0, t1, CYCLE - self.cfg.advance)
+            && self.x.omega < self.cfg.rev_limit
+            && Self::crossed(t0, t1, CYCLE - self.cfg.effective_advance(self.x.omega))
             && self.mode == ZoneMode::Single
             && !self.any_valve_open(t1)
         {

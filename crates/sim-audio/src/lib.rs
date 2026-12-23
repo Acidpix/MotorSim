@@ -10,6 +10,7 @@
 #![warn(missing_docs)]
 
 pub mod decimate;
+pub mod engine_model;
 pub mod mixer;
 pub mod model;
 pub mod physical;
