@@ -147,6 +147,7 @@ pub(crate) struct Sim<M: SimModel> {
     pub sink: Sink,
     pub msgs: Consumer<Msg<M>>,
     pub tel: Producer<M::Telemetry>,
+    pub monitor: Producer<f32>,
     pub mixer: Arc<MixerShared>,
     pub rt: Arc<RtShared>,
     pub cfg: RuntimeConfig,
@@ -241,6 +242,8 @@ impl<M: SimModel> State<M> {
         let produced = self.s.renderer.push(&self.frame, &mut self.out);
         if produced && emit {
             self.s.sink.push_frame(&self.out);
+            let mix = self.s.mixer.monitor_mix(&self.out);
+            let _ = self.s.monitor.push(mix);
         }
         let idx = cycle_index(self.s.model.crank_angle(), self.cycle);
         if idx > self.last_cycle {
