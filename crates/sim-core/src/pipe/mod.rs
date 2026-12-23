@@ -25,7 +25,7 @@
 
 #![allow(clippy::needless_range_loop)] // indexed loops over several structure-of-arrays columns
 
-mod closure;
+pub(crate) mod closure;
 mod hllc;
 mod walls;
 #[cfg(test)]
@@ -151,6 +151,88 @@ pub struct CellView {
     pub y: Composition,
 }
 
+/// Lateral (wall) source rates of one cell, held constant over the next [`Pipe::step`] and applied
+/// as `Δ = rate·dt` (proportionally over sub-steps). Sign: positive = into the cell.
+///
+/// Momentum convention: gas entering laterally brings zero axial momentum; gas leaving takes the
+/// axial momentum of its cell (`−u·ṁ`). The caller applies the opposite sources to the other side so
+/// that mass, energy and species are conserved to round-off (momentum is not: the lateral jet
+/// momentum is absorbed by the wall **[S]**).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CellSource {
+    /// Mass rate, kg/s.
+    pub mass: f64,
+    /// Axial momentum rate, N.
+    pub momentum: f64,
+    /// Absolute total energy rate, W.
+    pub energy: f64,
+    /// Fuel-lump mass rate, kg/s.
+    pub fuel: f64,
+    /// Burned-lump mass rate, kg/s.
+    pub burned: f64,
+}
+
+impl CellSource {
+    /// Source of a mass flow `mass` (kg/s, positive into the cell) of composition `y` carrying specific
+    /// total energy `e_tot` (J/kg, `h + v²/2`) and zero axial momentum.
+    pub fn inflow(mass: f64, y: &Composition, e_tot: f64) -> Self {
+        CellSource { mass, momentum: 0.0, energy: mass * e_tot, fuel: mass * y[FUEL], burned: mass * y[BURNED] }
+    }
+
+    /// Source of gas of the cell state `cs` leaving laterally at the rate `mass_out` (kg/s, > 0): the
+    /// gas takes the cell's composition, total energy `h + u²/2` and axial momentum `u`.
+    pub fn outflow(mass_out: f64, cs: &CellState) -> Self {
+        CellSource {
+            mass: -mass_out,
+            momentum: -mass_out * cs.u,
+            energy: -mass_out * (cs.h + 0.5 * cs.u * cs.u),
+            fuel: -mass_out * cs.y[FUEL],
+            burned: -mass_out * cs.y[BURNED],
+        }
+    }
+
+    /// Adds `other` to `self`.
+    pub fn add(&mut self, other: &CellSource) {
+        self.mass += other.mass;
+        self.momentum += other.momentum;
+        self.energy += other.energy;
+        self.fuel += other.fuel;
+        self.burned += other.burned;
+    }
+}
+
+/// Full thermodynamic state of one cell, for the coupling models of the caller (lateral exchange).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CellState {
+    /// Gas mass of the cell, kg.
+    pub mass: f64,
+    /// Cell-centre cross-section, m².
+    pub area: f64,
+    /// Density, kg/m³.
+    pub rho: f64,
+    /// Axial velocity, m/s.
+    pub u: f64,
+    /// Static pressure, Pa.
+    pub p: f64,
+    /// Temperature, K.
+    pub t: f64,
+    /// Lump mass fractions.
+    pub y: Composition,
+    /// Specific gas constant, J/(kg·K).
+    pub r: f64,
+    /// Ratio of specific heats at `t`.
+    pub gamma: f64,
+    /// Absolute specific enthalpy at `t`, J/kg.
+    pub h: f64,
+}
+
+impl CellState {
+    /// Static gas state for the orifice equations (velocity neglected **[S]**).
+    pub fn gas_state(&self) -> crate::flow::orifice::GasState {
+        crate::flow::orifice::GasState { p: self.p, t: self.t, r: self.r, gamma: self.gamma }
+    }
+}
+
 /// Per-cell scratch arrays of the solver (structure-of-arrays where it matters).
 #[derive(Clone)]
 struct Scratch {
@@ -216,6 +298,9 @@ pub struct Pipe {
     temp: Vec<f64>,
     scratch: Scratch,
     substeps: u64,
+    /// Lateral sources of the next step (dense, one per cell) and whether any was requested.
+    lateral: Vec<CellSource>,
+    lateral_active: bool,
 }
 
 impl Pipe {
@@ -291,6 +376,8 @@ impl Pipe {
             temp: vec![t; n],
             scratch,
             substeps: 0,
+            lateral: vec![CellSource::default(); n],
+            lateral_active: false,
         }
     }
 
@@ -386,6 +473,55 @@ impl Pipe {
             self.predict(h);
             self.fluxes(left, right);
             self.update(gas, h);
+        }
+        if self.lateral_active {
+            self.lateral.fill(CellSource::default());
+            self.lateral_active = false;
+        }
+    }
+
+    /// Dense per-cell lateral source buffer for the next [`Pipe::step`] (zeroed after each step).
+    /// The sources are rates held constant over the step and applied in the cell update, not in the
+    /// MUSCL-Hancock predictor **[S]** (first-order in the source). With no source requested the
+    /// step costs the same as before.
+    pub fn lateral_mut(&mut self) -> &mut [CellSource] {
+        self.lateral_active = true;
+        &mut self.lateral
+    }
+
+    /// Adds a lateral source to cell `i` for the next step.
+    pub fn add_lateral(&mut self, i: usize, src: &CellSource) {
+        self.lateral_active = true;
+        self.lateral[i].add(src);
+    }
+
+    /// Overwrites cell `i` with pressure `p` (Pa), axial velocity `u` (m/s), temperature `t` (K) and
+    /// composition `y` (initial conditions, test excitations). Not conservative by construction.
+    pub fn set_cell_primitive(&mut self, i: usize, p: f64, u: f64, t: f64, y: Composition) {
+        let rho = p / (self.gas.r(&y) * t);
+        let v = self.vol[i];
+        self.mass[i] = rho * v;
+        self.mom[i] = rho * u * v;
+        self.energy[i] = rho * (self.gas.u(&y, t) + 0.5 * u * u) * v;
+        self.mass_fuel[i] = rho * v * y[FUEL];
+        self.mass_burned[i] = rho * v * y[BURNED];
+        self.temp[i] = t;
+    }
+
+    /// Full state of cell `i` (pressure, temperature, composition, γ, h…) for lateral coupling models.
+    pub fn cell_state(&self, i: usize) -> CellState {
+        let (rho, u, p, t, y) = self.cell_values(i);
+        CellState {
+            mass: self.mass[i],
+            area: self.area[i],
+            rho,
+            u,
+            p,
+            t,
+            y,
+            r: self.gas.r(&y),
+            gamma: self.gas.gamma(&y, t),
+            h: self.gas.h(&y, t),
         }
     }
 
@@ -674,7 +810,16 @@ impl Pipe {
             let dmom = dt * (f1[i] - f1[i + 1] + p * (self.area_face[i + 1] - self.area_face[i]) - fric_force);
             let de = dt * (f2[i] - f2[i + 1] + q_w);
             let dmf = dt * (f3[i] - f3[i + 1]);
-            let dmb = dt * (f4[i] - f4[i + 1]);
+            let mut dmb = dt * (f4[i] - f4[i + 1]);
+            let (mut dm, mut dmom, mut de, mut dmf) = (dm, dmom, de, dmf);
+            if self.lateral_active {
+                let l = &self.lateral[i];
+                dm += dt * l.mass;
+                dmom += dt * l.momentum;
+                de += dt * l.energy;
+                dmf += dt * l.fuel;
+                dmb += dt * l.burned;
+            }
             self.mass[i] += dm;
             self.mom[i] += dmom;
             self.energy[i] += de;

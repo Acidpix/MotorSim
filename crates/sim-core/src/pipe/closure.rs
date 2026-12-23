@@ -20,7 +20,7 @@ pub(super) fn blasius(re: f64) -> f64 {
 /// Sutherland viscosity of air, Pa·s: the law of `thermo::transport::air_viscosity` with `T^1.5` written
 /// as `T·√T` (round-off identical, no `powf`).
 #[inline]
-pub(super) fn viscosity(t: f64) -> f64 {
+pub(crate) fn viscosity(t: f64) -> f64 {
     const MU_REF: f64 = 1.716e-5; // Pa·s, White 2006, Table 1-2
     const T_REF: f64 = 273.15; // K
     const S: f64 = 110.4; // K
