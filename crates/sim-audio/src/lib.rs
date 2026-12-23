@@ -1,3 +1,56 @@
-//! Real-time simulation runtime and acoustic rendering.
+//! Offline acoustic rendering of the simulated exhaust, intake and other mass-flow sources.
 //!
-//! Placeholder for milestone 1: implemented in milestones 2 (offline WAV) and 3 (real time).
+//! The chain is: mass flow leaving each open pipe end (kg/s, from `sim-core`, at the internal rate
+//! N x 48 kHz) -> monopole radiation at the microphone ([`MonopoleRadiator`]) -> decimation to 48 kHz
+//! ([`Decimator`]) -> calibrated track mixing in Pa ([`Mixer`]) -> 32-bit float WAV export ([`wav`]).
+//! Every sample is computed from simulated physical quantities; no recorded or synthesized audio is used.
+//!
+//! Units: SI throughout. Pressures are in Pa, mass flows in kg/s, distances in m.
+
+#![warn(missing_docs)]
+
+pub mod decimate;
+pub mod mixer;
+pub mod radiation;
+pub mod render;
+pub mod wav;
+
+pub use decimate::{Decimator, StageInfo};
+pub use mixer::{Mixer, MixerTrack};
+pub use radiation::MonopoleRadiator;
+pub use render::{OfflineRenderer, RenderedTracks, SourceSpec};
+pub use wav::WavReport;
+
+/// Output sample rate of the rendered tracks and of every exported file, Hz.
+pub const OUTPUT_RATE_HZ: f64 = 48_000.0;
+
+/// Errors of the acoustic rendering chain.
+#[derive(Debug, thiserror::Error)]
+pub enum AudioError {
+    /// The internal rate is not 1, 2 or 4 times 48 kHz.
+    #[error("internal rate {0} Hz is not 1, 2 or 4 times 48 kHz")]
+    UnsupportedRate(f64),
+    /// The renderer was created without any source.
+    #[error("no acoustic source given")]
+    NoSources,
+    /// A track name does not exist in the mixer.
+    #[error("unknown track `{0}`")]
+    UnknownTrack(String),
+    /// Buffers or per-step value lists have inconsistent lengths.
+    #[error("length mismatch: expected {expected}, got {got}")]
+    LengthMismatch {
+        /// Expected length.
+        expected: usize,
+        /// Length actually given.
+        got: usize,
+    },
+    /// The ambient temperature is not a positive finite value.
+    #[error("invalid ambient temperature {0} K")]
+    InvalidTemperature(f64),
+    /// Error reported by the WAV encoder or decoder.
+    #[error(transparent)]
+    Wav(#[from] hound::Error),
+    /// File system error.
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
