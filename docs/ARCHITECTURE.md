@@ -1021,3 +1021,108 @@ L'interface du jalon 4 est fonctionnelle mais brute. Une refonte est demandée :
   simulées. La carte de rendement demande un balayage régime × charge du banc (extension du §9).
 - **Calendrier** à décider avec l'utilisateur. Le cœur reste découplé de l'affichage (`EngineSnapshot`,
   registre de paramètres), donc la refonte ne touche que la crate `app`.
+
+## 26. Notes d'implémentation — jalon 5
+
+**Réalisé**
+- **Multicylindre** (`engine::sim::Engine`, ex-`SingleCylinderEngine`) :
+  - N cylindres identiques sur un vilebrequin rigide **[S]** ; le cylindre c voit l'angle local
+    θ − φ_c ; J(θ) somme les masses alternatives de tous les cylindres (§4.2) ;
+  - `[engine]` : `cylinders`, `arrangement` (`inline`, `v` avec `bank_angle`, `flat`), `firing_order`
+    (allumage régulier 720°/N) ou `firing_angles` (irrégulier), `cylinder_pitch` ;
+  - résultats par cylindre (`CycleResult::cylinders`) et du moteur entier ; frottement Chen-Flynn sur la
+    cylindrée totale ;
+  - chaque cylindre a ses conduits de culasse : liens `valves` et conduits `head_port` portent un
+    `cylinder = n`.
+- **Collecteurs** : assemblés par le graphe. Les réunions à 3 branches et plus du preset sont de petits
+  volumes 0D (0,15 L) : la jonction à pression constante (§7.3) utilise, pour une branche qui *reçoit*
+  le gaz, l'isentrope du gaz déjà présent dans le conduit. Avec un reflux chaud dans un primaire froid,
+  elle diverge (Mach 4, 54 K observés) **[S, limite connue]**. Une jonction « plénum de volume nul » avec
+  l'entropie du mélange entrant est à faire.
+- **Silencieux et filtre** (§23.2, travail d'un sous-agent, intégré) :
+  - section perforée `[[perforate]]` couplée à un volume (chambre, résonateur concentrique) ou à un
+    conduit concentrique ; trous = orifices quasi stationnaires répartis **[S]**, sans inertance de trou
+    **[S]** : le résonateur concentrique est purement résistif (pas de pic accordé) ;
+  - garnissage absorbant : résistance de Darcy σ·t en série, σ dans la gamme de Delany et Bazley
+    **[SE]** ;
+  - filtre à air `type = "filter"` : Darcy-Forchheimer paramétré par un point nominal (2,5 kPa à
+    0,1 kg/s) **[SE]** ;
+  - validation : perte par transmission d'une chambre d'expansion (m = 4, L = 0,3 m) contre Munjal,
+    écart maximal 0,32 dB de 150 à 1100 Hz, première annulation à 570 Hz contre 573 Hz attendus ;
+  - résonateur de Helmholtz 4,4 % sous la formule (tolérance 6 %) : l'écart est attribué au couplage
+    quasi stationnaire volume↔conduit, à reprendre.
+- **Refroidissement** (§23.5, sous-agent) :
+  - réseau thermique multicylindre : nœuds par cylindre, liquide et huile communs, conduction entre
+    cylindres voisins ;
+  - `[cooling] type = "air"` : ailettes de culasse et de cylindre (rendement d'ailette, Churchill-
+    Bernstein / Churchill-Chu, rayonnement), soufflante entraînée, radiateur d'huile ;
+  - `type = "liquid"` avec ventilateur électrique à thermocontact (hystérésis).
+- **Preset de référence** `presets/inline4_4t_si.toml` : 4 cylindres en ligne 2,0 L 16 soupapes
+  (le cylindre du monocylindre × 4), allumage 1-3-4-2, boîte à air 8 L + filtre, papillon 60 mm,
+  plénum 3 L, pipes de 300 mm, collecteur 4-2-1 (1+4, 2+3), silencieux absorbant à tube perforé,
+  refroidissement liquide avec ventilateur.
+- **Temps réel** (§14) :
+  - pool de threads persistants (`parallel::StepPool`) en attente active, qui se met en sommeil après
+    quelques centaines de microsecondes sans travail ;
+  - par pas : étage 1 des cylindres + flux de tous les liens + sources des perforés en une passe
+    parallèle ; étage 2 des cylindres ; avance des conduits + nouveaux états d'extrémité + état
+    thermodynamique des cylindres en une passe ;
+  - les tâches se prennent par compteur atomique, chacune écrit ses propres sorties, les sommes
+    (volumes, bilans) se font dans un ordre fixe : **résultat identique bit à bit quel que soit le nombre
+    de threads** (test) ;
+  - maillage du preset : 30 mm à l'admission, 40 mm à l'échappement (environ 10 cellules par longueur
+    d'onde jusqu'à 1,2 kHz et 1,6 kHz).
+- **Son** :
+  - **normalisation automatique** (non physique, désactivable, active par défaut) : gain global lent vers
+    −6 dBFS crête (+40 dB au plus) et limiteur doux. L'équilibre entre pistes et le spectre restent ceux
+    de la simulation. Sans elle, la pleine échelle vaut 200 Pa (au lieu de 2000 Pa, ce qui expliquait le
+    son très faible) ;
+  - **point d'écoute** au choix : pilote (au-dessus du moteur, près de l'admission, par défaut), bord de
+    piste à 4 m, derrière l'échappement, près de l'admission. Le son est recalculé pour ce point
+    (distances, retards, réflexion au sol) : c'est la façon physique de rendre l'admission plus présente ;
+  - une source de structure par cylindre, chocs attribués à leur cylindre.
+- **Interface** : sélecteur du cylindre affiché (coupe, culasse, cycle), bandeau de tous les cylindres
+  (pression, temps moteur, combustion), refroidissement par air affiché, preset en argument
+  (`cargo run --release -p app -- presets/inline4_4t_si.toml`).
+
+**Corrections de fond trouvées pendant le jalon**
+- `volume_pipe_flux` : un conduit au repos plus haut en pression que le volume restait figé (la face
+  gardait la pression du conduit, comme un mur). La face prend maintenant la pression du volume dès qu'il
+  n'y a pas d'entrée.
+- `valve_flux` (soupapes, papillon, orifices) : avec une aire effective proche de celle du conduit et un
+  vide à l'aval (reprise pleins gaz après une décélération), aucune racine subsonique n'existe et la
+  résolution aboutissait à un mur (132 MPa dans le boîtier papillon). L'extrémité du conduit s'amorce
+  désormais à l'état sonique de sa caractéristique (Benson 1982), comme pour les bouches ouvertes.
+- `orifice_between` : vitesse transportée à l'aval limitée à la vitesse du son **[S]**.
+
+**Résultats (4 cylindres, régime thermique établi, pleine charge)**
+
+| tr/min | PME (bar) | couple (N·m) | puissance (kW) | rendement volumétrique | CSE (g/kWh) |
+|---|---|---|---|---|---|
+| 1500 | 11,6 | 184 | 29 | 0,93 | 222 |
+| 2500 | 11,6 | 185 | 48 | 0,94 | 224 |
+| 3500 | 11,6 | 184 | 67 | 0,96 | 230 |
+| 4500 | 10,6 | 168 | 79 | 0,94 | 248 |
+| 5500 | 7,7 | 122 | 70 | 0,79 | 285 |
+| 6500 | 4,5 | 71 | 48 | 0,61 | 382 |
+
+(Maillage fin, avant l'allègement du maillage ; les PMI des quatre cylindres diffèrent de moins de 1 %
+au-delà de 2500 tr/min.)
+
+**Écarts et points à reprendre**
+- **Rendement volumétrique à haut régime trop faible** (0,61 à 6500 tr/min), comme au jalon 2 :
+  coefficients de débit des soupapes, cames modérées, à valider. La puissance maximale (environ 80 kW à
+  4500 tr/min) est basse pour un 2,0 L 16 soupapes.
+- **CSE minimale trop basse** (222 g/kWh contre 240 à 290) : dissociation négligée (§4.3) et frottement
+  à revoir.
+- **Refroidissement par air : niveau de température à calibrer.** Les tendances sont justes (plus d'air,
+  culasse plus froide ; pas de liquide), mais à 4000 tr/min pleine charge avec soufflante à 30 m/s la
+  culasse reste vers 640 K et l'huile vers 630 K. Deux causes : le coefficient d'échange sur les ailettes
+  (corrélation de cylindre en écoulement transverse sur le diamètre d'enveloppe, environ 55 W/m²K à
+  20 m/s) et le chemin thermique de l'huile (la moitié du frottement, aucune sortie sans radiateur
+  d'huile). Même en refroidissement liquide, l'huile est trop chaude (environ 460 K).
+- **Temps réel du 4 cylindres** : environ 20 à 22 µs par pas sur 4 threads de ce poste (6 cœurs), pour un
+  budget de 20,8 µs, rendu audio non compris : à la limite. L'optimisation du noyau du solveur 1D est
+  en cours.
+- Une reconstruction qui change le nombre de bouches ou de cylindres recrée la sortie audio (le rendu
+  physique dépend de la disposition des sources).
