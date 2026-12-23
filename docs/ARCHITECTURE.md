@@ -972,3 +972,19 @@ Au jalon 2, le mélange est supposé fait à la bouche d'admission **[S]** ; cet
   demanderait de recréer le moteur de rendu (aucun réglage actuel ne le fait).
 - Le « ralenti visuel » (rejouer le dernier cycle pendant que la simulation reste en temps réel, §8.2) n'est
   pas encore fait : seule la simulation ralentie l'est.
+
+### 25.1 Refonte de l'interface (demande du 23/12/2026, à planifier)
+
+L'interface du jalon 4 est fonctionnelle mais brute. Une refonte est demandée :
+- **Disposition personnalisable** en widgets ancrables, redimensionnables, détachables et empilables en onglets
+  (par exemple `egui_tiles` ou `egui_dock`). Chaque vue devient un widget indépendant : coupe, culasse,
+  distribution, conduits, P-V, P-θ, banc, spectre, jauges, réglages. Dispositions sauvegardées et nommées.
+- **Esthétique travaillée** :
+  - thème sombre cohérent, typographie et palette soignées ;
+  - jauges analogiques (compte-tours, manomètres) ;
+  - coupe moteur plus réaliste (dégradés, ombrage, pièces texturées), animations fluides ;
+  - icônes.
+- **Ergonomie** : raccourcis clavier (papillon, démarreur, pas à pas), réglages avec recherche, presets
+  favoris, comparaison de configurations.
+- **Calendrier** à décider avec l'utilisateur. Le cœur reste découplé de l'affichage (`EngineSnapshot`,
+  registre de paramètres), donc la refonte ne touche que la crate `app`.
