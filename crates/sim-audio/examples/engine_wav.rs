@@ -6,8 +6,9 @@
 //! into pressure at a microphone 1.5 m behind and to the side of the engine, above a hard ground.
 //! No sample, loop or pitch shifting is involved.
 //!
-//! Usage: `cargo run --release -p sim-audio --example engine_wav [-- seconds [preset]]`
-//! Output: `out/scenario_<preset>_<track>.wav` and `out/scenario_<preset>_mix.wav`.
+//! Usage: `cargo run --release -p sim-audio --example engine_wav [-- seconds [preset [rate_khz]]]`
+//! Output: `out/scenario_<preset>_<track>.wav` and `out/scenario_<preset>_mix.wav` (`_<rate>k` is
+//! appended to `<preset>` when a rate is given).
 
 use sim_audio::engine_model::EngineModel;
 use sim_audio::model::{AcousticFrame, FrameRenderer, ModelCommand, SimModel};
@@ -34,7 +35,11 @@ fn main() {
         .nth(2)
         .unwrap_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/single_cylinder_4t_si_ducts.toml").into());
     let mut cfg = EngineConfig::load(&preset).expect("preset");
-    let stem = std::path::Path::new(&preset).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut stem = std::path::Path::new(&preset).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    if let Some(khz) = std::env::args().nth(3).and_then(|s| s.parse::<f64>().ok()) {
+        cfg.rate_multiplier = sim_core::engine::config::snap_rate(khz / 48.0);
+        stem += &format!("_{khz}k");
+    }
     cfg.throttle = 0.0;
     cfg.thermal_start = sim_core::engine::ThermalStart::Cold;
     let options = AcousticOptions {

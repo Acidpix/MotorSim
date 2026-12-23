@@ -520,22 +520,35 @@ fn parse_cylinders(t: &Table, bore: f64) -> Result<(Vec<CylinderPlacement>, Arra
     Ok((cylinders, arrangement))
 }
 
-/// Internal rate multiplier of 48 kHz, snapped to {0.5, 1, 2, 4}.
+/// Lowest internal rate multiplier (20 kHz).
 ///
-/// 0.5 (24 kHz) halves the cost of every physical model, for large engines in real time: the gas
-/// dynamics are resolved to ~1.5 kHz by the duct cells anyway, and the sound is computed at 24 kHz
-/// and up-sampled to 48 kHz (half-band interpolator, no content above 12 kHz) **[S]**. 2 and 4 are
-/// finer (offline).
+/// Accuracy relative to 48 kHz (converged cycles, IMEP): ducted single cylinder 0 % / -2.4 % / -6 % at
+/// 4000 rpm and -6 % / -16 % / -24 % at 7000 rpm for 30 / 24 / 20 kHz; inline-4 at 4000 rpm -2 % at
+/// 24 kHz and -3 % at 20 kHz; the single cylinder without ducts stays within 1 % down to 12 kHz. The loss
+/// comes from the valve faces: their flux, pressure force included, is computed once per step and held
+/// over the CFL sub-steps of the port pipe (explicit coupling, architecture §3.3) **[S]**. At 16 kHz the
+/// ducted single cylinder diverges at idle when the intake valve opens (odd-even oscillation of the port
+/// end cell). Re-solving the valve faces at each pipe sub-step would lift both limits.
+pub const MIN_RATE_MULTIPLIER: f64 = 20.0 / 48.0;
+/// Highest internal rate multiplier (192 kHz).
+pub const MAX_RATE_MULTIPLIER: f64 = 4.0;
+
+/// Internal rate multiplier of 48 kHz, clamped to [20, 192] kHz.
+///
+/// Any rate in the range is accepted: the sound is converted to 48 kHz by exact half-band stages at
+/// 24, 48, 96 and 192 kHz and by a band-limited resampler otherwise. A rate within 0.25 kHz of one of
+/// those four is moved onto it. Below 48 kHz the gas dynamics are still resolved to ~1.5 kHz by the duct
+/// cells, but the sound has no content above about 0.45 times the internal rate, and the boundary
+/// coupling loses accuracy (see [`MIN_RATE_MULTIPLIER`]) **[S]**. Above 48 kHz the computation is finer
+/// and slower (offline).
 pub fn snap_rate(x: f64) -> f64 {
-    if x < 0.75 {
-        0.5
-    } else if x < 1.5 {
-        1.0
-    } else if x < 3.0 {
-        2.0
-    } else {
-        4.0
+    let x = if x.is_finite() { x.clamp(MIN_RATE_MULTIPLIER, MAX_RATE_MULTIPLIER) } else { 1.0 };
+    for exact in [0.5, 1.0, 2.0, 4.0] {
+        if (x - exact).abs() * 48.0 < 0.25 {
+            return exact;
+        }
     }
+    x
 }
 
 fn bool_or(t: &Table, path: &str, default: bool) -> bool {

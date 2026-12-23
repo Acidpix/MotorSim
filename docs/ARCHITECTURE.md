@@ -1135,3 +1135,61 @@ jusqu'au limiteur de 6800 tr/min.)
   grossier, la parallélisation des événements par cylindre, ou un poste plus rapide.
 - Une reconstruction qui change le nombre de bouches ou de cylindres recrée la sortie audio (le rendu
   physique dépend de la disposition des sources).
+
+## 27. Après le jalon 5 — temps réel multicylindre et fréquence interne réglable
+
+### 27.1 Accélérations (sans changement de résultat à 48 kHz)
+
+- Thermique des parois : gradient conjugué préconditionné (Jacobi) sans matrice, au lieu de l'élimination
+  de Gauss dense en O(n³) ; le réseau du V24 compte plusieurs centaines de nœuds.
+- Événements par cylindre (étincelle, fin de combustion, chocs, poses de soupapes) calculés en parallèle,
+  avec un générateur aléatoire et des tampons de sortie par cylindre (déterministe, identique au calcul
+  séquentiel bit à bit) ; parois des conduits en parallèle.
+- Presets V8, V12 et V24 générés par `tools/gen_multicyl.py`.
+
+### 27.2 Fréquence interne continue de 20 à 192 kHz
+
+Jusqu'ici la fréquence du calcul physique valait 24, 48, 96 ou 192 kHz. Elle est désormais réglable en
+continu de 20 à 192 kHz (`simulation.rate_multiplier` × 48 kHz ; reconstruction du moteur).
+
+- **Sortie audio à 48 kHz quelle que soit la fréquence interne.** 48, 96 et 192 kHz : décimation exacte
+  par demi-bandes (§8.1). 24 kHz : interpolation demi-bande. Toute autre fréquence : rééchantillonneur à
+  rapport quelconque par interpolation à bande limitée (Smith et Gossett, ICASSP 1984 ; Smith, « Digital
+  Audio Resampling », CCRMA 2002) : sinc fenêtré de Kaiser, 24 passages par zéro de chaque côté, coupure à
+  0,45 × min(f_in, 48 kHz), 90 dB de réjection, noyau tabulé à 512 points par échantillon, latence de
+  24/(2·0,45) échantillons d'entrée. Une valeur à moins de 0,25 kHz de 24, 48, 96 ou 192 kHz est
+  ramenée sur elle pour profiter des filtres exacts. Sous 48 kHz le son n'a pas de contenu au-dessus de
+  0,45 × la fréquence interne **[S]**.
+- **Limiteur de positivité des débits de soupape [S]** : le flux d'une face de soupape est calculé une
+  fois par pas et maintenu pendant les sous-pas CFL du conduit de culasse. À grand pas et forte
+  aspiration (7900 tr/min papillon fermé à 20 kHz), il vidait la cellule d'extrémité. Le débit sortant
+  du conduit est limité à 25 % de la masse de la cellule par pas ; le même flux limité est appliqué des
+  deux côtés (conservation exacte). Inactif à 48 kHz (résultats identiques bit à bit).
+- **Limite basse 20 kHz.** À 16 kHz le monocylindre à conduits diverge au ralenti à l'ouverture de la
+  soupape d'admission : la force de pression de la face, maintenue sur 4 sous-pas du conduit, fait osciller
+  la cellule d'extrémité d'un pas à l'autre. Recalculer les faces de soupape à chaque sous-pas du conduit
+  lèverait cette limite et la perte de précision ci-dessous (à faire).
+
+Précision par rapport à 48 kHz (cycles convergés, PMI) :
+
+| Moteur | Régime | 30 kHz | 24 kHz | 20 kHz |
+|---|---|---|---|---|
+| Monocylindre à conduits | 4000 tr/min | 0 % | −2,4 % | −6 % |
+| Monocylindre à conduits | 7000 tr/min | −6 % | −16 % | −24 % |
+| 4 cylindres | 4000 tr/min | — | −2 % | −3 % |
+| Monocylindre sans conduits | 1500 à 7000 tr/min | < 1 % jusqu'à 12 kHz | | |
+
+Vitesse (poste à 6 cœurs, 4000 tr/min, facteur temps réel) :
+
+| Moteur | Cellules | 48 kHz | 24 kHz | 20 kHz |
+|---|---|---|---|---|
+| 4 cylindres | 203 | 1,05 | 1,84 | 1,98 |
+| V8 | 362 | 0,62 à 0,67 | 1,06 | 1,19 |
+| V12 | 490 | 0,43 à 0,54 | 0,84 | 0,92 |
+| V24 | 834 | 0,27 à 0,32 | 0,48 | 0,53 |
+
+Passer de 24 à 20 kHz ne rapporte qu'environ 10 % : le coût des conduits est fixé par la condition CFL
+(par seconde simulée, il ne dépend pas de la fréquence interne ; les sous-pas passent de 18 à 60 par pas
+sur le V24), seuls les cylindres et les frais fixes par pas diminuent. Le V12 et le V24 en temps réel
+demandent donc de réduire le coût des conduits (mailles plus longues à l'échappement) ou les frais fixes
+par pas, ou un poste plus rapide.

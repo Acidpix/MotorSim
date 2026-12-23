@@ -16,6 +16,7 @@ pub mod model;
 pub mod physical;
 pub mod radiation;
 pub mod render;
+pub mod resample;
 pub mod runtime;
 pub mod wav;
 

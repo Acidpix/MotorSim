@@ -101,7 +101,7 @@ impl HalfBandStage {
 }
 
 /// Modified Bessel function of the first kind, order 0, by its power series (Abramowitz and Stegun 9.6.12).
-fn bessel_i0(x: f64) -> f64 {
+pub(crate) fn bessel_i0(x: f64) -> f64 {
     let half_sq = (x / 2.0) * (x / 2.0);
     let mut term = 1.0;
     let mut sum = 1.0;

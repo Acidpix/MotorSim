@@ -220,6 +220,35 @@ impl<'a> ValveFace<'a> {
     }
 }
 
+/// Largest fraction of the end cell's mass that a valve outflow may take from a pipe in one step.
+pub const MAX_OUTFLOW_FRACTION: f64 = 0.25;
+
+/// Positivity limiter on a valve flux held over a step of `dt` **[S]**.
+///
+/// The face flux is computed once per step from the state at its start and held over every CFL
+/// sub-step of the pipe (explicit coupling, architecture §3.3). With a large step (internal rate below
+/// 24 kHz) and a strong suction (high speed, closed throttle: 7900 rpm on the ducted single cylinder at
+/// 20 kHz) the held outflow can take more gas from the end cell than it holds, and the cell empties
+/// and diverges. The outflow is scaled down so that it removes at most [`MAX_OUTFLOW_FRACTION`] of the
+/// end cell's mass per step. Mass, species and energy are scaled together; in the momentum flux only
+/// the convective part `ṁ·u` is scaled, with the face velocity estimated from the end-cell density.
+/// The same limited flux is applied to the pipe and to the volume, so conservation is exact.
+pub fn limit_outflow(f: FaceFlux, end: &EndState, dt: f64) -> FaceFlux {
+    let out = -f.mass * dt;
+    let cell = end.rho * end.area * end.dx;
+    if out <= 0.0 || out <= MAX_OUTFLOW_FRACTION * cell {
+        return f;
+    }
+    let s = MAX_OUTFLOW_FRACTION * cell / out;
+    let u_face = f.mass / (end.rho * end.area).max(1e-30);
+    FaceFlux {
+        mass: f.mass * s,
+        momentum: f.momentum - (1.0 - s) * f.mass * u_face,
+        energy: f.energy * s,
+        species: [f.species[0] * s, f.species[1] * s, f.species[2] * s],
+    }
+}
+
 #[cfg(test)]
 mod fast_law_tests {
     use super::*;

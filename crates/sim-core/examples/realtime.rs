@@ -1,0 +1,40 @@
+//! Real-time factor of a preset: cost of one internal step at 4000 rpm.
+//!
+//! `cargo run --release -p sim-core --example realtime -- <preset> [threads] [rate_khz]`
+//! (`threads` 0 = automatic; `rate_khz` from 20 to 192, default the preset's).
+
+use sim_core::engine::{config::snap_rate, Engine, EngineConfig};
+
+fn main() {
+    let path = std::env::args().nth(1).expect("usage: realtime <preset> [threads] [rate_khz]");
+    let mut cfg = EngineConfig::load(path).expect("preset");
+    cfg.threads = std::env::args().nth(2).and_then(|s| s.parse().ok()).unwrap_or(0);
+    if let Some(khz) = std::env::args().nth(3).and_then(|s| s.parse::<f64>().ok()) {
+        cfg.rate_multiplier = snap_rate(khz / 48.0);
+    }
+    let t = std::time::Instant::now();
+    let mut e = Engine::new(cfg, 4000.0 * std::f64::consts::TAU / 60.0).expect("engine");
+    let build = t.elapsed().as_secs_f64();
+    let substeps = |e: &Engine| e.ducts.as_ref().map_or(0, |d| d.pipes.iter().map(|p| p.substeps()).sum::<u64>());
+    let cells: usize = e.ducts.as_ref().map_or(0, |d| d.pipes.iter().map(|p| p.n_cells()).sum());
+    let threads = e.ducts.as_ref().map_or(1, |d| d.threads());
+    for _ in 0..2000 {
+        e.step().expect("step");
+    }
+    let s0 = substeps(&e);
+    let n = 10_000;
+    let t = std::time::Instant::now();
+    for _ in 0..n {
+        e.step().expect("step");
+    }
+    let per_step = t.elapsed().as_secs_f64() / n as f64;
+    println!(
+        "{} cyl, {cells} cells, {threads} threads, {:.1} kHz: {:.1} µs/step, real-time factor x{:.2} \
+         (build {build:.2} s, {:.2} CFL sub-steps per step)",
+        e.n_cylinders(),
+        1e-3 / e.dt(),
+        per_step * 1e6,
+        e.dt() / per_step,
+        (substeps(&e) - s0) as f64 / n as f64
+    );
+}

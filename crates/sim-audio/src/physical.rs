@@ -38,6 +38,7 @@
 //! construction).
 
 use crate::decimate::{Decimator, Interpolator};
+use crate::resample::Resampler;
 use crate::model::{AcousticFrame, FrameRenderer, ImpactKind, MouthSample, SourceLayout};
 use crate::radiation::{AIR_GAS_CONSTANT, MIN_DISTANCE_M, MonopoleRadiator, speed_of_sound};
 use crate::{AudioError, OUTPUT_RATE_HZ};
@@ -525,21 +526,33 @@ pub struct PhysicalRenderer {
     mouths: Vec<MouthChain>,
     cyls: Vec<CylChain>,
     bank: ModeBank,
-    decimators: Vec<Decimator>,
-    /// ×2 interpolators when the internal rate is 24 kHz (instead of the decimators).
-    interpolators: Vec<Interpolator>,
-    /// Second 48 kHz sample of the last step (24 kHz internal rate), handed out by `pull`.
-    pending: Vec<f32>,
-    has_pending: bool,
+    conv: Conversion,
+    /// 48 kHz frames produced by the last step beyond the first, handed out by `pull` (flat,
+    /// `names.len()` values per frame).
+    queue: Vec<f32>,
+    queue_head: usize,
     acc: Vec<f64>,
 }
 
+/// Conversion of the internal rate to the 48 kHz output.
+#[derive(Debug, Clone)]
+enum Conversion {
+    /// 48, 96 or 192 kHz: exact half-band decimation.
+    Decimate(Vec<Decimator>),
+    /// 24 kHz: half-band interpolation (two output frames per step).
+    Interpolate(Vec<Interpolator>),
+    /// Any other rate: band-limited resampling (zero or more frames per step).
+    Resample(Resampler),
+}
+
 impl PhysicalRenderer {
-    /// Creates the renderer for `layout` at `internal_rate_hz` (0.5, 1, 2 or 4 times 48 kHz; at
-    /// 24 kHz the sound is computed at 24 kHz and interpolated to 48 kHz).
+    /// Creates the renderer for `layout` at `internal_rate_hz` (any rate from 8 to 384 kHz). 48, 96
+    /// and 192 kHz are decimated by exact half-band stages, 24 kHz is interpolated by a half-band
+    /// stage, any other rate goes through the band-limited resampler of [`crate::resample`]; below
+    /// 48 kHz the sound has no content above about 0.45 times the internal rate.
     ///
     /// # Errors
-    /// [`AudioError::UnsupportedRate`] for another rate, [`AudioError::InvalidTemperature`] for a bad
+    /// [`AudioError::UnsupportedRate`] for a rate outside that range, [`AudioError::InvalidTemperature`] for a bad
     /// ambient temperature, [`AudioError::NoSources`] when the layout has neither mouth nor cylinder.
     pub fn new(
         layout: &SourceLayout,
@@ -547,11 +560,10 @@ impl PhysicalRenderer {
         options: AcousticOptions,
     ) -> Result<Self, AudioError> {
         let ff = internal_rate_hz / OUTPUT_RATE_HZ;
-        let factor = ff.round();
-        let half = (ff - 0.5).abs() < 1e-9;
-        if !half && (!(factor == 1.0 || factor == 2.0 || factor == 4.0) || (ff - factor).abs() > 1e-9) {
+        if !(ff.is_finite() && (1.0 / 6.0..=8.0).contains(&ff)) {
             return Err(AudioError::UnsupportedRate(internal_rate_hz));
         }
+        let exact = |x: f64| (ff - x).abs() < 1e-9;
         if !(options.ambient_t.is_finite() && options.ambient_t > 0.0) {
             return Err(AudioError::InvalidTemperature(options.ambient_t));
         }
@@ -615,13 +627,16 @@ impl PhysicalRenderer {
             });
         }
 
-        let decimators = if half {
-            Vec::new()
-        } else {
-            names.iter().map(|_| Decimator::new(factor as u32)).collect::<Result<Vec<_>, _>>()?
-        };
         let n_tracks = names.len();
-        let interpolators = if half { names.iter().map(|_| Interpolator::new()).collect() } else { Vec::new() };
+        let conv = if exact(0.5) {
+            Conversion::Interpolate(names.iter().map(|_| Interpolator::new()).collect())
+        } else if exact(1.0) || exact(2.0) || exact(4.0) {
+            Conversion::Decimate(
+                names.iter().map(|_| Decimator::new(ff.round() as u32)).collect::<Result<Vec<_>, _>>()?,
+            )
+        } else {
+            Conversion::Resample(Resampler::new(n_tracks, fs, OUTPUT_RATE_HZ))
+        };
         Ok(Self {
             opts: options,
             fs,
@@ -636,10 +651,9 @@ impl PhysicalRenderer {
             mouths,
             cyls,
             bank,
-            decimators,
-            interpolators,
-            pending: vec![0.0; n_tracks],
-            has_pending: false,
+            conv,
+            queue: Vec::with_capacity(16 * n_tracks),
+            queue_head: 0,
         })
     }
 
@@ -723,13 +737,14 @@ impl FrameRenderer for PhysicalRenderer {
     }
 
     fn pull(&mut self, out: &mut [f32]) -> bool {
-        if !self.has_pending {
+        let n = self.names.len();
+        if self.queue_head >= self.queue.len() {
             return false;
         }
-        self.has_pending = false;
-        for (o, v) in out.iter_mut().zip(&self.pending) {
+        for (o, v) in out.iter_mut().zip(&self.queue[self.queue_head..self.queue_head + n]) {
             *o = *v;
         }
+        self.queue_head += n;
         true
     }
 
@@ -793,27 +808,37 @@ impl FrameRenderer for PhysicalRenderer {
             self.acc[self.mech_track] += cy.mech_abs.process(p, o.absorption);
         }
 
-        if !self.interpolators.is_empty() {
-            for (t, it) in self.interpolators.iter_mut().enumerate() {
-                let [v0, v1] = it.push(self.acc[t]);
-                if let Some(slot) = out.get_mut(t) {
-                    *slot = (v0 * self.gains[t]) as f32;
+        self.queue.clear();
+        self.queue_head = 0;
+        match &mut self.conv {
+            Conversion::Decimate(ds) => {
+                let mut ready = false;
+                for (t, d) in ds.iter_mut().enumerate() {
+                    if let Some(v) = d.push(self.acc[t]) {
+                        ready = true;
+                        if let Some(slot) = out.get_mut(t) {
+                            *slot = (v * self.gains[t]) as f32;
+                        }
+                    }
                 }
-                self.pending[t] = (v1 * self.gains[t]) as f32;
+                ready
             }
-            self.has_pending = true;
-            return true;
-        }
-        let mut ready = false;
-        for (t, d) in self.decimators.iter_mut().enumerate() {
-            if let Some(v) = d.push(self.acc[t]) {
-                ready = true;
-                if let Some(slot) = out.get_mut(t) {
-                    *slot = (v * self.gains[t]) as f32;
+            Conversion::Interpolate(is) => {
+                for (t, it) in is.iter_mut().enumerate() {
+                    let [v0, v1] = it.push(self.acc[t]);
+                    if let Some(slot) = out.get_mut(t) {
+                        *slot = (v0 * self.gains[t]) as f32;
+                    }
+                    self.queue.push((v1 * self.gains[t]) as f32);
                 }
+                true
+            }
+            Conversion::Resample(r) => {
+                let (gains, queue) = (&self.gains, &mut self.queue);
+                r.push(&self.acc, |frame| queue.extend(frame.iter().zip(gains).map(|(v, g)| (v * g) as f32)));
+                self.pull(out)
             }
         }
-        ready
     }
 }
 
@@ -1133,7 +1158,29 @@ mod tests {
 
     #[test]
     fn rejects_bad_rate() {
-        assert!(PhysicalRenderer::new(&layout([0.0; 3], false), 50_000.0, quiet()).is_err());
+        assert!(PhysicalRenderer::new(&layout([0.0; 3], false), 4_000.0, quiet()).is_err());
+        assert!(PhysicalRenderer::new(&layout([0.0; 3], false), 1e6, quiet()).is_err());
+        assert!(PhysicalRenderer::new(&layout([0.0; 3], false), f64::NAN, quiet()).is_err());
+    }
+
+    #[test]
+    fn any_rate_delivers_48_khz() {
+        for fs in [16_000.0, 24_000.0, 30_000.0, 48_000.0, 72_000.0, 96_000.0, 150_000.0] {
+            let mut r = PhysicalRenderer::new(&layout([0.0; 3], false), fs, quiet()).unwrap();
+            let mut out = vec![0.0f32; r.track_names().len()];
+            let frame = AcousticFrame::default();
+            let mut n = 0usize;
+            for _ in 0..fs as usize {
+                if r.push(&frame, &mut out) {
+                    n += 1;
+                }
+                while r.pull(&mut out) {
+                    n += 1;
+                }
+            }
+            // One second of input gives one second of output, less the converter latency (< 10 ms).
+            assert!((47_500..=48_000).contains(&n), "{fs}: {n} frames");
+        }
     }
 
     #[test]

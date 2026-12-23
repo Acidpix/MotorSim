@@ -868,7 +868,7 @@ impl Engine {
                 } else {
                     0.0
                 };
-                let f = if area > 0.0 { network::valve_flux(gas, area, &vs, end) } else { network::closed_end(end) };
+                let f = if area > 0.0 { network::limit_outflow(network::valve_flux(gas, area, &vs, end), end, self.dt) } else { network::closed_end(end) };
                 aux.port_flux[s] = f;
                 for k in 0..3 {
                     aux.m_in[s][k] -= f.species[k];
@@ -943,6 +943,10 @@ impl Engine {
             if cy.comb.knocking {
                 dmb += mu / KNOCK_BURN_TIME;
             }
+            // Numerical limiter **[S]**: one step never burns more than half of the unburned mass left
+            // (explicit integration of the end of combustion with large steps, 24 kHz). Inactive in
+            // practice at 48 kHz.
+            dmb = dmb.min(0.5 * mu / self.dt);
             if mu <= 1e-14 {
                 dmb = 0.0;
             }
