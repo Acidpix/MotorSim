@@ -1,7 +1,7 @@
 //! Closed and open ends of a pipe (architecture §7.3; Winterbone & Pearson 2000 ch. 3; Levine &
 //! Schwinger 1948 for the end correction).
 
-use super::common::{flux, isentropic_density, isentropic_sound, outgoing_invariant};
+use super::common::{flux, isentropic_pair, outgoing_invariant};
 use super::valve::valve_flux;
 use crate::flow::face::{EndState, FaceFlux, VolumeState};
 use crate::thermo::mixture::{Composition, GasModel};
@@ -61,8 +61,7 @@ impl OpenEnd {
         let g = end.gamma;
         let a_e = end.sound_speed();
         let r_out = outgoing_invariant(end);
-        let a_sub = isentropic_sound(a_e, end.p, self.p_amb, g);
-        let rho_sub = isentropic_density(end.rho, end.p, self.p_amb, g);
+        let (a_sub, rho_sub) = isentropic_pair(a_e, end.rho, end.p, self.p_amb, g);
         let w_sub = r_out - 2.0 * a_sub / (g - 1.0);
 
         if w_sub >= a_sub {

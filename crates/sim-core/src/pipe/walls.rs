@@ -23,6 +23,7 @@ fn annulus(d: f64, t: f64) -> f64 {
     0.25 * PI * ((d + 2.0 * t).powi(2) - d * d)
 }
 
+#[derive(Clone)]
 pub(super) struct WallNodes {
     /// Wall node index of each gas cell.
     pub(super) cell_node: Vec<usize>,
