@@ -16,48 +16,60 @@
 //! face pressure to the reflecting-wall value of [`super::boundary::closed_end`].
 
 use super::boundary::closed_end;
-use super::common::{flux, isentropic_density, isentropic_sound, outgoing_invariant, stagnation_of};
+use super::common::{flux, outgoing_invariant};
 use super::solve::illinois;
 use crate::flow::face::{EndState, FaceFlux, VolumeState};
-use crate::flow::orifice::mass_flow;
 use crate::thermo::mixture::GasModel;
 
 /// Relative tolerance of the face-pressure root.
 const ROOT_TOL: f64 = 1e-10;
 
+/// Relative pressure difference below which the orifice law is linear (same constant and meaning as
+/// the private `REGULARISATION_DP_REL` of [`crate::flow::orifice`], which this module's fast
+/// evaluation must reproduce; checked by a unit test against [`crate::flow::orifice::mass_flow`]).
+const REGULARISATION_DP_REL: f64 = 0.01;
+
 /// Flux into a pipe end from a 0D volume through a valve or port of effective area `cd_area`.
 ///
 /// `cd_area` is `C_D·A_R` in m² (use `C_D = 1` for a plain area). Returns the flux **into the pipe**;
 /// the volume receives the negated mass, energy and species.
+///
+/// The root bracket starts between the pipe-end and the volume pressure (the face pressure lies
+/// between them for all but strongly wave-dominated faces) and is widened geometrically if needed.
 pub fn valve_flux(_gas: &GasModel, cd_area: f64, vol: &VolumeState, end: &EndState) -> FaceFlux {
     let a_eff = if cd_area.is_nan() { 0.0 } else { cd_area.clamp(0.0, end.area) };
     if a_eff <= 0.0 {
         return closed_end(end);
     }
-    let face = ValveFace { vol, end, a_eff, r_out: outgoing_invariant(end) };
-    let residual = |p: f64| face.eval(p).residual;
-
-    // Bracket: the residual decreases with the face pressure, positive near zero and negative at
-    // large pressure (both shown by the monotonicity of the orifice and the characteristic terms).
-    let mut lo = 1e-6 * vol.p;
-    let mut f_lo = residual(lo);
-    for _ in 0..40 {
-        if f_lo > 0.0 {
-            break;
-        }
-        lo *= 0.1;
-        f_lo = residual(lo);
+    let mut face = ValveFace::new(vol, end, a_eff);
+    let mut lo = vol.p.min(end.p);
+    let mut hi = vol.p.max(end.p);
+    if lo.is_nan() || lo <= 0.0 || !hi.is_finite() {
+        return closed_end(end);
     }
-    let mut hi = 2.0 * vol.p.max(end.p);
-    let mut f_hi = residual(hi);
-    for _ in 0..60 {
-        if f_hi < 0.0 {
+    // The residual decreases with the face pressure: positive near zero, negative at large pressure
+    // (monotonicity of the orifice and characteristic terms).
+    let mut f_lo = face.eval(lo).residual;
+    let mut f_hi = if hi > lo { face.eval(hi).residual } else { f_lo };
+    for _ in 0..200 {
+        if f_lo >= 0.0 {
             break;
         }
+        hi = lo;
+        f_hi = f_lo;
+        lo *= 0.5;
+        f_lo = face.eval(lo).residual;
+    }
+    for _ in 0..200 {
+        if f_hi <= 0.0 {
+            break;
+        }
+        lo = hi;
+        f_lo = f_hi;
         hi *= 2.0;
-        f_hi = residual(hi);
+        f_hi = face.eval(hi).residual;
     }
-    let p = illinois(residual, lo, hi, f_lo, f_hi, ROOT_TOL);
+    let p = illinois(|p| face.eval(p).residual, lo, hi, f_lo, f_hi, ROOT_TOL);
 
     let ev = face.eval(p);
     let (y, h_total) = if ev.from_volume { (vol.y, vol.h) } else { (end.y, end.h + 0.5 * end.u_in * end.u_in) };
@@ -65,6 +77,7 @@ pub fn valve_flux(_gas: &GasModel, cd_area: f64, vol: &VolumeState, end: &EndSta
 }
 
 /// Result of one residual evaluation at a trial face pressure.
+#[derive(Clone, Copy)]
 struct Eval {
     /// Mass-balance residual: orifice mass into the pipe minus the face mass flux, kg/s.
     residual: f64,
@@ -76,28 +89,133 @@ struct Eval {
     from_volume: bool,
 }
 
+/// Constants of the Heywood orifice law for one ratio of specific heats.
+#[derive(Clone, Copy)]
+struct OrificeK {
+    gamma: f64,
+    /// `ln` of the critical pressure ratio.
+    ln_crit: f64,
+    /// Choked dimensionless flow `√γ (2/(γ+1))^((γ+1)/(2(γ−1)))`.
+    choked: f64,
+}
+
+impl OrificeK {
+    fn new(g: f64) -> Self {
+        let ln_c = (2.0 / (g + 1.0)).ln();
+        Self { gamma: g, ln_crit: g / (g - 1.0) * ln_c, choked: g.sqrt() * ((g + 1.0) / (2.0 * (g - 1.0)) * ln_c).exp() }
+    }
+
+    /// Mass flow of [`crate::flow::orifice::mass_flow`] from stagnation `(p0, t0, r)` to a sink with
+    /// `ln(p_sink/p0) = ln_ratio`, evaluated with one `exp` pair instead of `powf` calls.
+    #[inline]
+    fn mass(&self, a_eff: f64, p0: f64, t0: f64, r: f64, ln_ratio: f64) -> f64 {
+        if p0.is_nan() || p0 <= 0.0 || ln_ratio >= 0.0 {
+            return 0.0;
+        }
+        let base = a_eff * p0 / (r * t0).sqrt();
+        let g = self.gamma;
+        if ln_ratio <= self.ln_crit {
+            return base * self.choked;
+        }
+        let dp_rel = -ln_ratio.exp_m1();
+        if dp_rel >= REGULARISATION_DP_REL {
+            let x = (ln_ratio / g).exp();
+            let y = (ln_ratio * (g - 1.0) / g).exp();
+            base * x * (2.0 * g / (g - 1.0) * (1.0 - y)).sqrt()
+        } else {
+            let th: f64 = 1.0 - REGULARISATION_DP_REL;
+            let shape = th.powf(1.0 / g) * (2.0 * g / (g - 1.0) * (1.0 - th.powf((g - 1.0) / g))).sqrt();
+            base * shape * (dp_rel / REGULARISATION_DP_REL)
+        }
+    }
+}
+
 struct ValveFace<'a> {
     vol: &'a VolumeState,
     end: &'a EndState,
     a_eff: f64,
     r_out: f64,
+    /// Speed of sound of the end cell, m/s.
+    a_e: f64,
+    /// `ln(p_end/p_vol)`.
+    ln_pe_pv: f64,
+    /// Orifice constants for the volume gas and for the pipe gas (built on first use).
+    k_vol: Option<OrificeK>,
+    k_end: Option<OrificeK>,
+    /// Last evaluation (the root finder returns the iterate it evaluated last).
+    last: Option<(f64, Eval)>,
 }
 
-impl ValveFace<'_> {
-    fn eval(&self, p: f64) -> Eval {
+impl<'a> ValveFace<'a> {
+    fn new(vol: &'a VolumeState, end: &'a EndState, a_eff: f64) -> Self {
+        Self {
+            vol,
+            end,
+            a_eff,
+            r_out: outgoing_invariant(end),
+            a_e: end.sound_speed(),
+            ln_pe_pv: (end.p / vol.p).ln(),
+            k_vol: None,
+            k_end: None,
+            last: None,
+        }
+    }
+
+    fn eval(&mut self, p: f64) -> Eval {
+        if let Some((lp, ev)) = self.last {
+            if lp == p {
+                return ev;
+            }
+        }
+        let ev = self.eval_uncached(p);
+        self.last = Some((p, ev));
+        ev
+    }
+
+    fn eval_uncached(&mut self, p: f64) -> Eval {
         let (vol, end) = (self.vol, self.end);
         let g = end.gamma;
-        let a = isentropic_sound(end.sound_speed(), end.p, p, g);
-        let rho = isentropic_density(end.rho, end.p, p, g);
+        let lr = (p / end.p).max(1e-300).ln();
+        let a = self.a_e * ((g - 1.0) / (2.0 * g) * lr).exp();
+        let rho = end.rho * (lr / g).exp();
         let u = 2.0 * a / (g - 1.0) - self.r_out;
         let ap = end.area;
+        // ln(p/p_vol)
+        let ln_p_pv = lr + self.ln_pe_pv;
         if p < vol.p {
-            let m = mass_flow(self.a_eff, &vol.gas(), p);
+            let k = *self.k_vol.get_or_insert_with(|| OrificeK::new(vol.gamma));
+            let m = k.mass(self.a_eff, vol.p, vol.t, vol.r, ln_p_pv);
             Eval { residual: m - rho * u * ap, mass: m, u, from_volume: true }
         } else {
-            let stag = stagnation_of(p, a, u, end.r, g);
-            let m = mass_flow(self.a_eff, &stag, vol.p);
+            // Isentropic stagnation state of the face (frozen γ and c_p **[S]**).
+            let t = a * a / (g * end.r);
+            let cp = g * end.r / (g - 1.0);
+            let t0 = t + 0.5 * u * u / cp;
+            let ln_tt = (t0 / t).ln();
+            let p0 = p * (g / (g - 1.0) * ln_tt).exp();
+            let k = *self.k_end.get_or_insert_with(|| OrificeK::new(g));
+            let m = k.mass(self.a_eff, p0, t0, end.r, -ln_p_pv - g / (g - 1.0) * ln_tt);
             Eval { residual: -m - rho * u * ap, mass: -m, u, from_volume: false }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fast_law_tests {
+    use super::*;
+    use crate::flow::orifice::{mass_flow, GasState};
+
+    #[test]
+    fn fast_orifice_matches_mass_flow() {
+        for g in [1.25, 1.3, 1.4] {
+            let k = OrificeK::new(g);
+            let up = GasState { p: 2.3e5, t: 450.0, r: 290.0, gamma: g };
+            for ratio in [0.01, 0.3, 0.5, 0.53, 0.7, 0.95, 0.985, 0.995, 0.9999] {
+                let want = mass_flow(2e-4, &up, ratio * up.p);
+                let got = k.mass(2e-4, up.p, up.t, up.r, f64::ln(ratio));
+                assert!(((got - want) / want).abs() < 1e-12, "g {g} ratio {ratio}: {got} vs {want}");
+            }
+            assert_eq!(k.mass(2e-4, up.p, up.t, up.r, 0.0), 0.0);
         }
     }
 }

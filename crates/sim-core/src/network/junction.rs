@@ -8,7 +8,7 @@
 //!
 //! Directional losses [SE] are not implemented (off by default in the architecture).
 
-use super::common::{flux, isentropic_density, isentropic_sound, outgoing_invariant};
+use super::common::{flux, isentropic_pair, outgoing_invariant};
 use super::solve::illinois;
 use crate::flow::face::{EndState, FaceFlux};
 use crate::thermo::mixture::GasModel;
@@ -18,11 +18,51 @@ const ROOT_TOL: f64 = 1e-11;
 
 /// Mass flow into the pipe of one branch at junction pressure `p`, and its face velocity.
 fn branch(e: &EndState, p: f64) -> (f64, f64) {
+    let (m, u, _) = branch_d(e, p);
+    (m, u)
+}
+
+/// [`branch`] plus the derivative `dṁ/dp` of the branch mass flow (closed form: with `u = 2a/(γ−1) − R`,
+/// `ρ ∝ p^(1/γ)` and `a ∝ p^((γ−1)/2γ)`, `d(ρuA)/dp = ρ(u + a)A/(γp)`).
+#[inline]
+fn branch_d(e: &EndState, p: f64) -> (f64, f64, f64) {
     let g = e.gamma;
-    let a = isentropic_sound(e.sound_speed(), e.p, p, g);
-    let rho = isentropic_density(e.rho, e.p, p, g);
+    let (a, rho) = isentropic_pair(e.sound_speed(), e.rho, e.p, p, g);
     let u = 2.0 * a / (g - 1.0) - outgoing_invariant(e);
-    (rho * u * e.area, u)
+    (rho * u * e.area, u, rho * (u + a) * e.area / (g * p))
+}
+
+/// Root of `Σ ṁ_k(p) = 0` by safeguarded Newton iteration from `p0` (the sum increases with `p`);
+/// `None` if it does not converge, in which case the caller falls back to bracketing.
+fn newton_root(ends: &[EndState], p0: f64) -> Option<f64> {
+    let (mut lo, mut hi) = (0.0_f64, f64::INFINITY);
+    let mut p = p0;
+    for _ in 0..40 {
+        let (mut f, mut df) = (0.0, 0.0);
+        for e in ends {
+            let (m, _, d) = branch_d(e, p);
+            f += m;
+            df += d;
+        }
+        if f == 0.0 {
+            return Some(p);
+        }
+        if f > 0.0 {
+            hi = p;
+        } else {
+            lo = p;
+        }
+        let mut pn = p - f / df;
+        if !(pn > lo && pn < hi) {
+            pn = if hi.is_finite() { 0.5 * (lo + hi) } else { 2.0 * lo.max(p) };
+        }
+        let dp = (pn - p).abs();
+        p = pn;
+        if dp <= ROOT_TOL * p {
+            return Some(p);
+        }
+    }
+    None
 }
 
 /// Fluxes into each pipe end of a constant-pressure junction.
@@ -37,6 +77,9 @@ pub fn junction_fluxes(_gas: &GasModel, ends: &[EndState], out: &mut [FaceFlux])
     }
     let p_ref = ends[..n].iter().map(|e| e.p).sum::<f64>() / n as f64;
     let sum_mass = |p: f64| ends[..n].iter().map(|e| branch(e, p).0).sum::<f64>();
+    if let Some(p_j) = newton_root(&ends[..n], p_ref) {
+        return assemble(&ends[..n], &mut out[..n], p_j);
+    }
 
     let mut lo = 1e-3 * p_ref;
     let mut f_lo = sum_mass(lo);
@@ -63,14 +106,24 @@ pub fn junction_fluxes(_gas: &GasModel, ends: &[EndState], out: &mut [FaceFlux])
         return;
     }
     let p_j = illinois(sum_mass, lo, hi, f_lo, f_hi, ROOT_TOL);
+    assemble(&ends[..n], &mut out[..n], p_j);
+}
 
+/// Fluxes into the branches of a junction at pressure `p_j`.
+fn assemble(ends: &[EndState], out: &mut [FaceFlux], p_j: f64) {
+    // Branch flows are evaluated once (the first 8 are cached; larger junctions recompute).
+    let mut cache = [(0.0, 0.0); 8];
+    for (c, e) in cache.iter_mut().zip(ends) {
+        *c = branch(e, p_j);
+    }
+    let get = |k: usize| if k < cache.len() { cache[k] } else { branch(&ends[k], p_j) };
     // Mixture of the gas leaving the pipes (into the junction).
     let mut leaving = 0.0;
     let mut h_sum = 0.0;
     let mut y_sum = [0.0; 3];
     let mut entering = 0.0;
-    for e in &ends[..n] {
-        let (m, _) = branch(e, p_j);
+    for (k, e) in ends.iter().enumerate() {
+        let (m, _) = get(k);
         if m < 0.0 {
             let w = -m;
             leaving += w;
@@ -90,8 +143,8 @@ pub fn junction_fluxes(_gas: &GasModel, ends: &[EndState], out: &mut [FaceFlux])
     // Scale the entering flows so that they balance the leaving ones exactly.
     let scale = if entering > 0.0 && leaving > 0.0 { leaving / entering } else { 0.0 };
 
-    for (o, e) in out[..n].iter_mut().zip(&ends[..n]) {
-        let (m, u) = branch(e, p_j);
+    for (k, (o, e)) in out.iter_mut().zip(ends).enumerate() {
+        let (m, u) = get(k);
         let h_total = e.h + 0.5 * e.u_in * e.u_in;
         *o = if m < 0.0 {
             flux(m, &e.y, h_total, u, p_j, e.area)
