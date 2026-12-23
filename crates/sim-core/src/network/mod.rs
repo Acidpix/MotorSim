@@ -1,1 +1,30 @@
-//! Boundary conditions and 0D volumes of the gas network (milestone 2, architecture §3.2, §7.3).
+//! Boundary conditions and 0D volumes of the gas network (architecture §3.2, §4.5, §7.3).
+//!
+//! Every boundary model reads the [`EndState`](crate::flow::face::EndState) of the pipe cell next to the
+//! face (and the [`VolumeState`](crate::flow::face::VolumeState) of a 0D volume if any) and returns the
+//! [`FaceFlux`](crate::flow::face::FaceFlux) to apply to the pipe. The volume receives the opposite flux.
+//!
+//! Method summary (Winterbone & Pearson 2000, ch. 2–3; Benson 1982):
+//! - the pipe contributes its outgoing Riemann invariant `R = w + 2a/(γ−1)` (w: velocity towards the face),
+//!   which is carried unchanged from the cell centre to the face;
+//! - the face pressure is the unknown of a bracketed 1D solve, where the orifice flow (Heywood App. C)
+//!   and the characteristic relation must agree on the mass crossing the face;
+//! - the entropy of the face gas is that of the upstream side **[S]**.
+
+mod common;
+mod solve;
+
+pub mod boundary;
+pub mod junction;
+pub mod throttle;
+pub mod valve;
+pub mod volume;
+
+#[cfg(test)]
+mod tests;
+
+pub use boundary::{closed_end, OpenEnd};
+pub use junction::junction_fluxes;
+pub use throttle::{orifice_between, Throttle};
+pub use valve::valve_flux;
+pub use volume::{volume_pipe_flux, Volume0D};
