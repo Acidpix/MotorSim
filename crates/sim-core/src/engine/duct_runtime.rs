@@ -271,6 +271,11 @@ impl DuctRuntime {
         self.end(self.valve_port[matches!(kind, ValveKind::Exhaust) as usize])
     }
 
+    /// Pressure and temperature of every volume (last snapshot), Pa and K.
+    pub fn volume_states(&self) -> Vec<(f64, f64)> {
+        self.vol_state.iter().map(|v| (v.p, v.t)).collect()
+    }
+
     /// Smallest stable step of all pipes, s.
     pub fn max_stable_dt(&self) -> f64 {
         self.pipes.iter().map(Pipe::max_stable_dt).fold(f64::INFINITY, f64::min)

@@ -1,5 +1,17 @@
-//! Desktop application. Placeholder until milestone 4 (egui UI).
+//! MotorSim desktop application (milestone 4). Owner of this file: app agent.
+#![allow(dead_code)] // skeleton: modules are wired by the app agent
 
-fn main() {
-    println!("MotorSim UI arrives in milestone 4. Try: cargo run --release -p sim-core --example single_cylinder");
+use eframe::egui;
+
+mod bench;
+mod plots;
+mod spectrum;
+mod view2d;
+
+fn main() -> eframe::Result<()> {
+    eframe::run_simple_native("MotorSim", eframe::NativeOptions::default(), |ctx, _frame| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.heading("MotorSim");
+        });
+    })
 }

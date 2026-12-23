@@ -624,6 +624,26 @@ impl SingleCylinderEngine {
         }
     }
 
+    /// Current lift of valve `i`, m (decompressor included).
+    pub fn valve_lift(&self, i: usize) -> f64 {
+        self.lift(i, self.x.theta)
+    }
+
+    /// Gap between piston crown and deck plane at TDC, m.
+    pub fn deck_gap(&self) -> f64 {
+        self.deck_gap
+    }
+
+    /// Burned fraction of the charge given the burned-zone mass (0 outside combustion).
+    pub(crate) fn burned_fraction(&self, burned: f64) -> f64 {
+        if self.comb.active && self.comb.m_charge > 0.0 { (burned / self.comb.m_charge).clamp(0.0, 1.0) } else { 0.0 }
+    }
+
+    /// Flame radius around each plug, m (0 outside combustion).
+    pub fn current_flame_radius(&self) -> f64 {
+        self.flame_radius(&self.x.st, &self.th, self.x.m_e, self.gap(self.x.theta))
+    }
+
     fn any_valve_open(&self, theta: f64) -> bool {
         (0..self.cfg.layout.valves.len()).any(|i| self.lift(i, theta) > 0.0)
     }
@@ -862,7 +882,7 @@ impl SingleCylinderEngine {
         self.th = self.x.st.thermo(&self.gas, self.mode, v, &th1)?;
 
         self.book(&a, dt);
-        self.events(&prev)?;
+        self.events(&prev, &a)?;
         Ok(())
     }
 
@@ -911,7 +931,7 @@ impl SingleCylinderEngine {
         ((cur - target) / CYCLE).floor() > ((prev - target) / CYCLE).floor()
     }
 
-    fn events(&mut self, prev: &X) -> Result<(), SimError> {
+    fn events(&mut self, prev: &X, a: &Aux) -> Result<(), SimError> {
         let (t0, t1) = (prev.theta, self.x.theta);
         let v = self.cfg.kin.volume(t1);
 
@@ -1007,7 +1027,6 @@ impl SingleCylinderEngine {
             let first = |k: ValveKind| self.cfg.layout.valves.iter().position(|vv| std::mem::discriminant(&vv.kind) == std::mem::discriminant(&k));
             let li = first(ValveKind::Intake).map(|i| self.lift(i, t1)).unwrap_or(0.0);
             let le = first(ValveKind::Exhaust).map(|i| self.lift(i, t1)).unwrap_or(0.0);
-            let (_, a, _) = self.deriv(&self.x, &self.th)?;
             self.trace.push(TracePoint {
                 angle_deg: Self::angle_atdc_deg(t1),
                 p: self.th.p,

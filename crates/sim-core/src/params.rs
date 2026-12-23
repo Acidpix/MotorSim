@@ -1,122 +1,376 @@
-//! Parameter metadata registry (architecture §9).
+//! Parameter registry (architecture §9).
 //!
-//! Each adjustable parameter declares its unit, bounds, tooltip, whether it applies to the current
-//! engine configuration and how a change is applied. The UI (milestone 4) is generated from this
-//! registry; `sim-core` uses it to validate changes.
+//! Each adjustable parameter declares its unit, bounds, tooltip, group and how a change is applied.
+//! The UI is generated from this registry. Values are SI; `display_scale` converts to the displayed
+//! unit (`display = si · scale + offset`).
+//!
+//! - [`registry`] lists the parameters of an engine configuration (fixed ones plus one entry per pipe
+//!   and volume of its duct system);
+//! - [`get`] / [`set`] read and write a parameter in an [`EngineConfig`] (`set` re-derives what depends
+//!   on it, e.g. the slider-crank for the bore, the head layout for valve counts);
+//! - [`apply_hot`] applies a [`ApplyKind::Hot`] parameter to a running engine without rebuilding it.
+
+use crate::engine::config::EngineConfig;
+use crate::engine::SingleCylinderEngine;
+use crate::kinematics::SliderCrank;
+use crate::units::{Angle, Length};
+use std::f64::consts::TAU;
 
 /// How a parameter change takes effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApplyKind {
-    /// At the next time step.
+    /// At the next time step, on the running engine ([`apply_hot`]).
     Hot,
-    /// At the next cycle, after background recomputation (e.g. flame tables).
-    Deferred,
-    /// Requires conservative remeshing of 1D pipes.
-    Remesh,
-    /// Requires rebuilding the engine (audio cross-fade).
+    /// Requires rebuilding the engine from the modified configuration (audio cross-fade).
     Rebuild,
 }
 
-/// Engine features used to hide parameters that do not apply.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Features {
-    /// Spark ignition (false: compression ignition).
-    pub spark_ignition: bool,
-    /// Poppet valves present.
-    pub poppet_valves: bool,
-    /// Combustion model is the turbulent flame (false: Wiebe).
-    pub flame_model: bool,
-    /// Knock model enabled.
-    pub knock_model: bool,
-}
-
 /// Metadata of one adjustable parameter.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ParamSpec {
-    /// Stable identifier (dotted path, same as the preset key).
-    pub id: &'static str,
+    /// Identifier (dotted path, same as the preset key where one exists).
+    pub id: String,
+    /// Group shown as a collapsible section in the UI.
+    pub group: &'static str,
     /// Short label.
-    pub label: &'static str,
-    /// Display unit (values are stored in SI; `display_scale` converts SI → display).
+    pub label: String,
+    /// Display unit.
     pub unit: &'static str,
-    /// SI value × `display_scale` = displayed value.
+    /// Display value = SI value × `display_scale` + `display_offset`.
     pub display_scale: f64,
+    /// See `display_scale`.
+    pub display_offset: f64,
     /// Minimum, SI.
     pub min: f64,
     /// Maximum, SI.
     pub max: f64,
+    /// Integer-valued parameter (counts).
+    pub integer: bool,
     /// Tooltip.
-    pub tooltip: &'static str,
-    /// Applicability predicate.
-    pub applicable: fn(&Features) -> bool,
+    pub tooltip: String,
     /// How a change is applied.
     pub apply: ApplyKind,
 }
 
 impl ParamSpec {
-    /// Clamps a value to the bounds.
+    /// Clamps a value to the bounds (and rounds integer parameters).
     pub fn clamp(&self, v: f64) -> f64 {
-        v.clamp(self.min, self.max)
+        let v = v.clamp(self.min, self.max);
+        if self.integer { v.round() } else { v }
+    }
+
+    /// SI → display.
+    pub fn to_display(&self, si: f64) -> f64 {
+        si * self.display_scale + self.display_offset
+    }
+
+    /// Display → SI.
+    pub fn from_display(&self, d: f64) -> f64 {
+        (d - self.display_offset) / self.display_scale
     }
 }
 
-fn always(_: &Features) -> bool {
-    true
-}
-fn spark(f: &Features) -> bool {
-    f.spark_ignition
-}
-fn valves(f: &Features) -> bool {
-    f.poppet_valves
-}
-fn wiebe(f: &Features) -> bool {
-    f.spark_ignition && !f.flame_model
-}
-fn flame(f: &Features) -> bool {
-    f.spark_ignition && f.flame_model
-}
-fn knock(f: &Features) -> bool {
-    f.spark_ignition && f.knock_model
-}
-
+const RPM: f64 = 60.0 / TAU;
 const DEG: f64 = 180.0 / std::f64::consts::PI;
 
-/// Parameters of the single-cylinder four-stroke spark-ignition engine (milestone 1).
-pub fn single_cylinder_si() -> Vec<ParamSpec> {
-    vec![
-        ParamSpec { id: "operating.speed", label: "Engine speed", unit: "rpm", display_scale: 60.0 / std::f64::consts::TAU, min: 500.0 * std::f64::consts::TAU / 60.0, max: 12_000.0 * std::f64::consts::TAU / 60.0, tooltip: "Crankshaft speed held by the dynamometer.", applicable: always, apply: ApplyKind::Hot },
-        ParamSpec { id: "mixture.phi", label: "Equivalence ratio", unit: "-", display_scale: 1.0, min: 0.6, max: 1.5, tooltip: "Fuel/air ratio divided by the stoichiometric ratio (1 = stoichiometric, > 1 rich).", applicable: spark, apply: ApplyKind::Hot },
-        ParamSpec { id: "ignition.advance", label: "Spark advance", unit: "deg BTDC", display_scale: DEG, min: -10f64.to_radians(), max: 60f64.to_radians(), tooltip: "Crank angle before top dead centre at which the plugs fire.", applicable: spark, apply: ApplyKind::Hot },
-        ParamSpec { id: "ignition.n_plugs", label: "Spark plugs per cylinder", unit: "-", display_scale: 1.0, min: 1.0, max: 4.0, tooltip: "More plugs start more flame fronts: faster combustion, less knock.", applicable: spark, apply: ApplyKind::Deferred },
-        ParamSpec { id: "ignition.wiebe_duration", label: "Wiebe burn duration", unit: "deg", display_scale: DEG, min: 20f64.to_radians(), max: 120f64.to_radians(), tooltip: "0-100 % burn duration of the Wiebe law (semi-empirical).", applicable: wiebe, apply: ApplyKind::Hot },
-        ParamSpec { id: "ignition.turbulence_cu", label: "Turbulence intensity factor", unit: "-", display_scale: 1.0, min: 0.1, max: 2.0, tooltip: "u' = C_u·S̄p·(ρ/ρ_IVC)^(1/3) (semi-empirical).", applicable: flame, apply: ApplyKind::Hot },
-        ParamSpec { id: "mixture.octane", label: "Octane number", unit: "-", display_scale: 1.0, min: 70.0, max: 110.0, tooltip: "Fuel octane number used by the knock delay correlation (Douaud-Eyzat).", applicable: knock, apply: ApplyKind::Hot },
-        ParamSpec { id: "geometry.compression_ratio", label: "Compression ratio", unit: "-", display_scale: 1.0, min: 6.0, max: 16.0, tooltip: "(V_d + V_c)/V_c.", applicable: always, apply: ApplyKind::Rebuild },
-        ParamSpec { id: "valves.n_intake", label: "Intake valves", unit: "-", display_scale: 1.0, min: 1.0, max: 5.0, tooltip: "Number of intake valves per cylinder.", applicable: valves, apply: ApplyKind::Rebuild },
-        ParamSpec { id: "valves.n_exhaust", label: "Exhaust valves", unit: "-", display_scale: 1.0, min: 1.0, max: 4.0, tooltip: "Number of exhaust valves per cylinder.", applicable: valves, apply: ApplyKind::Rebuild },
-        ParamSpec { id: "valves.intake_opening", label: "Intake opening", unit: "deg", display_scale: DEG, min: 0.0, max: 720f64.to_radians(), tooltip: "Crank angle (0 = firing TDC) at which the intake cam event starts.", applicable: valves, apply: ApplyKind::Hot },
-        ParamSpec { id: "valves.exhaust_opening", label: "Exhaust opening", unit: "deg", display_scale: DEG, min: 0.0, max: 720f64.to_radians(), tooltip: "Crank angle (0 = firing TDC) at which the exhaust cam event starts.", applicable: valves, apply: ApplyKind::Hot },
-        ParamSpec { id: "ambient.temperature", label: "Ambient temperature", unit: "°C", display_scale: 1.0, min: 233.15, max: 323.15, tooltip: "Air temperature (intake and cooling).", applicable: always, apply: ApplyKind::Hot },
-        ParamSpec { id: "thermal.acceleration", label: "Thermal acceleration", unit: "×", display_scale: 1.0, min: 1.0, max: 1000.0, tooltip: "Divides wall heat capacities to warm up faster. Transient is non-physical when > 1; steady state is exact.", applicable: always, apply: ApplyKind::Hot },
-    ]
+#[allow(clippy::too_many_arguments)]
+fn p(id: &str, group: &'static str, label: &str, unit: &'static str, scale: f64, min: f64, max: f64, apply: ApplyKind, tooltip: &str) -> ParamSpec {
+    ParamSpec {
+        id: id.into(),
+        group,
+        label: label.into(),
+        unit,
+        display_scale: scale,
+        display_offset: 0.0,
+        min,
+        max,
+        integer: false,
+        tooltip: tooltip.into(),
+        apply,
+    }
+}
+
+fn count(id: &str, group: &'static str, label: &str, min: f64, max: f64, tooltip: &str) -> ParamSpec {
+    ParamSpec { integer: true, ..p(id, group, label, "", 1.0, min, max, ApplyKind::Rebuild, tooltip) }
+}
+
+/// Parameters of an engine configuration.
+pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
+    use ApplyKind::{Hot, Rebuild};
+    let mut r = vec![
+        p("controls.throttle", "Controls", "Throttle", "%", 100.0, 0.0, 1.0, Hot, "Butterfly opening command."),
+        p("controls.idle_throttle", "Controls", "Idle stop", "%", 100.0, 0.0, 0.3, Hot, "Opening left by the idle stop screw when the throttle is released."),
+        p("ignition.advance", "Ignition", "Spark advance", "° BTDC", DEG, (-10f64).to_radians(), 60f64.to_radians(), Hot, "Advance from `full advance speed` upwards."),
+        p("ignition.cranking_advance", "Ignition", "Cranking advance", "° BTDC", DEG, (-10f64).to_radians(), 30f64.to_radians(), Hot, "Advance while cranking and at low speed."),
+        p("ignition.rev_limit", "Ignition", "Rev limiter", "rpm", RPM, 1000.0 / RPM, 20_000.0 / RPM, Hot, "Ignition is cut above this speed."),
+        count("ignition.n_plugs", "Ignition", "Spark plugs", 1.0, 4.0, "Plugs per cylinder: more flame fronts, faster combustion, less knock."),
+        p("ignition.cyclic_variability", "Ignition", "Cycle-to-cycle variability", "σ ln u′", 1.0, 0.0, 0.5, Hot, "Random variation of the in-cylinder turbulence from cycle to cycle [SE]."),
+        p("mixture.octane", "Mixture", "Octane number", "", 1.0, 70.0, 110.0, Hot, "Knock resistance (Douaud-Eyzat delay)."),
+        p("mixture.phi", "Mixture", "Equivalence ratio", "", 1.0, 0.6, 1.6, Rebuild, "Fuel/air ratio over stoichiometric (1 = stoichiometric, > 1 rich)."),
+        p("starter.free_speed", "Starter", "Starter speed (no load)", "rpm", RPM, 50.0 / RPM, 1500.0 / RPM, Hot, "No-load cranking speed at the crankshaft."),
+        p("starter.stall_torque", "Starter", "Starter stall torque", "N·m", 1.0, 5.0, 400.0, Hot, "Starter torque at the crankshaft at standstill."),
+        p("starter.battery_voltage", "Starter", "Battery voltage", "V", 1.0, 6.0, 14.5, Hot, "Open-circuit voltage: a weak battery cranks slower."),
+        p("starter.decompressor_lift", "Starter", "Decompressor lift", "mm", 1e3, 0.0, 3e-3, Hot, "Exhaust valve lift during compression below the cut-out speed (0 = no decompressor)."),
+        p("geometry.bore", "Geometry", "Bore", "mm", 1e3, 40e-3, 140e-3, Rebuild, "Cylinder diameter."),
+        p("geometry.stroke", "Geometry", "Stroke", "mm", 1e3, 30e-3, 140e-3, Rebuild, "Piston stroke."),
+        p("geometry.rod_length", "Geometry", "Rod length", "mm", 1e3, 60e-3, 300e-3, Rebuild, "Connecting-rod centre distance."),
+        p("geometry.compression_ratio", "Geometry", "Compression ratio", "", 1.0, 6.0, 16.0, Rebuild, "(V_d + V_c)/V_c."),
+        count("valves.n_intake", "Valves", "Intake valves", 1.0, 5.0, "Intake valves per cylinder."),
+        count("valves.n_exhaust", "Valves", "Exhaust valves", 1.0, 4.0, "Exhaust valves per cylinder."),
+        p("valves.intake_opening", "Valves", "Intake cam event start", "°", DEG, 0.0, 720f64.to_radians(), Hot, "Crank angle (0 = firing TDC) where the intake cam event (with ramps) starts."),
+        p("valves.intake_duration", "Valves", "Intake duration", "°", DEG, 120f64.to_radians(), 360f64.to_radians(), Hot, "Intake cam event duration, ramps included."),
+        p("valves.intake_max_lift", "Valves", "Intake lift", "mm", 1e3, 2e-3, 16e-3, Hot, "Maximum intake valve lift."),
+        p("valves.exhaust_opening", "Valves", "Exhaust cam event start", "°", DEG, 0.0, 720f64.to_radians(), Hot, "Crank angle (0 = firing TDC) where the exhaust cam event starts."),
+        p("valves.exhaust_duration", "Valves", "Exhaust duration", "°", DEG, 120f64.to_radians(), 360f64.to_radians(), Hot, "Exhaust cam event duration, ramps included."),
+        p("valves.exhaust_max_lift", "Valves", "Exhaust lift", "mm", 1e3, 2e-3, 16e-3, Hot, "Maximum exhaust valve lift."),
+        p("inertia.flywheel", "Inertia", "Flywheel inertia", "kg·cm²", 1e4, 0.005, 1.0, Hot, "Crankshaft + flywheel moment of inertia."),
+        ParamSpec { display_offset: -273.15, ..p("thermal.ambient_temperature", "Thermal", "Ambient temperature", "°C", 1.0, 233.15, 323.15, Rebuild, "Air temperature (intake, cooling).") },
+        p("thermal.acceleration", "Thermal", "Thermal acceleration", "×", 1.0, 1.0, 1000.0, Hot, "Divides wall heat capacities to warm up faster (non-physical transient when > 1)."),
+        count("simulation.rate_multiplier", "Simulation", "Internal rate (× 48 kHz)", 1.0, 4.0, "1 = real time on one core; 2 or 4 = finer (offline)."),
+    ];
+    if let Some(d) = &cfg.ducts {
+        for pp in &d.pipes {
+            r.push(p(&format!("pipe.{}.length", pp.name), "Ducts", &format!("{} length", pp.name), "mm", 1e3, 10e-3, 3.0, Rebuild, "Pipe length."));
+            r.push(p(&format!("pipe.{}.diameter", pp.name), "Ducts", &format!("{} diameter", pp.name), "mm", 1e3, 5e-3, 200e-3, Rebuild, "Mean diameter (tapers keep their ratio)."));
+        }
+        for v in &d.volumes {
+            r.push(p(&format!("volume.{}.volume", v.name), "Ducts", &format!("{} volume", v.name), "L", 1e3, 0.05e-3, 100e-3, Rebuild, "Volume of the chamber."));
+        }
+        for l in &d.links {
+            if let crate::engine::ducts::DuctLink::Orifice { a, .. } = l {
+                let name = &d.pipes[a.pipe].name;
+                r.push(p(&format!("orifice.{name}.diameter"), "Ducts", &format!("Restriction after {name}"), "mm", 1e3, 2e-3, 200e-3, Rebuild, "Diameter of the fixed restriction (silencer core, baffle)."));
+            }
+        }
+    }
+    r
+}
+
+/// Splits `kind.name.field` (pipe, volume and orifice parameters).
+fn pipe_name(id: &str) -> Option<(&str, &str, &str)> {
+    let (kind, rest) = id.split_once('.')?;
+    let (name, field) = rest.rsplit_once('.')?;
+    Some((kind, name, field))
+}
+
+/// Reads a parameter (SI) from a configuration.
+pub fn get(cfg: &EngineConfig, id: &str) -> Option<f64> {
+    Some(match id {
+        "controls.throttle" => cfg.throttle,
+        "controls.idle_throttle" => cfg.idle_throttle,
+        "ignition.advance" => cfg.advance,
+        "ignition.cranking_advance" => cfg.cranking_advance,
+        "ignition.rev_limit" => cfg.rev_limit.min(20_000.0 / RPM),
+        "ignition.n_plugs" => cfg.layout.plugs.len() as f64,
+        "ignition.cyclic_variability" => cfg.cyclic_variability,
+        "mixture.octane" => cfg.octane,
+        "mixture.phi" => cfg.phi,
+        "starter.free_speed" => cfg.starter.free_speed,
+        "starter.stall_torque" => cfg.starter.stall_torque,
+        "starter.battery_voltage" => cfg.starter.battery_voltage,
+        "starter.decompressor_lift" => if cfg.decompressor.enabled { cfg.decompressor.lift } else { 0.0 },
+        "geometry.bore" => cfg.kin.bore.si(),
+        "geometry.stroke" => cfg.kin.stroke.si(),
+        "geometry.rod_length" => cfg.kin.rod_length.si(),
+        "geometry.compression_ratio" => cfg.kin.compression_ratio,
+        "valves.n_intake" => cfg.layout.intake_valves().count() as f64,
+        "valves.n_exhaust" => cfg.layout.exhaust_valves().count() as f64,
+        "valves.intake_opening" => cfg.intake_law.opening.si(),
+        "valves.intake_duration" => cfg.intake_law.duration.si(),
+        "valves.intake_max_lift" => cfg.intake_law.max_lift.si(),
+        "valves.exhaust_opening" => cfg.exhaust_law.opening.si(),
+        "valves.exhaust_duration" => cfg.exhaust_law.duration.si(),
+        "valves.exhaust_max_lift" => cfg.exhaust_law.max_lift.si(),
+        "inertia.flywheel" => cfg.crank.j0,
+        "thermal.ambient_temperature" => cfg.ambient_temperature,
+        "thermal.acceleration" => cfg.thermal_acceleration,
+        "simulation.rate_multiplier" => cfg.rate_multiplier as f64,
+        _ => {
+            let (kind, name, field) = pipe_name(id)?;
+            let d = cfg.ducts.as_ref()?;
+            match (kind, field) {
+                ("pipe", "length") => d.pipes.iter().find(|p| p.name == name)?.length,
+                ("pipe", "diameter") => {
+                    let p = d.pipes.iter().find(|p| p.name == name)?;
+                    0.5 * (p.d_left + p.d_right)
+                }
+                ("volume", "volume") => d.volumes.iter().find(|v| v.name == name)?.volume,
+                ("orifice", "diameter") => {
+                    let i = d.pipes.iter().position(|p| p.name == name)?;
+                    d.links.iter().find_map(|l| match l {
+                        crate::engine::ducts::DuctLink::Orifice { a, diameter, .. } if a.pipe == i => Some(*diameter),
+                        _ => None,
+                    })?
+                }
+                _ => return None,
+            }
+        }
+    })
+}
+
+/// Writes a parameter (SI) into a configuration and re-derives what depends on it.
+pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
+    let kin = |cfg: &EngineConfig, bore: f64, stroke: f64, rod: f64, cr: f64| {
+        SliderCrank::new(Length::new(bore), Length::new(stroke), Length::new(rod), cfg.kin.pin_offset, cr).map_err(|e| e.to_string())
+    };
+    match id {
+        "controls.throttle" => cfg.throttle = v.clamp(0.0, 1.0),
+        "controls.idle_throttle" => cfg.idle_throttle = v.clamp(0.0, 1.0),
+        "ignition.advance" => cfg.advance = v,
+        "ignition.cranking_advance" => cfg.cranking_advance = v,
+        "ignition.rev_limit" => cfg.rev_limit = v,
+        "ignition.cyclic_variability" => cfg.cyclic_variability = v.max(0.0),
+        "mixture.octane" => cfg.octane = v,
+        "mixture.phi" => cfg.phi = v,
+        "starter.free_speed" => cfg.starter.free_speed = v,
+        "starter.stall_torque" => cfg.starter.stall_torque = v,
+        "starter.battery_voltage" => cfg.starter.battery_voltage = v,
+        "starter.decompressor_lift" => {
+            cfg.decompressor.enabled = v > 0.0;
+            if v > 0.0 {
+                cfg.decompressor.lift = v;
+            }
+        }
+        "geometry.bore" | "geometry.stroke" | "geometry.rod_length" | "geometry.compression_ratio" => {
+            let (mut b, mut s, mut r, mut cr) = (cfg.kin.bore.si(), cfg.kin.stroke.si(), cfg.kin.rod_length.si(), cfg.kin.compression_ratio);
+            match id {
+                "geometry.bore" => b = v,
+                "geometry.stroke" => s = v,
+                "geometry.rod_length" => r = v,
+                _ => cr = v,
+            }
+            let k = kin(cfg, b, s, r, cr)?;
+            let mut c = cfg.clone();
+            c.kin = k;
+            c.chamber.bore = c.kin.bore;
+            if c.chamber.gap_for_volume(c.kin.clearance_volume()).is_none() {
+                return Err("compression ratio too high for the chamber shape".into());
+            }
+            if id == "geometry.bore" {
+                c.layout.bore = c.kin.bore;
+                let (ni, ne, np) = (c.layout.intake_valves().count(), c.layout.exhaust_valves().count(), c.layout.plugs.len());
+                c = c.with_counts(ni, ne, np).map_err(|e| e.to_string())?;
+            }
+            *cfg = c;
+        }
+        "valves.n_intake" | "valves.n_exhaust" | "ignition.n_plugs" => {
+            let (mut ni, mut ne, mut np) = (cfg.layout.intake_valves().count(), cfg.layout.exhaust_valves().count(), cfg.layout.plugs.len());
+            let n = v.round().max(0.0) as usize;
+            match id {
+                "valves.n_intake" => ni = n,
+                "valves.n_exhaust" => ne = n,
+                _ => np = n,
+            }
+            *cfg = cfg.with_counts(ni, ne, np).map_err(|e| e.to_string())?;
+        }
+        "valves.intake_opening" => cfg.intake_law.opening = Angle::new(v),
+        "valves.intake_duration" => cfg.intake_law.duration = Angle::new(v),
+        "valves.intake_max_lift" => cfg.intake_law.max_lift = Length::new(v),
+        "valves.exhaust_opening" => cfg.exhaust_law.opening = Angle::new(v),
+        "valves.exhaust_duration" => cfg.exhaust_law.duration = Angle::new(v),
+        "valves.exhaust_max_lift" => cfg.exhaust_law.max_lift = Length::new(v),
+        "inertia.flywheel" => cfg.crank.j0 = v,
+        "thermal.ambient_temperature" => cfg.ambient_temperature = v,
+        "thermal.acceleration" => cfg.thermal_acceleration = v.max(1.0),
+        "simulation.rate_multiplier" => {
+            let n = v.round() as u32;
+            cfg.rate_multiplier = if n >= 3 { 4 } else { n.max(1) };
+        }
+        _ => {
+            let (kind, name, field) = pipe_name(id).ok_or_else(|| format!("unknown parameter '{id}'"))?;
+            let d = cfg.ducts.as_mut().ok_or("no ducts")?;
+            match (kind, field) {
+                ("pipe", "length") => d.pipes.iter_mut().find(|p| p.name == name).ok_or("unknown pipe")?.length = v,
+                ("pipe", "diameter") => {
+                    let p = d.pipes.iter_mut().find(|p| p.name == name).ok_or("unknown pipe")?;
+                    let k = v / (0.5 * (p.d_left + p.d_right));
+                    p.d_left *= k;
+                    p.d_right *= k;
+                }
+                ("volume", "volume") => d.volumes.iter_mut().find(|x| x.name == name).ok_or("unknown volume")?.volume = v,
+                ("orifice", "diameter") => {
+                    let i = d.pipes.iter().position(|p| p.name == name).ok_or("unknown pipe")?;
+                    for l in &mut d.links {
+                        if let crate::engine::ducts::DuctLink::Orifice { a, diameter, .. } = l {
+                            if a.pipe == i {
+                                *diameter = v;
+                            }
+                        }
+                    }
+                }
+                _ => return Err(format!("unknown parameter '{id}'")),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Applies a [`ApplyKind::Hot`] parameter to a running engine (its configuration copy and the live
+/// state that mirrors it). Returns false if the parameter needs a rebuild or is unknown.
+pub fn apply_hot(e: &mut SingleCylinderEngine, id: &str, v: f64) -> bool {
+    let hot = registry(&e.cfg).iter().any(|s| s.id == id && s.apply == ApplyKind::Hot);
+    if !hot || set(&mut e.cfg, id, v).is_err() {
+        return false;
+    }
+    match id {
+        "controls.throttle" => {
+            if let Some(d) = &mut e.ducts {
+                d.throttle = e.cfg.throttle;
+            }
+        }
+        "controls.idle_throttle" => {
+            if let Some(d) = &mut e.ducts {
+                d.idle = e.cfg.idle_throttle;
+            }
+        }
+        "starter.free_speed" => e.starter.free_speed = e.cfg.starter.free_speed,
+        "starter.stall_torque" => e.starter.stall_torque = e.cfg.starter.stall_torque,
+        "starter.battery_voltage" => e.starter.battery_voltage = e.cfg.starter.battery_voltage,
+        "thermal.acceleration" => {
+            e.walls.net.set_capacity_scale(e.cfg.thermal_acceleration);
+            if let Some(d) = &mut e.ducts {
+                d.set_capacity_scale(e.cfg.thermal_acceleration);
+            }
+        }
+        _ => {}
+    }
+    true
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn cfg() -> EngineConfig {
+        EngineConfig::from_toml(include_str!("../../../presets/single_cylinder_4t_si_ducts.toml")).unwrap()
+    }
+
     #[test]
-    fn registry_is_consistent() {
-        let r = single_cylinder_si();
-        let mut ids: Vec<_> = r.iter().map(|p| p.id).collect();
+    fn registry_is_consistent_and_readable() {
+        let c = cfg();
+        let r = registry(&c);
+        let mut ids: Vec<_> = r.iter().map(|p| p.id.clone()).collect();
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), r.len(), "duplicate ids");
         for p in &r {
             assert!(p.min < p.max, "{}", p.id);
-            assert!(!p.tooltip.is_empty());
+            let v = get(&c, &p.id).unwrap_or_else(|| panic!("get {}", p.id));
+            assert!(v.is_finite(), "{}", p.id);
         }
-        let diesel = Features { spark_ignition: false, poppet_valves: true, ..Default::default() };
-        assert!(!r.iter().find(|p| p.id == "ignition.n_plugs").map(|p| (p.applicable)(&diesel)).unwrap());
+        assert!(r.iter().any(|p| p.id == "pipe.header.length"));
+    }
+
+    #[test]
+    fn set_rederives_dependent_data() {
+        let mut c = cfg();
+        set(&mut c, "geometry.stroke", 0.09).unwrap();
+        assert!((c.kin.displacement() - std::f64::consts::PI / 4.0 * 0.086 * 0.086 * 0.09).abs() < 1e-9);
+        set(&mut c, "ignition.n_plugs", 2.0).unwrap();
+        assert_eq!(c.layout.plugs.len(), 2);
+        set(&mut c, "pipe.header.diameter", 0.05).unwrap();
+        assert!((get(&c, "pipe.header.diameter").unwrap() - 0.05).abs() < 1e-12);
+        assert!(set(&mut c, "geometry.compression_ratio", 40.0).is_err());
+        assert!(set(&mut c, "nope", 1.0).is_err());
     }
 }

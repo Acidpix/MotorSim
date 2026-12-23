@@ -2,38 +2,22 @@
 
 use crate::model::{AcousticFrame, Impact, ImpactKind, ModelCommand, MouthSample, SimModel, SourceLayout};
 use sim_core::engine::single_cylinder::{ImpactKind as CoreImpact, MouthState, CYCLE};
-use sim_core::engine::{CycleResult, EngineConfig, SingleCylinderEngine};
+use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot};
+use sim_core::engine::{EngineConfig, SingleCylinderEngine, TracePoint};
+use std::sync::Arc;
 use sim_core::load::Load;
 
 /// Height of the cylinder head above the crankshaft centre, used as the structure-borne radiation
 /// centre, m (order of magnitude for a 500 cc single) **[S]**.
 const HEAD_HEIGHT: f64 = 0.25;
 
-/// State published to the UI.
+/// State published to the UI (about 60 times per second).
 #[derive(Debug, Clone, PartialEq)]
 pub struct EngineTelemetry {
-    /// Simulated time, s.
-    pub time: f64,
-    /// Crank speed, rpm.
-    pub rpm: f64,
-    /// Crank angle relative to firing TDC, degrees.
-    pub crank_angle_deg: f64,
-    /// Cylinder pressure, Pa.
-    pub cylinder_pressure: f64,
-    /// Throttle command, 0..1.
-    pub throttle: f64,
-    /// Starter engaged.
-    pub starter: bool,
-    /// Battery terminal voltage, V.
-    pub battery_voltage: f64,
-    /// Ignition on.
-    pub ignition: bool,
-    /// Coolant temperature, K.
-    pub coolant: f64,
-    /// Oil temperature, K.
-    pub oil: f64,
-    /// Last completed cycle.
-    pub last_cycle: Option<CycleResult>,
+    /// Instantaneous state.
+    pub snapshot: EngineSnapshot,
+    /// In-cylinder trace of the last completed cycle (shared, replaced once per cycle).
+    pub trace: Arc<Vec<TracePoint>>,
     /// Simulation error that stopped the model, if any.
     pub error: Option<String>,
 }
@@ -45,6 +29,8 @@ pub struct EngineModel {
     pub engine: SingleCylinderEngine,
     mouths: Vec<MouthState>,
     error: Option<String>,
+    trace: Arc<Vec<TracePoint>>,
+    trace_cycle: usize,
 }
 
 impl EngineModel {
@@ -52,12 +38,18 @@ impl EngineModel {
     pub fn new(cfg: EngineConfig) -> Result<Self, String> {
         let mut engine = SingleCylinderEngine::new(cfg, 0.0).map_err(|e| e.to_string())?;
         engine.load = Load::Free;
-        Ok(EngineModel { engine, mouths: Vec::new(), error: None })
+        Ok(Self::from_engine(engine))
     }
 
     /// Wraps an existing engine (e.g. warmed up and already running).
-    pub fn from_engine(engine: SingleCylinderEngine) -> Self {
-        EngineModel { engine, mouths: Vec::new(), error: None }
+    pub fn from_engine(mut engine: SingleCylinderEngine) -> Self {
+        engine.record_trace = true;
+        EngineModel { engine, mouths: Vec::new(), error: None, trace: Arc::new(Vec::new()), trace_cycle: usize::MAX }
+    }
+
+    /// Static geometry for drawing.
+    pub fn geometry(&self) -> EngineGeometry {
+        self.engine.geometry()
     }
 }
 
@@ -65,21 +57,7 @@ impl SimModel for EngineModel {
     type Telemetry = EngineTelemetry;
 
     fn telemetry(&self) -> EngineTelemetry {
-        let e = &self.engine;
-        EngineTelemetry {
-            time: e.time(),
-            rpm: e.omega() * 60.0 / std::f64::consts::TAU,
-            crank_angle_deg: SingleCylinderEngine::angle_atdc_deg(e.theta()),
-            cylinder_pressure: e.thermo().p,
-            throttle: e.ducts.as_ref().map(|d| d.throttle).unwrap_or(1.0),
-            starter: e.starter.engaged,
-            battery_voltage: e.starter.terminal_voltage(e.omega()),
-            ignition: e.ignition,
-            coolant: e.walls.coolant_temperature(),
-            oil: e.walls.oil_temperature(),
-            last_cycle: e.last_cycle.clone(),
-            error: self.error.clone(),
-        }
+        EngineTelemetry { snapshot: self.engine.snapshot(), trace: self.trace.clone(), error: self.error.clone() }
     }
 
     fn dt(&self) -> f64 {
@@ -130,6 +108,10 @@ impl SimModel for EngineModel {
             }
         }
         frame.omega = self.engine.omega();
+        if self.engine.cycles != self.trace_cycle {
+            self.trace_cycle = self.engine.cycles;
+            self.trace = Arc::new(self.engine.last_trace.clone());
+        }
     }
 
     fn command(&mut self, cmd: &ModelCommand) {
@@ -145,17 +127,10 @@ impl SimModel for EngineModel {
             ModelCommand::Ignition(on) => e.ignition = *on,
             ModelCommand::HoldSpeed(Some(w)) => e.set_speed(*w),
             ModelCommand::HoldSpeed(None) => e.load = Load::Free,
-            ModelCommand::Param(name, v) => match name.as_str() {
-                "battery_voltage" => e.starter.battery_voltage = *v,
-                "starter_free_speed" => e.starter.free_speed = *v,
-                "starter_stall_torque" => e.starter.stall_torque = *v,
-                "idle_throttle" => {
-                    if let Some(d) = &mut e.ducts {
-                        d.idle = v.clamp(0.0, 1.0);
-                    }
-                }
-                _ => {}
-            },
+            ModelCommand::Param(id, v) => {
+                // Hot parameters of the registry (`sim_core::params`); others need a rebuild by the UI.
+                sim_core::params::apply_hot(e, id, *v);
+            }
         }
     }
 

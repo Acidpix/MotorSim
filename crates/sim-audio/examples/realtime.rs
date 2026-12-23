@@ -89,7 +89,7 @@ fn main() {
                     rt.send(ModelCommand::Ignition(ignition))
                 }
                 ("a", Some(x)) => rt.send(ModelCommand::Advance(x.to_radians())),
-                ("v", Some(x)) => rt.send(ModelCommand::Param("battery_voltage".into(), x)),
+                ("v", Some(x)) => rt.send(ModelCommand::Param("starter.battery_voltage".into(), x)),
                 ("slow", Some(k)) => rt.set_mode(SpeedMode::SlowMotion { k }),
                 ("rt", _) => rt.set_mode(SpeedMode::RealTime),
                 ("p", _) => rt.set_mode(SpeedMode::Pause),
@@ -117,7 +117,8 @@ fn main() {
             };
         }
         while let Some(t) = rt.try_telemetry() {
-            rpm = t.rpm;
+            let snap = &t.snapshot;
+            rpm = snap.omega * 60.0 / std::f64::consts::TAU;
             if let Some(err) = &t.error {
                 println!("simulation stopped: {err}");
             }
@@ -125,12 +126,12 @@ fn main() {
                 let s = rt.stats();
                 println!(
                     "{:6.0} rpm  throttle {:.2}  starter {}  battery {:4.1} V  coolant {:5.1} °C  imep {:5.2} bar  rt x{:.2}  underruns {}",
-                    t.rpm,
-                    t.throttle,
-                    if t.starter { "ON " } else { "off" },
-                    t.battery_voltage,
-                    t.coolant - 273.15,
-                    t.last_cycle.as_ref().map(|c| c.imep / 1e5).unwrap_or(0.0),
+                    rpm,
+                    snap.throttle,
+                    if snap.starter { "ON " } else { "off" },
+                    snap.battery_voltage,
+                    snap.coolant - 273.15,
+                    snap.last_cycle.as_ref().map(|c| c.imep / 1e5).unwrap_or(0.0),
                     s.rtf_achieved,
                     s.underruns
                 );
