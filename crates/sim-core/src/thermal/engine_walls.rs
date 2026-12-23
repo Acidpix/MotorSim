@@ -24,8 +24,9 @@
 //! - valve–head seat conductance, **only while the valve is seated** [SE];
 //! - neighbouring cylinders `i`, `i+1` (inline/bank chain [S]): head bulk–head bulk and block–block with
 //!   `cylinder_pitch_conductance` (see the field documentation);
-//! - oil–block contact for every cylinder (oil sump) [SE]; oil to ambient by natural convection on the
-//!   sump (`N ×` the area share); oil–coolant exchanger not modelled [S];
+//! - oil–block contact for every cylinder (oil sump) [SE]; oil–coolant exchange (liquid cooling, oil
+//!   cooler and galleries, `oil_coolant_conductance`) [SE]; oil to ambient through the sump, max(natural, forced
+//!   flat-plate convection at half the air speed) on `N ×` the area share [SE];
 //! - **Liquid cooling**: head bulk and block to coolant (Dittus-Boelter jacket coefficient on the
 //!   per-cylinder flow share, updated each step); coolant to ambient through the radiator (ε-NTU
 //!   crossflow unmixed, Incropera 2011 §11.4, UA and air capacity `N ×`) × thermostat fraction;
@@ -50,7 +51,7 @@
 //! multi-cylinder engine have an extra bare end face of area (bore + 2·wall)² on head bulk and block,
 //! exposed to the air (natural convection and radiation, or the finned-surface h when air cooled).
 
-use crate::thermal::air_cooling::FinnedSurface;
+use crate::thermal::air_cooling::{AirProperties, AirSideModel, FinnedSurface};
 use crate::thermal::convection::{dittus_boelter, nusselt_to_h};
 use crate::thermal::coolant::{CoolantKind, CoolantProperties, Radiator, Thermostat};
 use crate::thermal::materials::Material;
@@ -224,10 +225,23 @@ pub struct EngineWallsSpec {
     pub oil_mass: f64,
     /// Oil specific heat, J/(kg·K). Typical mineral engine oil 2000 J/(kg·K) at 100 °C [typical].
     pub oil_specific_heat: f64,
-    /// Outer area of the oil sump in contact with air, m². Typical 0.05 m² per cylinder share [typical].
+    /// Outer area of the oil sump and lower crankcase in contact with air, m² per cylinder share. A four-cylinder car has an oil pan of 0.15–0.2 m² plus ≈ 0.2 m² of lower-block/crankcase skirt: ≈ 0.1 m² per cylinder [typical, to verify].
     pub oil_sump_area: f64,
-    /// Oil–block conductance (sump to block, convective in the oil), W/K, per cylinder block section. Typical 100–200 W/K per engine [SE, to verify].
+    /// Oil–block conductance, W/K, per cylinder block section [SE, to verify]. Stands for the oil
+    /// wetting the crankcase, main-bearing housings, galleries and cylinder-base walls (splash,
+    /// drain-back and pressurised galleries). Estimate: wetted block area ≈ 0.3 m² per cylinder times
+    /// an oil-side coefficient of 200–400 W/(m²·K) for splashed/flowing oil films (order of magnitude
+    /// of the oil-wall coefficients used in warm-up models, e.g. Shayler et al., SAE 931153 and
+    /// follow-ups; typical, to verify) gives 60–120 W/K; default 100 W/K.
     pub oil_block_conductance: f64,
+    /// Oil–coolant conductance, W/K, per cylinder share (liquid cooling only) [SE, to verify]: the
+    /// oil/water heat exchanger and oil galleries cast in the water-cooled block. Sizing from the duty:
+    /// passenger-car oil coolers reject ≈ 2–4 kW at full load (≈ 3–5 % of the fuel energy, Taylor,
+    /// *The Internal Combustion Engine in Theory and Practice* vol. 1, ch. 8 heat balance; typical,
+    /// to verify) with an oil–coolant temperature difference of 30–40 K, i.e. ≈ 60–130 W/K for a
+    /// four-cylinder engine, 15–30 W/K per cylinder. Default 30 W/K. Set 0 for an engine without
+    /// oil cooler.
+    pub oil_coolant_conductance: f64,
     /// Oil-jet cooling conductance piston–oil, W/K [SE, order of magnitude; to verify].
     pub oil_jet_conductance: f64,
     /// Piston ring and skirt conductance to the liner (total, shared over the segments), W/K [SE, order of magnitude; to verify].
@@ -275,6 +289,9 @@ pub struct EngineWallsSpec {
     /// flow [typical, S]; on a dynamometer it stands for the test-cell cooling air. Ignored when
     /// `fan` is `Some`.
     pub fan_air_factor: f64,
+    /// Forced-convection correlation of the finned surfaces (air cooling only), see
+    /// [`AirSideModel`]. Default `Auto`: fin-passage law with a blower, bluff-cylinder law without.
+    pub air_side_model: AirSideModel,
     /// Ambient air temperature, K. Default 298.15 K (25 °C).
     pub ambient_temperature: f64,
     /// Initial temperature of all nodes, K. Default equal to the ambient temperature (cold start).
@@ -320,8 +337,9 @@ impl EngineWallsSpec {
             coolant_volume: 1.5e-3,
             oil_mass: 1.2,
             oil_specific_heat: 2000.0,
-            oil_sump_area: 0.05,
-            oil_block_conductance: 40.0,
+            oil_sump_area: 0.10,
+            oil_block_conductance: 100.0,
+            oil_coolant_conductance: 30.0,
             oil_jet_conductance: 80.0,
             ring_conductance: 120.0,
             port_head_conductance: 35.0,
@@ -348,6 +366,7 @@ impl EngineWallsSpec {
             block_outer_area: 0.06,
             friction_split: [0.5, 0.3, 0.2],
             fan_air_factor: 0.5,
+            air_side_model: AirSideModel::Auto,
             ambient_temperature: ambient,
             initial_temperature: ambient,
         }
@@ -396,6 +415,15 @@ struct AirState {
     oil_cooler_link: Option<LinkId>,
 }
 
+/// Fraction of the free-stream (or blower) air speed seen by the crankcase/sump, which sits in the
+/// wake of the fins or under the body [S]. Underbody flow of road vehicles is typically 50–80 % of
+/// the vehicle speed (Hucho, *Aerodynamics of Road Vehicles*; typical, to verify); the lower end is
+/// taken, and for air-cooled engines the blower air is directed to the fins first.
+const SUMP_AIR_FRACTION: f64 = 0.5;
+
+/// Characteristic length of the sump wall along the flow, m [S] (typical oil pan 0.3 m).
+const SUMP_FLOW_LENGTH: f64 = 0.3;
+
 /// Private state of the liquid-cooled variant.
 #[derive(Debug, Clone)]
 struct LiquidState {
@@ -425,6 +453,7 @@ pub struct EngineWalls {
     seat_conductance: Vec<f64>,
     liquid: Option<LiquidState>,
     air: Option<AirState>,
+    sump_link: LinkId,
 }
 
 impl EngineWalls {
@@ -520,6 +549,12 @@ impl EngineWalls {
 
             // Oil contact with this block section.
             net.add_conductance(oil, block, spec.oil_block_conductance);
+            // Oil gallery / oil cooler exchange with the coolant (liquid cooling).
+            if let Some(cool) = coolant {
+                if spec.oil_coolant_conductance > 0.0 {
+                    net.add_conductance(oil, cool, spec.oil_coolant_conductance);
+                }
+            }
 
             // Outer surfaces and cooling of head and block.
             let (head_link, block_link) = if let Some(cool) = coolant {
@@ -569,7 +604,7 @@ impl EngineWalls {
         }
 
         // Oil sump to ambient: natural convection on N times the area share.
-        net.add_conductance(oil, ambient, spec.ambient_h * spec.oil_sump_area * n_f);
+        let sump_link = net.add_conductance(oil, ambient, spec.ambient_h * spec.oil_sump_area * n_f);
 
         let (liquid, air) = match (&spec.cooling, coolant) {
             (Cooling::Liquid, Some(cool)) => {
@@ -583,6 +618,16 @@ impl EngineWalls {
                 // Envelope diameter used for h: finned barrel outer diameter.
                 let diameter = 2.0 * (r_root + a.fin_height + 0.5 * a.fin_thickness);
                 let fin_k = a.fin_material.conductivity().si();
+                let passage = match spec.air_side_model {
+                    AirSideModel::Auto => a.blower.is_some(),
+                    AirSideModel::BluffCylinder => false,
+                    AirSideModel::FinPassage => true,
+                };
+                // Finned stack lengths for the fin pitch: the barrel fins span the liner height
+                // (stroke + deck clearance); the head fins span ≈ 0.8 bore (typical head height
+                // 60-80 mm for an 86 mm bore, to verify) [S].
+                let barrel_stack = spec.stroke + spec.deck_clearance;
+                let head_stack = 0.8 * spec.bore;
                 let head_surface = FinnedSurface::rectangular(
                     a.fin_count_head,
                     head_width,
@@ -592,6 +637,8 @@ impl EngineWalls {
                     spec.head_outer_area,
                     spec.head_material.emissivity(),
                     diameter,
+                    head_stack,
+                    passage,
                 );
                 let barrel_surface = FinnedSurface::annular(
                     a.fin_count_barrel,
@@ -602,6 +649,8 @@ impl EngineWalls {
                     spec.block_outer_area,
                     spec.block_material.emissivity(),
                     diameter,
+                    barrel_stack,
+                    passage,
                 );
                 let oil_cooler_link =
                     if a.oil_cooler_ua > 0.0 { Some(net.add_conductance(oil, ambient, 0.0)) } else { None };
@@ -610,7 +659,8 @@ impl EngineWalls {
             (Cooling::Liquid, None) => unreachable!("liquid cooling always creates the coolant node"),
         };
 
-        let mut walls = Self { net, cylinders, coolant, oil, ambient, spec: spec.clone(), links, seat_conductance, liquid, air };
+        let mut walls =
+            Self { net, cylinders, coolant, oil, ambient, spec: spec.clone(), links, seat_conductance, liquid, air, sump_link };
         // Valves start seated.
         for c in 0..n_cyl {
             for v in 0..spec.valves.len() {
@@ -685,11 +735,13 @@ impl EngineWalls {
     /// air speed `max(ram, blower)` → fin conductances at the current temperatures → oil cooler →
     /// network step.
     pub fn step(&mut self, dt: f64, engine_speed: f64, air_speed: f64) {
-        if self.liquid.is_some() {
+        let sump_speed = if self.liquid.is_some() {
             self.update_liquid(dt, engine_speed, air_speed);
+            air_speed
         } else {
-            self.update_air(engine_speed, air_speed);
-        }
+            self.update_air(engine_speed, air_speed)
+        };
+        self.update_sump(sump_speed);
         self.net.step(dt);
     }
 
@@ -741,8 +793,24 @@ impl EngineWalls {
         self.net.set_conductance(liquid.radiator_link, g_rad);
     }
 
-    fn update_air(&mut self, engine_speed: f64, air_speed: f64) {
-        let Some(air) = self.air.as_ref() else { return };
+    /// Sump-to-ambient conductance: the larger of natural convection (`ambient_h`) and forced
+    /// convection on a flat wall, Nu_L = 0.037 Re_L^0.8 Pr^(1/3) (Incropera 2011 eq. 7.41, turbulent
+    /// flat plate, Re_L > 5·10⁵; a laminar-to-turbulent mix would be lower [S]) at the sump air speed.
+    fn update_sump(&mut self, speed: f64) {
+        let t_amb = self.net.temperature(self.ambient);
+        let t_oil = self.net.temperature(self.oil);
+        let props = AirProperties::at(0.5 * (t_amb + t_oil));
+        let v = SUMP_AIR_FRACTION * speed.max(0.0);
+        let re = props.density * v * SUMP_FLOW_LENGTH / props.viscosity;
+        let nu = 0.037 * re.powf(0.8) * props.prandtl().powf(1.0 / 3.0);
+        let h = self.spec.ambient_h.max(nusselt_to_h(nu, props.conductivity, SUMP_FLOW_LENGTH));
+        let n = self.spec.cylinders as f64;
+        self.net.set_conductance(self.sump_link, h * self.spec.oil_sump_area * n);
+    }
+
+    /// Updates the air-cooled conductances; returns the air speed over the engine (m/s).
+    fn update_air(&mut self, engine_speed: f64, air_speed: f64) -> f64 {
+        let Some(air) = self.air.as_ref() else { return 0.0 };
         let t_amb = self.net.temperature(self.ambient);
         // Air speed over the fins: the larger of ram air and the engine-driven blower [S].
         let blower = air.cooling.blower.map_or(0.0, |b| b.air_speed_at_ref * engine_speed.max(0.0) / b.ref_speed);
@@ -757,6 +825,7 @@ impl EngineWalls {
             let factor = (v.max(OIL_COOLER_MIN_SPEED) / REF_AIR_SPEED).powf(OIL_COOLER_SPEED_EXPONENT);
             self.net.set_conductance(link, air.cooling.oil_cooler_ua * factor);
         }
+        v
     }
 
     /// Coolant temperature, K; `None` when air cooled.
@@ -976,24 +1045,25 @@ mod tests {
         assert_eq!(w.liner_segment_exposed_area(0, 0.0), 0.0);
     }
 
-    /// Recorded from the original single-cylinder model (before the multi-cylinder rewrite) with the
+    /// Recorded from the single-cylinder model (re-recorded when the oil heat paths were revised: oil-block
+    /// 100 W/K, oil-coolant 30 W/K, forced-convection sump) with the
     /// scenario of `single_cylinder_regression`: temperatures (K) of head face, head bulk, liner 0..2,
     /// piston, valve 0, valve 1, intake port, exhaust port, block, coolant, oil, thermostat opening.
     const BASELINE: [f64; 14] = [
-        3.879609882721111e2,
-        3.798423003107653e2,
-        3.75075792401808e2,
-        3.75075792401808e2,
-        3.75075792401808e2,
-        3.767056787915542e2,
-        3.844056494983035e2,
-        3.981606218035139e2,
-        3.823330916001669e2,
-        3.829195327177273e2,
-        3.689569780351188e2,
-        3.616584984848853e2,
-        3.758978851261929e2,
-        4.521991812553938e-2,
+        3.8793162341491364e2,
+        3.798127775431268e2,
+        3.709823334930962e2,
+        3.709823334930963e2,
+        3.709823334930962e2,
+        3.7079487561185664e2,
+        3.8437667059562574e2,
+        3.9813218744379964e2,
+        3.823058042645305e2,
+        3.8289224538209106e2,
+        3.664810638655084e2,
+        3.6160883130397247e2,
+        3.672796943050241e2,
+        4.1474263352389726e-2,
     ];
 
     #[test]
@@ -1176,5 +1246,42 @@ mod tests {
             w.deposit_friction_heat(1000.0);
             assert!((w.net.pending_deposits() - 1000.0).abs() < 1e-9);
         }
+    }
+
+    #[test]
+    fn oil_has_coolant_path_and_sump_cools_with_air_speed() {
+        let run = |oil_coolant: f64, air: f64| {
+            let mut spec = spec_n(1);
+            spec.oil_coolant_conductance = oil_coolant;
+            let mut w = EngineWalls::build(&spec);
+            for _ in 0..4000 {
+                deposit_gas_heat(&mut w, 0, 6000.0, 1.0);
+                w.deposit_friction_heat(3000.0);
+                w.step(1.0, 400.0, air);
+            }
+            w.oil_temperature()
+        };
+        assert!(run(30.0, 0.0) < run(0.0, 0.0) - 5.0, "oil-coolant path must lower the oil temperature");
+        assert!(run(30.0, 25.0) < run(30.0, 0.0), "sump must cool better with air speed");
+    }
+
+    #[test]
+    fn passage_model_cools_better_than_bluff_body_with_blower() {
+        let build = |model: AirSideModel| {
+            let mut s = air_spec(1);
+            if let Cooling::Air(a) = &mut s.cooling {
+                a.blower = Some(Blower { air_speed_at_ref: 25.0, ref_speed: 314.16 });
+            }
+            s.air_side_model = model;
+            let mut w = EngineWalls::build(&s);
+            for _ in 0..6000 {
+                deposit_gas_heat(&mut w, 0, 5000.0, 1.0);
+                w.deposit_friction_heat(2000.0);
+                w.step(1.0, 400.0, 0.0);
+            }
+            w.head_temperature()
+        };
+        assert!(build(AirSideModel::FinPassage) < build(AirSideModel::BluffCylinder) - 10.0);
+        assert_eq!(build(AirSideModel::Auto), build(AirSideModel::FinPassage));
     }
 }

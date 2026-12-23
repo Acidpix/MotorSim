@@ -17,13 +17,31 @@
 //! - natural: Churchill-Chu horizontal cylinder (Incropera 2011 eq. 9.34) on the same diameter;
 //! - taking the maximum of the two instead of a blended law is a simplification [S].
 //!
+//! # Air-side model selection ([`AirSideModel`])
+//! - [`AirSideModel::BluffCylinder`] (the original model, kept as an option): the formula above, for
+//!   fins in the free stream without shroud (a bare motorcycle cylinder at road speed);
+//! - [`AirSideModel::FinPassage`] **[SE]**: for shrouded/baffled engines (engine-driven blower, ducted
+//!   air) the air is forced *through the passages between fins*, which are parallel-plate channels of
+//!   gap `b = pitch - t` and hydraulic diameter `D_h = 2 b`. The channel velocity is the specified
+//!   air speed (the speed "over the fins"); the Nusselt number is the larger of the laminar
+//!   fully developed value for parallel plates at uniform temperature, Nu = 7.54 (Incropera 2011
+//!   Table 8.1), and the turbulent Dittus-Boelter law for a heated fluid, Nu = 0.023 Re^0.8 Pr^0.4
+//!   (Incropera 2011 eq. 8.60). Rationale: Biermann & Pinkel (NACA Report 488, 1934) measured
+//!   finned-cylinder heat transfer in baffled flow, where the heat transfer is governed by the flow
+//!   through the fin passages with a velocity exponent of about 0.7-0.8 on the passage velocity
+//!   (h ~ V^0.7-0.8), far above bluff-body values; a duct law on the fin passage reproduces that
+//!   scaling [SE, to verify the absolute level against the NACA data, which were not available to
+//!   the author]. Entrance enhancement and fin-tip clearance are ignored [S].
+//! - [`AirSideModel::Auto`] (default): `FinPassage` when the engine has a blower (shrouded), else
+//!   `BluffCylinder`.
+//!
 //! The finned surface conductance is `G = h (A_unfinned + η_f A_fins) + h_r A_unfinned`, with η_f the
 //! straight-fin efficiency with adiabatic tip and corrected length `L_c = L + t/2`
 //! (Incropera 2011 §3.6, Table 3.5). Radiation acts only on the unfinned envelope, because the fins
 //! mostly see each other [S]. No fin-root spreading resistance or contact resistance is modelled [S].
 
 use crate::thermal::convection::{
-    churchill_bernstein, churchill_chu_horizontal_cylinder, fin_efficiency, nusselt_to_h, radiation_coefficient,
+    churchill_bernstein, dittus_boelter, churchill_chu_horizontal_cylinder, fin_efficiency, nusselt_to_h, radiation_coefficient,
 };
 use std::f64::consts::PI;
 
@@ -71,10 +89,56 @@ impl AirProperties {
     }
 }
 
+/// Selection of the forced-convection correlation of the finned surfaces (see the module docs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AirSideModel {
+    /// `FinPassage` when the engine has a blower (shrouded), `BluffCylinder` otherwise.
+    #[default]
+    Auto,
+    /// Churchill-Bernstein on the envelope diameter (free-stream fins, original model).
+    BluffCylinder,
+    /// Duct flow in the passages between fins (shrouded/baffled engines) [SE].
+    FinPassage,
+}
+
+/// Laminar fully developed Nusselt number between parallel plates at uniform temperature,
+/// Nu_Dh = 7.54 (Incropera 2011 Table 8.1; Shah & London 1978).
+const NU_PARALLEL_PLATES: f64 = 7.54;
+
+/// Minimum fin gap used when the nominal geometry would give a non-positive gap, m [S].
+const MIN_FIN_GAP: f64 = 1.0e-3;
+
+/// Convection coefficient in the passages between fins, W/(m^2.K) [SE]. `gap` is the clear space
+/// between two fins (m), `pitch` the fin pitch (m), `speed` the approach air speed (m/s): the
+/// velocity in the passage is `speed * pitch/gap` (continuity). See the module docs.
+pub fn fin_passage_h(gap: f64, pitch: f64, t_surface: f64, t_ambient: f64, speed: f64) -> f64 {
+    let gap = gap.max(MIN_FIN_GAP);
+    let air = AirProperties::at(0.5 * (t_surface + t_ambient));
+    let d_h = 2.0 * gap;
+    let v_gap = speed.max(0.0) * pitch.max(gap) / gap;
+    let re = air.density * v_gap * d_h / air.viscosity;
+    let nu = NU_PARALLEL_PLATES.max(dittus_boelter(re, air.prandtl(), true));
+    nusselt_to_h(nu, air.conductivity, d_h)
+}
+
 /// External convection coefficient of a finned barrel/head seen as a cylinder of envelope diameter
 /// `diameter` (m), W/(m²·K). `speed` is the air speed relative to the engine (m/s). See the module
 /// documentation for the correlation choice [SE, S].
 pub fn external_h(diameter: f64, t_surface: f64, t_ambient: f64, speed: f64) -> f64 {
+    external_h_with(diameter, 0.0, 0.0, false, t_surface, t_ambient, speed)
+}
+
+/// As [`external_h`], with the fin-passage forced law when `passage` is true: `gap`/`pitch` are the
+/// fin gap and pitch (m). The natural-convection floor on the envelope diameter is kept.
+pub fn external_h_with(
+    diameter: f64,
+    gap: f64,
+    pitch: f64,
+    passage: bool,
+    t_surface: f64,
+    t_ambient: f64,
+    speed: f64,
+) -> f64 {
     let t_film = 0.5 * (t_surface + t_ambient);
     let air = AirProperties::at(t_film);
     let pr = air.prandtl();
@@ -82,7 +146,11 @@ pub fn external_h(diameter: f64, t_surface: f64, t_ambient: f64, speed: f64) -> 
     let alpha = air.conductivity / (air.density * air.specific_heat);
 
     let re = speed.max(0.0) * diameter / nu_kin;
-    let h_forced = nusselt_to_h(churchill_bernstein(re, pr), air.conductivity, diameter);
+    let h_forced = if passage {
+        fin_passage_h(gap, pitch, t_surface, t_ambient, speed)
+    } else {
+        nusselt_to_h(churchill_bernstein(re, pr), air.conductivity, diameter)
+    };
 
     let beta = 1.0 / t_film.max(200.0);
     let ra = G_STD * beta * (t_surface - t_ambient).abs() * diameter.powi(3) / (nu_kin * alpha);
@@ -110,6 +178,12 @@ pub struct FinnedSurface {
     pub emissivity: f64,
     /// Characteristic (envelope) diameter used for h, m.
     pub diameter: f64,
+    /// Clear gap between two fins, m (for the fin-passage law).
+    pub fin_gap: f64,
+    /// Fin pitch, m (for the fin-passage law).
+    pub fin_pitch: f64,
+    /// Use the fin-passage forced-convection law (see [`AirSideModel`]).
+    pub passage: bool,
 }
 
 impl FinnedSurface {
@@ -126,10 +200,16 @@ impl FinnedSurface {
         outer_area: f64,
         emissivity: f64,
         diameter: f64,
+        stack_length: f64,
+        passage: bool,
     ) -> Self {
         let lc = height + 0.5 * thickness;
         let n = count as f64;
+        let pitch = stack_length / n.max(1.0);
         Self {
+            fin_gap: (pitch - thickness).max(MIN_FIN_GAP),
+            fin_pitch: pitch,
+            passage,
             unfinned_area: (outer_area - n * width * thickness).max(0.0),
             fin_area: n * 2.0 * width * lc,
             fin_perimeter: 2.0 * (width + thickness),
@@ -155,12 +235,18 @@ impl FinnedSurface {
         outer_area: f64,
         emissivity: f64,
         diameter: f64,
+        stack_length: f64,
+        passage: bool,
     ) -> Self {
         let lc = height + 0.5 * thickness;
         let n = count as f64;
         let r_c = r_root + lc;
         let w_mean = PI * (2.0 * r_root + height);
+        let pitch = stack_length / n.max(1.0);
         Self {
+            fin_gap: (pitch - thickness).max(MIN_FIN_GAP),
+            fin_pitch: pitch,
+            passage,
             unfinned_area: (outer_area - n * 2.0 * PI * r_root * thickness).max(0.0),
             fin_area: n * 2.0 * PI * (r_c * r_c - r_root * r_root),
             fin_perimeter: 2.0 * (w_mean + thickness),
@@ -176,7 +262,7 @@ impl FinnedSurface {
     /// temperature `t_ambient` (K) and air speed `speed` (m/s). `extra_area` is additional bare area
     /// (e.g. the end face of an end cylinder).
     pub fn conductance(&self, t_surface: f64, t_ambient: f64, speed: f64, extra_area: f64) -> f64 {
-        let h = external_h(self.diameter, t_surface, t_ambient, speed);
+        let h = external_h_with(self.diameter, self.fin_gap, self.fin_pitch, self.passage, t_surface, t_ambient, speed);
         let h_rad = radiation_coefficient(self.emissivity, t_surface, t_ambient);
         let eta = if self.fin_area > 0.0 {
             fin_efficiency(h, self.fin_perimeter, self.fin_conductivity, self.fin_cross_section, self.fin_length)
@@ -212,13 +298,30 @@ mod tests {
 
     #[test]
     fn fins_add_conductance_and_efficiency_is_below_one() {
-        let bare = FinnedSurface::annular(0, 0.047, 0.03, 0.003, 177.0, 0.06, 0.8, 0.15);
-        let finned = FinnedSurface::annular(8, 0.047, 0.03, 0.003, 177.0, 0.06, 0.8, 0.15);
+        let bare = FinnedSurface::annular(0, 0.047, 0.03, 0.003, 177.0, 0.06, 0.8, 0.15, 0.09, false);
+        let finned = FinnedSurface::annular(8, 0.047, 0.03, 0.003, 177.0, 0.06, 0.8, 0.15, 0.09, false);
         let g0 = bare.conductance(400.0, 298.15, 10.0, 0.0);
         let g1 = finned.conductance(400.0, 298.15, 10.0, 0.0);
         assert!(g1 > 2.0 * g0, "{g1} vs {g0}");
         // Annulus area, exact.
         let rc: f64 = 0.047 + 0.03 + 0.0015;
         assert!((finned.fin_area - 8.0 * 2.0 * PI * (rc * rc - 0.047 * 0.047)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn fin_passage_h_scales_with_speed_and_matches_hand_calculation() {
+        // Gap 5.5 mm, pitch 8 mm, 30 m/s approach, air at 350 K film: v_gap = 43.6 m/s,
+        // Re_Dh = rho v D/mu = 1.0 * 43.6 * 0.011 / 2.08e-5 ~ 2.3e4, Nu = 0.023 Re^0.8 Pr^0.4 ~ 62,
+        // h = Nu k / Dh ~ 62 * 0.0297 / 0.011 ~ 170 W/(m2 K).
+        let h30 = fin_passage_h(0.0055, 0.008, 400.0, 298.15, 30.0);
+        assert!(h30 > 120.0 && h30 < 230.0, "h30 = {h30}");
+        let h15 = fin_passage_h(0.0055, 0.008, 400.0, 298.15, 15.0);
+        let exponent = (h30 / h15).ln() / 2.0_f64.ln();
+        assert!((exponent - 0.8).abs() < 0.05, "exponent {exponent}");
+        // Laminar floor at very low speed: Nu = 7.54.
+        let h0 = fin_passage_h(0.0055, 0.008, 400.0, 298.15, 0.1);
+        assert!((h0 - 7.54 * AirProperties::at(349.0).conductivity / 0.011).abs() < 0.5);
+        // Higher than the bluff-cylinder law at the same speed.
+        assert!(h30 > external_h(0.17, 400.0, 298.15, 30.0));
     }
 }
