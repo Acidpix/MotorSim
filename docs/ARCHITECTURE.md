@@ -1103,19 +1103,20 @@ L'interface du jalon 4 est fonctionnelle mais brute. Une refonte est demandée :
 
 | tr/min | PME (bar) | couple (N·m) | puissance (kW) | rendement volumétrique | CSE (g/kWh) |
 |---|---|---|---|---|---|
-| 1500 | 11,6 | 184 | 29 | 0,93 | 222 |
-| 2500 | 11,6 | 185 | 48 | 0,94 | 224 |
-| 3500 | 11,6 | 184 | 67 | 0,96 | 230 |
-| 4500 | 10,6 | 168 | 79 | 0,94 | 248 |
-| 5500 | 7,7 | 122 | 70 | 0,79 | 285 |
-| 6500 | 4,5 | 71 | 48 | 0,61 | 382 |
+| 1500 | 11,5 | 183 | 29 | 0,92 | 222 |
+| 2500 | 11,2 | 178 | 47 | 0,91 | 225 |
+| 3500 | 11,0 | 176 | 64 | 0,92 | 232 |
+| 4500 | 10,2 | 163 | 77 | 0,92 | 250 |
+| 5500 | 7,3 | 117 | 67 | 0,76 | 289 |
+| 6500 | 4,4 | 70 | 48 | 0,61 | 384 |
 
-(Maillage fin, avant l'allègement du maillage ; les PMI des quatre cylindres diffèrent de moins de 1 %
-au-delà de 2500 tr/min.)
+(Preset de référence, maillage de 30/40 mm ; les PMI des quatre cylindres diffèrent de moins de 2 %.
+Scénario au démarreur : lancement à 0,2 s, ralenti vers 1200 tr/min, coups de gaz, montée pleins gaz
+jusqu'au limiteur de 6800 tr/min.)
 
 **Écarts et points à reprendre**
 - **Rendement volumétrique à haut régime trop faible** (0,61 à 6500 tr/min), comme au jalon 2 :
-  coefficients de débit des soupapes, cames modérées, à valider. La puissance maximale (environ 80 kW à
+  coefficients de débit des soupapes, cames modérées, à valider. La puissance maximale (environ 77 kW à
   4500 tr/min) est basse pour un 2,0 L 16 soupapes.
 - **CSE minimale trop basse** (222 g/kWh contre 240 à 290) : dissociation négligée (§4.3) et frottement
   à revoir.
