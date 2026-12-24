@@ -548,20 +548,20 @@ impl DuctRuntime {
         side.into_iter().map(|s| s.unwrap_or(DuctSide::Exhaust)).collect()
     }
 
-    /// Freezes pipe end states and volume states for the coming step. The pipe end states are
-    /// already current after [`DuctRuntime::step`] (computed by the thread that stepped each pipe);
-    /// they are recomputed only if the pipes may have changed since.
+    /// Freezes pipe end states and volume states for the coming step. They are already current after
+    /// [`DuctRuntime::step`] (computed by the thread that stepped each pipe or the volumes); they are
+    /// recomputed only if the gas may have changed since.
     pub fn snapshot(&mut self, gas: &GasModel) {
         if !self.ends_fresh {
             for (e, p) in self.ends.iter_mut().zip(&self.pipes) {
                 *e = [p.end_state(End::Left), p.end_state(End::Right)];
             }
+            self.vol_state.clear();
+            for v in &mut self.volumes {
+                self.vol_state.push(v.state(gas));
+            }
         }
         self.ends_fresh = false;
-        self.vol_state.clear();
-        for v in &mut self.volumes {
-            self.vol_state.push(v.state(gas));
-        }
     }
 
     /// Frozen end state of a pipe end.
@@ -842,6 +842,34 @@ impl DuctRuntime {
             let valve_end_of = &self.valve_end_of;
             let flux = &flux;
             let (n_extra, f_extra) = extra;
+            // The volumes do not depend on the pipe steps either: their net fluxes (summed in link order),
+            // their combustion and their new state are one more item.
+            let mut vols = (std::mem::take(&mut self.volumes), std::mem::take(&mut self.volume_flames), std::mem::take(&mut self.vol_net), std::mem::take(&mut self.vol_state));
+            let n_vol = usize::from(!vols.0.is_empty());
+            let vols_ptr = SharedMut::new(std::slice::from_mut(&mut vols));
+            let step_volumes = || {
+                // SAFETY: run by one item only.
+                let (volumes, flames, net, state) = unsafe { vols_ptr.get(0) };
+                net.fill(FaceFlux::zero());
+                for (link, out) in self.sys.links.iter().zip(&link_out) {
+                    if let DuctLink::Volume { volume, .. } = link {
+                        net[*volume] = net[*volume].axpy(1.0, &out.volume);
+                    }
+                }
+                for (&(k, _), (_, f)) in self.perf_cells.iter().zip(&perf_out) {
+                    if let PerforateTarget::Volume(v) = self.sys.perforates[k].target {
+                        net[v] = net[v].axpy(1.0, f);
+                    }
+                }
+                state.clear();
+                for ((v, vf), f) in volumes.iter_mut().zip(flames.iter_mut()).zip(net.iter()) {
+                    v.apply(dt, f);
+                    if let Some(lim) = limits {
+                        vf.step(v, gas, dt, lim);
+                    }
+                    state.push(v.state(gas));
+                }
+            };
             // A pipe that needs CFL sub-steps, with its valve faces re-solved at each of them.
             let alone = |i: usize, p: &mut Pipe| match (coupling, valve_end_of[i]) {
                 (Some(cp), [l, r]) if l.is_some() || r.is_some() => {
@@ -868,9 +896,13 @@ impl DuctRuntime {
                 }
                 _ => p.step(gas, dt, &flux[i][0], &flux[i][1]),
             };
-            self.run_items(n_groups + n_extra, &|j| {
+            self.run_items(n_groups + n_vol + n_extra, &|j| {
+                if j >= n_groups + n_vol {
+                    f_extra(j - n_groups - n_vol);
+                    return;
+                }
                 if j >= n_groups {
-                    f_extra(j - n_groups);
+                    step_volumes();
                     return;
                 }
                 // SAFETY: group `j` and its pipes, flames and end states belong to this item only (each
@@ -890,16 +922,13 @@ impl DuctRuntime {
                 }
             });
             self.groups = groups;
+            (self.volumes, self.volume_flames, self.vol_net, self.vol_state) = vols;
         }
         mark = Mark::start();
         self.valve_flux_mean = means;
-        for f in &mut self.vol_net {
-            *f = FaceFlux::zero();
-        }
         let mut mouth = 0;
         for (li, link) in self.sys.links.iter().enumerate() {
             match link {
-                DuctLink::Volume { volume, .. } => self.vol_net[*volume] = self.vol_net[*volume].axpy(1.0, &link_out[li].volume),
                 DuctLink::Open { .. } => {
                     let f = &link_out[li].boundary;
                     self.mouth_flow[mouth] = -f.mass;
@@ -911,14 +940,6 @@ impl DuctRuntime {
                 }
                 _ => {}
             }
-        }
-        for (&(k, _), (_, f)) in self.perf_cells.iter().zip(&perf_out) {
-            if let PerforateTarget::Volume(v) = self.sys.perforates[k].target {
-                self.vol_net[v] = self.vol_net[v].axpy(1.0, f);
-            }
-        }
-        for (v, f) in self.volumes.iter_mut().zip(&self.vol_net) {
-            v.apply(dt, f);
         }
         // Turbocharger shafts: J ω̇ = Σ torques − c_b ω (explicit); the energy given by the gas minus the
         // change of rotor kinetic energy is booked as shaft loss, so the balance closes exactly.
@@ -954,9 +975,6 @@ impl DuctRuntime {
             }
         }
         if let Some(lim) = self.flame_limits {
-            for (vf, v) in self.volume_flames.iter_mut().zip(self.volumes.iter_mut()) {
-                vf.step(v, gas, dt, lim);
-            }
             // Fronts that left a pipe, in pipe order (deterministic).
             for i in 0..pipes.len() {
                 let exits = std::mem::take(&mut flames[i].exits);

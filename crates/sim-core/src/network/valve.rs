@@ -100,6 +100,9 @@ pub fn valve_flux_hinted(_gas: &GasModel, cd_area: f64, vol: &VolumeState, end: 
     if a_eff <= 0.0 {
         return closed_end(end);
     }
+    if let Some(f) = newton_face(vol, end, a_eff, hint) {
+        return f;
+    }
     let mut face = ValveFace::new(vol, end, a_eff);
     let mut lo = vol.p.min(end.p);
     let mut hi = vol.p.max(end.p);
@@ -162,6 +165,120 @@ pub fn valve_flux_hinted(_gas: &GasModel, cd_area: f64, vol: &VolumeState, end: 
     let p = illinois(|p| face.eval(p).residual, lo, hi, f_lo, f_hi, ROOT_TOL);
     *hint = FaceHint { p, slope: 0.0 };
     face_flux(&mut face, p)
+}
+
+/// Newton iterations before the secant and bracketed solves take over.
+const NEWTON_ITERATIONS: usize = 8;
+/// A Newton correction below this fraction of the face pressure is applied to first order and ends the
+/// solve: the neglected part is of the order of its square.
+const NEWTON_LAST_STEP: f64 = 1e-7;
+
+/// Face flux by Newton iteration from the pressure of `hint`, with the closed-form derivative of the
+/// residual. Same equations and same root as [`ValveFace`]; `None` without a hint, without convergence,
+/// or when the face would leave the pipe faster than sound (the bracketed solve then handles the choked
+/// pipe end).
+///
+/// With `y = ratio^((γ−1)/γ)` the orifice law reads `ṁ = A p₀/√(RT₀) · ratio/y · √(2γ/(γ−1)·(1 − y))`, choked
+/// for `y ≤ 2/(γ+1)`. For an outflow, `p₀ = p τ^(γ/(γ−1))` with `τ = T₀/T = 1 + (γ−1)/2·M²`, so
+/// `y = (p_vol/p)^((γ−1)/γ)/τ` and `p₀·ratio = p_vol`: the stagnation pressure drops out.
+fn newton_face(vol: &VolumeState, end: &EndState, a_eff: f64, hint: &mut FaceHint) -> Option<FaceFlux> {
+    let mut p = hint.p;
+    if !(p > 0.0 && p.is_finite()) {
+        return None;
+    }
+    let g = end.gamma;
+    let (a_e, r_out, ap) = (end.sound_speed(), outgoing_invariant(end), end.area);
+    let shape = |g: f64| {
+        let k = OrificeK::new(g);
+        let th: f64 = 1.0 - REGULARISATION_DP_REL;
+        let y = th.powf((g - 1.0) / g);
+        (k.choked, th / y * (2.0 * g / (g - 1.0) * (1.0 - y)).sqrt() / REGULARISATION_DP_REL)
+    };
+    let base_in = a_eff * vol.p / (vol.r * vol.t).sqrt();
+    let ln_pe_pv = (end.p / vol.p).ln();
+    for _ in 0..NEWTON_ITERATIONS {
+        // Pipe side: isentrope of the end cell and outgoing characteristic.
+        let lr = (p / end.p).ln();
+        let d = (lr / g).exp();
+        let rho = end.rho * d;
+        let a = a_e * (p / (end.p * d)).sqrt();
+        let u = 2.0 * a / (g - 1.0) - r_out;
+        let inv_gp = 1.0 / (g * p);
+        let (du, dpipe) = (a * inv_gp, rho * (u + a) * ap * inv_gp);
+        // Orifice flow into the pipe and its derivative by the face pressure.
+        let inflow = p < vol.p;
+        let (m, dm) = if inflow {
+            let gv = vol.gamma;
+            let ratio = p / vol.p;
+            if 1.0 - ratio < REGULARISATION_DP_REL {
+                let slope = shape(gv).1;
+                (base_in * slope * (1.0 - ratio), -base_in * slope / vol.p)
+            } else {
+                let y = ((lr + ln_pe_pv) * (gv - 1.0) / gv).exp();
+                if y <= 2.0 / (gv + 1.0) {
+                    (base_in * shape(gv).0, 0.0)
+                } else {
+                    let m = base_in * (ratio / y) * (2.0 * gv / (gv - 1.0) * (1.0 - y)).sqrt();
+                    (m, m * (2.0 - (gv + 1.0) * y) / (2.0 * gv * p * (1.0 - y)))
+                }
+            }
+        } else {
+            let mach = u / a;
+            let tau = 1.0 + 0.5 * (g - 1.0) * mach * mach;
+            // d ln τ/dp, from dM/dp = (1 − (γ−1)/2·M)/(γp).
+            let dtau = (g - 1.0) * mach * (1.0 - 0.5 * (g - 1.0) * mach) * inv_gp / tau;
+            let t = a * a / (g * end.r);
+            let flow = a_eff / (end.r * t * tau).sqrt();
+            // d ln(1/√T₀)/dp.
+            let dflow = -0.5 * ((g - 1.0) * inv_gp + dtau);
+            let y = (-(lr + ln_pe_pv) * (g - 1.0) / g).exp() / tau;
+            // d ln y/dp.
+            let dy = -(g - 1.0) * inv_gp - dtau;
+            // Linear branch below 1 % of pressure difference: only there is p₀ itself needed; 1 − y is
+            // then below 0.01·(γ−1)/γ.
+            let (m, dm) = if y <= 2.0 / (g + 1.0) {
+                let p0 = p * (g / (g - 1.0) * tau.ln()).exp();
+                let m = flow * p0 * shape(g).0;
+                (m, m * (dflow + 1.0 / p + g / (g - 1.0) * dtau))
+            } else {
+                let near = 1.0 - y < 1.05 * REGULARISATION_DP_REL * (g - 1.0) / g;
+                let p0 = if near { p * (g / (g - 1.0) * tau.ln()).exp() } else { f64::INFINITY };
+                if near && 1.0 - vol.p / p0 < REGULARISATION_DP_REL {
+                    let slope = flow * shape(g).1;
+                    let m = slope * (p0 - vol.p).max(0.0);
+                    (m, m * dflow + slope * p0 * (1.0 / p + g / (g - 1.0) * dtau))
+                } else {
+                    let m = flow * vol.p / y * (2.0 * g / (g - 1.0) * (1.0 - y)).sqrt();
+                    (m, m * (dflow - dy * (1.0 + 0.5 * y / (1.0 - y))))
+                }
+            };
+            (-m, -dm)
+        };
+        let slope = dm - dpipe;
+        if slope.is_nan() || slope >= 0.0 {
+            return None;
+        }
+        let dp = -(m - rho * u * ap) / slope;
+        let pn = p + dp;
+        if dp.abs() <= NEWTON_LAST_STEP * p && (pn < vol.p) == inflow {
+            let (m, u, a) = (m + dm * dp, u + du * dp, a + 0.5 * (g - 1.0) * du * dp);
+            if -u > a {
+                return None;
+            }
+            *hint = FaceHint { p: pn, slope };
+            return Some(if inflow {
+                // As `face_flux`: the jet enters the pipe at most at the face sound speed.
+                flux(m, &vol.y, vol.h, u.min(a), pn, ap)
+            } else {
+                flux(m, &end.y, end.h + 0.5 * end.u_in * end.u_in, u, pn, ap)
+            });
+        }
+        if !(pn > 0.5 * p && pn < 2.0 * p) {
+            return None;
+        }
+        p = pn;
+    }
+    None
 }
 
 /// Flux of the face at the converged pressure `p`.
@@ -354,5 +471,47 @@ mod fast_law_tests {
             }
             assert_eq!(k.mass(2e-4, up.p, up.t, up.r, 1.0, 0.0), 0.0);
         }
+    }
+
+    /// The Newton solve finds the root of the bracketed solve, from hints a few percent away, for inflow,
+    /// outflow, choked and nearly balanced faces.
+    #[test]
+    fn newton_face_matches_the_bracketed_solve() {
+        use crate::thermo::mixture::FuelSpec;
+        let gas = GasModel::new(FuelSpec::isooctane());
+        let mut seed = 99u64;
+        let mut rnd = |a: f64, b: f64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            a + (b - a) * (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let (mut solved, mut total) = (0, 0);
+        for i in 0..20_000 {
+            let y = [0.3, 0.02, 0.68];
+            let (te, tv) = (rnd(300.0, 1200.0), rnd(300.0, 2200.0));
+            let pe = 1.1e5;
+            // From nearly equal pressures to a choked blowdown or suction.
+            let pv = pe * [rnd(0.98, 1.02), rnd(0.7, 1.4), rnd(0.2, 8.0)][i % 3];
+            let r = gas.r(&y);
+            let end = EndState { rho: pe / (r * te), u_in: rnd(-120.0, 120.0), p: pe, t: te, y, r, gamma: gas.gamma(&y, te), h: gas.h(&y, te), area: 1e-3, dx: 0.03 };
+            let vol = VolumeState { p: pv, t: tv, y, r, gamma: gas.gamma(&y, tv), h: gas.h(&y, tv) };
+            let area = 1e-3 * rnd(0.01, 0.9);
+            let mut cold = FaceHint::default();
+            let exact = valve_flux_hinted(&gas, area, &vol, &end, &mut cold);
+            if cold.p <= 0.0 {
+                continue; // choked pipe end: no root
+            }
+            total += 1;
+            let mut hint = FaceHint { p: cold.p * rnd(0.98, 1.02), slope: 0.0 };
+            if let Some(f) = newton_face(&vol, &end, area, &mut hint) {
+                solved += 1;
+                let m = end.rho * end.sound_speed() * end.area;
+                // The bracketed root is within 1e-10 of the pressure, and the flow is sensitive to small
+                // pressure differences.
+                assert!((f.mass - exact.mass).abs() < 1e-7 * m, "{i}: {} vs {}", f.mass, exact.mass);
+                assert!((f.momentum - exact.momentum).abs() < 1e-8 * pe.max(pv) * end.area, "{i}");
+                assert!((f.energy - exact.energy).abs() < 1e-7 * m * 3e6, "{i}");
+            }
+        }
+        assert!(solved as f64 > 0.97 * total as f64, "{solved} of {total}");
     }
 }
