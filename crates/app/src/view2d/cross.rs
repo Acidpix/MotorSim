@@ -5,7 +5,7 @@ use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec
 use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot, RoofGeom};
 
 use super::colors::{gas_color, lerp_color, wall_color};
-use super::geom2d::{circle_points, clip_convex, fill_poly, finite, stroke_name, view_size};
+use super::geom2d::{circle_points, clip_convex, fill_poly, finite, stroke_name_in, view_size};
 use super::{ColorBy, ViewOptions};
 
 fn wall_vals(snap: &EngineSnapshot, name: &str) -> Vec<f64> {
@@ -223,6 +223,6 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
         }
     }
 
-    let txt = format!("{:+.0}° ATDC · {} · p = {:.2} bar", finite(snap.angle_atdc_deg, 0.0), stroke_name(snap.angle_atdc_deg), finite(snap.p, 0.0) / 1e5);
+    let txt = format!("{:+.0}° ATDC · {} · p = {:.2} bar", finite(snap.angle_atdc_deg, 0.0), stroke_name_in(snap.angle_atdc_deg, geom.cycle_angle.to_degrees()), finite(snap.p, 0.0) / 1e5);
     painter.text(rect.left_top() + Vec2::new(6.0, 4.0), Align2::LEFT_TOP, txt, FontId::proportional(13.0), Color32::from_rgb(230, 230, 230));
 }

@@ -24,7 +24,10 @@ fn main() {
     let mut e = Engine::new(cfg, AngularVelocity::from_rpm(rpm).si()).expect("engine");
     e.warm_up(3).expect("warm-up");
     println!("{path} at {rpm} rpm, throttle {throttle}");
-    println!("{:>5} {:>7} {:>6} {:>7} {:>8} {:>10} {:>10}", "cycle", "IMEP", "phi", "VE", "misfire", "intake mg", "exhaust mg");
+    println!(
+        "{:>5} {:>7} {:>6} {:>7} {:>8} {:>10} {:>10} {:>6} {:>6} {:>6} {:>7} {:>6} {:>6}",
+        "cycle", "IMEP", "phi", "VE", "misfire", "intake mg", "exhaust mg", "TE", "SE", "CA50", "pmax", "knock", "T_ex"
+    );
     let afr = e.gas.afr_st;
     let then: Option<f64> = a.get(6).and_then(|s| s.parse().ok());
     let then_cycles: usize = a.get(7).and_then(|s| s.parse().ok()).unwrap_or(10);
@@ -39,14 +42,20 @@ fn main() {
         let r = e.run_cycles(1).expect("run").expect("result");
         let phi = if r.air_mass > 0.0 { r.fuel_mass / r.air_mass * afr } else { 0.0 };
         println!(
-            "{:5} {:7.2} {:6.3} {:7.3} {:8} {:10.3} {:10.3}",
+            "{:5} {:7.2} {:6.3} {:7.3} {:8} {:10.3} {:10.3} {:6.3} {:6.3} {:6.1} {:7.1} {:>6} {:6.0}",
             k,
             r.imep / 1e5,
             phi,
             r.volumetric_efficiency,
             r.misfires,
             r.duct_fuel_burned[0] * 1e6,
-            r.duct_fuel_burned[1] * 1e6
+            r.duct_fuel_burned[1] * 1e6,
+            r.trapping_efficiency,
+            1.0 - r.residual_fraction,
+            r.burn_angles[1].unwrap_or(f64::NAN),
+            r.p_max / 1e5,
+            r.knock_angle.map(|a| format!("{a:.0}")).unwrap_or_else(|| "-".into()),
+            r.exhaust_temperature
         );
     }
     println!("fuel delivered {:.3} g, film {:.3} mg", e.fuel_delivered() * 1e3, e.film_mass() * 1e6);

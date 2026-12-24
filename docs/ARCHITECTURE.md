@@ -1545,3 +1545,122 @@ culasse et de cylindre sur les corrélations séparées de Pinkel et Ellerbrock 
   et 15 % de papillon, +0,5 %.
 - **Fronts de flamme** : avec le nouveau schéma, l'écoulement peut repousser un front dans le gaz
   qu'il vient de brûler ; il est alors replacé dans la cellule suivante au lieu de s'éteindre.
+
+## 30. Notes d'implémentation — jalon 7 (moteur deux temps)
+
+Source principale : G.P. Blair, *The Basic Design of Two-Stroke Engines*, SAE, 1990 (« Blair 1990 »).
+
+### 30.1 Cycle et organisation
+
+- `[engine] cycle = "two_stroke"` : cycle de 360°, une combustion par tour. La durée de cycle n'est plus
+  une constante : allumage, injection, événements, fin de cycle (au PMB en deux temps, au PMH
+  d'échappement en quatre temps), couple moyen et frottement (tours par cycle) la suivent. Angles
+  affichés dans (−180°, 180°].
+- Pas de soupapes : la culasse ne porte que les bougies (centrale pour une bougie). Les liens de
+  conduits `type = "ports"` (alias de `valves`) relient l'admission au carter et l'échappement au
+  cylindre.
+
+### 30.2 Lumières
+
+- Rectangles à coins arrondis (Blair 1990, §5.1.1, fig. 5.1) : section découverte calculée en forme
+  close à partir de la position exacte du piston, avec les rayons du bord découvert en premier (haut
+  pour l'échappement et les transferts, bas pour l'admission par la jupe). La largeur effective des
+  transferts inclut l'angle de remontée, comme chez Blair.
+- Calage donné par l'angle d'ouverture ; hauteur par défaut jusqu'à la pleine ouverture au PMB (au
+  PMH pour l'admission par la jupe), comme dans les données de Blair (fig. 5.3).
+- C_D = 0,75 pour toutes les lumières : valeurs du modèle moteur de Blair (ProgList 5.1, sous-programmes
+  d'échappement, de transfert et d'admission) [SE].
+- Valve à l'échappement : abaisse le bord supérieur de la lumière à bas régime et se retire
+  linéairement entre deux régimes **[S]** (loi de commande, sans dynamique de la valve).
+
+### 30.3 Carter-pompe
+
+- Volume 0D de volume variable V_cc = V_cc,min + A_p (course − x_p), V_cc,min = V_d/(TCC − 1).
+  Masses et énergie intégrées avec le cylindre (même schéma de Heun) ; adiabatique **[S]**.
+- Transferts : orifice entre carter et cylindre ; conduits de transfert regroupés dans le carter
+  **[S]** (Blair les modélise en conduits de 60 mm).
+- La pression du carter agit sous le piston (couple, choc de piston). Le travail de pompage ∮ p_cc dV
+  est retranché du travail indiqué : PME = PMI − PMEP − PMF (Blair 1990, §5.1.6).
+
+### 30.4 Clapets [SE]
+
+- Chaque lame est une poutre encastrée uniforme réduite à la levée de sa pointe : raideur sous charge
+  répartie k = 8EI/L³ (flèche P W L⁴/(8EI), Blair 1990 éq. 6.3.10), première fréquence propre
+  f₁ = (1,758/π)√(EI/(m′L⁴)) (éq. 6.3.7, d'après Fleck et al., SAE 871654), qui fixe la masse modale.
+  Butées au siège et à la plaque d'arrêt (0,3 L, éq. 6.3.12), chocs inélastiques **[S]**. Section de
+  passage y (W + L) par lame en série avec la section des fenêtres **[S]**. Matériaux mesurés par Fleck
+  et al. (acier 207 GPa, fibre de verre 21,5 GPa, carbone 20,8 GPa). Amortissement modal 0,05,
+  illustratif (pas de source vérifiée).
+- Vérification : les fréquences propres retrouvent à 2 Hz près les trois exemples de Blair (261, 144
+  et 185 Hz, fig. 6.18). Sur le 125 avec les lames carbone de Blair, la levée maximale atteint 0,214 L,
+  dans la plage de 0,15 à 0,25 que rapportent Fleck et al.
+
+### 30.5 Balayage [SE]
+
+- Blair montre que les modèles à deux phases (Benson-Brandham) ne corrèlent pas avec ses mesures au
+  banc de balayage monocycle : ln(1 − SE) est linéaire en SR, de pente comprise entre −1 et −2
+  (Blair 1990, §3.3.1). Modèle retenu : sa caractéristique mesurée SE = 1 − exp(M·SR + C)
+  (éq. 3.3.4), avec M et C des six cylindres de sa fig. 3.14 :
+
+  | Cylindre | Type | Qualité | M | C |
+  |---|---|---|---|---|
+  | UNIFLOW | lumières, uniflux | très bon | −1,7827 | 0,2094 |
+  | SCRE | 3 lumières, en boucle | bon | −1,6709 | 0,1899 |
+  | YAM1 | 5 lumières, en boucle | assez bon | −1,6993 | 0,3053 |
+  | YAM6 | 5 lumières, en boucle | mauvais | −1,3516 | 0,1435 |
+  | CD | croisé classique | moyen | −1,0104 | −0,117 |
+  | QUBCR | croisé QUB | bon | −1,6325 | 0,1397 |
+
+  On peut aussi donner des valeurs propres, ou choisir le mélange parfait.
+- En simulation, le taux de balayage volumique avance pendant l'écoulement des transferts : volume
+  livré à la densité du carter, dilaté du rapport p_carter / p_cylindre, sur le volume instantané du
+  cylindre (éq. 5.1.10 à 5.1.12, EXPAND = Ptl/PCl comme dans tous les exemples de Blair). Le décompte
+  attend que le reflux vers les transferts soit rendu (§5.1.5).
+- Les gaz qui sortent par l'échappement ont la pureté Π = 1 − dSE/dSR = 1 + M(1 − SE), bornée à
+  [0, 1]. Leur composition mêle charge fraîche et gaz résiduels, ces derniers pris à l'ouverture des
+  transferts. Si le cylindre ne contient pas de quoi fournir ce mélange, il sort son mélange moyen
+  **[S]**. L'enthalpie est prise à la température du cylindre **[S]**. Ce sont les flux réels qui
+  font évoluer la composition du cylindre : le modèle ne fixe que ce qui sort.
+
+### 30.6 Preset de référence et comparaison
+
+- `single_cylinder_2t_125_gp.toml` : le « 125 Grand Prix » de Blair, avec ses données (fig. 5.3) :
+  - alésage × course 54 × 54 mm, bielle 105 mm ;
+  - taux de compression piégé 7,2, soit 13,8 géométrique ; taux de compression du carter 1,5 ;
+  - échappement de 41 mm ouvert à 81° ; quatre transferts de 15 mm à 114° ; admission par la jupe de
+    35 mm ouverte 98° avant le PMH ;
+  - pot de détente de sa fig. 5.4(b) ;
+  - balayage YAM1 ; rapport air/carburant 12, soit une richesse de 1,26.
+  L'avance (26°) est calée pour placer la mi-combustion près du pic de pression de sa simulation
+  (14° après le PMH) [calé].
+- **Comparaison à 11 500 tr/min** avec la simulation de Blair du même moteur (fig. 5.21 à 5.23) :
+
+  | Cas | PMI | Taux de livraison | SE | TE |
+  |---|---|---|---|---|
+  | Blair, cycle 3 | 8,07 bar | 0,83 | 0,866 | 0,585 |
+  | Blair, cycle 6 | 9,88 bar | 0,91 | 0,916 | 0,717 |
+  | Blair, cycle 8, pot en résonance | 12,39 bar | 1,095 | 0,972 | 0,865 |
+  | MotorSim, 96 kHz, mailles 15 mm | 8,5 à 8,9 bar | 1,01 | 0,876 | 0,64 |
+
+  MotorSim reste au niveau des cycles de Blair d'avant la résonance du pot (« uptune »), qu'il décrit
+  comme fragile et liée à la montée en température des gaz du pot, peut-être à une post-combustion.
+  Elle n'apparaît pas en 30 cycles. L'écart porte sur le piégeage.
+- Admission par clapets (lames carbone de Blair) : taux de livraison 0,63 à 11 500 tr/min, contre 1,0
+  par la jupe. Non validé : Blair ne publie pas de résultat avec clapets pour ce moteur, et le conduit
+  d'admission du preset a été conçu pour l'admission par la jupe.
+- **Démarrage** : le moteur démarre au démarreur et tourne seul.
+- **Coût** : à 96 kHz avec des mailles de 15 mm, 0,45 fois le temps réel sur une machine chargée
+  (le monocylindre quatre temps y était à 0,35). À 48 kHz avec des mailles d'échappement de 25 mm :
+  1,13 fois le temps réel, mais PMI et taux de livraison −6 %. Le preset garde le réglage fin par
+  défaut.
+- La correction des interfaces (§29) coûte environ 12 % sur le noyau des conduits (mesures
+  alternées : 205 contre 230 ns par cellule sur une machine chargée). Une seule division par
+  évaluation de l'équation d'état.
+
+### 30.7 Non représenté
+
+- Conduits de transfert 1D, et chaleur du carter.
+- Dynamique de la valve à l'échappement ; distributeur rotatif ; deux temps diesel uniflux et
+  compresseur Roots (repris avec le diesel).
+- Flamme qui survit jusqu'à l'ouverture des transferts (retour de flamme dans le carter).
+- Lumières sur la vue 2D : le cycle et les phases s'affichent, mais pas les lumières.

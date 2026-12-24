@@ -266,7 +266,7 @@ impl Engine {
     /// Static geometry for drawing.
     pub fn geometry(&self) -> EngineGeometry {
         let cfg = &self.cfg;
-        let deg = |x: f64| Engine::angle_atdc_deg(x);
+        let deg = |x: f64| self.angle_deg_pub(x);
         let il = &cfg.intake_law;
         let el = &cfg.exhaust_law;
         EngineGeometry {
@@ -342,7 +342,7 @@ impl Engine {
                 super::config::Arrangement::V { bank_angle } => bank_angle,
                 super::config::Arrangement::Flat => std::f64::consts::PI,
             },
-            cycle_angle: super::sim::CYCLE,
+            cycle_angle: self.cycle_angle(),
             valve_events_deg: [deg(il.valve_opening().si()), deg(il.closing().si()), deg(el.valve_opening().si()), deg(el.closing().si())],
         }
     }
@@ -352,7 +352,7 @@ impl Engine {
         let th = self.cylinder_thermo(c);
         let local = self.local_theta(c);
         CylinderSample {
-            angle_atdc_deg: Engine::angle_atdc_deg(local),
+            angle_atdc_deg: self.angle_deg_pub(local),
             piston_from_tdc: self.cfg.kin.distance_from_tdc(local),
             valve_lifts: (0..self.cfg.layout.valves.len()).map(|i| self.cylinder_valve_lift(c, i)).collect(),
             p: th.p,

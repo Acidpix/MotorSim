@@ -4,7 +4,7 @@ use eframe::egui::{self, Align2, Color32, FontId, Pos2, Sense, Stroke, Vec2};
 
 use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot};
 
-use super::geom2d::{arc_points, finite, is_open, norm_cycle_deg, stroke_name, view_size};
+use super::geom2d::{arc_points, finite, is_open, norm_cycle_deg, stroke_name_in, view_size};
 
 pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot) {
     let size = view_size(ui, 1.0);
@@ -63,6 +63,6 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot) {
     painter.line_segment([c, Pos2::new(c.x + na.cos() * big, c.y + na.sin() * big)], Stroke::new(2.5_f32, Color32::WHITE));
     painter.circle_filled(c, 4.0, Color32::WHITE);
 
-    painter.text(c + Vec2::new(0.0, big * 0.2), Align2::CENTER_CENTER, stroke_name(snap.angle_atdc_deg), FontId::proportional(13.0), Color32::from_rgb(240, 240, 240));
+    painter.text(c + Vec2::new(0.0, big * 0.2), Align2::CENTER_CENTER, stroke_name_in(snap.angle_atdc_deg, geom.cycle_angle.to_degrees()), FontId::proportional(13.0), Color32::from_rgb(240, 240, 240));
     painter.text(c + Vec2::new(0.0, big * 0.2 + 16.0), Align2::CENTER_CENTER, format!("{:+.0}° ATDC", finite(snap.angle_atdc_deg, 0.0)), FontId::proportional(11.0), Color32::from_rgb(190, 190, 200));
 }

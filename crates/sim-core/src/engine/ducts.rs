@@ -348,7 +348,8 @@ impl DuctSystem {
         for (i, l) in t.tables("link")?.iter().enumerate() {
             let key = |k: &str| format!("link[{i}].{k}");
             let port = |k: &str| -> Result<PortRef, PresetError> { sys.port(&l.string(k).map_err(|_| PresetError::Missing(key(k)))?, &key(k)) };
-            let kinds = ["open", "closed", "valves", "junction", "volume", "throttle", "orifice", "filter"];
+            // "ports": the two-stroke equivalent of "valves" (intake = crankcase inlet, exhaust = exhaust port).
+            let kinds = ["open", "closed", "valves", "ports", "junction", "volume", "throttle", "orifice", "filter"];
             let link = match l.choice("type", &kinds)?.as_str() {
                 "open" => DuctLink::Open {
                     port: port("port")?,
@@ -361,7 +362,7 @@ impl DuctSystem {
                     ],
                 },
                 "closed" => DuctLink::Closed { port: port("port")? },
-                "valves" => DuctLink::Valves {
+                "valves" | "ports" => DuctLink::Valves {
                     cylinder: cylinder_index(l, &key("cylinder"), cylinders)?,
                     kind: match l.choice("kind", &["intake", "exhaust"])?.as_str() {
                         "intake" => ValveKind::Intake,

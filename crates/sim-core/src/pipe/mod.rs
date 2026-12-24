@@ -1047,8 +1047,8 @@ fn predict_kernel(inp: &PredictIn, fac: f64, hdt: f64, el: [&mut [f64]; 6], er: 
         let eos = LinEos { a: la[i], da_f: lf[i], da_b: lb[i], cv: ca[i], dcv_f: cf[i], dcv_b: cb[i], r: rl };
         let vl: [f64; 5] = std::array::from_fn(|k| base[k] + -0.5 * slope[k]);
         let vr: [f64; 5] = std::array::from_fn(|k| base[k] + 0.5 * slope[k]);
-        let (al, il) = eos.at(vl[3], vl[4]);
-        let (ar, ir) = eos.at(vr[3], vr[4]);
+        let (al, il, _) = eos.at(vl[3], vl[4]);
+        let (ar, ir, _) = eos.at(vr[3], vr[4]);
         let (mut cl, fl) = cons_flux(&vl, al, il);
         let (mut cr, fr) = cons_flux(&vr, ar, ir);
         let (rho, u, p, yf, yb) = (base[0], base[1], base[2], base[3], base[4]);
@@ -1079,15 +1079,19 @@ fn hllc_faces(er: &[Vec<f64>; 6], el: &[Vec<f64>; 6], lin: &[Vec<f64>; 6], r_lin
     let (a0, a1, a2, a3, a4, a5) = (&a0[..m], &a1[..m], &a2[..m], &a3[..m], &a4[..m], &a5[..m]);
     let (c0, c1, c2, c3, c4, c5) = (&c0[1..=m], &c1[1..=m], &c2[1..=m], &c3[1..=m], &c4[1..=m], &c5[1..=m]);
     let [la, lf, lb, ca, cf, cb] = lin;
-    let eos = |i: usize| LinEos { a: la[i], da_f: lf[i], da_b: lb[i], cv: ca[i], dcv_f: cf[i], dcv_b: cb[i], r: r_lin };
+    // Left edge states belong to cells 0..m, right edge states to cells 1..=m.
+    let (la0, lf0, lb0, ca0, cf0, cb0) = (&la[..m], &lf[..m], &lb[..m], &ca[..m], &cf[..m], &cb[..m]);
+    let (la1, lf1, lb1, ca1, cf1, cb1) = (&la[1..=m], &lf[1..=m], &lb[1..=m], &ca[1..=m], &cf[1..=m], &cb[1..=m]);
     let af = &area_face[1..=m];
     let [f0, f1, f2, f3, f4] = out;
     for j in 0..m {
         // Each edge state with the lump-linear EOS of its own cell and its own composition.
-        let (ol, il) = eos(j).at(a3[j], a4[j]);
-        let (or, ir) = eos(j + 1).at(c3[j], c4[j]);
-        let l = Prim { rho: a0[j], u: a1[j], p: a2[j], yf: a3[j], yb: a4[j], gamma: 1.0 + 1.0 / il, a: ol, inv_rho: a5[j], inv_gm1: il };
-        let r = Prim { rho: c0[j], u: c1[j], p: c2[j], yf: c3[j], yb: c4[j], gamma: 1.0 + 1.0 / ir, a: or, inv_rho: c5[j], inv_gm1: ir };
+        let el = LinEos { a: la0[j], da_f: lf0[j], da_b: lb0[j], cv: ca0[j], dcv_f: cf0[j], dcv_b: cb0[j], r: r_lin };
+        let er = LinEos { a: la1[j], da_f: lf1[j], da_b: lb1[j], cv: ca1[j], dcv_f: cf1[j], dcv_b: cb1[j], r: r_lin };
+        let (ol, il, gl) = el.at(a3[j], a4[j]);
+        let (or, ir, gr) = er.at(c3[j], c4[j]);
+        let l = Prim { rho: a0[j], u: a1[j], p: a2[j], yf: a3[j], yb: a4[j], gamma: 1.0 + gl, a: ol, inv_rho: a5[j], inv_gm1: il };
+        let r = Prim { rho: c0[j], u: c1[j], p: c2[j], yf: c3[j], yb: c4[j], gamma: 1.0 + gr, a: or, inv_rho: c5[j], inv_gm1: ir };
         let f = hllc(&l, &r);
         let a = af[j];
         f0[j] = f[0] * a;
@@ -1119,13 +1123,15 @@ struct LinEos {
 }
 
 impl LinEos {
-    /// Energy offset `Σ Y_k a_k` (J/kg) and `1/(γ−1) = Σ Y_k c_v,k / Σ Y_k R_k` of composition (Y_F, Y_B).
+    /// Energy offset `Σ Y_k a_k` (J/kg), `1/(γ−1) = Σ Y_k c_v,k / Σ Y_k R_k` and `γ − 1` of composition
+    /// (Y_F, Y_B), with a single division.
     #[inline(always)]
-    fn at(&self, yf: f64, yb: f64) -> (f64, f64) {
+    fn at(&self, yf: f64, yb: f64) -> (f64, f64, f64) {
         let a = self.a + yf * self.da_f + yb * self.da_b;
         let cv = self.cv + yf * self.dcv_f + yb * self.dcv_b;
         let r = self.r[0] + yf * self.r[1] + yb * self.r[2];
-        (a, cv / r)
+        let d = 1.0 / (cv * r);
+        (a, cv * cv * d, r * r * d)
     }
 }
 
@@ -1138,8 +1144,8 @@ fn to_prim(c: &[f64; 5], fallback: &[f64; 5], eos: &LinEos) -> [f64; 6] {
     let inv_rho = 1.0 / rho;
     let u = c[1] * inv_rho;
     let (yf, yb) = (c[3] * inv_rho, c[4] * inv_rho);
-    let (a, igm) = eos.at(yf, yb);
-    let p = (c[2] - rho * (a + 0.5 * u * u)) / igm;
+    let (a, _, gm1) = eos.at(yf, yb);
+    let p = (c[2] - rho * (a + 0.5 * u * u)) * gm1;
     if rho.is_nan() || rho <= 0.0 || p.is_nan() || p <= 0.0 || !p.is_finite() {
         return [fallback[0], fallback[1], fallback[2], fallback[3], fallback[4], 1.0 / fallback[0]];
     }

@@ -21,7 +21,22 @@ pub fn is_open(phase: f64, open: f64, close: f64) -> bool {
     (phase - open).rem_euclid(720.0) < span
 }
 
-/// Stroke name (French) from the crank angle relative to firing TDC.
+/// Stroke name (French) from the crank angle relative to firing TDC and the cycle length (720° or
+/// 360°).
+pub fn stroke_name_in(angle_atdc_deg: f64, cycle_deg: f64) -> &'static str {
+    if cycle_deg < 500.0 {
+        // Two-stroke: down stroke = expansion then exhaust and scavenging, up stroke = compression.
+        return match angle_atdc_deg.rem_euclid(360.0) {
+            a if a < 90.0 => "Combustion-détente",
+            a if a < 180.0 => "Échappement-balayage",
+            a if a < 270.0 => "Balayage-compression",
+            _ => "Compression",
+        };
+    }
+    stroke_name(angle_atdc_deg)
+}
+
+/// Stroke name (French) from the crank angle relative to firing TDC (four-stroke).
 pub fn stroke_name(angle_atdc_deg: f64) -> &'static str {
     match norm_cycle_deg(angle_atdc_deg) {
         a if a < 180.0 => "Combustion-détente",

@@ -135,6 +135,17 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
         p("simulation.cell_scale", "Simulation", "Taille des mailles des conduits", "×", 1.0, crate::engine::config::MIN_CELL_SCALE, crate::engine::config::MAX_CELL_SCALE, Rebuild, "Facteur sur la longueur des mailles de tous les conduits. Le coût des conduits varie comme 1/facteur² : × 1,5 le divise par environ 2,2 (gros moteurs en temps réel), mais les ondes ne sont bien résolues que jusqu'à une fréquence divisée par le facteur (environ 1,2 kHz à l'admission et 1,6 kHz à l'échappement pour les presets à × 1)."),
         p("simulation.rate_multiplier", "Simulation", "Fréquence interne", "kHz", 48.0, crate::engine::config::MIN_RATE_MULTIPLIER, crate::engine::config::MAX_RATE_MULTIPLIER, Rebuild, "Fréquence du calcul physique, de 20 à 192 kHz. Plus basse : calcul moins coûteux (gros moteurs en temps réel), son limité à 0,45 × la fréquence, précision moindre (PMI à 20 kHz : -0,3 % sur le monocylindre, -3 % sur le 4 cylindres, par rapport à 48 kHz ; 48 kHz lui-même est à environ -1,7 % de la valeur extrapolée sur le 4 cylindres, voir l'étude de convergence). 48 kHz : défaut. Plus haute : plus fin, plus lent (hors ligne). 24, 48, 96 et 192 kHz utilisent des filtres exacts."),
     ];
+    if let Some(ts) = &cfg.two_stroke {
+        use crate::twostroke::PortKind;
+        r.retain(|p| !p.id.starts_with("valves."));
+        r.push(p("two_stroke.crankcase_compression_ratio", "Deux temps", "Taux de compression du carter", "", 1.0, 1.1, 2.5, Rebuild, "(V_carter,min + V_d) / V_carter,min. Plus élevé : carter plus « pompant », débit livré plus fort à bas régime."));
+        for (kind, name, label) in [(PortKind::Exhaust, "exhaust", "Ouverture échappement"), (PortKind::Transfer, "transfer", "Ouverture transferts"), (PortKind::Intake, "intake", "Ouverture admission (jupe)")] {
+            if ts.ports.iter().any(|q| q.kind == kind) {
+                let (lo, hi) = if kind == PortKind::Intake { (190f64, 350f64) } else { (60f64, 170f64) };
+                r.push(p(&format!("port.{name}.opens"), "Deux temps", label, "° ap. PMH", DEG, lo.to_radians(), hi.to_radians(), Rebuild, "Angle d'ouverture de la lumière par le piston (pleine ouverture au PMB, ou au PMH pour l'admission par la jupe)."));
+            }
+        }
+    }
     use crate::fuel::FuelSystemKind as K;
     let fs = &cfg.fuel_system;
     if let K::Carburettor(_) = fs.kind {
@@ -223,6 +234,17 @@ pub fn get(cfg: &EngineConfig, id: &str) -> Option<f64> {
         "mixture.misfire" => f64::from(u8::from(cfg.misfire)),
         "mixture.duct_combustion" => f64::from(u8::from(cfg.duct_combustion)),
         id if id.starts_with("fuel_system.") => fuel_get(cfg, id)?,
+        "two_stroke.crankcase_compression_ratio" => {
+            let ts = cfg.two_stroke.as_ref()?;
+            (ts.crankcase.v_min + cfg.kin.displacement()) / ts.crankcase.v_min
+        }
+        id if id.starts_with("port.") && id.ends_with(".opens") => {
+            let kind = port_kind(id)?;
+            let ts = cfg.two_stroke.as_ref()?;
+            let q = ts.ports.iter().find(|q| q.kind == kind)?;
+            let a = crate::twostroke::angle_at_distance(&cfg.kin, q.open_at);
+            if kind == crate::twostroke::PortKind::Intake { std::f64::consts::TAU - a } else { a }
+        }
         _ => {
             let (kind, name, field) = pipe_name(id)?;
             let d = cfg.ducts.as_ref()?;
@@ -243,6 +265,17 @@ pub fn get(cfg: &EngineConfig, id: &str) -> Option<f64> {
                 _ => return None,
             }
         }
+    })
+}
+
+/// Port kind of a `port.<kind>.opens` id.
+fn port_kind(id: &str) -> Option<crate::twostroke::PortKind> {
+    use crate::twostroke::PortKind;
+    Some(match id.split('.').nth(1)? {
+        "exhaust" => PortKind::Exhaust,
+        "transfer" => PortKind::Transfer,
+        "intake" => PortKind::Intake,
+        _ => return None,
     })
 }
 
@@ -308,6 +341,20 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
         "mixture.misfire" => cfg.misfire = v >= 0.5,
         "mixture.duct_combustion" => cfg.duct_combustion = v >= 0.5,
         id if id.starts_with("fuel_system.") => fuel_set(cfg, id, v)?,
+        "two_stroke.crankcase_compression_ratio" => {
+            let kin = cfg.kin;
+            let ts = cfg.two_stroke.as_mut().ok_or("not a two-stroke engine")?;
+            ts.crankcase = crate::twostroke::Crankcase::from_ratio(&kin, v);
+        }
+        id if id.starts_with("port.") && id.ends_with(".opens") => {
+            let kind = port_kind(id).ok_or("unknown port")?;
+            let kin = cfg.kin;
+            let ts = cfg.two_stroke.as_mut().ok_or("not a two-stroke engine")?;
+            for q in ts.ports.iter_mut().filter(|q| q.kind == kind) {
+                // Same width and corners; fully open at BDC (inlet: at TDC) again.
+                *q = crate::twostroke::Port::from_timing(&kin, kind, q.count, q.width, v, None, q.r_lead, q.r_trail, q.cd);
+            }
+        }
         "ignition.advance" => cfg.advance = v,
         "ignition.cranking_advance" => cfg.cranking_advance = v,
         "ignition.rev_limit" => cfg.rev_limit = v,
@@ -344,6 +391,18 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
                 c = c.with_counts(ni, ne, np).map_err(|e| e.to_string())?;
             }
             *cfg = c;
+        }
+        "ignition.n_plugs" if cfg.two_stroke.is_some() => {
+            // No valves: plugs on a circle of a quarter bore around the axis (one plug: central).
+            let n = (v.round().max(1.0) as usize).min(4);
+            let template = cfg.layout.plugs[0];
+            let r = if n == 1 { 0.0 } else { 0.25 * cfg.kin.bore.si() };
+            cfg.layout.plugs = (0..n)
+                .map(|k| {
+                    let a = std::f64::consts::TAU * k as f64 / n as f64;
+                    crate::head::layout::SparkPlug { x: Length::new(r * a.cos()), y: Length::new(r * a.sin()), ..template }
+                })
+                .collect();
         }
         "valves.n_intake" | "valves.n_exhaust" | "ignition.n_plugs" => {
             let (mut ni, mut ne, mut np) = (cfg.layout.intake_valves().count(), cfg.layout.exhaust_valves().count(), cfg.layout.plugs.len());
@@ -472,6 +531,19 @@ mod tests {
         assert!(set(&mut c.clone(), "fuel_system.main_jet", 1e-3).is_err());
         let pfi = EngineConfig::from_toml(include_str!("../../../presets/inline4_4t_si.toml")).unwrap();
         assert!(registry(&pfi).iter().any(|p| p.id == "fuel_system.start_of_injection"));
+        // Two-stroke: no valve parameters, port timings instead.
+        let ts = EngineConfig::from_toml(include_str!("../../../presets/single_cylinder_2t_125_gp.toml")).unwrap();
+        let rt = registry(&ts);
+        assert!(!rt.iter().any(|p| p.id.starts_with("valves.")));
+        for p in &rt {
+            assert!(get(&ts, &p.id).unwrap_or_else(|| panic!("get {}", p.id)).is_finite(), "{}", p.id);
+        }
+        assert!((get(&ts, "port.exhaust.opens").unwrap().to_degrees() - 81.0).abs() < 1e-6);
+        assert!((get(&ts, "port.intake.opens").unwrap().to_degrees() - 262.0).abs() < 1e-6);
+        assert!((get(&ts, "two_stroke.crankcase_compression_ratio").unwrap() - 1.5).abs() < 1e-12);
+        let mut ts2 = ts.clone();
+        set(&mut ts2, "port.exhaust.opens", 85f64.to_radians()).unwrap();
+        assert!((get(&ts2, "port.exhaust.opens").unwrap().to_degrees() - 85.0).abs() < 1e-6);
     }
 
     #[test]

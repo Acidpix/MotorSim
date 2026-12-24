@@ -1,0 +1,199 @@
+# Two-stroke reference preset (milestone 7): the "125 Grand Prix" engine of G.P. Blair, The Basic
+# Design of Two-Stroke Engines (SAE, 1990), used as a working example in his chapters 5 and 6:
+# cylinder, port and inlet data from Fig. 5.3 (column "125GP"), tuned exhaust from Fig. 5.4(b).
+# Values not given by Blair are marked "illustrative".
+
+name = "Single-cylinder 2T SI 125 cc, piston-port inlet, expansion chamber (Blair 125 Grand Prix)"
+
+[engine]
+cycle = "two_stroke"
+
+[geometry]
+bore = "54 mm"                  # Blair Fig. 5.3
+stroke = "54 mm"
+rod_length = "105 mm"
+pin_offset = "0 mm"
+# Blair gives the trapped ratio 7.2 from exhaust closing (279°): trapped swept volume 60.0 cc,
+# clearance 9.69 cc, hence the geometric ratio (123.7 + 9.69) / 9.69 = 13.8.
+compression_ratio = 13.8
+
+[chamber]
+roof = "flat"                   # squish band and bowl not represented [S]
+crown = "flat"
+
+[ignition]
+model = "flame"
+n_plugs = 1
+advance = "26 deg"              # puts CA50 near 14° ATDC, the peak-pressure angle of Blair's own simulation (Fig. 5.21-5.23) [calibrated]
+cranking_advance = "8 deg"
+rev_limit = "13000 rpm"
+knock = true
+cyclic_variability = 0.10       # as the four-stroke presets [SE]
+
+[mixture]
+fuel = "isooctane"
+phi = 1.26                      # Blair's air-to-fuel ratio 12 (Fig. 5.3), with the iso-octane AFR_st = 15.1
+octane = 98
+
+[inertia]
+flywheel = "0.012 kg*m2"        # illustrative (racing crankshaft and ignition rotor)
+reciprocating_mass = "160 g"    # illustrative (54 mm piston, rings, pin, 1/3 of the rod)
+
+[two_stroke]
+crankcase_compression_ratio = 1.5   # Blair Fig. 5.3
+scavenging = "YAM1"                 # Blair Fig. 5.3 / Fig. 3.14 (5-port loop, quite good)
+
+[[port]]
+kind = "exhaust"
+count = 1
+width = "41 mm"                 # Blair Fig. 5.3
+opens = "81 deg"                # ATDC, fully open at BDC
+top_radius = "12 mm"
+bottom_radius = "12 mm"
+
+[[port]]
+kind = "transfer"
+count = 4
+width = "15 mm"                 # effective width each (upsweep folded in, Blair §5.1.1)
+opens = "114 deg"
+top_radius = "3 mm"
+bottom_radius = "3 mm"
+
+[[port]]
+kind = "intake"                 # piston-skirt controlled
+count = 1
+width = "35 mm"
+opens = "262 deg"               # 98° BTDC, fully open at TDC (Blair Fig. 5.3)
+top_radius = "10 mm"
+bottom_radius = "10 mm"
+
+[boundaries]
+ambient_pressure = "1.0 atm"
+
+[controls]
+throttle = 1.0
+
+# Inlet tract: 150 mm from the piston face to the carburettor, tapered from the port to the 36 mm
+# carburettor bore (Blair Fig. 5.3; port 35 × 34.2 mm ≈ a 39 mm circle). Premixed charge [S].
+[[pipe]]
+name = "inlet_tract"
+length = "150 mm"
+diameter_left = "36 mm"
+diameter_right = "39 mm"
+dx = "15 mm"
+wall = "aluminium"
+wall_thickness = "3 mm"
+
+[[link]]
+type = "open"
+port = "inlet_tract:left"
+track = "intake"
+end_correction = true
+x = "0.10 m"
+y = "-0.15 m"
+z = "0.10 m"
+
+[[link]]
+type = "ports"
+kind = "intake"
+port = "inlet_tract:right"
+
+# Tuned exhaust (Blair Fig. 5.4(b), "125 GRAND PRIX"): header, two diffuser cones, belly, baffle
+# cone, tailpipe. Steel, 1 mm (illustrative). Initial temperature: Blair's 650 °C exhaust.
+[[pipe]]
+name = "header"
+length = "64 mm"
+diameter = "38 mm"
+dx = "15 mm"
+wall = "steel"
+wall_thickness = "1 mm"
+initial_temperature = "923 K"
+
+[[pipe]]
+name = "diffuser1"
+length = "341 mm"
+diameter_left = "38 mm"
+diameter_right = "78 mm"
+dx = "15 mm"
+wall = "steel"
+wall_thickness = "1 mm"
+initial_temperature = "923 K"
+
+[[pipe]]
+name = "diffuser2"
+length = "116 mm"
+diameter_left = "78 mm"
+diameter_right = "112 mm"
+dx = "15 mm"
+wall = "steel"
+wall_thickness = "1 mm"
+initial_temperature = "873 K"
+
+[[pipe]]
+name = "belly"
+length = "93 mm"
+diameter = "112 mm"
+dx = "15 mm"
+wall = "steel"
+wall_thickness = "1 mm"
+initial_temperature = "873 K"
+
+[[pipe]]
+name = "baffle"
+length = "200 mm"
+diameter_left = "112 mm"
+diameter_right = "20 mm"
+dx = "15 mm"
+wall = "steel"
+wall_thickness = "1 mm"
+initial_temperature = "823 K"
+
+[[pipe]]
+name = "tailpipe"
+length = "200 mm"
+diameter = "20 mm"
+dx = "15 mm"
+wall = "steel"
+wall_thickness = "1 mm"
+initial_temperature = "773 K"
+
+[[link]]
+type = "ports"
+kind = "exhaust"
+port = "header:left"
+
+[[link]]
+type = "junction"
+ports = ["header:right", "diffuser1:left"]
+
+[[link]]
+type = "junction"
+ports = ["diffuser1:right", "diffuser2:left"]
+
+[[link]]
+type = "junction"
+ports = ["diffuser2:right", "belly:left"]
+
+[[link]]
+type = "junction"
+ports = ["belly:right", "baffle:left"]
+
+[[link]]
+type = "junction"
+ports = ["baffle:right", "tailpipe:left"]
+
+[[link]]
+type = "open"
+port = "tailpipe:right"
+track = "exhaust"
+end_correction = true
+x = "-0.80 m"
+y = "-0.30 m"
+z = "0.10 m"
+
+[thermal]
+start = "warm"
+ambient_temperature = "25 degC"
+
+[simulation]
+rate_multiplier = 2             # 96 kHz

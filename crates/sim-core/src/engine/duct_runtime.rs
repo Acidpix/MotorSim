@@ -920,8 +920,9 @@ impl DuctRuntime {
 /// with the held flux, so the exchange stays exactly conservative.
 #[derive(Debug, Clone, Copy)]
 pub struct ValveCoupling {
-    /// Cylinder gas at the start of the step and at its predicted end.
-    pub gas: [VolumeState; 2],
+    /// Gas behind each side's faces (intake, exhaust) at the start of the step and at its predicted
+    /// end: the cylinder, or for a two-stroke the crankcase (intake) and the exhaust-port mixture.
+    pub gas: [[VolumeState; 2]; 2],
     /// Effective valve area (`C_D A`), per side (intake, exhaust), at the start and at the end, m².
     pub area: [[f64; 2]; 2],
 }
@@ -929,7 +930,7 @@ pub struct ValveCoupling {
 impl Default for ValveCoupling {
     fn default() -> Self {
         let v = VolumeState { p: 1e5, t: 300.0, y: [1.0, 0.0, 0.0], r: 287.0, gamma: 1.4, h: 0.0 };
-        Self { gas: [v; 2], area: [[0.0; 2]; 2] }
+        Self { gas: [[v; 2]; 2], area: [[0.0; 2]; 2] }
     }
 }
 
@@ -937,7 +938,7 @@ impl Default for ValveCoupling {
 /// over the sub-step, flux accumulated (times the sub-step length) into `acc`.
 fn valve_rule<'a>(cp: &'a ValveCoupling, side: usize, gas: &'a GasModel, acc: &'a mut (FaceFlux, bool)) -> impl FnMut(&EndState, f64, f64) -> FaceFlux + 'a {
     move |e: &EndState, tau: f64, h: f64| {
-        let [a, b] = &cp.gas;
+        let [a, b] = &cp.gas[side];
         let lerp = |x: f64, y: f64| x + (y - x) * tau;
         let vs = VolumeState {
             p: lerp(a.p, b.p),

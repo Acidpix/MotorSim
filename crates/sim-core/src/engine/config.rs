@@ -6,6 +6,7 @@ use crate::crank::CrankTrain;
 use crate::flow::valve::{CdTable, LiftLaw};
 use crate::friction::chen_flynn::ChenFlynn;
 use crate::fuel::FuelSystem;
+use crate::twostroke::TwoStroke;
 use crate::head::chamber::{Chamber, PistonCrown, RoofShape};
 use crate::head::layout::{default_layout, HeadLayout, LayoutSpec};
 use crate::heat::woschni::Woschni;
@@ -181,6 +182,8 @@ pub struct EngineConfig {
     pub intake_law: LiftLaw,
     /// Exhaust cam law (shared by all exhaust valves).
     pub exhaust_law: LiftLaw,
+    /// Two-stroke ports, crankcase pump and scavenging; `None` for a four-stroke engine.
+    pub two_stroke: Option<TwoStroke>,
     /// Intake discharge coefficients.
     pub cd_intake: CdTable,
     /// Exhaust discharge coefficients.
@@ -312,12 +315,45 @@ impl EngineConfig {
             "motoring" => CombustionKind::Motoring,
             _ => CombustionKind::Flame,
         };
+        let two_stroke_cycle = t.choice_or("engine.cycle", &["four_stroke", "two_stroke"], "four_stroke")? == "two_stroke";
         let min_bridge = Length::new(t.quantity_or("valves.min_bridge", Dim::Length, 3e-3)?);
-        let spec = LayoutSpec {
+        let n_plugs = t.count("ignition.n_plugs", 0, 4)?;
+        if combustion != CombustionKind::Motoring && n_plugs == 0 {
+            return Err(PresetError::Invalid { key: "ignition.n_plugs".into(), msg: "a spark-ignition engine needs at least one plug".into() });
+        }
+        let (layout, intake_law, exhaust_law, two_stroke) = if two_stroke_cycle {
+            let ts = parse_two_stroke(&t, &kin)?;
+            // No valves; the plugs on a circle around the bore axis (one plug: central).
+            let plug_hole = Length::new(t.quantity_or("ignition.plug_hole_diameter", Dim::Length, 12e-3)?);
+            let plugs = (0..n_plugs)
+                .map(|k| {
+                    let (rad, a) = if n_plugs == 1 { (0.0, 0.0) } else { (0.25 * kin.bore.si(), std::f64::consts::TAU * k as f64 / n_plugs as f64) };
+                    crate::head::layout::SparkPlug {
+                        x: Length::new(rad * a.cos()),
+                        y: Length::new(rad * a.sin()),
+                        protrusion: Length::new(2e-3),
+                        advance_offset: Angle::new(0.0),
+                    }
+                })
+                .collect();
+            let layout = HeadLayout { bore: kin.bore, valves: Vec::new(), plugs, plug_hole_diameter: plug_hole };
+            // Cam laws are unused without valves.
+            let none = LiftLaw {
+                opening: deg(0.0),
+                duration: deg(std::f64::consts::PI),
+                max_lift: Length::new(1e-3),
+                lash: Length::new(0.0),
+                ramp_height: Length::new(0.0),
+                ramp_duration: deg(0.1),
+                cycle_angle: Angle::new(std::f64::consts::TAU),
+            };
+            (layout, none, none, Some(ts))
+        } else {
+            let spec = LayoutSpec {
             bore: kin.bore,
             n_intake: t.count("valves.n_intake", 1, 5)?,
             n_exhaust: t.count("valves.n_exhaust", 1, 4)?,
-            n_plugs: t.count("ignition.n_plugs", 0, 4)?,
+            n_plugs,
             intake_diameter: Length::new(t.quantity("valves.intake_diameter", Dim::Length)?),
             exhaust_diameter: Length::new(t.quantity("valves.exhaust_diameter", Dim::Length)?),
             intake_valve_mass: Mass::new(t.quantity("valves.intake_valve_mass", Dim::Mass)?),
@@ -325,13 +361,9 @@ impl EngineConfig {
             plug_hole_diameter: Length::new(t.quantity_or("ignition.plug_hole_diameter", Dim::Length, 12e-3)?),
             min_bridge,
         };
-        if combustion != CombustionKind::Motoring && spec.n_plugs == 0 {
-            return Err(PresetError::Invalid { key: "ignition.n_plugs".into(), msg: "a spark-ignition engine needs at least one plug".into() });
-        }
-        let layout = default_layout(&spec).map_err(|e| PresetError::Invalid { key: "valves".into(), msg: e.to_string() })?;
-
-        let cycle = Angle::new(4.0 * std::f64::consts::PI);
-        let law = |side: &str| -> Result<LiftLaw, PresetError> {
+            let layout = default_layout(&spec).map_err(|e| PresetError::Invalid { key: "valves".into(), msg: e.to_string() })?;
+            let cycle = Angle::new(4.0 * std::f64::consts::PI);
+            let law = |side: &str| -> Result<LiftLaw, PresetError> {
             Ok(LiftLaw {
                 opening: deg(t.quantity(&format!("valves.{side}_opening"), Dim::Angle)?),
                 duration: deg(t.quantity(&format!("valves.{side}_duration"), Dim::Angle)?),
@@ -341,6 +373,8 @@ impl EngineConfig {
                 ramp_duration: deg(t.quantity_or("valves.ramp_duration", Dim::Angle, 20f64.to_radians())?),
                 cycle_angle: cycle,
             })
+            };
+            (layout, law("intake")?, law("exhaust")?, None)
         };
 
         // Only iso-octane in milestone 1 (n-dodecane arrives with the diesel, milestone 7).
@@ -352,7 +386,8 @@ impl EngineConfig {
         };
         let ambient = t.quantity_or("thermal.ambient_temperature", Dim::Temperature, 298.15)?;
 
-        let (cylinders, arrangement) = parse_cylinders(&t, kin.bore.si())?;
+        let cycle_angle = if two_stroke.is_some() { std::f64::consts::TAU } else { 4.0 * std::f64::consts::PI };
+        let (cylinders, arrangement) = parse_cylinders(&t, kin.bore.si(), cycle_angle)?;
         let n_cyl = cylinders.len();
         let precision = bool_or(&t, "simulation.precision", false);
         let ducts = DuctSystem::from_table(&t, ambient, n_cyl)?;
@@ -365,8 +400,9 @@ impl EngineConfig {
             chamber,
             layout,
             min_bridge,
-            intake_law: law("intake")?,
-            exhaust_law: law("exhaust")?,
+            intake_law,
+            exhaust_law,
+            two_stroke,
             cd_intake: CdTable::default_intake(),
             cd_exhaust: CdTable::default_exhaust(),
             combustion,
@@ -446,6 +482,16 @@ impl EngineConfig {
         })
     }
 
+    /// Length of one engine cycle, rad: 4π (four-stroke) or 2π (two-stroke).
+    pub fn cycle_angle(&self) -> f64 {
+        if self.two_stroke.is_some() { std::f64::consts::TAU } else { 4.0 * std::f64::consts::PI }
+    }
+
+    /// Crankshaft revolutions per cycle (2 or 1).
+    pub fn revolutions_per_cycle(&self) -> f64 {
+        self.cycle_angle() / std::f64::consts::TAU
+    }
+
     /// Spark advance at crank speed `omega` (rad/s): advance curve of the ignition system.
     pub fn effective_advance(&self, omega: f64) -> f64 {
         let w = omega.abs();
@@ -497,6 +543,122 @@ impl EngineConfig {
 
 /// Reads `[engine]`: cylinder count, arrangement and firing order (defaults: one cylinder).
 ///
+/// Two-stroke data (`engine.cycle = "two_stroke"`):
+///
+/// ```toml
+/// [two_stroke]
+/// crankcase_compression_ratio = 1.5
+/// scavenging = "YAM1"             # perfect_mixing | UNIFLOW | SCRE | YAM1 | YAM6 | CD | QUBCR (Blair 1990, Fig. 3.14)
+/// # scavenging_slope = -1.6, scavenging_intercept = 0.2   # custom Blair characteristic
+/// power_valve_drop = "4 mm"       # optional exhaust power valve
+/// power_valve_from = "6000 rpm"
+/// power_valve_to = "9000 rpm"
+/// reed_petals = 6                 # optional reed valve (without: piston-controlled inlet port)
+/// reed_material = "carbon_fibre"  # steel | glass_fibre | carbon_fibre (Fleck et al. via Blair 1990 §6.3.1)
+/// reed_thickness = "0.6 mm"
+/// reed_width = "23 mm"
+/// reed_length = "38 mm"
+/// reed_port_area = "1468 mm2"
+///
+/// [[port]]
+/// kind = "exhaust"                # exhaust | transfer | intake
+/// count = 1
+/// width = "41 mm"                 # effective width of each port
+/// opens = "81 deg"                # crank angle after TDC (intake: on the up stroke, e.g. "262 deg")
+/// top_radius = "12 mm"
+/// bottom_radius = "12 mm"
+/// # height = "27 mm"              # default: fully open at BDC (intake: at TDC)
+/// # cd = 0.75                     # Blair 1990, ProgList 5.1 [SE]
+/// ```
+fn parse_two_stroke(t: &Table, kin: &SliderCrank) -> Result<TwoStroke, PresetError> {
+    use crate::twostroke::{Crankcase, Port, PortKind, PowerValve, Reed, Scavenging};
+    let invalid = |key: &str, msg: String| PresetError::Invalid { key: key.into(), msg };
+    let mut ports = Vec::new();
+    for (i, p) in t.tables("port")?.iter().enumerate() {
+        let key = |k: &str| format!("port[{i}].{k}");
+        let kind = match p.choice("kind", &["exhaust", "transfer", "intake"]).map_err(|_| invalid(&key("kind"), "exhaust | transfer | intake".into()))?.as_str() {
+            "exhaust" => PortKind::Exhaust,
+            "transfer" => PortKind::Transfer,
+            _ => PortKind::Intake,
+        };
+        let top = p.quantity_or("top_radius", Dim::Length, 0.0)?;
+        let bottom = p.quantity_or("bottom_radius", Dim::Length, 0.0)?;
+        let (lead, trail) = if kind == PortKind::Intake { (bottom, top) } else { (top, bottom) };
+        let height = if p.has("height") { Some(p.quantity("height", Dim::Length)?) } else { None };
+        // Discharge coefficient of the ports in Blair's engine model (ProgList 5.1: 0.75 for the
+        // exhaust and transfer ports and for the inlet port) [SE].
+        ports.push(Port::from_timing(
+            kin,
+            kind,
+            p.count("count", 1, 16)?,
+            p.quantity("width", Dim::Length)?,
+            p.quantity("opens", Dim::Angle)?,
+            height,
+            lead,
+            trail,
+            p.number_or("cd", 0.75)?,
+        ));
+    }
+    if !ports.iter().any(|p| p.kind == PortKind::Exhaust) || !ports.iter().any(|p| p.kind == PortKind::Transfer) {
+        return Err(invalid("port", "a two-stroke engine needs exhaust and transfer ports".into()));
+    }
+    let scavenging = if t.has("two_stroke.scavenging_slope") {
+        Scavenging::Blair { m: t.number("two_stroke.scavenging_slope")?, c: t.number_or("two_stroke.scavenging_intercept", 0.0)? }
+    } else {
+        let name = t.string("two_stroke.scavenging").unwrap_or_else(|_| "perfect_mixing".into());
+        if name == "perfect_mixing" {
+            Scavenging::PerfectMixing
+        } else {
+            Scavenging::blair_cylinder(&name).ok_or_else(|| invalid("two_stroke.scavenging", format!("unknown cylinder '{name}'")))?
+        }
+    };
+    let reed = if t.has("two_stroke.reed_petals") {
+        // Petal materials measured by Fleck et al. (SAE 871654) in three-point bending, as reported by
+        // Blair 1990 §6.3.1: steel 207 GPa / 7800 kg/m³, glass fibre 21.5 GPa / 1850 kg/m³, carbon
+        // fibre 20.8 GPa / 1380 kg/m³.
+        let (e, rho) = match t.choice_or("two_stroke.reed_material", &["steel", "glass_fibre", "carbon_fibre"], "steel")?.as_str() {
+            "glass_fibre" => (21.5e9, 1850.0),
+            "carbon_fibre" => (20.8e9, 1380.0),
+            _ => (207e9, 7800.0),
+        };
+        Some(Reed {
+            petals: t.count("two_stroke.reed_petals", 1, 16)?,
+            width: t.quantity("two_stroke.reed_width", Dim::Length)?,
+            length: t.quantity("two_stroke.reed_length", Dim::Length)?,
+            thickness: t.quantity("two_stroke.reed_thickness", Dim::Length)?,
+            young: t.quantity_or("two_stroke.reed_young", Dim::Pressure, e)?,
+            density: t.number_or("two_stroke.reed_density", rho)?,
+            port_area: t.quantity("two_stroke.reed_port_area", Dim::Area)?,
+            // Stop plate at a tip lift of 0.3 × length (Blair 1990 eq. 6.3.12).
+            max_lift_ratio: t.number_or("two_stroke.reed_max_lift_ratio", 0.3)?,
+            // No checked source for the modal damping of a reed petal: illustrative [SE].
+            damping: t.number_or("two_stroke.reed_damping", 0.05)?,
+            cd: t.number_or("two_stroke.reed_cd", 0.75)?,
+        })
+    } else {
+        if !ports.iter().any(|p| p.kind == PortKind::Intake) {
+            return Err(invalid("port", "without a reed valve the crankcase needs an intake port".into()));
+        }
+        None
+    };
+    let power_valve = if t.has("two_stroke.power_valve_drop") {
+        Some(PowerValve {
+            max_drop: t.quantity("two_stroke.power_valve_drop", Dim::Length)?,
+            from_speed: t.quantity("two_stroke.power_valve_from", Dim::AngularVelocity)?,
+            to_speed: t.quantity("two_stroke.power_valve_to", Dim::AngularVelocity)?,
+        })
+    } else {
+        None
+    };
+    Ok(TwoStroke {
+        ports,
+        crankcase: Crankcase::from_ratio(kin, t.number("two_stroke.crankcase_compression_ratio")?),
+        reed,
+        scavenging,
+        power_valve,
+    })
+}
+
 /// ```toml
 /// [engine]
 /// cylinders = 4
@@ -506,7 +668,7 @@ impl EngineConfig {
 /// # firing_angles = ["0 deg", "270 deg", ...]   # per cylinder, overrides firing_order (uneven firing)
 /// cylinder_pitch = "95 mm"        # bore spacing along the crankshaft
 /// ```
-fn parse_cylinders(t: &Table, bore: f64) -> Result<(Vec<CylinderPlacement>, Arrangement), PresetError> {
+fn parse_cylinders(t: &Table, bore: f64, cycle: f64) -> Result<(Vec<CylinderPlacement>, Arrangement), PresetError> {
     let invalid = |key: &str, msg: String| PresetError::Invalid { key: key.into(), msg };
     let n = if t.has("engine.cylinders") { t.count("engine.cylinders", 1, 32)? } else { 1 };
     let arrangement = match t.choice_or("engine.arrangement", &["inline", "v", "flat"], "inline")?.as_str() {
@@ -514,7 +676,6 @@ fn parse_cylinders(t: &Table, bore: f64) -> Result<(Vec<CylinderPlacement>, Arra
         "flat" => Arrangement::Flat,
         _ => Arrangement::Inline,
     };
-    let cycle = 4.0 * std::f64::consts::PI;
     let firing: Vec<f64> = if t.has("engine.firing_angles") {
         let a = t.strings("engine.firing_angles")?;
         if a.len() != n {

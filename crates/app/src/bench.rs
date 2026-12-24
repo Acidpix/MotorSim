@@ -376,6 +376,8 @@ mod tests {
                 wall_temperatures: [500.0, 700.0, 450.0, 400.0, 360.0, 370.0],
                 cylinders: Vec::new(),
                 misfires: 0,
+                trapping_efficiency: 0.0,
+                pmep: 0.0,
                 duct_fuel_burned: [0.0; 2],
             },
         }

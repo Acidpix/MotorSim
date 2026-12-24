@@ -1,7 +1,7 @@
 //! [`SimModel`] adapter for the `sim-core` engine.
 
 use crate::model::{AcousticFrame, Impact, ImpactKind, ModelCommand, MouthSample, SimModel, SourceLayout};
-use sim_core::engine::sim::{ImpactKind as CoreImpact, MouthState, CYCLE};
+use sim_core::engine::sim::{ImpactKind as CoreImpact, MouthState};
 use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot};
 use sim_core::engine::{EngineConfig, Engine, TracePoint};
 use std::sync::Arc;
@@ -159,6 +159,6 @@ impl SimModel for EngineModel {
     }
 
     fn cycle_angle(&self) -> f64 {
-        CYCLE
+        self.engine.cycle_angle()
     }
 }

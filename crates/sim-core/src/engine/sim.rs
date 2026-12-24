@@ -145,6 +145,9 @@ struct CylX {
     st: CylinderState,
     /// Entrained mass of the flame model, kg.
     m_e: f64,
+    /// Two-stroke crankcase: lump masses (kg) and absolute internal energy (J).
+    cc: Composition,
+    cc_u: f64,
 }
 
 impl CylX {
@@ -157,11 +160,15 @@ impl CylX {
         r.st.u += k * d.st.u;
         r.st.s_u += k * d.st.s_u;
         r.m_e += k * d.m_e;
+        for i in 0..3 {
+            r.cc[i] += k * d.cc[i];
+        }
+        r.cc_u += k * d.cc_u;
         r
     }
 
     fn zero() -> CylX {
-        CylX { st: CylinderState { mu: [0.0; 3], mb: [0.0; 3], u: 0.0, s_u: 0.0 }, m_e: 0.0 }
+        CylX { st: CylinderState { mu: [0.0; 3], mb: [0.0; 3], u: 0.0, s_u: 0.0 }, m_e: 0.0, cc: [0.0; 3], cc_u: 0.0 }
     }
 }
 
@@ -210,8 +217,16 @@ struct Aux {
     torque_gas: f64,
     /// Flux into the intake / exhaust port pipes (ducted engines), along the pipe inward normal.
     port_flux: [FaceFlux; 2],
-    /// Cylinder gas seen by the valve faces (ducted engines).
-    port_gas: VolumeState,
+    /// Gas seen by the intake / exhaust faces (ducted engines): the cylinder, or for a two-stroke the
+    /// crankcase on the intake side and the exhaust-port mixture on the exhaust side.
+    port_gas: [VolumeState; 2],
+    /// Two-stroke: transfer flow into the cylinder (kg/s) and its volume scavenge-ratio rate (1/s).
+    transfer_in: f64,
+    sr_rate: f64,
+    /// Two-stroke crankcase pressure, Pa.
+    p_cc: f64,
+    /// Two-stroke: work rate of the piston on the crankcase gas, `p_cc dV/dt`, W.
+    cc_work: f64,
     /// Effective intake / exhaust valve area, m² (ducted engines).
     port_area: [f64; 2],
     /// Burn-rate limiter active (count).
@@ -237,7 +252,11 @@ impl Aux {
             q_total: 0.0,
             torque_gas: 0.0,
             port_flux: [FaceFlux::zero(); 2],
-            port_gas: ValveCoupling::default().gas[0],
+            port_gas: [ValveCoupling::default().gas[0][0]; 2],
+            transfer_in: 0.0,
+            sr_rate: 0.0,
+            p_cc: CRANKCASE_PRESSURE,
+            cc_work: 0.0,
             port_area: [0.0; 2],
             burn_limited: 0,
             outflow_limited: 0,
@@ -267,6 +286,10 @@ impl Aux {
         r.burn_limited = a.burn_limited.max(b.burn_limited);
         r.outflow_limited = a.outflow_limited.max(b.outflow_limited);
         r.fuel_in = 0.5 * (a.fuel_in + b.fuel_in);
+        r.transfer_in = 0.5 * (a.transfer_in + b.transfer_in);
+        r.sr_rate = 0.5 * (a.sr_rate + b.sr_rate);
+        r.p_cc = 0.5 * (a.p_cc + b.p_cc);
+        r.cc_work = 0.5 * (a.cc_work + b.cc_work);
         r.fuel_h = 0.5 * (a.fuel_h + b.fuel_h);
         r
     }
@@ -285,6 +308,9 @@ pub struct Totals {
     pub wall_heat: f64,
     /// Friction work, J.
     pub friction: f64,
+    /// Work done by the pistons on the two-stroke crankcase gas, `∫ p_cc dV` (J; zero for a
+    /// four-stroke): the shaft receives `work − crankcase_work`.
+    pub crankcase_work: f64,
 }
 
 /// One point of the recorded in-cylinder trace.
@@ -388,6 +414,11 @@ pub struct CylinderCycle {
     pub energy_change: f64,
     /// The spark found a charge outside the flammability limits (misfire).
     pub misfire: bool,
+    /// Fresh charge (air and fuel lumps) in the cylinder at trapping (intake valve or exhaust port
+    /// closing), kg.
+    pub trapped_fresh: f64,
+    /// Two-stroke crankcase pumping work `∮ p_cc dV` (J; zero for a four-stroke).
+    pub pumping_work: f64,
 }
 
 /// Results of one complete engine cycle (all cylinders).
@@ -399,6 +430,8 @@ pub struct CycleResult {
     pub imep: f64,
     /// Friction mean effective pressure, Pa.
     pub fmep: f64,
+    /// Two-stroke crankcase pumping mean effective pressure, Pa (zero for a four-stroke).
+    pub pmep: f64,
     /// Brake mean effective pressure, Pa.
     pub bmep: f64,
     /// Brake torque, N·m.
@@ -437,6 +470,9 @@ pub struct CycleResult {
     pub cylinders: Vec<CylinderCycle>,
     /// Misfired cylinders in this cycle.
     pub misfires: usize,
+    /// Trapping efficiency: fresh charge trapped over fresh charge delivered (air + fuel) (Blair 1990
+    /// §1.5; meaningful for a two-stroke).
+    pub trapping_efficiency: f64,
     /// Fuel burned in the intake and exhaust ducts during this cycle (backfire, afterfire), kg.
     pub duct_fuel_burned: [f64; 2],
 }
@@ -460,6 +496,10 @@ struct CycleAcc {
     misfire: bool,
     /// Fuel injected directly into the cylinder, kg.
     fuel_direct: f64,
+    /// Fresh charge (air + fuel lumps) in the cylinder at trapping, kg.
+    trapped_fresh: f64,
+    /// Two-stroke crankcase pumping work, `∮ p_cc dV`, J.
+    pumping: f64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -514,6 +554,16 @@ struct Cyl {
     /// A flame is still alive in the unburned charge left after the valves opened during combustion
     /// (very slow or late burns): it lights the intake port when the intake valves open **[S]**.
     flame_alive: bool,
+    /// Two-stroke: crankcase temperature guess (K), crankcase pressure of the last step (Pa), reed
+    /// petal state, and the scavenge process: active, volume scavenge ratio, net transfer mass (kg)
+    /// and the cylinder composition when the transfers opened.
+    cc_t: f64,
+    p_cc: f64,
+    reed: crate::twostroke::ReedState,
+    scav_active: bool,
+    scav_sr: f64,
+    scav_net: f64,
+    scav_res: Composition,
 }
 
 /// Fuel delivery state of the engine.
@@ -633,6 +683,12 @@ pub struct Engine {
     decompressor_valve: usize,
     scratch: Scratch,
     fuel: FuelState,
+    /// Length of one engine cycle (4π or 2π) and the angle that closes a cycle (gas-exchange TDC of a
+    /// four-stroke, BDC of a two-stroke), rad.
+    cycle: f64,
+    cycle_boundary: f64,
+    /// Two-stroke transfer opening and exhaust closing angles (rad after TDC), precomputed.
+    ts_angles: (f64, f64),
 }
 
 impl Engine {
@@ -782,6 +838,9 @@ impl Engine {
             }
             let local = theta0 - place.firing_angle;
             let v0 = cfg.kin.volume(local);
+            // Two-stroke crankcase: ambient state, intake composition.
+            let cc0 = y_intake;
+            let cc_mass0 = cfg.two_stroke.as_ref().map(|ts| cfg.ambient_pressure * ts.crankcase.volume(&cfg.kin, local) / (gas.r(&cc0) * cfg.ambient_temperature)).unwrap_or(0.0);
             let m0 = cfg.intake.p * v0 / (gas.r(&y0) * t0);
             let st = CylinderState::single(&gas, [y0[0] * m0, y0[1] * m0, y0[2] * m0], t0);
             let guess = Thermo { p: cfg.intake.p, t_u: t0, t_b: t0, t_mean: t0, iterations: 0 };
@@ -789,7 +848,12 @@ impl Engine {
             cyl.push(Cyl {
                 index: c,
                 phase: place.firing_angle,
-                x: CylX { st, m_e: 0.0 },
+                x: CylX {
+                    st,
+                    m_e: 0.0,
+                    cc: cc0.map(|v| v * cc_mass0),
+                    cc_u: cc_mass0 * gas.u(&cc0, cfg.ambient_temperature),
+                },
                 mode: ZoneMode::Single,
                 th,
                 surfaces,
@@ -812,6 +876,13 @@ impl Engine {
                 fuel_rate: 0.0,
                 escape: None,
                 flame_alive: false,
+                cc_t: cfg.ambient_temperature,
+                p_cc: cfg.ambient_pressure,
+                reed: Default::default(),
+                scav_active: false,
+                scav_sr: 0.0,
+                scav_net: 0.0,
+                scav_res: [0.0, 0.0, 1.0],
             });
         }
         let phases: Vec<f64> = cyl.iter().map(|c| c.phase).collect();
@@ -879,6 +950,9 @@ impl Engine {
             split_last: [0.0; 3],
             split_raw: [0.0; 3],
             fuel,
+            cycle: cfg.cycle_angle(),
+            cycle_boundary: if cfg.two_stroke.is_some() { PI } else { 2.0 * PI },
+            ts_angles: cfg.two_stroke.as_ref().map(|ts| (ts.transfer_opening(&cfg.kin), ts.exhaust_closing(&cfg.kin))).unwrap_or((0.0, 0.0)),
             cfg,
         };
         e.node_energy = vec![0.0; e.walls.net.node_count()];
@@ -994,7 +1068,30 @@ impl Engine {
         self.omega = omega;
     }
 
-    /// Crank angle relative to firing TDC, deg in (−360, 360].
+    /// Length of one engine cycle, rad.
+    pub fn cycle_angle(&self) -> f64 {
+        self.cycle
+    }
+
+    /// Crank angle `theta` relative to firing TDC in degrees, within one engine cycle centred on it
+    /// ((−360, 360] for a four-stroke, (−180, 180] for a two-stroke).
+    pub fn angle_deg_pub(&self, theta: f64) -> f64 {
+        self.angle_deg(theta)
+    }
+
+    /// Two-stroke crankcase of cylinder `c`: gas mass (kg), absolute internal energy (J), pressure
+    /// (Pa) of the last step; zeros for a four-stroke.
+    pub fn crankcase_state(&self, c: usize) -> (f64, f64, f64) {
+        let cy = &self.cyl[c];
+        (total(&cy.x.cc), cy.x.cc_u, if self.cfg.two_stroke.is_some() { cy.p_cc } else { 0.0 })
+    }
+
+    /// Two-stroke reed petal tip lift of cylinder `c`, m.
+    pub fn reed_lift(&self, c: usize) -> f64 {
+        self.cyl[c].reed.y
+    }
+
+    /// Crank angle relative to firing TDC, deg in (−360, 360] (four-stroke convention).
     pub fn angle_atdc_deg(theta: f64) -> f64 {
         let mut a = theta.rem_euclid(CYCLE);
         if a > PI * 2.0 {
@@ -1012,7 +1109,7 @@ impl Engine {
         };
         let base = v.lift(law, local);
         if valve == self.decompressor_valve {
-            let a = Self::angle_atdc_deg(local).to_radians();
+            let a = self.angle_deg(local).to_radians();
             base.max(self.cfg.decompressor.lift_at(a, omega))
         } else {
             base
@@ -1053,6 +1150,11 @@ impl Engine {
     }
 
     fn any_valve_open(&self, local: f64, omega: f64) -> bool {
+        if let Some(ts) = &self.cfg.two_stroke {
+            use crate::twostroke::PortKind;
+            let x = self.cfg.kin.distance_from_tdc(local);
+            return ts.port_area(PortKind::Exhaust, x, omega) > 0.0 || ts.port_area(PortKind::Transfer, x, omega) > 0.0;
+        }
         (0..self.cfg.layout.valves.len()).any(|i| self.lift_local(i, local, omega) > 0.0)
     }
 
@@ -1086,7 +1188,123 @@ impl Engine {
         let sp = kin.mean_piston_speed(omega.abs());
 
         // --- Gas exchange (single-zone only; two zones are collapsed before any valve opens) ---
-        if let Some(ducts) = &self.ducts {
+        let mut cc_work = 0.0;
+        let mut h_cc = 0.0; // enthalpy rate into the crankcase through its inlet (two-stroke)
+        let mut h_tr = 0.0; // enthalpy rate from the crankcase into the cylinder (two-stroke)
+        if let Some(ts) = &self.cfg.two_stroke {
+            use crate::twostroke::PortKind;
+            let xp = kin.distance_from_tdc(local);
+            // Crankcase state.
+            let vcc = ts.crankcase.volume(kin, local);
+            let ycc = fractions(&x.cc);
+            let mcc = total(&x.cc);
+            let tcc = gas.t_from_u(&ycc, x.cc_u / mcc, cy.cc_t);
+            let rcc = gas.r(&ycc);
+            let pcc = mcc * rcc * tcc / vcc;
+            cc_work = pcc * ts.crankcase.dvolume_dtheta(kin, local) * omega;
+            aux.cc_work = -cc_work;
+            let ccg = GasState { p: pcc, t: tcc, r: rcc, gamma: gas.gamma(&ycc, tcc) };
+            let cc_vs = VolumeState { p: pcc, t: tcc, y: ycc, r: rcc, gamma: ccg.gamma, h: gas.h(&ycc, tcc) };
+            aux.p_cc = pcc;
+            let y = fractions(&x.st.mu);
+            let cylg = GasState { p: th.p, t: th.t_u, r: gas.r(&y), gamma: gas.gamma(&y, th.t_u) };
+            let single = cy.mode == ZoneMode::Single;
+            // Transfer ports: orifice crankcase ↔ cylinder (transfer ducts lumped into the crankcase **[S]**).
+            let a_tr = if single { ts.port_area(PortKind::Transfer, xp, omega) } else { 0.0 };
+            if a_tr > 0.0 {
+                let mdot = signed_mass_flow(a_tr, &ccg, &cylg); // > 0 into the cylinder
+                let (yd, hd) = if mdot > 0.0 { (ycc, cc_vs.h) } else { (y, gas.h(&y, th.t_u)) };
+                for k in 0..3 {
+                    d.st.mu[k] += mdot * yd[k];
+                    d.cc[k] -= mdot * yd[k];
+                }
+                h_tr = mdot * hd;
+                aux.transfer_in = mdot;
+                if mdot > 0.0 {
+                    // Volume scavenge ratio (Blair 1990 eqs. 5.1.10–5.1.12): delivered volume at the
+                    // crankcase density, expanded by the pressure ratio p_cc / p_cyl, over the
+                    // instantaneous cylinder volume.
+                    aux.sr_rate = mdot / (pcc / (rcc * tcc)) * (pcc / th.p) / v;
+                }
+            }
+            // Exhaust gas: the scavenging model sets its composition during the scavenge process.
+            let y_ex = match (cy.scav_active, ts.scavenging.exhaust_purity(cy.scav_sr)) {
+                (true, Some(pi)) => {
+                    let mut yo = [0.0; 3];
+                    for k in 0..3 {
+                        yo[k] = pi * ycc[k] + (1.0 - pi) * cy.scav_res[k];
+                    }
+                    // The cylinder must hold what leaves: otherwise the mixture leaves **[S]**.
+                    if (0..3).any(|k| yo[k] > 1e-9 && y[k] < 0.5 * yo[k]) { y } else { yo }
+                }
+                _ => y,
+            };
+            let ex_vs = VolumeState { p: th.p, t: th.t_u, y: y_ex, r: gas.r(&y_ex), gamma: gas.gamma(&y_ex, th.t_u), h: gas.h(&y_ex, th.t_u) };
+            let a_in = match &ts.reed {
+                Some(r) => r.effective_area(cy.reed.y),
+                None => ts.port_area(PortKind::Intake, xp, omega),
+            };
+            let a_ex = if single { ts.port_area(PortKind::Exhaust, xp, omega) } else { 0.0 };
+            if let Some(ducts) = &self.ducts {
+                for (s, kind, area, vs) in [(0, ValveKind::Intake, a_in, cc_vs), (1, ValveKind::Exhaust, a_ex, ex_vs)] {
+                    let end = ducts.valve_end(c, kind);
+                    let f = if area > 0.0 {
+                        let raw = network::valve_flux(gas, area, &vs, end);
+                        let lim = network::limit_outflow(raw, end, self.dt);
+                        if lim.mass != raw.mass {
+                            aux.outflow_limited += 1;
+                        }
+                        lim
+                    } else {
+                        network::closed_end(end)
+                    };
+                    aux.port_flux[s] = f;
+                    aux.port_gas[s] = vs;
+                    aux.port_area[s] = area;
+                    for k in 0..3 {
+                        aux.m_in[s][k] -= f.species[k];
+                        if s == 0 {
+                            d.cc[k] -= f.species[k];
+                        } else {
+                            d.st.mu[k] -= f.species[k];
+                        }
+                    }
+                    aux.h_in[s] -= f.energy;
+                    if s == 1 && f.mass > 0.0 {
+                        aux.m_exhaust_out += f.mass;
+                        aux.mt_exhaust_out += f.mass * th.t_u;
+                    }
+                }
+            } else {
+                // Constant-pressure reservoirs: inlet reservoir → crankcase, cylinder ↔ exhaust reservoir.
+                let ri = GasState { p: self.cfg.intake.p, t: self.cfg.intake.t, r: gas.r(&self.y_intake), gamma: gas.gamma(&self.y_intake, self.cfg.intake.t) };
+                if a_in > 0.0 {
+                    let mdot = signed_mass_flow(a_in, &ri, &ccg);
+                    let (yd, hd) = if mdot > 0.0 { (self.y_intake, self.h_intake) } else { (ycc, cc_vs.h) };
+                    for k in 0..3 {
+                        aux.m_in[0][k] += mdot * yd[k];
+                        d.cc[k] += mdot * yd[k];
+                    }
+                    aux.h_in[0] += mdot * hd;
+                }
+                if a_ex > 0.0 {
+                    let re = GasState { p: self.cfg.exhaust.p, t: self.cfg.exhaust.t, r: gas.r(&self.y_exhaust), gamma: gas.gamma(&self.y_exhaust, self.cfg.exhaust.t) };
+                    let exg = GasState { p: th.p, t: th.t_u, r: ex_vs.r, gamma: ex_vs.gamma };
+                    let mdot = signed_mass_flow(a_ex, &re, &exg);
+                    let (yd, hd) = if mdot > 0.0 { (self.y_exhaust, self.h_exhaust) } else { (y_ex, ex_vs.h) };
+                    for k in 0..3 {
+                        aux.m_in[1][k] += mdot * yd[k];
+                        d.st.mu[k] += mdot * yd[k];
+                    }
+                    aux.h_in[1] += mdot * hd;
+                    if mdot < 0.0 {
+                        aux.m_exhaust_out -= mdot;
+                        aux.mt_exhaust_out -= mdot * th.t_u;
+                    }
+                }
+            }
+            h_cc = aux.h_in[0];
+        } else if let Some(ducts) = &self.ducts {
             // All valves of a side open onto one port pipe end: one face solve with their summed
             // effective area (the face pressure is common, so fluxes cannot be added per valve).
             let y = fractions(&x.st.mu);
@@ -1120,7 +1338,7 @@ impl Engine {
                     network::closed_end(end)
                 };
                 aux.port_flux[s] = f;
-                aux.port_gas = vs;
+                aux.port_gas[s] = vs;
                 aux.port_area[s] = area;
                 for k in 0..3 {
                     aux.m_in[s][k] -= f.species[k];
@@ -1267,7 +1485,14 @@ impl Engine {
 
         // --- Energy, entropy ---
         aux.work = th.p * dvdt;
-        d.st.u = -aux.work - aux.q_total + aux.h_in[0] + aux.h_in[1] + aux.fuel_h;
+        if self.cfg.two_stroke.is_some() {
+            // Cylinder: transfer and exhaust flows; crankcase: inlet and transfer flows, piston work
+            // under the piston (adiabatic crankcase **[S]**).
+            d.st.u = -aux.work - aux.q_total + h_tr + aux.h_in[1] + aux.fuel_h;
+            d.cc_u = -cc_work + h_cc - h_tr;
+        } else {
+            d.st.u = -aux.work - aux.q_total + aux.h_in[0] + aux.h_in[1] + aux.fuel_h;
+        }
         if cy.mode == ZoneMode::Two {
             let mu = total(&x.st.mu);
             if mu > 0.0 {
@@ -1276,7 +1501,7 @@ impl Engine {
         }
 
         // --- Torque on the crank ---
-        aux.torque_gas = (th.p - CRANKCASE_PRESSURE) * kin.piston_area() * (-kin.ds_dtheta(local));
+        aux.torque_gas = (th.p - aux.p_cc) * kin.piston_area() * (-kin.ds_dtheta(local));
         Ok((d, aux, th))
     }
 
@@ -1366,7 +1591,7 @@ impl Engine {
 
     /// Mean friction torque (Chen-Flynn FMEP over the total displacement), N·m.
     fn friction_torque(&self) -> f64 {
-        ChenFlynn::mean_torque(self.fmep, self.cfg.kin.displacement() * self.cyl.len() as f64, 2.0)
+        ChenFlynn::mean_torque(self.fmep, self.cfg.kin.displacement() * self.cyl.len() as f64, self.cfg.revolutions_per_cycle())
     }
 
     /// Crank acceleration for the summed gas torque `torque_gas` at (`theta`, `omega`).
@@ -1481,7 +1706,7 @@ impl Engine {
         for c in 0..n {
             let (a1, a2) = (&s.a1[c], &s.a2[c]);
             s.couple[c] = ValveCoupling {
-                gas: [a1.port_gas, a2.port_gas],
+                gas: [[a1.port_gas[0], a2.port_gas[0]], [a1.port_gas[1], a2.port_gas[1]]],
                 area: [[a1.port_area[0], a2.port_area[0]], [a1.port_area[1], a2.port_area[1]]],
             };
             let a = Aux::avg(&s.a1[c], &s.a2[c]);
@@ -1524,12 +1749,21 @@ impl Engine {
                         continue;
                     }
                     changed = true;
+                    let two = self.cfg.two_stroke.is_some();
                     let (cy, a) = (&mut self.cyl[c], &mut s.a1[c]);
                     for k in 0..3 {
-                        cy.x.st.mu[k] -= diff.species[k] * dt;
+                        if two && side == 0 {
+                            cy.x.cc[k] -= diff.species[k] * dt;
+                        } else {
+                            cy.x.st.mu[k] -= diff.species[k] * dt;
+                        }
                         a.m_in[side][k] -= diff.species[k];
                     }
-                    cy.x.st.u -= diff.energy * dt;
+                    if two && side == 0 {
+                        cy.x.cc_u -= diff.energy * dt;
+                    } else {
+                        cy.x.st.u -= diff.energy * dt;
+                    }
                     a.h_in[side] -= diff.energy;
                     a.port_flux[side] = d.valve_flux_mean[c][side];
                     if side == 1 {
@@ -1619,7 +1853,7 @@ impl Engine {
         if result.is_ok() && self.record_trace && self.trace_cylinder < n {
             result = self.trace_point(&s.a1[self.trace_cylinder]);
         }
-        if result.is_ok() && Self::crossed(theta_prev, self.theta, 2.0 * PI) {
+        if result.is_ok() && self.crossed(theta_prev, self.theta, self.cycle_boundary) {
             self.finish_cycle();
         }
         self.scratch = s;
@@ -1668,6 +1902,22 @@ impl Engine {
         self.totals.wall_heat += a.q_total * dt;
         cy.acc.work += a.work * dt;
         cy.acc.wall_heat += a.q_total * dt;
+        if self.cfg.two_stroke.is_some() {
+            self.totals.crankcase_work += a.cc_work * dt;
+            cy.acc.pumping += a.cc_work * dt;
+            cy.p_cc = a.p_cc;
+            let m = total(&cy.x.cc);
+            if m > 0.0 {
+                cy.cc_t = self.gas.t_from_u(&fractions(&cy.x.cc), cy.x.cc_u / m, cy.cc_t);
+            }
+            if cy.scav_active {
+                // Backflow into the transfers must return before scavenging counts (Blair 1990 §5.1.5).
+                cy.scav_net += a.transfer_in * dt;
+                if cy.scav_net > 0.0 && a.transfer_in > 0.0 {
+                    cy.scav_sr += a.sr_rate * dt;
+                }
+            }
+        }
         cy.acc.mt_out += a.mt_exhaust_out * dt;
         cy.acc.m_out += a.m_exhaust_out * dt;
         // Heat to the walls: deposited on the nodes, applied at the next thermal step.
@@ -1692,7 +1942,12 @@ impl Engine {
         }
         if cy.th.p > cy.acc.p_max {
             cy.acc.p_max = cy.th.p;
-            cy.acc.angle_p_max = Self::angle_atdc_deg(self.theta - cy.phase);
+            let a = self.theta - cy.phase;
+            let mut deg = a.rem_euclid(self.cycle);
+            if deg > 0.5 * self.cycle {
+                deg -= self.cycle;
+            }
+            self.cyl[c].acc.angle_p_max = deg.to_degrees();
         }
     }
 
@@ -1714,8 +1969,22 @@ impl Engine {
         }
     }
 
-    fn crossed(prev: f64, cur: f64, target: f64) -> bool {
-        ((cur - target) / CYCLE).floor() > ((prev - target) / CYCLE).floor()
+    fn crossed_in(cycle: f64, prev: f64, cur: f64, target: f64) -> bool {
+        ((cur - target) / cycle).floor() > ((prev - target) / cycle).floor()
+    }
+
+    /// Whether the angle `target` (mod one engine cycle) was crossed between `prev` and `cur`.
+    fn crossed(&self, prev: f64, cur: f64, target: f64) -> bool {
+        Self::crossed_in(self.cycle, prev, cur, target)
+    }
+
+    /// Crank angle relative to firing TDC in degrees, within one engine cycle centred on it.
+    fn angle_deg(&self, theta: f64) -> f64 {
+        let mut a = theta.rem_euclid(self.cycle);
+        if a > 0.5 * self.cycle {
+            a -= self.cycle;
+        }
+        a.to_degrees()
     }
 
     /// Events of one cylinder after a step (valve seating, slap, IVC, spark, knock, end of
@@ -1752,7 +2021,8 @@ impl Engine {
         {
             let kin = &self.cfg.kin;
             let accel = kin.d2s_dtheta2(t1) * omega * omega;
-            let f_axial = (cy.th.p - CRANKCASE_PRESSURE) * kin.piston_area() + self.cfg.crank.m_alt * accel;
+            let p_under = if self.cfg.two_stroke.is_some() { cy.p_cc } else { CRANKCASE_PRESSURE };
+            let f_axial = (cy.th.p - p_under) * kin.piston_area() + self.cfg.crank.m_alt * accel;
             let f_lat = f_axial * kin.rod_angle(t1).tan();
             if f_lat * cy.side_force_prev < 0.0 {
                 let m_p = PISTON_MASS_SHARE * self.cfg.crank.m_alt;
@@ -1773,7 +2043,9 @@ impl Engine {
             if self.cfg.duct_combustion && burnable > 1e-3 * cy.comb.burnable0 && is_flammable(&self.gas, &fractions(&mu), self.fuel.limits) {
                 let intake_open = self.cfg.layout.valves.iter().enumerate().any(|(i, vv)| vv.kind == ValveKind::Intake && self.lift_local(i, t1, omega) > 0.0);
                 cy.escape = Some(if intake_open { 0 } else { 1 });
-                cy.flame_alive = !intake_open;
+                // Two-stroke: a surviving flame would meet the crankcase at the transfer opening; not
+                // represented **[S]**.
+                cy.flame_alive = !intake_open && self.cfg.two_stroke.is_none();
             }
             self.end_combustion(cy, v)?;
         }
@@ -1781,7 +2053,7 @@ impl Engine {
         // cylinder gas is then the mean of burned and unburned gas: it must also be able to propagate
         // a flame despite its dilution (diluted laminar speed of Metghalchi & Keck / Rhodes & Keck
         // above zero, i.e. burned fraction below 0.39; extrapolated **[SE]**).
-        if cy.flame_alive && Self::crossed(t0, t1, self.cfg.intake_law.valve_opening().si()) {
+        if cy.flame_alive && self.crossed(t0, t1, self.cfg.intake_law.valve_opening().si()) {
             cy.flame_alive = false;
             let y = fractions(&cy.x.st.mu);
             if is_flammable(&self.gas, &y, self.fuel.limits) && laminar_flame_speed_raw(self.gas.phi(&y), cy.th.t_u, cy.th.p, y[BURNED]) > 0.0 {
@@ -1791,7 +2063,7 @@ impl Engine {
 
         // Start of injection: pulse width from the control unit (or the open-loop setting).
         let fs = &self.cfg.fuel_system;
-        if matches!(fs.kind, FuelSystemKind::PortInjection | FuelSystemKind::DirectInjection) && Self::crossed(t0, t1, fs.start_of_injection) {
+        if matches!(fs.kind, FuelSystemKind::PortInjection | FuelSystemKind::DirectInjection) && self.crossed(t0, t1, fs.start_of_injection) {
             let throttle = self.ducts.as_ref().map(|d| d.throttle).unwrap_or(self.cfg.throttle);
             let cut = fs.fuel_cut && throttle <= 0.0 && omega.abs() > fs.fuel_cut_speed;
             if !cut {
@@ -1807,8 +2079,32 @@ impl Engine {
             }
         }
 
-        // Intake valve closing: Woschni reference state, density for turbulence, knock integral reset.
-        if Self::crossed(t0, t1, self.cfg.intake_law.closing().si()) {
+        // Two-stroke scavenge process: from transfer opening to transfer closing; reed petals.
+        if let Some(ts) = &self.cfg.two_stroke {
+            let tpo = self.ts_angles.0;
+            if self.crossed(t0, t1, tpo) {
+                cy.scav_active = true;
+                cy.scav_sr = 0.0;
+                cy.scav_net = 0.0;
+                cy.scav_res = fractions(&cy.x.st.mu);
+            }
+            if self.crossed(t0, t1, 2.0 * PI - tpo) {
+                cy.scav_active = false;
+            }
+            if let Some(reed) = &ts.reed {
+                let p_in = self.ducts.as_ref().map(|d| d.valve_end(c_index, ValveKind::Intake).p).unwrap_or(self.cfg.intake.p);
+                reed.step(&mut cy.reed, p_in - cy.p_cc, self.dt);
+            }
+        }
+        // Intake valve closing (two-stroke: exhaust port closing): Woschni reference state, density for
+        // turbulence, knock integral reset.
+        let trapping = match &self.cfg.two_stroke {
+            Some(_) => self.ts_angles.1,
+            None => self.cfg.intake_law.closing().si(),
+        };
+        if self.crossed(t0, t1, trapping) {
+            let m = cy.x.st.mu;
+            cy.acc.trapped_fresh = m[AIR] + m[FUEL];
             let y = fractions(&cy.x.st.mu);
             let gamma = self.gas.gamma(&y, cy.th.t_mean);
             cy.ivc_ref = Some(WoschniReference { p_r: cy.th.p, t_r: cy.th.t_mean, v_r: v, gamma });
@@ -1823,7 +2119,7 @@ impl Engine {
         if self.cfg.combustion != CombustionKind::Motoring
             && self.ignition
             && omega < self.cfg.rev_limit
-            && Self::crossed(t0, t1, CYCLE - self.cfg.effective_advance(omega))
+            && self.crossed(t0, t1, self.cycle - self.cfg.effective_advance(omega))
             && cy.mode == ZoneMode::Single
             && !open
         {
@@ -1841,7 +2137,7 @@ impl Engine {
                 let onset = cy.knock.step(dt, cy.th.p, cy.th.t_u, octane, t1);
                 if onset || cy.knock.integral >= 1.0 {
                     cy.comb.knocking = true;
-                    cy.acc.knock_angle = Some(Self::angle_atdc_deg(t1));
+                    cy.acc.knock_angle = Some(self.angle_deg(t1));
                 }
             } else if !cy.comb.active && cy.ivc_ref.is_some() && !open {
                 // Pre-spark chemistry also counts towards the Livengood-Wu integral.
@@ -1854,7 +2150,7 @@ impl Engine {
             let xb = total(&cy.x.st.mb) / cy.comb.m_charge;
             for (i, lim) in [0.1, 0.5, 0.9].iter().enumerate() {
                 if cy.acc.burn_angles[i].is_none() && xb >= *lim {
-                    cy.acc.burn_angles[i] = Some(Self::angle_atdc_deg(t1));
+                    cy.acc.burn_angles[i] = Some(self.angle_deg(t1));
                 }
             }
             let mu = &cy.x.st.mu;
@@ -1866,7 +2162,7 @@ impl Engine {
 
         // Cylinder cycle boundary at its gas-exchange TDC (360° after its firing TDC); the trace of
         // the step crossing it starts the new cycle trace (see `trace_point`).
-        if Self::crossed(t0, t1, 2.0 * PI) {
+        if self.crossed(t0, t1, self.cycle_boundary) {
             self.finish_cylinder_cycle(cy);
             cy.cycle_closed = true;
         }
@@ -1888,7 +2184,7 @@ impl Engine {
         let li = first(ValveKind::Intake).map(|i| self.lift_local(i, t1, omega)).unwrap_or(0.0);
         let le = first(ValveKind::Exhaust).map(|i| self.lift_local(i, t1, omega)).unwrap_or(0.0);
         let point = TracePoint {
-            angle_deg: Self::angle_atdc_deg(t1),
+            angle_deg: self.angle_deg(t1),
             p: cy.th.p,
             v,
             t_u: cy.th.t_u,
@@ -2085,6 +2381,8 @@ impl Engine {
             wall_heat: acc.wall_heat,
             energy_change: cy.x.st.u - acc.u_start,
             misfire: acc.misfire,
+            trapped_fresh: acc.trapped_fresh,
+            pumping_work: acc.pumping,
         });
     }
 
@@ -2112,12 +2410,15 @@ impl Engine {
         let n = cyls.len() as f64;
         let kin = &self.cfg.kin;
         let vd = kin.displacement() * n;
-        let omega_mean = CYCLE / duration;
+        let omega_mean = self.cycle / duration;
         self.fmep = self.cfg.friction.fmep(self.p_max_prev, kin.mean_piston_speed(omega_mean));
         let work: f64 = cyls.iter().map(|c| c.work).sum();
         let imep = work / vd;
-        let bmep = imep - self.fmep;
-        let torque = bmep * vd / CYCLE;
+        // Two-stroke: the crankcase pumping loss is taken from the indicated work (Blair 1990 §5.1.6:
+        // BMEP = IMEP − PMEP − FMEP).
+        let pmep = cyls.iter().map(|c| c.pumping_work).sum::<f64>() / vd;
+        let bmep = imep - pmep - self.fmep;
+        let torque = bmep * vd / self.cycle;
         let power = torque * omega_mean;
         let fuel: f64 = cyls.iter().map(|c| c.fuel_mass).sum();
         let air: f64 = cyls.iter().map(|c| c.air_mass).sum();
@@ -2151,6 +2452,7 @@ impl Engine {
             rpm: omega_mean * 60.0 / TAU,
             imep,
             fmep: self.fmep,
+            pmep,
             bmep,
             torque,
             power,
@@ -2175,6 +2477,10 @@ impl Engine {
                 w.oil_temperature(),
             ],
             misfires: cyls.iter().filter(|c| c.misfire).count(),
+            trapping_efficiency: {
+                let delivered = air + fuel;
+                if delivered > 0.0 { cyls.iter().map(|c| c.trapped_fresh).sum::<f64>() / delivered } else { 0.0 }
+            },
             duct_fuel_burned,
             cylinders: cyls,
         });
@@ -2184,7 +2490,7 @@ impl Engine {
     /// Runs `n` complete cycles and returns the last result.
     pub fn run_cycles(&mut self, n: usize) -> Result<Option<CycleResult>, SimError> {
         let target = self.cycles + n;
-        let max_steps = ((n as f64 + 3.0) * CYCLE / self.omega.abs().max(10.0) / self.dt) as usize + 10;
+        let max_steps = ((n as f64 + 3.0) * self.cycle / self.omega.abs().max(10.0) / self.dt) as usize + 10;
         let mut steps = 0;
         while self.cycles < target && steps < max_steps {
             self.step()?;
