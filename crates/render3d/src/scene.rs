@@ -8,6 +8,7 @@
 //! proportions scaled on the bore **[S]**, the same ones as the 2D cross-section.
 
 use crate::blackbody::emission_rgb;
+use crate::engine_parts::{self as ep, HeadPlan};
 use crate::mesh::Mesh;
 use crate::parts::{self, Detail, Finish, Group, Source};
 use crate::route::{self, ElementKind, Layout, Obstacle, PortSite, Site};
@@ -83,6 +84,12 @@ pub mod materials {
     pub const EXHAUST_STEEL: Material = Material::metal([0.30, 0.26, 0.23], 0.55);
     /// Black paint / plastic (sump, intake parts).
     pub const BLACK: Material = Material::dielectric([0.03, 0.03, 0.035], 0.55);
+    /// Shot-peened forging (rods).
+    pub const FORGED: Material = Material::metal([0.50, 0.50, 0.51], 0.42);
+    /// Zinc-plated fasteners.
+    pub const ZINC: Material = Material::metal([0.66, 0.66, 0.64], 0.26);
+    /// Wrinkle-finish red paint (camshaft covers).
+    pub const COVER: Material = Material::dielectric([0.33, 0.012, 0.010], 0.48);
     /// Alumina insulator of the spark plug.
     pub const CERAMIC: Material = Material::dielectric([0.80, 0.80, 0.78], 0.25);
     /// Cast iron (flywheel).
@@ -315,6 +322,8 @@ impl Dims {
     pub fn roof_axis(&self, roof: RoofGeom, x: f32, y: f32) -> Vec3 {
         match roof {
             RoofGeom::Flat => Vec3::Z,
+            // On the ridge (central plug): along the bore.
+            RoofGeom::PentRoof(_) if x.abs() < 0.01 * self.b => Vec3::Z,
             RoofGeom::PentRoof(_) => {
                 let t = self.roof_h / (0.5 * self.b).max(1e-6);
                 Vec3::new(x.signum() * t, 0.0, 1.0).normalize()
@@ -343,9 +352,22 @@ struct Ids {
     plug_ceramic: MeshId,
     bore: MeshId,
     ceiling: MeshId,
-    block: Vec<MeshId>,
-    head: Vec<MeshId>,
+    /// Block with its crankcase, bearing walls, sump, timing cover, screws, fins (world frame).
+    block: MeshId,
+    bulkheads: MeshId,
     sump: MeshId,
+    front: MeshId,
+    screws: MeshId,
+    fins: Option<MeshId>,
+    /// Per bank, in its frame.
+    head: Vec<MeshId>,
+    cover: Vec<MeshId>,
+    trim: Vec<MeshId>,
+    gasket: Vec<MeshId>,
+    /// Camshaft of one cylinder, in the order of `HeadPlan::cams`.
+    cams: Vec<MeshId>,
+    rod_bolts: MeshId,
+    pulley: MeshId,
     valves: Vec<MeshId>,
     /// Compressor and turbine wheels of every placed turbocharger, with its element index.
     wheels: Vec<(usize, MeshId, MeshId)>,
@@ -378,6 +400,8 @@ pub struct EngineScene {
     ducts: Vec<DuctPart>,
     /// Crankshaft extent along x.
     crank_x: [f32; 2],
+    /// Head and valve gear dimensions.
+    plan: HeadPlan,
     /// Stem length of each valve, m.
     stem: Vec<f32>,
     /// Closed spring length of each valve, m.
@@ -396,7 +420,7 @@ fn segment(a: Vec3, b: Vec3, r: f32) -> Mat4 {
 }
 
 /// Convex hull (Andrew's monotone chain), counter-clockwise.
-fn hull(mut pts: Vec<Vec2>) -> Vec<Vec2> {
+pub(crate) fn hull(mut pts: Vec<Vec2>) -> Vec<Vec2> {
     pts.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
     pts.dedup_by(|a, b| a.distance(*b) < 1e-7);
     if pts.len() < 3 {
@@ -506,14 +530,19 @@ impl EngineScene {
         let (pc, sk) = (d.pin_to_crown, d.skirt);
         let grooves = [0.215 * b, 0.165 * b, 0.115 * b];
         let gw = 0.022 * b;
-        let mut prof = vec![(0.0, -sk), (rr - 0.01 * b, -sk), (rr, -sk + 0.02 * b), (rr, grooves[2])];
+        let _ = sk;
+        // Crown and ring belt; the skirt hangs below.
+        let belt = grooves[2] - 0.03 * b;
+        let mut prof = vec![(0.0, belt), (rr, belt), (rr, grooves[2])];
         for (i, &gz) in grooves.iter().rev().enumerate() {
             prof.extend_from_slice(&[(rr - g, gz), (rr - g, gz + gw), (rr, gz + gw)]);
             let next = if i + 1 < grooves.len() { grooves[grooves.len() - 2 - i] } else { pc - 0.012 * b };
             prof.push((rr, next));
         }
         prof.extend_from_slice(&[(rr - 0.012 * b, pc), (0.0, pc)]);
-        let mut piston = Mesh::lathe(&prof, 72);
+        let mut piston = Mesh::lathe(&prof, 96);
+        let q = detail.0.clamp(0.4, 2.0);
+        piston.append(&ep::piston_skirt(&d, rr, belt, 0.11 * b, q));
         let dome = (geometry.dome_height as f32).clamp(0.0, d.roof_h);
         if dome.is_finite() && dome > 0.0 {
             piston.append(&dome_cap(&d, geometry.roof, dome, rr - 0.012 * b, pc));
@@ -526,24 +555,11 @@ impl EngineScene {
         ids.rings = add(rings);
 
         // Connecting rod (local: small end at the origin, big end at −l on z, pin axis along y).
-        let (l, rp) = (d.l, d.rp);
+        let rp = d.rp;
         let pin_r = 0.11 * b;
-        let small_out = pin_r + 0.07 * b;
-        let big_out = rp + 0.08 * b;
-        let w_small = 0.26 * b;
-        let w_big = 0.30 * b;
-        let eye = |r_in: f32, r_out: f32, w: f32, z: f32| -> Mesh {
-            Mesh::annulus(r_in / r_out, 40).transformed(
-                Mat4::from_translation(Vec3::new(0.0, -w / 2.0, z)) * Mat4::from_rotation_x(-FRAC_PI_2) * Mat4::from_scale(Vec3::new(r_out, r_out, w)),
-            )
-        };
-        let mut rod = eye(pin_r, small_out, w_small, 0.0);
-        rod.append(&eye(rp, big_out, w_big, -l));
-        let beam = [Vec2::new(-0.075 * b, -l + big_out * 0.8), Vec2::new(0.075 * b, -l + big_out * 0.8), Vec2::new(0.05 * b, -small_out * 0.8), Vec2::new(-0.05 * b, -small_out * 0.8)];
-        // Outline in the x-z plane, extruded along y.
-        let swap = Mat4::from_cols(Vec4::X, Vec4::Z, Vec4::Y, Vec4::W);
-        rod.append(&Mesh::extrude(&beam, -0.09 * b, 0.09 * b).transformed(swap));
+        let (rod, rod_bolts) = ep::rod(&d, pin_r, q);
         ids.rod = add(rod);
+        ids.rod_bolts = add(rod_bolts);
 
         // Crank throw (local: x along the crankshaft, crankpin at +z, distance r).
         let (r, tw, pl, rj, rc) = (d.r, d.tw, d.pl, d.rj, d.rc);
@@ -561,8 +577,8 @@ impl EngineScene {
         // Outline in the y-z plane, extruded along x: (a, b, c) -> (c, a, b).
         let cyc = Mat4::from_cols(Vec4::Y, Vec4::Z, Vec4::X, Vec4::W);
         let mut throw = Mesh::default();
-        throw.append(&Mesh::extrude(&web, -pl / 2.0 - tw, -pl / 2.0).transformed(cyc));
-        throw.append(&Mesh::extrude(&web, pl / 2.0, pl / 2.0 + tw).transformed(cyc));
+        throw.append(&ep::bevelled(&web, -pl / 2.0 - tw, -pl / 2.0, 0.025 * b).transformed(cyc));
+        throw.append(&ep::bevelled(&web, pl / 2.0, pl / 2.0 + tw, 0.025 * b).transformed(cyc));
         let along_x = |r_: f32, x0: f32, x1: f32, z: f32| Mesh::cylinder(40).transformed(segment(Vec3::new(x0, 0.0, z), Vec3::new(x1, 0.0, z), r_));
         throw.append(&along_x(rp, -pl / 2.0, pl / 2.0, r));
         let half = 0.5 * d.pitch.max(pl + 2.0 * tw + 0.1 * b);
@@ -570,16 +586,9 @@ impl EngineScene {
         throw.append(&along_x(rj, -half, -pl / 2.0 - tw, 0.0));
         ids.throw = add(throw);
 
-        // Flywheel: cast-iron disc with a hub (local axis +z) and six bolt heads to show rotation.
-        let rf = r + 0.9 * b;
-        let mut fly = Mesh::lathe(&[(0.0, 0.0), (rf, 0.0), (rf, 0.22 * b), (rf * 0.72, 0.22 * b), (rf * 0.66, 0.12 * b), (rj * 1.3, 0.12 * b), (rj * 1.3, 0.3 * b), (0.0, 0.3 * b)], 96);
-        for k in 0..6 {
-            let a = TAU * k as f32 / 6.0;
-            let c = Vec2::from_angle(a) * rj * 1.7;
-            fly.append(&Mesh::cylinder(16).transformed(Mat4::from_translation(Vec3::new(c.x, c.y, 0.3 * b)) * Mat4::from_scale(Vec3::new(0.06 * b, 0.06 * b, 0.05 * b))));
-        }
-        fly.append(&Mesh::cuboid().transformed(Mat4::from_translation(Vec3::new(rf * 0.86, 0.0, 0.22 * b)) * Mat4::from_scale(Vec3::new(rf * 0.2, 0.05 * b, 0.02 * b))));
+        let (fly, pulley) = ep::wheels(&d);
         ids.flywheel = add(fly);
+        ids.pulley = add(pulley);
 
         // Valves: head with seat face and tulip, stem, retainer (local: face at z = 0, stem along +z).
         let mut stem = Vec::new();
@@ -604,11 +613,14 @@ impl EngineScene {
             let mut m = Mesh::lathe(&prof, 48);
             let ret = len - 0.08 * dh;
             m.append(&Mesh::lathe(&[(rs, ret - 0.05 * dh), (0.36 * dh, ret - 0.02 * dh), (0.36 * dh, ret), (rs, ret)], 32));
+            // Bucket tappet over the stem.
+            let (bk, br) = (ep::BUCKET * dh, 0.40 * dh);
+            m.append(&Mesh::lathe(&[(0.0, len), (0.3 * br, len), (br - 0.05 * dh, len + 0.2 * bk), (br - 0.05 * dh, len - 0.30 * dh), (br, len - 0.30 * dh), (br, len + 0.8 * bk), (0.94 * br, len + bk), (0.0, len + bk)], 48));
             ids.valves.push(add(m));
             stem.push(len);
             spring_len.push((0.9 * dh).min(0.45 * len));
         }
-        ids.spring = add(Mesh::helix(1.0, 0.13, 6.0, 24, 10));
+        ids.spring = add(ep::spring());
 
         // Spark plug, M14×1.25 proportions (ISO 28741 thread; 20.8 mm hex) [S] (local: tip at the
         // origin, axis +z).
@@ -620,56 +632,29 @@ impl EngineScene {
         ids.plug_ceramic = add(Mesh::lathe_smooth(&[(0.0, 0.031), (0.0062, 0.031), (0.0062, 0.040), (0.0050, 0.045), (0.0050, 0.066), (0.0, 0.066)], 32));
 
         // Bore liner (inner surface) and chamber ceiling (local: bore axis, deck at z = 0).
-        ids.bore = add(Mesh::tube_inward(72).transformed(Mat4::from_translation(Vec3::new(0.0, 0.0, d.bore_bottom - d.deck)) * Mat4::from_scale(Vec3::new(0.5 * b, 0.5 * b, d.deck - d.bore_bottom))));
+        let (bz, ro) = (d.bore_bottom - d.deck, 0.5 * b + ep::LINER);
+        ids.bore = add(Mesh::lathe(&[(0.5 * b, bz), (ro, bz), (ro, 0.0), (0.5 * b, 0.0), (0.5 * b, bz)], 96));
         ids.ceiling = add(ceiling(&d, geometry.roof));
 
-        // Housings, one block and one head per bank (local: bank frame).
-        let rb = 0.5 * b;
-        for (bank, _) in d.tilt.iter().enumerate() {
-            let axial: Vec<f32> = geometry.cylinders.iter().filter(|c| c.bank == bank).map(|c| c.axial as f32).collect();
-            let (amin, amax) = axial.iter().fold((f32::MAX, f32::MIN), |(a, z), &x| (a.min(x), z.max(x)));
-            let (amin, amax) = if amin > amax { (0.0, 0.0) } else { (amin, amax) };
-            let m = (0.5 * d.pitch).max(rb + 0.14 * b);
-            // Bank local y' = −axial.
-            let (y0, y1) = (-amax - m, -amin + m);
-            let (x0, x1) = (d.e - d.width / 2.0, d.e + d.width / 2.0);
-            let sides = |z0: f32, z1: f32| -> Mesh {
-                let mut s = Mesh::default();
-                let corners = [Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1)];
-                for i in 0..4 {
-                    let (a, c) = (corners[i], corners[(i + 1) % 4]);
-                    let e = c - a;
-                    let n = Vec3::new(e.y, -e.x, 0.0);
-                    let v = [a.extend(z0), c.extend(z0), c.extend(z1), a.extend(z1)].map(|p| s.vertex(p, n));
-                    s.quad(v[0], v[1], v[2], v[3]);
-                }
-                s
-            };
-            let mut block = sides(d.bore_bottom, d.deck);
-            // Bottom plate with the bores open; built with the axial coordinate on the plate's x.
-            let holes: Vec<(Vec2, f32)> = axial.iter().map(|&a| (Vec2::new(-a, d.e), rb)).collect();
-            let plate = Mesh::plate_with_holes(Vec2::new(y0, x0), Vec2::new(y1, x1), &holes, d.bore_bottom, false, 64);
-            block.append(&plate.transformed(Mat4::from_cols(Vec4::Y, Vec4::X, Vec4::Z, Vec4::W)));
-            ids.block.push(add(block));
-            let mut head = sides(d.deck, d.head_top);
-            let v = [Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1)].map(|p| head.vertex(p.extend(d.head_top), Vec3::Z));
-            head.quad(v[0], v[1], v[2], v[3]);
-            ids.head.push(add(head));
-        }
-
-        // Sump: hollow closed box below the crank.
+        // Housings: planned here, built once the ports are routed through the head.
         let ax_all: Vec<f32> = geometry.cylinders.iter().map(|c| c.axial as f32).collect();
         let (amin, amax) = ax_all.iter().fold((f32::MAX, f32::MIN), |(a, z), &x| (a.min(x), z.max(x)));
         let (amin, amax) = if amin > amax { (0.0, 0.0) } else { (amin, amax) };
-        let half = 0.5 * d.pitch.max(pl + 2.0 * tw + 0.1 * b);
+        let half = (0.5 * d.pitch.max(pl + 2.0 * tw + 0.1 * b)).max(0.64 * b);
         let crank_x = [amin - half, amax + half];
-        let sy = (d.width / 2.0).max(rc + 0.2 * b);
-        let ztop = -(rc + 0.12 * b);
-        let (lo, hi) = (Vec3::new(crank_x[0] - 0.05 * b, -sy, ztop - 0.7 * b), Vec3::new(crank_x[1] + 0.05 * b, sy, ztop));
-        let t = 0.05 * b;
-        let mut sump = Mesh::block(lo, hi);
-        sump.append(&Mesh::block(lo + Vec3::splat(t), hi - Vec3::splat(t)).flipped());
-        ids.sump = add(sump);
+        let plan = HeadPlan::new(geometry, &d);
+        // One camshaft per side and cylinder: its lobes (axis z = −y of the bank frame) and a
+        // length of shaft, at the cylinder.
+        for c in &plan.cams {
+            let mut m = Mesh::default();
+            for v in geometry.valves.iter().filter(|v| v.exhaust == c.exhaust) {
+                let w = (0.5 * v.head_diameter as f32).min(0.016);
+                m.append(&ep::lobe(c.base, &geometry.lift_curves[usize::from(c.exhaust)], w).transformed(Mat4::from_translation(Vec3::Z * -(v.y as f32))));
+            }
+            let h = 0.5 * d.pitch.max(1.28 * b).min(if geometry.cylinders.len() > 1 { d.pitch } else { 1.2 * b });
+            m.append(&Mesh::cylinder(32).transformed(segment(Vec3::Z * -h, Vec3::Z * h, 0.72 * c.base)));
+            ids.cams.push(add(m));
+        }
 
         let mut scene = EngineScene {
             meshes,
@@ -679,6 +664,7 @@ impl EngineScene {
             ids,
             ducts: Vec::new(),
             crank_x,
+            plan,
             stem,
             spring_len,
         };
@@ -689,7 +675,7 @@ impl EngineScene {
             let port = |c: usize, exhaust: bool| -> PortSite {
                 let (frame, side) = s.cylinder_frame(c);
                 let d = &s.dims;
-                let w = 0.5 * d.width;
+                let w = if s.geometry.valves.is_empty() { 0.5 * d.b + 0.28 * d.b } else { s.plan.half_w };
                 let lat = if exhaust { side } else { -side };
                 let v: Vec<_> = s.geometry.valves.iter().filter(|v| v.exhaust == exhaust).collect();
                 let n = v.len().max(1) as f32;
@@ -708,22 +694,44 @@ impl EngineScene {
                     flange: (frame.transform_point3(Vec3::new(d.e + lat * w, y, z)), frame.transform_vector3(out)),
                 }
             };
-            let mut obstacles = Vec::new();
-            for (bank, &tau) in s.dims.tilt.iter().enumerate() {
-                let inv = bank_frame(tau, 0.0).inverse();
-                for m in [s.ids.block[bank], s.ids.head[bank]] {
-                    let (lo, hi) = s.meshes[m as usize].bounds();
-                    obstacles.push(Obstacle { inv, lo, hi });
-                }
-            }
-            // Crankcase and sump, flywheel, front pulley.
-            let (lo, hi) = s.meshes[s.ids.sump as usize].bounds();
-            obstacles.push(Obstacle { inv: Mat4::IDENTITY, lo, hi: hi.with_z(s.dims.bore_bottom.max(hi.z)) });
-            let rf = s.dims.r + 0.9 * s.dims.b;
-            obstacles.push(Obstacle { inv: Mat4::IDENTITY, lo: Vec3::new(s.crank_x[0] - 0.35 * s.dims.b, -rf, -rf), hi: Vec3::new(s.crank_x[0], rf, rf) });
+            let obstacles = ep::envelopes(&s.geometry, &s.dims, &s.plan, s.crank_x).into_iter().map(|(inv, lo, hi)| Obstacle { inv, lo, hi }).collect();
             let site = Site { port: &port, obstacles, bounds: s.core_bounds() };
             route::layout(&s.geometry, &site)
         };
+        // Castings, with the ports the layout ran through the heads.
+        let mut ports = Vec::new();
+        for l in &scene.geometry.links {
+            if let sim_core::engine::snapshot::LinkGeom::Valves { cylinder, port: (p, right), .. } = l
+                && let Some(Some(pipe)) = layout.pipes.get(*p)
+                && pipe.head_port
+            {
+                let bank = scene.geometry.cylinders.get(*cylinder).map_or(0, |c| c.bank).min(scene.dims.tilt.len() - 1);
+                let mut path: Vec<Vec3> = pipe.path.iter().step_by(6).chain(pipe.path.last()).copied().collect();
+                if *right {
+                    path.reverse();
+                }
+                ports.push((bank, path, 0.5 * pipe.d[0].max(pipe.d[1])));
+            }
+        }
+        {
+            let e = ep::build(&scene.geometry, &scene.dims, &scene.plan, scene.crank_x, &ports, detail);
+            let meshes = &mut scene.meshes;
+            let mut add = |m: Mesh| -> MeshId {
+                meshes.push(m);
+                (meshes.len() - 1) as MeshId
+            };
+            let ids = &mut scene.ids;
+            ids.block = add(e.block);
+            ids.bulkheads = add(e.bulkheads);
+            ids.sump = add(e.sump);
+            ids.front = add(e.front);
+            ids.screws = add(e.screws);
+            ids.fins = (!e.fins.positions.is_empty()).then(|| add(e.fins));
+            ids.head = e.heads.into_iter().map(&mut add).collect();
+            ids.cover = e.covers.into_iter().map(&mut add).collect();
+            ids.trim = e.trims.into_iter().map(&mut add).collect();
+            ids.gasket = e.gaskets.into_iter().map(&mut add).collect();
+        }
         // Parts of the same surface share a mesh, so that hundreds of screws cost one draw.
         let mut merged: Vec<(DuctPart, Mesh)> = Vec::new();
         for p in parts::build(&scene.geometry, &layout, detail) {
@@ -789,11 +797,10 @@ impl EngineScene {
                 hi = hi.max(q);
             }
         };
-        for (bank, &tau) in self.dims.tilt.iter().enumerate() {
-            grow(&self.meshes[self.ids.block[bank] as usize], bank_frame(tau, 0.0));
-            grow(&self.meshes[self.ids.head[bank] as usize], bank_frame(tau, 0.0));
+        for (inv, a, b) in ep::envelopes(&self.geometry, &self.dims, &self.plan, self.crank_x) {
+            let m = Mesh { positions: vec![a, b], normals: vec![Vec3::Z; 2], ..Mesh::default() };
+            grow(&m, inv.inverse());
         }
-        grow(&self.meshes[self.ids.sump as usize], Mat4::IDENTITY);
         if ducts {
             for p in &self.ducts {
                 grow(&self.meshes[p.mesh as usize], Mat4::IDENTITY);
@@ -853,11 +860,22 @@ impl EngineScene {
         let housings = opt.visible.housings;
         for (bank, &tau) in d.tilt.iter().enumerate().filter(|_| housings) {
             let f = bank_frame(tau, 0.0);
-            push(ids.block[bank], f, ghost(wall_mat(CAST_ALUMINIUM, Self::wall(snap, "block"), WallMaterial::AluminiumAlloy.emissivity())));
-            push(ids.head[bank], f, ghost(wall_mat(CAST_ALUMINIUM, Self::wall(snap, "head_bulk"), WallMaterial::AluminiumAlloy.emissivity())));
+            let head_t = Self::wall(snap, "head_bulk");
+            push(ids.head[bank], f, ghost(wall_mat(CAST_ALUMINIUM, head_t, WallMaterial::AluminiumAlloy.emissivity())));
+            push(ids.cover[bank], f, ghost(COVER));
+            push(ids.trim[bank], f, ghost(ZINC));
+            push(ids.gasket[bank], f, ghost(Material::metal([0.30, 0.31, 0.33], 0.4)));
         }
         if housings {
+            let block_t = Self::wall(snap, "block");
+            push(ids.block, Mat4::IDENTITY, ghost(wall_mat(CAST_ALUMINIUM, block_t, WallMaterial::AluminiumAlloy.emissivity())));
+            push(ids.bulkheads, Mat4::IDENTITY, ghost(CAST_IRON));
             push(ids.sump, Mat4::IDENTITY, ghost(BLACK));
+            push(ids.front, Mat4::IDENTITY, ghost(CAST_ALUMINIUM));
+            push(ids.screws, Mat4::IDENTITY, ghost(ZINC));
+            if let Some(m) = ids.fins {
+                push(m, Mat4::IDENTITY, ghost(wall_mat(CAST_ALUMINIUM, Self::wall(snap, "liner"), WallMaterial::AluminiumAlloy.emissivity())));
+            }
         }
 
         // Crankshaft: throws, then flywheel at the rear (−x) and a pulley at the front.
@@ -879,7 +897,8 @@ impl EngineScene {
             let pin = Vec3::new(d.e, 0.0, crankpin.z + (d.l * d.l - lat * lat).max(0.0).sqrt());
             let v = crankpin - pin;
             let beta = (-v.x).atan2(-v.z);
-            push(ids.rod, frame * Mat4::from_translation(pin) * Mat4::from_rotation_y(beta), STEEL);
+            push(ids.rod, frame * Mat4::from_translation(pin) * Mat4::from_rotation_y(beta), FORGED);
+            push(ids.rod_bolts, frame * Mat4::from_translation(pin) * Mat4::from_rotation_y(beta), ZINC);
             let piston_t = Self::wall(snap, "piston");
             push(ids.piston, frame * Mat4::from_translation(pin), wall_mat(ALUMINIUM, piston_t, WallMaterial::AluminiumAlloy.emissivity()));
             push(ids.rings, frame * Mat4::from_translation(pin), Material::metal([0.4, 0.4, 0.42], 0.35));
@@ -911,6 +930,12 @@ impl EngineScene {
                 let rcoil = 0.36 * dh;
                 push(ids.spring, base * Mat4::from_translation(Vec3::new(0.0, 0.0, z_base)) * Mat4::from_scale(Vec3::new(rcoil, rcoil, (l0 - lift).max(0.2 * l0))), Material::metal([0.25, 0.25, 0.27], 0.4));
             }
+            // Camshafts: the lobe point of the current angle faces the tappet.
+            for (cam, &mesh) in self.plan.cams.iter().zip(&ids.cams) {
+                let at = Vec3::new(d.e + side * (cam.x - d.e), 0.0, cam.z);
+                let dir = Vec2::new(-side * cam.axis.x, -cam.axis.y);
+                push(mesh, frame * ep::cam_pose(at, dir, 0.5 * phi), POLISHED_STEEL);
+            }
             // Plugs.
             for p in &self.geometry.plugs {
                 let (x, y) = (side * p[0] as f32, p[1] as f32);
@@ -925,7 +950,10 @@ impl EngineScene {
 
         let ax0 = self.crank_x[0];
         push(ids.flywheel, Mat4::from_translation(Vec3::new(ax0, 0.0, 0.0)) * Mat4::from_rotation_x(psi0) * Mat4::from_rotation_y(-FRAC_PI_2), CAST_IRON);
-        push(ids.cylinder, Mat4::from_translation(Vec3::new(self.crank_x[1], 0.0, 0.0)) * Mat4::from_rotation_x(psi0) * segment(Vec3::ZERO, Vec3::new(0.25 * b, 0.0, 0.0), 0.45 * b), BLACK);
+        let front = self.crank_x[1] + ep::front_depth(d);
+        let nose = Mat4::from_rotation_x(psi0) * segment(Vec3::X * ax0, Vec3::X * (front + 0.1 * b), 0.23 * b.min(d.rj / 0.24));
+        push(ids.cylinder_lo, nose, STEEL);
+        push(ids.pulley, Mat4::from_translation(Vec3::X * (front + 0.02 * b)) * Mat4::from_rotation_x(psi0) * Mat4::from_rotation_y(FRAC_PI_2), Material::dielectric([0.025, 0.025, 0.027], 0.35));
 
         // Ducts. A cut across the engine opens them too; a cut along it would remove the whole side
         // that carries them, so they stay whole there.
@@ -1343,6 +1371,38 @@ pub(crate) mod tests {
             let ours = s_tdc - pin.z;
             let theirs = kin.distance_from_tdc(phi as f64) as f32;
             assert!((ours - theirs).abs() < 2e-6, "{deg}: {ours} vs {theirs}");
+        }
+    }
+
+    #[test]
+    fn cams_touch_their_tappets_and_castings_keep_the_moving_parts_clear() {
+        let path = format!("{}/../../presets/inline4_4t_si.toml", env!("CARGO_MANIFEST_DIR"));
+        let e = sim_core::engine::Engine::new(sim_core::engine::EngineConfig::load(&path).unwrap(), 300.0).unwrap();
+        let g = e.geometry();
+        let s = EngineScene::new(&g);
+        let d = &s.dims;
+        for (cam, &mesh) in s.plan.cams.iter().zip(&s.ids.cams) {
+            let curve = &g.lift_curves[usize::from(cam.exhaust)];
+            for phi in [0.0f32, 100.0, 110.0, 250.0, 460.0, 610.0] {
+                let lift = curve[(phi / 720.0 * curve.len() as f32) as usize] as f32;
+                // Lobe point facing the tappet, in the cam frame.
+                let dir = Vec2::new(-cam.axis.x, -cam.axis.y);
+                let m = ep::cam_pose(Vec3::ZERO, dir, 0.5 * phi.to_radians());
+                let far = s.meshes[mesh as usize].positions.iter().map(|&p| m.transform_vector3(p)).filter(|p| Vec2::new(p.x, p.z).normalize().dot(dir) > 0.9995).map(|p| Vec2::new(p.x, p.z).length()).fold(0.0, f32::max);
+                assert!((far - (cam.base + lift)).abs() < 3e-4, "{phi}: {far} vs {}", cam.base + lift);
+            }
+        }
+        // The castings leave the bores and the crank circle free.
+        for &p in &s.meshes[s.ids.block as usize].positions {
+            for c in &g.cylinders {
+                let axial = (p.x - c.axial as f32).abs();
+                if axial < 0.49 * d.b && p.z > d.bore_bottom && p.z < d.deck {
+                    assert!(Vec2::new(axial, p.y - d.e).length() > 0.5 * d.b, "casting inside a bore at {p}");
+                }
+                if axial < 0.5 * d.pl + d.tw {
+                    assert!(p.truncate().with_x(p.y).with_y(p.z).length() > d.rc, "casting inside the crank circle at {p}");
+                }
+            }
         }
     }
 

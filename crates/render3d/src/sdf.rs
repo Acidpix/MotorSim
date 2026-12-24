@@ -40,6 +40,22 @@ pub enum Prim {
         /// Edge radius.
         round: f32,
     },
+    /// Combustion chamber under a pent roof: cylinder of radius `r` about z above z = `z0`, below
+    /// the two planes `z = h (1 − |x| / r0)`, both offset outwards by `grow`.
+    Roof {
+        /// World to local (deck at z = 0).
+        inv: Mat4,
+        /// Cylinder radius.
+        r: f32,
+        /// Ridge height.
+        h: f32,
+        /// Half width at which the roof meets the deck.
+        r0: f32,
+        /// Lower end.
+        z0: f32,
+        /// Offset of every face.
+        grow: f32,
+    },
 }
 
 impl Prim {
@@ -71,6 +87,12 @@ impl Prim {
                 let q = inv.transform_point3(p).abs() - half + Vec3::splat(round);
                 q.max(Vec3::ZERO).length() + q.max_element().min(0.0) - round
             }
+            Prim::Roof { inv, r, h, r0, z0, grow } => {
+                let q = inv.transform_point3(p);
+                let slope = h / r0.max(1e-6);
+                let roof = (q.z - h + slope * q.x.abs()) / (1.0 + slope * slope).sqrt();
+                (q.truncate().length() - r).max(roof).max(z0 - q.z) - grow
+            }
         }
     }
 
@@ -84,6 +106,12 @@ impl Prim {
                 let e = m.x_axis.truncate().abs() * half.x + m.y_axis.truncate().abs() * half.y + m.z_axis.truncate().abs() * half.z;
                 (c - e, c + e)
             }
+            Prim::Roof { inv, r, h, z0, grow, .. } => {
+                let m = inv.inverse();
+                let k = r + h.abs() + z0.abs() + grow;
+                let c = m.transform_point3(Vec3::ZERO);
+                (c - Vec3::splat(k), c + Vec3::splat(k))
+            }
         }
     }
 }
@@ -95,6 +123,10 @@ pub struct Solid {
     pub add: Vec<Prim>,
     /// Removed primitives (sharp edges).
     pub cut: Vec<Prim>,
+    /// Joined after the removal (bosses inside a cavity).
+    pub then: Vec<Prim>,
+    /// Removed last (bores through the bosses).
+    pub last: Vec<Prim>,
     /// Fillet size, m.
     pub blend: f32,
 }
@@ -119,6 +151,12 @@ impl Solid {
         for q in &self.cut {
             d = d.max(-q.distance(p));
         }
+        for q in &self.then {
+            d = smin(d, q.distance(p), 0.5 * self.blend);
+        }
+        for q in &self.last {
+            d = d.max(-q.distance(p));
+        }
         d
     }
 
@@ -129,7 +167,10 @@ impl Solid {
         let limit = d.iter().copied().fold(f32::MAX, f32::min) + self.blend + 2.0 * r;
         Solid {
             add: self.add.iter().zip(&d).filter(|x| *x.1 <= limit).map(|x| *x.0).collect(),
-            cut: self.cut.clone(),
+            // A removal farther than `r` outside leaves the neighbourhood alone.
+            cut: self.cut.iter().filter(|q| q.distance(p) <= 2.0 * r).copied().collect(),
+            then: self.then.iter().filter(|q| q.distance(p) <= limit.max(0.0) + self.blend + 2.0 * r).copied().collect(),
+            last: self.last.iter().filter(|q| q.distance(p) <= 2.0 * r).copied().collect(),
             blend: self.blend,
         }
     }
@@ -149,7 +190,7 @@ impl Solid {
             return out;
         }
         let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-        for q in &self.add {
+        for q in self.add.iter().chain(&self.then) {
             let (a, b) = q.bounds();
             lo = lo.min(a);
             hi = hi.max(b);

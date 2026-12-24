@@ -161,6 +161,17 @@ fn fs_main(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32
     return vec4<f32>(color, alpha);
 }
 
+// Depth of the section plane along the view ray, for the pixels of a cut face.
+@fragment
+fn fs_cap(i: BgOut) -> @builtin(frag_depth) f32 {
+    let p = g.inv_view_proj * vec4<f32>(i.ndc, 1.0, 1.0);
+    let d = normalize(p.xyz / p.w - g.camera.xyz);
+    let dn = dot(g.plane.xyz, d);
+    let t = -(dot(g.plane.xyz, g.camera.xyz) + g.plane.w) / select(dn, 1e-6, abs(dn) < 1e-6);
+    let c = g.view_proj * vec4<f32>(g.camera.xyz + d * max(t, 0.0), 1.0);
+    return clamp(c.z / c.w, 0.0, 1.0);
+}
+
 // Background: the environment seen through the camera.
 struct BgOut {
     @builtin(position) pos: vec4<f32>,

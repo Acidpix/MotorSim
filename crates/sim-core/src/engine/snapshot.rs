@@ -200,6 +200,9 @@ pub struct EngineGeometry {
     pub coolers: Vec<usize>,
     /// Turbochargers, in the order of [`EngineSnapshot::turbos`].
     pub turbos: Vec<TurboGeom>,
+    /// Lift laws of the intake and exhaust valves, m, sampled evenly over one cycle from the
+    /// firing TDC (empty without valves).
+    pub lift_curves: [Vec<f64>; 2],
     /// Air-cooled engine (finned barrels and heads).
     pub air_cooled: bool,
     /// Silencers: perforated sections of pipes.
@@ -466,6 +469,7 @@ impl Engine {
                         .collect()
                 })
                 .unwrap_or_default(),
+            lift_curves: if cfg.layout.valves.is_empty() { Default::default() } else { [il, el].map(|law| (0..240).map(|i| law.lift(self.cycle_angle() * i as f64 / 240.0)).collect()) },
             air_cooled: matches!(cfg.cooling.cooling, Cooling::Air(_)),
             cylinders: cfg.cylinders.iter().map(|c| CylinderGeom { firing_angle: c.firing_angle, bank: c.bank, axial: c.axial }).collect(),
             bank_angle: match cfg.arrangement {
