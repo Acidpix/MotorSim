@@ -122,7 +122,12 @@ pub fn volume_pipe_flux(gas: &GasModel, vol: &VolumeState, end: &EndState, loss:
 /// [`super::valve::FaceHint`]).
 pub fn volume_pipe_flux_hinted(gas: &GasModel, vol: &VolumeState, end: &EndState, loss: f64, hint: &mut super::valve::FaceHint) -> FaceFlux {
     let ap = end.area;
-    if vol.p > end.p {
+    // Inflow only if the face velocity points into the pipe at the volume pressure: the inflow residual
+    // then has its root below it. Otherwise the pipe gas arrives fast enough to enter the volume against
+    // the pressure difference; without this test the bracketed solve ended on the discontinuity of its
+    // residual at the volume pressure and returned a nearly zero flow, i.e. a wall in front of gas moving
+    // at up to 300 m/s, from one step to the next.
+    if vol.p > end.p && super::junction::branch_d(end, vol.p).1 > 0.0 {
         let f = super::valve::valve_flux_hinted(gas, ap / (1.0 + loss.max(0.0)).sqrt(), vol, end, hint);
         if f.mass > 0.0 {
             return f;

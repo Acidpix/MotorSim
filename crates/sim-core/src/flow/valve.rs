@@ -80,7 +80,7 @@ impl LiftLaw {
         let cycle = self.cycle_angle.si();
         let start = self.opening.si();
         let d = self.duration.si();
-        let base = theta.rem_euclid(cycle);
+        let base = crate::units::wrap(theta, cycle);
         for x in [base - cycle, base, base + cycle] {
             let u = x - start;
             if (0.0..=d).contains(&u) {

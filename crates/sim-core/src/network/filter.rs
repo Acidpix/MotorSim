@@ -58,6 +58,19 @@ impl AirFilter {
         self.rated_dp * (RHO_REF / rho) * (s * (mu / mu_ref) * x + (1.0 - s) * x * x.abs())
     }
 
+    /// Pressure-drop law between two pipe ends, with the constants of one solve.
+    pub(super) fn law(&self, a: &EndState, b: &EndState) -> FilterLaw {
+        let rho = 0.5 * (a.rho + b.rho);
+        let mu = viscosity(0.5 * (a.t + b.t));
+        let s = self.linear_share.clamp(0.0, 1.0);
+        let k = self.rated_dp * (RHO_REF / rho) / self.rated_flow;
+        FilterLaw {
+            k1: k * s * mu / viscosity(T_REF),
+            k2: k * (1.0 - s) / self.rated_flow,
+            cap: 0.5 * (a.rho * a.sound_speed() * a.area).min(b.rho * b.sound_speed() * b.area),
+        }
+    }
+
     /// Darcy coefficient `K₁` (1/m, `Δp = K₁ μ u`) implied by the rating at the reference gas.
     pub fn k1(&self) -> f64 {
         let u_r = self.rated_flow / (RHO_REF * self.area);
@@ -73,6 +86,22 @@ impl AirFilter {
     /// Superficial velocity through the element at mass flow `mdot` and density `rho`, m/s.
     pub fn superficial_velocity(&self, mdot: f64, rho: f64) -> f64 {
         mdot / (rho * self.area)
+    }
+}
+
+/// `Δp(ṁ) = k1·ṁ + k2·ṁ|ṁ|` of a filter for given gas states, and the flow limit of the solve.
+pub(super) struct FilterLaw {
+    k1: f64,
+    k2: f64,
+    /// Half the sonic flow of the weaker end, kg/s.
+    pub(super) cap: f64,
+}
+
+impl FilterLaw {
+    /// Pressure drop (Pa) and its derivative by the mass flow.
+    #[inline]
+    pub(super) fn at(&self, m: f64) -> (f64, f64) {
+        (m * (self.k1 + self.k2 * m.abs()), self.k1 + 2.0 * self.k2 * m.abs())
     }
 }
 

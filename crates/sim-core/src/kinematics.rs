@@ -51,6 +51,19 @@ pub enum KinematicsError {
     CompressionRatio(f64),
 }
 
+/// Piston position and chamber volume at one crank angle (see [`SliderCrank::motion`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PistonMotion {
+    /// Distance from top dead centre, m.
+    pub distance: f64,
+    /// `ds/dθ` of the pin position, m/rad.
+    pub ds: f64,
+    /// Chamber volume, m³.
+    pub volume: f64,
+    /// `dV/dθ`, m³/rad.
+    pub dvolume: f64,
+}
+
 /// Slider-crank mechanism of one cylinder.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SliderCrank {
@@ -200,6 +213,21 @@ impl SliderCrank {
         let l = self.l();
         let sq = (l * l - u * u).sqrt();
         -r * cos + r * sin * u / sq - r * r * cos * cos * l * l / (sq * sq * sq)
+    }
+
+    /// Piston position, chamber volume and their derivatives at `theta`, from one sine, cosine and rod
+    /// square root (equal to the separate functions to round-off).
+    #[inline]
+    pub fn motion(&self, theta: f64) -> PistonMotion {
+        let r = self.crank_radius();
+        let (sin, cos) = theta.sin_cos();
+        let u = r * sin - self.e();
+        let sq = (self.l() * self.l() - u * u).sqrt();
+        let (s_max, area) = (self.s_max(), self.piston_area());
+        let distance = s_max - (r * cos + sq);
+        let ds = -r * sin - u * r * cos / sq;
+        let clearance = area * (s_max - self.s_min()) / (self.compression_ratio - 1.0);
+        PistonMotion { distance, ds, volume: clearance + area * distance, dvolume: -area * ds }
     }
 
     /// Distance from TDC `s_max − s(θ)` in metres, always ≥ 0.

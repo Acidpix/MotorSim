@@ -2,7 +2,7 @@
 //! Schwinger 1948 for the end correction).
 
 use super::common::{flux, isentropic_pair, outgoing_invariant};
-use super::valve::valve_flux;
+use super::valve::{valve_flux_hinted, FaceHint};
 use crate::flow::face::{EndState, FaceFlux, VolumeState};
 use crate::thermo::mixture::{Composition, GasModel};
 use std::f64::consts::PI;
@@ -58,6 +58,11 @@ impl OpenEnd {
     /// - Inflow: isentropic acceleration from the ambient reservoir with the outgoing characteristic
     ///   as the only pipe-side condition. Stagnation state of the inflowing gas = ambient.
     pub fn flux(&self, gas: &GasModel, end: &EndState) -> FaceFlux {
+        self.flux_hinted(gas, end, &mut FaceHint::default())
+    }
+
+    /// [`OpenEnd::flux`] with the inflow face solve warm-started from `hint` (see [`FaceHint`]).
+    pub fn flux_hinted(&self, gas: &GasModel, end: &EndState, hint: &mut FaceHint) -> FaceFlux {
         let g = end.gamma;
         let a_e = end.sound_speed();
         let r_out = outgoing_invariant(end);
@@ -100,7 +105,7 @@ impl OpenEnd {
                 gamma: gas.gamma(&y, self.t_amb),
                 h: gas.h(&y, self.t_amb),
             };
-            valve_flux(gas, end.area, &amb, end)
+            valve_flux_hinted(gas, end.area, &amb, end, hint)
         }
     }
 }

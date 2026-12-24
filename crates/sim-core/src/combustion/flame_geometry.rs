@@ -360,6 +360,17 @@ impl FlameTables {
         self.r_max
     }
 
+    /// Gap rows on both sides of `gap`, and the weight of the second.
+    #[inline]
+    fn gap_rows(&self, gap: f64) -> (usize, usize, f64) {
+        if self.n_gap == 1 {
+            return (0, 0, 0.0);
+        }
+        let s = ((gap - self.gap_min) / (self.gap_max - self.gap_min)).clamp(0.0, 1.0) * (self.n_gap - 1) as f64;
+        let i0 = (s.floor() as usize).min(self.n_gap - 2);
+        (i0, i0 + 1, s - i0 as f64)
+    }
+
     /// Bilinear interpolation of a row-major table at `(r, gap)`; arguments are clamped to the grid.
     fn interp(&self, tab: &[f64], r: f64, gap: f64) -> f64 {
         let nr = self.n_radius;
@@ -370,15 +381,7 @@ impl FlameTables {
         };
         let j0 = (x.floor() as usize).min(nr - 2);
         let fj = x - j0 as f64;
-        let (i0, fi) = if self.n_gap == 1 {
-            (0, 0.0)
-        } else {
-            let s = ((gap - self.gap_min) / (self.gap_max - self.gap_min)).clamp(0.0, 1.0)
-                * (self.n_gap - 1) as f64;
-            let i0 = (s.floor() as usize).min(self.n_gap - 2);
-            (i0, s - i0 as f64)
-        };
-        let i1 = (i0 + 1).min(self.n_gap - 1);
+        let (i0, i1, fi) = self.gap_rows(gap);
         let v = |i: usize, j: usize| tab[i * nr + j];
         let lo = v(i0, j0) * (1.0 - fj) + v(i0, j0 + 1) * fj;
         let hi = v(i1, j0) * (1.0 - fj) + v(i1, j0 + 1) * fj;
@@ -410,19 +413,26 @@ impl FlameTables {
         if v <= 0.0 {
             return 0.0;
         }
-        if v >= self.volume(self.r_max, gap) {
+        // At a given gap the volume is linear between the radii of the table: find the interval by
+        // bisection on the nodes, then invert the line.
+        let nr = self.n_radius;
+        let (i0, i1, fi) = self.gap_rows(gap);
+        let at = |j: usize| self.volume_tab[i0 * nr + j] * (1.0 - fi) + self.volume_tab[i1 * nr + j] * fi;
+        if v >= at(nr - 1) {
             return self.r_max;
         }
-        let (mut lo, mut hi) = (0.0, self.r_max);
-        for _ in 0..60 {
-            let mid = 0.5 * (lo + hi);
-            if self.volume(mid, gap) < v {
+        let (mut lo, mut hi) = (0, nr - 1);
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2;
+            if at(mid) < v {
                 lo = mid;
             } else {
                 hi = mid;
             }
         }
-        0.5 * (lo + hi)
+        let (a, b) = (at(lo), at(hi));
+        let f = if b > a { ((v - a) / (b - a)).clamp(0.0, 1.0) } else { 0.0 };
+        (lo as f64 + f) / (nr - 1) as f64 * self.r_max
     }
 
     /// Largest distance (m) from any chamber point to its nearest ignition point at `gap`.
