@@ -2503,8 +2503,61 @@ dépendant du précédent. Un aller-retour entre processeur et carte graphique d
 d'un pas (20,8 µs), et les shaders `wgpu` n'ont pas de `f64` en standard. Il conviendrait pour simuler des
 centaines de moteurs à la fois.
 
-**Ce qui reste.**
-- Le passage à l'échelle : de 19,7 à 10,1 µs avec 4 fils. Le reste est de la synchronisation, des échanges entre
-  cœurs et environ 1,5 µs de travail série.
-- Le rendu acoustique, sur le même fil que la simulation.
-- Le turbo à 96 kHz et le V24 restent sous le temps réel sur ce poste.
+**Ce qui restait** : le passage à l'échelle (de 19,7 à 10,1 µs avec 4 fils), traité au §35.5.
+
+### 35.5 Troisième passe : partage entre les cœurs (24/12/2026)
+
+Même poste, exemple `realtime`, µs par pas, nombre de fils automatique, meilleur cycle moteur parmi les mesures
+alternées ancien / nouveau. L'exemple chronomètre maintenant chaque cycle : le meilleur est le moins perturbé par
+les autres programmes. Les valeurs ne se comparent donc pas à celles du §35.4, qui sont des moyennes.
+
+| Preset (cadence) | Avant | Après | Temps réel après |
+|---|---|---|---|
+| Monocylindre à conduits (48 kHz) | 4,7 | 3,5 | ×6,0 |
+| 2T 125 GP (96 kHz) | 5,1 | 3,7 | ×2,8 |
+| Diesel monocylindre (96 kHz) | 4,2 | 3,2 | ×3,3 |
+| 4 cylindres en ligne (48 kHz) | 9,2 | 6,4 | ×3,3 |
+| 4 cylindres turbo (96 kHz) | 14,5 | 10,9 | ×0,95 |
+| V8 (48 kHz) | 13,9 | 10,8 | ×1,9 |
+| V12 (48 kHz) | 18,5 | 14,6 | ×1,4 |
+| V24 (48 kHz) | 30,3 | 23,7 | ×0,88 |
+
+Dans la chaîne temps réel muette (simulation et rendu audio, 4000 tr/min, poste occupé par d'autres programmes), la
+charge médiane passe de 70-74 % à 54 % sur le 4 cylindres. Le V8 tournait à 100 % avec des coupures ; il est à 87 %,
+sans coupure.
+
+**Ce qui a été fait.**
+
+1. **Priorité des fils** (`threads`). Les fils d'un pas s'attendent plusieurs fois en dix microsecondes, alors que
+   Windows donne le processeur à un programme pour dix millisecondes ou plus : un seul fil mis de côté arrête les
+   autres. Le fil de simulation et ses fils de calcul passent au-dessus des programmes ordinaires, sous le rappel
+   audio. Avec dix programmes qui saturent le poste, le pas médian du 4 cylindres passe de 160 à 16 µs. Au repos,
+   rien ne change.
+2. **Un seul départ des fils par pas** (`StepPool::run_stages`) au lieu de trois. Les tâches sont rangées en étages
+   qui s'attendent seulement quand l'un a besoin de l'autre : les conduits sans soupape avancent pendant que les
+   cylindres font leur deuxième étage. Un cylindre reste sur le même cœur avec les conduits de ses soupapes, ses
+   événements et sa comptabilité.
+3. **Moins de travail série.** La chaleur reçue par les parois est accumulée par le fil de chaque cylindre et
+   déposée au pas thermique (toutes les 1 ms) : la température des parois ne change pas entre deux, donc rien n'est
+   perdu. Les parois des conduits avancent avec leur conduit.
+4. **Nombre de fils automatique** : un pour 40 cellules, de 3 à 6. Au-delà des 6 cœurs physiques, plus aucun gain.
+
+**Exactitude.** Les points 1, 2 et 4 donnent des résultats identiques au bit près à l'ancien code : tous les
+presets, à 1 et 5 fils, avec sous-pas CFL (24 kHz), à régime imposé et en régime libre. Le point 3 change l'ordre de
+sommes, donc l'arrondi : l'écart efficace sur 3 cycles est de l'ordre de 10⁻⁹ sur les pressions des cylindres
+(4 cylindres, V8). Décaler le régime de 10⁻¹⁴ en valeur relative dans l'ancien code change bien plus les mêmes
+signaux (10⁻⁴ à 10⁻²), par le pas où tombe l'étincelle. Les résultats restent identiques quel que soit le nombre
+de fils.
+
+**Essayé et écarté.**
+- **Fixer le cœur de chaque fil** (processeur idéal, ensembles de processeurs, masque d'affinité) : aucun gain au
+  repos, et nettement pire quand un autre programme occupe le cœur choisi.
+- **Compilation guidée par un profil (PGO)** : 2 à 3 %. Elle demande une compilation en deux passes et un profil à
+  refaire à chaque version du compilateur.
+- **Frottement et échange thermique en `f32`**, par groupe de conduits : écart négligeable sur les résultats, mais
+  aucun gain mesurable. Les copies de colonnes annulent celui du calcul.
+
+**Ce qui reste.** Le rendu acoustique ne coûte que 0,35 µs par pas (4 cylindres). Le turbo à 96 kHz et le V24 à
+48 kHz restent juste sous le temps réel sur ce poste. Avec 6 fils, le 4 cylindres va trois fois plus vite qu'avec un
+seul : le reste tient à la baisse de fréquence du processeur, aux cœurs partagés avec les autres programmes et aux
+échanges de données.
