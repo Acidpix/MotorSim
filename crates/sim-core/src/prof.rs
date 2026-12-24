@@ -26,10 +26,11 @@ pub enum Slot {
     DuctFlames,
     DuctBefore,
     DuctAfter,
+    CylEvents,
 }
 
 /// Number of [`Slot`]s.
-pub const N_SLOTS: usize = 20;
+pub const N_SLOTS: usize = 21;
 
 /// Display names, in the order of [`Slot`].
 pub const NAMES: [&str; N_SLOTS] = [
@@ -53,14 +54,31 @@ pub const NAMES: [&str; N_SLOTS] = [
     "duct flames",
     "ducts, before pipes",
     "ducts, after pipes",
+    "cyl books, events",
 ];
 
 #[cfg(all(feature = "fine-profile", target_arch = "x86_64"))]
 mod imp {
     use super::{Slot, N_SLOTS};
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-    static CYCLES: [AtomicU64; N_SLOTS] = [const { AtomicU64::new(0) }; N_SLOTS];
+    /// Counters of one thread, alone on their cache lines.
+    #[repr(align(128))]
+    struct Counters([AtomicU64; N_SLOTS]);
+
+    /// Threads with their own counters (the next ones share them again).
+    const THREADS: usize = 32;
+
+    static CYCLES: [Counters; THREADS] = [const { Counters([const { AtomicU64::new(0) }; N_SLOTS]) }; THREADS];
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    thread_local! {
+        static MINE: &'static Counters = &CYCLES[NEXT.fetch_add(1, Ordering::Relaxed) % THREADS];
+    }
+
+    fn book(slot: Slot, cycles: u64) {
+        MINE.with(|m| m.0[slot as usize].fetch_add(cycles, Ordering::Relaxed));
+    }
 
     pub(super) fn now() -> u64 {
         // SAFETY: `rdtsc` exists on every x86-64 CPU and has no side effect.
@@ -71,7 +89,7 @@ mod imp {
     pub(crate) fn time<R>(slot: Slot, f: impl FnOnce() -> R) -> R {
         let t = now();
         let r = f();
-        CYCLES[slot as usize].fetch_add(now() - t, Ordering::Relaxed);
+        book(slot, now() - t);
         r
     }
 
@@ -86,19 +104,19 @@ mod imp {
         /// Books the time since the start or the last lap to `slot`.
         pub(crate) fn lap(&mut self, slot: Slot) {
             let t = now();
-            CYCLES[slot as usize].fetch_add(t - self.0, Ordering::Relaxed);
+            book(slot, t - self.0);
             self.0 = t;
         }
     }
 
     /// Cycles per slot since the last [`reset`].
     pub fn cycles() -> [u64; N_SLOTS] {
-        std::array::from_fn(|i| CYCLES[i].load(Ordering::Relaxed))
+        std::array::from_fn(|i| CYCLES.iter().map(|c| c.0[i].load(Ordering::Relaxed)).sum())
     }
 
     /// Clears the counters.
     pub fn reset() {
-        CYCLES.iter().for_each(|c| c.store(0, Ordering::Relaxed));
+        CYCLES.iter().flat_map(|c| &c.0).for_each(|c| c.store(0, Ordering::Relaxed));
     }
 
     /// Time-stamp counter, for the calibration against a clock.

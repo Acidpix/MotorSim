@@ -658,7 +658,7 @@ fn grouped_pipes_match_pipes_stepped_alone() {
     let mut alone = make();
     let run = |double: bool| {
         let mut pipes = make();
-        let mut groups = PipeGroup::plan(&pipes, double);
+        let mut groups = PipeGroup::plan(&pipes, &(0..pipes.len()).collect::<Vec<_>>(), double);
         assert!(groups.len() > 1);
         for _ in 0..1000 {
             for gr in &mut groups {

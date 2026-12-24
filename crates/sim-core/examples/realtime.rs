@@ -33,15 +33,23 @@ fn main() {
     }
     let s0 = substeps(&e);
     e.reset_profile();
-    let n = 10_000;
+    // Whole engine cycles, each timed: the best one is the least disturbed by the other programs.
+    let cycle = (e.cycle_angle() / (e.omega() * e.dt())).round() as usize;
+    let cycles = 20;
+    let n = cycles * cycle;
     #[cfg(all(feature = "fine-profile", target_arch = "x86_64"))]
     let c0 = {
         sim_core::prof::reset();
         sim_core::prof::counter()
     };
     let t = std::time::Instant::now();
-    for _ in 0..n {
-        e.step().expect("step");
+    let mut best = f64::INFINITY;
+    for _ in 0..cycles {
+        let t = std::time::Instant::now();
+        for _ in 0..cycle {
+            e.step().expect("step");
+        }
+        best = best.min(t.elapsed().as_secs_f64() / cycle as f64);
     }
     let per_step = t.elapsed().as_secs_f64() / n as f64;
     #[cfg(all(feature = "fine-profile", target_arch = "x86_64"))]
@@ -63,8 +71,9 @@ fn main() {
             println!("  {name:<20} {:6.2} µs/step", c as f64 * us);
         }
     }
-    let names = ["snapshot", "stage 1", "stage 2", "pipes", "book", "events", "tail"];
+    let names = ["prepare", "parallel", "book", "tail"];
     let parts: Vec<String> = names.iter().zip(e.profile().micros_per_step()).map(|(n, t)| format!("{n} {t:.1}")).collect();
+    println!("  best cycle: {:.2} µs/step", best * 1e6);
     println!("  µs/step by phase: {}", parts.join(", "));
     // Work the real-time runtime does on the simulation thread besides the steps: a checkpoint
     // clone at every cycle start, a telemetry snapshot at 60 Hz.

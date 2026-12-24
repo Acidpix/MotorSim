@@ -27,11 +27,11 @@ pub struct PipeGroup {
 }
 
 impl PipeGroup {
-    /// Shares `pipes` out into groups of about [`GROUP_CELLS`] cells (longest pipes first, each into the
+    /// Shares the pipes `which` out into groups of about [`GROUP_CELLS`] cells (longest pipes first, each into the
     /// first group with room), in decreasing order of size. The grouping depends on the pipes only: the
     /// results do not depend on the thread count. `double`: fluxes in double precision instead of single.
-    pub fn plan(pipes: &[Pipe], double: bool) -> Vec<PipeGroup> {
-        let mut order: Vec<usize> = (0..pipes.len()).collect();
+    pub fn plan(pipes: &[Pipe], which: &[usize], double: bool) -> Vec<PipeGroup> {
+        let mut order = which.to_vec();
         order.sort_by_key(|&i| std::cmp::Reverse(pipes[i].n_cells()));
         let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
         for i in order {
@@ -47,12 +47,15 @@ impl PipeGroup {
         groups.sort_by_key(|(cells, _)| std::cmp::Reverse(*cells));
         groups
             .into_iter()
-            .map(|(_, members)| {
-                let of: Vec<&Pipe> = members.iter().map(|&i| &pipes[i]).collect();
-                let kernels = if double { Kernels::Double(Faces::new(&of)) } else { Kernels::Single(Faces::new(&of)) };
-                PipeGroup { members, kernels }
-            })
+            .map(|(_, members)| PipeGroup::new(pipes, members, double))
             .collect()
+    }
+
+    /// The group of the pipes `members` (at most [`MAX_GROUP`]).
+    pub fn new(pipes: &[Pipe], members: Vec<usize>, double: bool) -> PipeGroup {
+        let of: Vec<&Pipe> = members.iter().map(|&i| &pipes[i]).collect();
+        let kernels = if double { Kernels::Double(Faces::new(&of)) } else { Kernels::Single(Faces::new(&of)) };
+        PipeGroup { members, kernels }
     }
 
     /// Indices of the pipes of the group.

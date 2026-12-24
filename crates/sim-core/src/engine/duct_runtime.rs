@@ -1,12 +1,17 @@
 //! Runtime of the duct system: pipes, 0D volumes and boundary links stepped together
 //! (architecture §3.2, §3.3).
 //!
-//! Order within one internal step (the cylinder is integrated by the engine):
+//! Order within one internal step (the cylinders are integrated by the engine):
 //! 1. [`DuctRuntime::snapshot`] freezes the end state of every pipe and the state of every volume;
-//! 2. the engine integrates the cylinder with valve fluxes computed against the frozen port end
-//!    states, and hands over the Heun-averaged valve fluxes;
-//! 3. [`DuctRuntime::step`] computes every other boundary flux from the same frozen states, applies
-//!    each flux with opposite signs on both sides and advances pipes and volumes.
+//! 2. [`DuctRuntime::job`] computes every boundary flux but those of the valves from these frozen states;
+//!    meanwhile the engine integrates the cylinders, with valve fluxes computed against the frozen port end
+//!    states;
+//! 3. [`DuctRuntime::step_free`] advances the pipes without valves and the volumes, and
+//!    [`DuctRuntime::step_ports`] the pipes of a cylinder's valves with the Heun-averaged valve fluxes;
+//! 4. [`DuctRuntime::finish_step`] books the exchanges with the outside.
+//!
+//! Each flux is applied with opposite signs on both sides. The items of 2 and 3 are independent and run on
+//! the worker pool with the work of the cylinders (`Engine::step`).
 //!
 //! Every flux is computed once and applied to both sides, so mass, energy and species are conserved
 //! to round-off; only open ends (atmosphere) and walls exchange with the outside.
@@ -17,7 +22,7 @@ use crate::flow::valve::ValveKind;
 use crate::network::batch::{self, Warm, LANES};
 use crate::network::valve::FaceHint;
 use crate::network::{self, OpenEnd, Throttle, Volume0D};
-use crate::parallel::{balance, SharedMut, StepPool};
+use crate::parallel::{balance, run_stages_serial, Schedule, SharedMut, Stage, StepPool};
 use crate::pipe::{Boundary, CellSource, ExternalConvection, FrictionModel, Pipe, PipeGroup, PipeSpec, MAX_GROUP, PipeWallSpec, WallHeatModel};
 use crate::combustion::duct_flame::{PipeFlame, VolumeFlame};
 use crate::prof::{time, Mark, Slot};
@@ -120,6 +125,9 @@ pub struct DuctRuntime {
     flux: Vec<[FaceFlux; 2]>,
     vol_state: Vec<VolumeState>,
     vol_net: Vec<FaceFlux>,
+    /// Buffers of the states at the end of the step (exchanged with `ends` and `vol_state`).
+    next_ends: Vec<[EndState; 2]>,
+    next_vol_state: Vec<VolumeState>,
     open: Vec<Option<OpenEnd>>,
     throttles: Vec<Option<Throttle>>,
     link_out: Vec<LinkOut>,
@@ -130,21 +138,27 @@ pub struct DuctRuntime {
     perf_count: Vec<usize>,
     perf_out: Vec<(CellSource, FaceFlux)>,
     ends_fresh: bool,
-    /// Pipes stepped together, one parallel job per group, and the precision of their fluxes.
+    /// Pipes stepped together, one parallel item per group: first those without valves
+    /// ([`DuctRuntime::step_free`]), then those of the valves ([`DuctRuntime::step_ports`]).
     groups: Vec<PipeGroup>,
-    /// Preferred participant of each item of the two parallel phases (see [`DuctRuntime::plan_homes`]).
-    home_links: Vec<usize>,
-    home_pipes: Vec<usize>,
+    /// Number of groups of the first kind.
+    n_free_groups: usize,
+    /// Whether each side of each cylinder opens into a pipe (`valve_port`).
+    has_valve_link: Vec<[bool; 2]>,
+    /// Cylinders whose valves open into each group of the second kind.
+    port_cylinders: Vec<Vec<usize>>,
+    /// Shares the items of a step out between the participants (see [`DuctRuntime::plan`]).
+    schedule: Schedule,
     /// Pipes by decreasing cell count: the claiming order of the wall steps.
     pipe_order: Vec<usize>,
-    /// Jobs of the first phase, by decreasing cost: links solved alone or four at a time.
+    /// Jobs of [`DuctRuntime::job`]: links solved alone or four at a time.
     link_jobs: Vec<LinkJob>,
     /// Warm starts of the batched jobs (by job index).
     warm: Vec<Warm>,
     pool: PoolSlot,
 }
 
-/// Independent job of the first phase of a step. Batches shorter than [`LANES`] repeat their last
+/// Independent job of the links. Batches shorter than [`LANES`] repeat their last
 /// entry (solved several times, written with the same values).
 #[derive(Debug, Clone)]
 enum LinkJob {
@@ -184,25 +198,69 @@ impl PoolSlot {
     }
 }
 
-/// Work buffers of one duct step, out of the runtime between [`DuctRuntime::begin_step`] and
-/// [`DuctRuntime::finish_step`]; jobs reach them through raw pointers (each its own entries).
+/// Work buffers and gas state of the ducts during one step, out of the runtime between
+/// [`DuctRuntime::begin_step`] and [`DuctRuntime::finish_step`]. The items of the step reach them through
+/// shared pointers, each its own entries.
 pub struct DuctStep {
-    flux: Vec<[FaceFlux; 2]>,
     pipes: Vec<Pipe>,
-    flames: Vec<PipeFlame>,
+    volumes: Vec<Volume0D>,
+    flux: Vec<[FaceFlux; 2]>,
     link_out: Vec<LinkOut>,
     perf_out: Vec<(CellSource, FaceFlux)>,
-    flux_ptr: FluxPtr,
-    link_ptr: LinkOutPtr,
-    perf_ptr: PerfPtr,
     warm: Vec<Warm>,
-    warm_ptr: SharedMut<Warm>,
+    flames: Vec<PipeFlame>,
+    volume_flames: Vec<VolumeFlame>,
+    vol_net: Vec<FaceFlux>,
+    /// States at the end of the step.
+    ends: Vec<[EndState; 2]>,
+    vol_state: Vec<VolumeState>,
+    groups: Vec<PipeGroup>,
+    valve_flux_mean: Vec<[FaceFlux; 2]>,
+    at: StepPtr,
+}
+
+/// Pointers to the buffers of a [`DuctStep`] (stable: the vectors are neither resized nor dropped before
+/// [`DuctRuntime::finish_step`]).
+struct StepPtr {
+    pipes: SharedMut<Pipe>,
+    volumes: SharedMut<Volume0D>,
+    flux: SharedMut<[FaceFlux; 2]>,
+    link_out: SharedMut<LinkOut>,
+    perf_out: SharedMut<(CellSource, FaceFlux)>,
+    warm: SharedMut<Warm>,
+    flames: SharedMut<PipeFlame>,
+    volume_flames: SharedMut<VolumeFlame>,
+    vol_net: SharedMut<FaceFlux>,
+    ends: SharedMut<[EndState; 2]>,
+    vol_state: SharedMut<VolumeState>,
+    groups: SharedMut<PipeGroup>,
+    valve_flux_mean: SharedMut<[FaceFlux; 2]>,
 }
 
 impl DuctStep {
-    /// Adds a lateral source to cell `cell` of pipe `pipe` for this step (fuel delivery).
+    /// Adds a lateral source to cell `cell` of pipe `pipe` for this step (fuel delivery), before any item of
+    /// the step runs.
     pub fn add_lateral(&mut self, pipe: usize, cell: usize, src: &CellSource) {
-        self.pipes[pipe].add_lateral(cell, src);
+        // SAFETY: exclusive access.
+        unsafe { self.at.pipes.get(pipe) }.add_lateral(cell, src);
+    }
+
+    /// Mean flux of the valve faces of cylinder `cyl` (intake, exhaust) over the step, into the pipes.
+    ///
+    /// # Safety
+    /// After [`DuctRuntime::step_ports`] for this cylinder, on the same participant or after its stage.
+    pub unsafe fn valve_flux_mean(&self, cyl: usize) -> [FaceFlux; 2] {
+        // SAFETY: guaranteed by the caller.
+        *unsafe { self.at.valve_flux_mean.get(cyl) }
+    }
+
+    /// State at the end of the step of the pipe end `port`.
+    ///
+    /// # Safety
+    /// After the step of this pipe, on the same participant or after its stage.
+    pub unsafe fn new_end(&self, port: PortRef) -> EndState {
+        // SAFETY: guaranteed by the caller.
+        unsafe { (*self.at.ends.get(port.pipe))[idx(port.end)] }
     }
 }
 
@@ -245,62 +303,11 @@ pub struct TurboState {
     pub power: [f64; 2],
 }
 
-#[derive(Clone, Copy)]
-struct FluxPtr(*mut FaceFlux);
-#[derive(Clone, Copy)]
-struct LinkOutPtr(*mut LinkOut);
-#[derive(Clone, Copy)]
-struct PerfPtr(*mut (CellSource, FaceFlux));
-impl PerfPtr {
-    fn get(self) -> *mut (CellSource, FaceFlux) {
-        self.0
-    }
-}
-// SAFETY: as the other pointers, disjoint elements per job.
-unsafe impl Send for PerfPtr {}
-unsafe impl Sync for PerfPtr {}
-#[derive(Clone, Copy)]
-struct EndsPtr(*mut [EndState; 2]);
-impl FluxPtr {
-    fn get(self) -> *mut FaceFlux {
-        self.0
-    }
-}
-impl LinkOutPtr {
-    fn get(self) -> *mut LinkOut {
-        self.0
-    }
-}
-impl EndsPtr {
-    fn get(self) -> *mut [EndState; 2] {
-        self.0
-    }
-}
-impl PipesPtr {
-    fn get(self) -> *mut Pipe {
-        self.0
-    }
-}
-// SAFETY: used only inside one `step`, with disjoint indices per participant.
-unsafe impl Send for FluxPtr {}
-unsafe impl Sync for FluxPtr {}
-unsafe impl Send for LinkOutPtr {}
-unsafe impl Sync for LinkOutPtr {}
-unsafe impl Send for EndsPtr {}
-unsafe impl Sync for EndsPtr {}
-
 impl Clone for PoolSlot {
     fn clone(&self) -> Self {
         PoolSlot::new(self.threads)
     }
 }
-
-/// Raw pointer to the pipes handed to the workers (each touches only its own pipes).
-#[derive(Clone, Copy)]
-struct PipesPtr(*mut Pipe);
-// SAFETY: used only inside `StepPool::run`, with disjoint pipe indices per participant.
-unsafe impl Send for PipesPtr {}
-unsafe impl Sync for PipesPtr {}
 
 impl DuctRuntime {
     /// Builds the ducts at rest at ambient pressure; intake-side gas is the fresh mixture
@@ -310,8 +317,10 @@ impl DuctRuntime {
         let n_cyl = sys.links.iter().filter_map(|l| if let DuctLink::Valves { cylinder, .. } = l { Some(cylinder + 1) } else { None }).max().unwrap_or(0);
         let n_pipes = sys.pipes.len();
         let mut valve_port = vec![[PortRef { pipe: 0, end: End::Left }; 2]; n_cyl];
+        let mut has_valve_link = vec![[false; 2]; n_cyl];
         for l in &sys.links {
             if let DuctLink::Valves { cylinder, kind, port } = l {
+                has_valve_link[*cylinder][matches!(kind, ValveKind::Exhaust) as usize] = true;
                 valve_port[*cylinder][matches!(kind, ValveKind::Exhaust) as usize] = *port;
             }
         }
@@ -442,8 +451,12 @@ impl DuctRuntime {
             perf_out: Vec::new(),
             ends_fresh: false,
             groups: Vec::new(),
-            home_links: Vec::new(),
-            home_pipes: Vec::new(),
+            n_free_groups: 0,
+            has_valve_link: has_valve_link.clone(),
+            port_cylinders: Vec::new(),
+            schedule: Schedule::default(),
+            next_ends: Vec::new(),
+            next_vol_state: Vec::new(),
             pipe_order: Vec::new(),
             link_jobs: Vec::new(),
             warm: Vec::new(),
@@ -466,11 +479,13 @@ impl DuctRuntime {
         }
         rt.pipe_order = (0..rt.pipes.len()).collect();
         rt.pipe_order.sort_by_key(|&i| std::cmp::Reverse(rt.pipes[i].n_cells()));
-        rt.groups = PipeGroup::plan(&rt.pipes, false);
         rt.link_jobs = rt.plan_link_jobs();
         rt.warm = vec![Warm::default(); rt.link_jobs.len()];
-        rt.plan_homes();
+        rt.plan_groups(false);
+        rt.plan();
         rt.snapshot(gas);
+        rt.next_ends = rt.ends.clone();
+        rt.next_vol_state = rt.vol_state.clone();
         rt
     }
 
@@ -592,12 +607,10 @@ impl DuctRuntime {
 
     /// Flux of link `li` from the frozen states, written into `flux` (raw, one pipe end per entry
     /// owned by this link); returns the link's contributions to the volumes and the boundary.
-    fn link_flux(&self, gas: &GasModel, li: usize, flux: FluxPtr, prev: &LinkOut, warm: &mut Warm, dt: f64) -> LinkOut {
+    fn link_flux(&self, gas: &GasModel, li: usize, flux: SharedMut<[FaceFlux; 2]>, prev: &LinkOut, warm: &mut Warm, dt: f64) -> LinkOut {
         let ends = &self.ends;
         let end = |p: &PortRef| &ends[p.pipe][idx(p.end)];
-        // SAFETY: each pipe end is used by exactly one link (validated), so links write disjoint
-        // entries; see `step`.
-        let put = |p: &PortRef, f: FaceFlux| unsafe { *flux.get().add(2 * p.pipe + idx(p.end)) = f };
+        let put = |p: &PortRef, f: FaceFlux| put_flux(flux, *p, f);
         let mut out = LinkOut { hint: prev.hint, ..LinkOut::default() };
         match &self.sys.links[li] {
             // Filled in by `finish_step`; solved in batches.
@@ -698,75 +711,64 @@ impl DuctRuntime {
         i0..i1
     }
 
-    /// Perforated sections between two pipes (serial: both pipes receive lateral sources).
-    fn perforate_pipe_pairs(&self, pipes: &mut [Pipe], dt: f64) {
-        for pf in &self.sys.perforates {
-            let PerforateTarget::Pipe(o) = pf.target else { continue };
-            let r = Self::perforated_cells(&pipes[pf.pipe], pf.range);
-            let n = r.len().min(pipes[o].n_cells());
-            let r = r.start..r.start + n;
-            let (pa, pb) = if pf.pipe < o {
-                let (l, h) = pipes.split_at_mut(o);
-                (&mut l[pf.pipe], &mut h[0])
-            } else {
-                let (l, h) = pipes.split_at_mut(pf.pipe);
-                (&mut h[0], &mut l[o])
-            };
-            network::perforate_between(&pf.perforate, pa, r, pb, 0..n, false, dt);
-        }
-    }
-
     /// Computes all boundary fluxes (valve fluxes given per cylinder, into the pipe) and advances
-    /// pipes and volumes by `dt`: [`DuctRuntime::begin_step`], every [`DuctRuntime::job`], then
-    /// [`DuctRuntime::finish_step`].
+    /// pipes and volumes by `dt` (serial; `Engine::step` runs the same items on the worker pool).
     pub fn step(&mut self, gas: &GasModel, dt: f64, valve_flux: &[[FaceFlux; 2]]) {
         let st = self.begin_step();
-        let this = &*self;
-        this.run_items(this.jobs(), &[], &|j| this.job(&st, j, gas, dt));
-        self.finish_step(st, gas, dt, valve_flux, None, (0, &|_| {}));
+        (0..self.jobs()).for_each(|j| self.job(&st, j, gas, dt));
+        self.finish_links(&st, dt);
+        (0..self.free_items()).for_each(|j| self.step_free(&st, j, gas, dt));
+        for j in 0..self.port_items() {
+            self.step_ports(&st, j, gas, dt, &|c| valve_flux[c], None);
+        }
+        self.finish_step(st, gas, dt);
     }
 
-    /// Starts a step: takes the work buffers out of the runtime (the frozen end and volume states
+    /// Starts a step: takes the work buffers and the gas out of the runtime (the frozen end and volume states
     /// of [`DuctRuntime::snapshot`] stay readable).
     pub fn begin_step(&mut self) -> DuctStep {
-        let mut flux = std::mem::take(&mut self.flux);
-        let pipes = std::mem::take(&mut self.pipes);
-        let mut link_out = std::mem::take(&mut self.link_out);
-        let mut perf_out = std::mem::take(&mut self.perf_out);
-        let mut warm = std::mem::take(&mut self.warm);
-        let flames = std::mem::take(&mut self.flames);
-        DuctStep {
-            flames,
-            flux_ptr: FluxPtr(flux.as_mut_ptr() as *mut FaceFlux),
-            link_ptr: LinkOutPtr(link_out.as_mut_ptr()),
-            perf_ptr: PerfPtr(perf_out.as_mut_ptr()),
-            warm_ptr: SharedMut::new(&mut warm),
-            warm,
-            flux,
-            pipes,
-            link_out,
-            perf_out,
-        }
+        use std::mem::take;
+        let (mut pipes, mut volumes, mut flux) = (take(&mut self.pipes), take(&mut self.volumes), take(&mut self.flux));
+        let (mut link_out, mut perf_out, mut warm) = (take(&mut self.link_out), take(&mut self.perf_out), take(&mut self.warm));
+        let (mut flames, mut volume_flames, mut vol_net) = (take(&mut self.flames), take(&mut self.volume_flames), take(&mut self.vol_net));
+        let (mut ends, mut vol_state) = (take(&mut self.next_ends), take(&mut self.next_vol_state));
+        let (mut groups, mut valve_flux_mean) = (take(&mut self.groups), take(&mut self.valve_flux_mean));
+        let at = StepPtr {
+            pipes: SharedMut::new(&mut pipes),
+            volumes: SharedMut::new(&mut volumes),
+            flux: SharedMut::new(&mut flux),
+            link_out: SharedMut::new(&mut link_out),
+            perf_out: SharedMut::new(&mut perf_out),
+            warm: SharedMut::new(&mut warm),
+            flames: SharedMut::new(&mut flames),
+            volume_flames: SharedMut::new(&mut volume_flames),
+            vol_net: SharedMut::new(&mut vol_net),
+            ends: SharedMut::new(&mut ends),
+            vol_state: SharedMut::new(&mut vol_state),
+            groups: SharedMut::new(&mut groups),
+            valve_flux_mean: SharedMut::new(&mut valve_flux_mean),
+        };
+        DuctStep { pipes, volumes, flux, link_out, perf_out, warm, flames, volume_flames, vol_net, ends, vol_state, groups, valve_flux_mean, at }
     }
 
-    /// Number of independent jobs of the first phase of a step (links and perforated sections).
+    /// Number of items of [`DuctRuntime::job`] (links and perforated sections).
     pub fn jobs(&self) -> usize {
         self.link_jobs.len()
     }
 
-    /// Job `j` of the first phase (any order, any thread): the fluxes of one link or of four similar
-    /// ones from the frozen states, or the lateral sources of four perforated cells. Valve links are
-    /// filled in by [`DuctRuntime::finish_step`].
+    /// Link job `j` (any order, any thread): the fluxes of one link or of four similar ones from the frozen
+    /// states, or the lateral sources of four perforated cells. Valve links are filled in by
+    /// [`DuctRuntime::step_ports`].
     pub fn job(&self, st: &DuctStep, j: usize, gas: &GasModel, dt: f64) {
         // SAFETY: job `j` owns `warm[j]`, the outputs of its links or cells and the flux entries of their
         // ports: each link, cell and pipe end belongs to one job.
-        let put = |p: PortRef, f: FaceFlux| unsafe { *st.flux_ptr.get().add(2 * p.pipe + idx(p.end)) = f };
-        let warm = unsafe { st.warm_ptr.get(j) };
+        let put = |p: PortRef, f: FaceFlux| put_flux(st.at.flux, p, f);
+        let warm = unsafe { st.at.warm.get(j) };
         match &self.link_jobs[j] {
             LinkJob::Single(k) => time(Slot::LinkOther, || {
                 // SAFETY: as above.
-                let slot = unsafe { &mut *st.link_ptr.get().add(*k) };
-                *slot = self.link_flux(gas, *k, st.flux_ptr, slot, warm, dt);
+                let slot = unsafe { st.at.link_out.get(*k) };
+                *slot = self.link_flux(gas, *k, st.at.flux, slot, warm, dt);
             }),
             LinkJob::Junctions(ports) => time(Slot::LinkJunction, || {
                 let a: [&EndState; LANES] = std::array::from_fn(|i| self.end(ports[i][0]));
@@ -784,154 +786,194 @@ impl DuctRuntime {
                 for i in 0..LANES {
                     put(port[i], f[i]);
                     // SAFETY: as above.
-                    unsafe { (*st.link_ptr.get().add(link[i])).volume = FaceFlux::zero().axpy(-1.0, &f[i]) };
+                    unsafe { st.at.link_out.get(link[i]) }.volume = FaceFlux::zero().axpy(-1.0, &f[i]);
                 }
             }),
             LinkJob::Perforated { section, at } => time(Slot::Perforate, || {
                 let pf = &self.sys.perforates[*section];
                 let PerforateTarget::Volume(v) = pf.target else { return };
-                let pipe = &st.pipes[pf.pipe];
-                let vs = network::volume_as_cell(&self.vol_state[v], self.volumes[v].mass(), self.perf_count[*section]);
+                // SAFETY: pipes and volumes are only read by the link jobs.
+                let (pipe, volume) = unsafe { (&*st.at.pipes.get(pf.pipe), &*st.at.volumes.get(v)) };
+                let vs = network::volume_as_cell(&self.vol_state[v], volume.mass(), self.perf_count[*section]);
                 let cells = at.map(|j| pipe.cell_state(self.perf_cells[j].1));
                 let out = batch::perforated_cells(&pf.perforate, &cells.each_ref(), pipe.dx(), &self.vol_state[v], &vs, dt, warm);
                 for (&j, o) in at.iter().zip(&out) {
                     // SAFETY: as above.
-                    unsafe { *st.perf_ptr.get().add(j) = *o };
+                    unsafe { *st.at.perf_out.get(j) = *o };
                 }
             }),
         }
     }
 
-    /// Ends a step: valve fluxes, pipe steps with their new end states (in parallel), then the volumes
-    /// and boundary sums, accumulated serially in link order so that the result does not depend on
-    /// the thread count.
-    ///
-    /// `extra = (n, f)`: `f(i)` for `i` in `0..n` runs in the same parallel pass as the pipe steps
-    /// (independent work of the caller, e.g. the cylinders' thermodynamic state).
-    pub fn finish_step(
-        &mut self,
-        st: DuctStep,
+    /// Joins the link jobs, once after the last one: applies the lateral sources of the perforated sections,
+    /// in a fixed order.
+    pub fn finish_links(&self, st: &DuctStep, dt: f64) {
+        let mut mark = Mark::start();
+        // SAFETY: no other item of the step runs on the pipes or the results of the link jobs meanwhile.
+        for (j, &(k, i)) in self.perf_cells.iter().enumerate() {
+            unsafe { st.at.pipes.get(self.sys.perforates[k].pipe).add_lateral(i, &st.at.perf_out.get(j).0) };
+        }
+        for pf in &self.sys.perforates {
+            // Sections between two pipes: both receive lateral sources.
+            let PerforateTarget::Pipe(o) = pf.target else { continue };
+            assert_ne!(pf.pipe, o, "perforated section between a pipe and itself");
+            // SAFETY: as above, two different pipes.
+            let (pa, pb) = unsafe { (st.at.pipes.get(pf.pipe), st.at.pipes.get(o)) };
+            let r = Self::perforated_cells(pa, pf.range);
+            let n = r.len().min(pb.n_cells());
+            network::perforate_between(&pf.perforate, pa, r.start..r.start + n, pb, 0..n, false, dt);
+        }
+        mark.lap(Slot::DuctBefore);
+    }
+
+    /// Number of items of [`DuctRuntime::step_free`].
+    pub fn free_items(&self) -> usize {
+        self.free_groups() + usize::from(!self.vol_state.is_empty())
+    }
+
+    fn free_groups(&self) -> usize {
+        self.n_free_groups
+    }
+
+    /// Item `j` of the pipes without valves and of the volumes (after [`DuctRuntime::finish_links`], any
+    /// order, any thread): the step of a group of pipes, or of all the volumes, with their new end states.
+    pub fn step_free(&self, st: &DuctStep, j: usize, gas: &GasModel, dt: f64) {
+        if j < self.free_groups() {
+            self.step_group(st, j, gas, dt, &mut |_, _, _| false);
+        } else {
+            self.step_volumes(st, gas, dt);
+        }
+    }
+
+    /// Number of items of [`DuctRuntime::step_ports`].
+    pub fn port_items(&self) -> usize {
+        self.port_cylinders.len()
+    }
+
+    /// Cylinders whose valve pipes are stepped by item `j` of [`DuctRuntime::step_ports`].
+    pub fn port_cylinders(&self, j: usize) -> &[usize] {
+        &self.port_cylinders[j]
+    }
+
+    /// Item `j` of the pipes connected to valves (after [`DuctRuntime::finish_links`], any order, any
+    /// thread): `valve_flux(c)` are the fluxes (intake, exhaust) of cylinder `c` into its pipes, `coupling(c)`
+    /// its state to solve the valve faces again at each CFL sub-step. Both are called for the cylinders of
+    /// the item only.
+    pub fn step_ports<'a>(
+        &self,
+        st: &DuctStep,
+        j: usize,
         gas: &GasModel,
         dt: f64,
-        valve_flux: &[[FaceFlux; 2]],
-        coupling: Option<&[ValveCoupling]>,
-        extra: (usize, &(dyn Fn(usize) + Sync)),
+        valve_flux: &dyn Fn(usize) -> [FaceFlux; 2],
+        coupling: Option<&dyn Fn(usize) -> &'a ValveCoupling>,
     ) {
-        let mut mark = Mark::start();
-        let DuctStep { mut flux, mut pipes, mut flames, link_out, perf_out, warm, .. } = st;
-        self.warm = warm;
-        // Lateral sources of the perforated sections, applied in a fixed order.
-        for (&(k, i), (src, _)) in self.perf_cells.iter().zip(&perf_out) {
-            pipes[self.sys.perforates[k].pipe].add_lateral(i, src);
-        }
-        self.perforate_pipe_pairs(&mut pipes, dt);
-        for link in &self.sys.links {
-            if let DuctLink::Valves { cylinder, kind, port } = link {
-                flux[port.pipe][idx(port.end)] = valve_flux[*cylinder][matches!(kind, ValveKind::Exhaust) as usize];
+        for &c in &self.port_cylinders[j] {
+            let f = valve_flux(c);
+            // SAFETY: a cylinder, and the pipe ends of its valves, belong to one item.
+            unsafe { *st.at.valve_flux_mean.get(c) = f };
+            for side in 0..2 {
+                if self.has_valve_link[c][side] {
+                    put_flux(st.at.flux, self.valve_port[c][side], f[side]);
+                }
             }
         }
-        let mut ends = std::mem::take(&mut self.ends);
-        let mut means = std::mem::take(&mut self.valve_flux_mean);
-        for (m, v) in means.iter_mut().zip(valve_flux) {
-            *m = *v;
+        // A pipe that needs CFL sub-steps, with its valve faces re-solved at each of them.
+        self.step_group(st, self.free_groups() + j, gas, dt, &mut |i, p, flux| {
+            let (Some(cp), [l, r]) = (coupling, self.valve_end_of[i]) else { return false };
+            if l.is_none() && r.is_none() {
+                return false;
+            }
+            let (mut acc_l, mut acc_r) = ((FaceFlux::zero(), false), (FaceFlux::zero(), false));
+            {
+                let mut rule_l = l.map(|(c, side)| valve_rule(cp(c), side, gas, &mut acc_l));
+                let mut rule_r = r.map(|(c, side)| valve_rule(cp(c), side, gas, &mut acc_r));
+                let lb = match rule_l.as_mut() {
+                    Some(rule) => Boundary::PerSubstep { held: flux[0], rule },
+                    None => Boundary::Fixed(flux[0]),
+                };
+                let rb = match rule_r.as_mut() {
+                    Some(rule) => Boundary::PerSubstep { held: flux[1], rule },
+                    None => Boundary::Fixed(flux[1]),
+                };
+                p.step_with(gas, dt, lb, rb);
+            }
+            for (end, acc) in [(l, acc_l), (r, acc_r)] {
+                if let (Some((c, side)), (sum, true)) = (end, acc) {
+                    // SAFETY: as above.
+                    unsafe { st.at.valve_flux_mean.get(c)[side] = sum.scaled(1.0 / dt) };
+                }
+            }
+            true
+        });
+    }
+
+    /// Steps the pipes of group `g` and their flames, and computes their new end states. `alone(i, pipe,
+    /// flux)` steps pipe `i` if it needs CFL sub-steps, or returns `false` to have it stepped at constant
+    /// boundary fluxes.
+    fn step_group(&self, st: &DuctStep, g: usize, gas: &GasModel, dt: f64, alone: &mut dyn FnMut(usize, &mut Pipe, &[FaceFlux; 2]) -> bool) {
+        // SAFETY: group `g` and its pipes, with their fluxes, flames and new end states, belong to this item
+        // only (each pipe is in one group); the link jobs are finished.
+        let group = unsafe { st.at.groups.get(g) };
+        let members: [usize; MAX_GROUP] = std::array::from_fn(|k| *group.members().get(k).unwrap_or(&usize::MAX));
+        let members = &members[..group.members().len()];
+        let mut refs: [Option<&mut Pipe>; MAX_GROUP] = std::array::from_fn(|k| members.get(k).map(|&i| unsafe { st.at.pipes.get(i) }));
+        let faces: [[FaceFlux; 2]; MAX_GROUP] = std::array::from_fn(|k| members.get(k).map_or([FaceFlux::zero(); 2], |&i| *unsafe { st.at.flux.get(i) }));
+        group.step(&mut refs[..members.len()], &faces, gas, dt, &mut |k, p| {
+            if !alone(members[k], p, &faces[k]) {
+                p.step(gas, dt, &faces[k][0], &faces[k][1]);
+            }
+        });
+        for (&i, p) in members.iter().zip(refs.iter_mut().flatten()) {
+            if let Some(lim) = self.flame_limits {
+                // SAFETY: as above.
+                time(Slot::DuctFlames, || unsafe { st.at.flames.get(i).step(p, gas, dt, lim) });
+            }
+            time(Slot::PipeEnds, || unsafe { *st.at.ends.get(i) = [p.end_state(End::Left), p.end_state(End::Right)] });
         }
-        {
-            mark.lap(Slot::DuctBefore);
-            let pipes_ptr = PipesPtr(pipes.as_mut_ptr());
-            let flames_ptr = SharedMut::new(&mut flames);
-            let limits = self.flame_limits;
-            let ends_ptr = EndsPtr(ends.as_mut_ptr());
-            let means_ptr = SharedMut::new(&mut means);
-            let mut groups = std::mem::take(&mut self.groups);
-            let groups_ptr = SharedMut::new(&mut groups);
-            let n_groups = groups.len();
-            let valve_end_of = &self.valve_end_of;
-            let flux = &flux;
-            let (n_extra, f_extra) = extra;
-            // The volumes do not depend on the pipe steps either: their net fluxes (summed in link order),
-            // their combustion and their new state are one more item.
-            let mut vols = (std::mem::take(&mut self.volumes), std::mem::take(&mut self.volume_flames), std::mem::take(&mut self.vol_net), std::mem::take(&mut self.vol_state));
-            let n_vol = usize::from(!vols.0.is_empty());
-            let vols_ptr = SharedMut::new(std::slice::from_mut(&mut vols));
-            let step_volumes = || {
-                // SAFETY: run by one item only.
-                let (volumes, flames, net, state) = unsafe { vols_ptr.get(0) };
-                net.fill(FaceFlux::zero());
-                for (link, out) in self.sys.links.iter().zip(&link_out) {
-                    if let DuctLink::Volume { volume, .. } = link {
-                        net[*volume] = net[*volume].axpy(1.0, &out.volume);
-                    }
-                }
-                for (&(k, _), (_, f)) in self.perf_cells.iter().zip(&perf_out) {
-                    if let PerforateTarget::Volume(v) = self.sys.perforates[k].target {
-                        net[v] = net[v].axpy(1.0, f);
-                    }
-                }
-                state.clear();
-                for ((v, vf), f) in volumes.iter_mut().zip(flames.iter_mut()).zip(net.iter()) {
-                    v.apply(dt, f);
-                    if let Some(lim) = limits {
-                        vf.step(v, gas, dt, lim);
-                    }
-                    state.push(v.state(gas));
-                }
+    }
+
+    /// Steps the volumes: net fluxes summed in link order, combustion and new state.
+    fn step_volumes(&self, st: &DuctStep, gas: &GasModel, dt: f64) {
+        let n = self.vol_state.len();
+        // SAFETY: the volumes belong to one item, and the results of the link jobs are only read since
+        // `finish_links`.
+        unsafe {
+            (0..n).for_each(|v| *st.at.vol_net.get(v) = FaceFlux::zero());
+            let add = |v: usize, f: &FaceFlux| {
+                let net = st.at.vol_net.get(v);
+                *net = net.axpy(1.0, f);
             };
-            // A pipe that needs CFL sub-steps, with its valve faces re-solved at each of them.
-            let alone = |i: usize, p: &mut Pipe| match (coupling, valve_end_of[i]) {
-                (Some(cp), [l, r]) if l.is_some() || r.is_some() => {
-                    let (mut acc_l, mut acc_r) = ((FaceFlux::zero(), false), (FaceFlux::zero(), false));
-                    {
-                        let mut rule_l = l.map(|(c, side)| valve_rule(&cp[c], side, gas, &mut acc_l));
-                        let mut rule_r = r.map(|(c, side)| valve_rule(&cp[c], side, gas, &mut acc_r));
-                        let lb = match rule_l.as_mut() {
-                            Some(rule) => Boundary::PerSubstep { held: flux[i][0], rule },
-                            None => Boundary::Fixed(flux[i][0]),
-                        };
-                        let rb = match rule_r.as_mut() {
-                            Some(rule) => Boundary::PerSubstep { held: flux[i][1], rule },
-                            None => Boundary::Fixed(flux[i][1]),
-                        };
-                        p.step_with(gas, dt, lb, rb);
-                    }
-                    for (end, acc) in [(l, acc_l), (r, acc_r)] {
-                        if let (Some((c, side)), (sum, true)) = (end, acc) {
-                            // SAFETY: each valve port end belongs to one pipe, so to one item.
-                            unsafe { means_ptr.get(c)[side] = sum.scaled(1.0 / dt) };
-                        }
-                    }
+            for (li, link) in self.sys.links.iter().enumerate() {
+                if let DuctLink::Volume { volume, .. } = link {
+                    add(*volume, &(*st.at.link_out.get(li)).volume);
                 }
-                _ => p.step(gas, dt, &flux[i][0], &flux[i][1]),
-            };
-            self.run_items(n_groups + n_vol + n_extra, &self.home_pipes, &|j| {
-                if j >= n_groups + n_vol {
-                    f_extra(j - n_groups - n_vol);
-                    return;
+            }
+            for (j, &(k, _)) in self.perf_cells.iter().enumerate() {
+                if let PerforateTarget::Volume(v) = self.sys.perforates[k].target {
+                    add(v, &(*st.at.perf_out.get(j)).1);
                 }
-                if j >= n_groups {
-                    step_volumes();
-                    return;
+            }
+            for i in 0..n {
+                let v = st.at.volumes.get(i);
+                v.apply(dt, st.at.vol_net.get(i));
+                if let Some(lim) = self.flame_limits {
+                    st.at.volume_flames.get(i).step(v, gas, dt, lim);
                 }
-                // SAFETY: group `j` and its pipes, flames and end states belong to this item only (each
-                // pipe is in one group); `run_items` returns after every item is done.
-                let group = unsafe { groups_ptr.get(j) };
-                let members: [usize; MAX_GROUP] = std::array::from_fn(|k| *group.members().get(k).unwrap_or(&usize::MAX));
-                let members = &members[..group.members().len()];
-                let mut refs: [Option<&mut Pipe>; MAX_GROUP] = std::array::from_fn(|k| members.get(k).map(|&i| unsafe { &mut *pipes_ptr.get().add(i) }));
-                let faces: [[FaceFlux; 2]; MAX_GROUP] = std::array::from_fn(|k| members.get(k).map_or([FaceFlux::zero(); 2], |&i| flux[i]));
-                group.step(&mut refs[..members.len()], &faces, gas, dt, &mut |k, p| alone(members[k], p));
-                for (&i, p) in members.iter().zip(refs.iter_mut().flatten()) {
-                    if let Some(lim) = limits {
-                        // SAFETY: as above.
-                        time(Slot::DuctFlames, || unsafe { flames_ptr.get(i).step(p, gas, dt, lim) });
-                    }
-                    time(Slot::PipeEnds, || unsafe { *ends_ptr.get().add(i) = [p.end_state(End::Left), p.end_state(End::Right)] });
-                }
-            });
-            self.groups = groups;
-            (self.volumes, self.volume_flames, self.vol_net, self.vol_state) = vols;
+                *st.at.vol_state.get(i) = v.state(gas);
+            }
         }
-        mark = Mark::start();
-        self.valve_flux_mean = means;
+    }
+
+    /// Ends a step, after all its items: takes the gas back and sums the exchanges with the outside, serially
+    /// in link order so that the result does not depend on the thread count.
+    pub fn finish_step(&mut self, st: DuctStep, gas: &GasModel, dt: f64) {
+        let mut mark = Mark::start();
+        let DuctStep { mut pipes, volumes, flux, link_out, perf_out, warm, mut flames, volume_flames, vol_net, ends, vol_state, groups, valve_flux_mean, at: _ } = st;
+        self.next_ends = std::mem::replace(&mut self.ends, ends);
+        self.next_vol_state = std::mem::replace(&mut self.vol_state, vol_state);
+        (self.volumes, self.volume_flames, self.vol_net) = (volumes, volume_flames, vol_net);
+        (self.warm, self.groups, self.valve_flux_mean) = (warm, groups, valve_flux_mean);
         let mut mouth = 0;
         for (link, out) in self.sys.links.iter().zip(&link_out) {
             if let DuctLink::Open { .. } = link {
@@ -992,7 +1034,6 @@ impl DuctRuntime {
         self.pipes = pipes;
         self.link_out = link_out;
         self.perf_out = perf_out;
-        self.ends = ends;
         self.ends_fresh = true;
         mark.lap(Slot::DuctAfter);
     }
@@ -1076,14 +1117,13 @@ impl DuctRuntime {
     /// The result is identical whatever the thread count.
     pub fn set_threads(&mut self, threads: usize) {
         self.pool = PoolSlot::new(threads.max(1));
-        self.plan_homes();
+        self.plan();
     }
 
     /// Computes the interior face fluxes of the pipes in double precision (`true`) or in single precision
     /// (see `pipe::faces`: the state and its update are in double precision in both cases).
     pub fn set_double_precision(&mut self, double: bool) {
-        self.groups = PipeGroup::plan(&self.pipes, double);
-        self.plan_homes();
+        self.plan_groups(double);
     }
 
     /// Number of participants stepping the ducts (1 = serial).
@@ -1091,61 +1131,94 @@ impl DuctRuntime {
         self.pool.threads.max(1)
     }
 
-    /// Runs `f(i)` for every `i` in `0..n` on the worker pool (serially without one), item `i` preferably
-    /// on participant `home[i]` (item modulo the participants past the end of `home`; see
-    /// [`StepPool::run_homed`]). Items must be independent; each writes only its own outputs, so the result
-    /// does not depend on which thread ran it.
-    pub fn run_items(&self, n: usize, home: &[usize], f: &(dyn Fn(usize) + Sync)) {
+    /// Runs the stages of a step on the worker pool (serially without one): see [`DuctRuntime::plan`].
+    pub fn run_stages(&self, stages: &[Stage]) {
         match self.pool.get() {
-            Some(pool) if n > 1 => {
-                let all = pool.participants();
-                pool.run_homed(n, &|i| home.get(i).copied().unwrap_or(i % all), f);
-            }
-            _ => (0..n).for_each(f),
+            Some(pool) => pool.run_stages(&self.schedule, stages),
+            None => run_stages_serial(&self.schedule, stages),
         }
     }
 
-    /// Shares the items of the two duct phases out between the participants, by decreasing cost to the
-    /// least loaded one. The costs (ns) are measured on a Ryzen 5 5600X; they only affect the speed.
-    fn plan_homes(&mut self) {
-        let threads = self.threads();
-        let cylinders = self.valve_port.len();
-        let home = |costs: &[usize]| {
-            let mut home = vec![0; costs.len()];
-            for (t, items) in balance(costs, threads).into_iter().enumerate() {
-                items.into_iter().for_each(|i| home[i] = t);
+    /// Groups the pipes: those of the valves of each cylinder together, so that they follow it, and the
+    /// others by [`PipeGroup::plan`]. `double`: fluxes in double precision.
+    fn plan_groups(&mut self, double: bool) {
+        // Cylinders sharing a pipe (valves at both its ends) stay together.
+        let mut sets: Vec<(Vec<usize>, Vec<usize>)> = Vec::new();
+        for (c, ports) in self.valve_port.iter().enumerate() {
+            let (mut cylinders, mut pipes) = (vec![c], Vec::new());
+            for side in 0..2 {
+                if self.has_valve_link[c][side] && !pipes.contains(&ports[side].pipe) {
+                    pipes.push(ports[side].pipe);
+                }
             }
-            home
-        };
-        // First phase: cylinder derivatives, then the link jobs.
-        let link = self.link_jobs.iter().map(|j| match j {
-            LinkJob::Single(_) => 300,
-            LinkJob::Junctions(_) => 160,
-            LinkJob::Volumes { .. } | LinkJob::Perforated { .. } => 200,
-        });
-        self.home_links = home(&std::iter::repeat_n(450, cylinders).chain(link).collect::<Vec<_>>());
-        // Second phase: pipe groups, the volumes, then the (cheap) cylinder states on the participants that
-        // hold the cylinders.
-        let groups = self.groups.iter().map(|g| g.members().iter().map(|&i| 60 + 45 * self.pipes[i].n_cells().next_multiple_of(4)).sum());
-        let volumes = (!self.volumes.is_empty()).then_some(100 * self.volumes.len());
-        self.home_pipes = home(&groups.chain(volumes).collect::<Vec<_>>());
-        self.home_pipes.extend_from_slice(&self.home_links[..cylinders]);
+            while let Some(k) = sets.iter().position(|(_, p)| p.iter().any(|i| pipes.contains(i))) {
+                let (c2, p2) = sets.remove(k);
+                cylinders.extend(c2);
+                pipes.extend(p2);
+            }
+            cylinders.sort_unstable();
+            pipes.sort_unstable();
+            pipes.dedup();
+            assert!(pipes.len() <= MAX_GROUP, "too many pipes between the valves of the same cylinders");
+            sets.push((cylinders, pipes));
+        }
+        sets.sort_unstable();
+        let ports: Vec<usize> = sets.iter().flat_map(|(_, p)| p).copied().collect();
+        let free: Vec<usize> = (0..self.pipes.len()).filter(|i| !ports.contains(i)).collect();
+        self.groups = PipeGroup::plan(&self.pipes, &free, double);
+        self.n_free_groups = self.groups.len();
+        self.groups.extend(sets.iter().map(|(_, p)| PipeGroup::new(&self.pipes, p.clone(), double)));
+        self.port_cylinders = sets.into_iter().map(|(c, _)| c).collect();
     }
 
-    /// Preferred participant of the items of the first phase (cylinders, then [`DuctRuntime::jobs`]).
-    pub fn home_links(&self) -> &[usize] {
-        &self.home_links
+    /// Shares the items of a step out between the participants. Its stages, as run by `Engine::step`: the
+    /// first stage of the cylinders, the link jobs, the second stage of the cylinders, the valve pipes with
+    /// the end of their cylinders ([`DuctRuntime::step_ports`]), the other pipes with the volumes
+    /// ([`DuctRuntime::step_free`]).
+    ///
+    /// A cylinder and its pipes stay on one participant; the others items complete the load of each, before
+    /// and after the links are finished. The costs (ns, Ryzen 5 5600X) only affect the speed.
+    fn plan(&mut self) {
+        const CYLINDER_STAGE: usize = 480;
+        const CYLINDER_END: usize = 450;
+        let threads = self.threads();
+        let pipes = |g: &PipeGroup| g.members().iter().map(|&i| 60 + 45 * self.pipes[i].n_cells().next_multiple_of(4)).sum::<usize>();
+        let (free, ports) = self.groups.split_at(self.n_free_groups);
+        let port_cost: Vec<usize> = ports.iter().zip(&self.port_cylinders).map(|(g, c)| pipes(g) + c.len() * CYLINDER_END).collect();
+        let whole: Vec<usize> = port_cost.iter().zip(&self.port_cylinders).map(|(p, c)| p + 2 * CYLINDER_STAGE * c.len()).collect();
+        let port_home = balance(&whole, &mut vec![0; threads]);
+        let mut cylinder_home = vec![0; self.valve_port.len()];
+        let (mut before, mut after) = (vec![0; threads], vec![0; threads]);
+        for ((&home, cylinders), cost) in port_home.iter().zip(&self.port_cylinders).zip(&port_cost) {
+            cylinders.iter().for_each(|&c| cylinder_home[c] = home);
+            before[home] += CYLINDER_STAGE * cylinders.len();
+            after[home] += CYLINDER_STAGE * cylinders.len() + cost;
+        }
+        let links: Vec<usize> = self
+            .link_jobs
+            .iter()
+            .map(|j| match j {
+                LinkJob::Single(_) => 300,
+                LinkJob::Junctions(_) => 160,
+                LinkJob::Volumes { .. } | LinkJob::Perforated { .. } => 200,
+            })
+            .collect();
+        let link_home = balance(&links, &mut before);
+        let volumes = (!self.volumes.is_empty()).then_some(100 * self.volumes.len());
+        let free_home = balance(&free.iter().map(pipes).chain(volumes).collect::<Vec<_>>(), &mut after);
+        self.schedule = Schedule::new(&[cylinder_home.clone(), link_home, cylinder_home, port_home, free_home], threads);
     }
 
     /// Advances the pipe walls (except head ports, owned by the engine) by `dt`.
     pub fn step_walls(&mut self, dt: f64) {
-        let ptr = PipesPtr(self.pipes.as_mut_ptr());
+        let pipes = SharedMut::new(&mut self.pipes);
         let order = &self.pipe_order;
-        self.run_items(order.len(), &[], &|j| {
-            // SAFETY: one pipe per item (`pipe_order` is a permutation); `run_items` returns after
-            // every item, while `self.pipes` is mutably borrowed.
-            unsafe { (*ptr.get().add(order[j])).step_walls(dt) };
-        });
+        // SAFETY: one pipe per item (`pipe_order` is a permutation); the run ends after every item.
+        let item = |j: usize| unsafe { pipes.get(order[j]) }.step_walls(dt);
+        match self.pool.get() {
+            Some(pool) => pool.run_items(order.len(), &item),
+            None => (0..order.len()).for_each(item),
+        }
     }
 
     /// Pipes whose wall belongs to the head port of `kind` of cylinder `cyl`.
@@ -1189,6 +1262,13 @@ impl DuctRuntime {
             .map(|(p, d)| if d.head_port.is_some() { p.pending_wall_heat() } else { p.wall_energy() + p.heat_to_ambient() + p.pending_wall_heat() })
             .sum::<f64>()
     }
+}
+
+/// Writes the flux of pipe end `p`. Each pipe end is used by exactly one link (validated), so by one item of a
+/// step.
+fn put_flux(flux: SharedMut<[FaceFlux; 2]>, p: PortRef, f: FaceFlux) {
+    // SAFETY: one writer per entry, see above, and the entries are read only after the stage that writes them.
+    unsafe { flux.get_raw(p.pipe).cast::<FaceFlux>().add(idx(p.end)).write(f) };
 }
 
 /// Cylinder side of the valve faces over one step, for re-solving them at each CFL sub-step of the
