@@ -1,0 +1,3 @@
+# Lints as for Rust 1.85: the newer minimum (egui, wgpu) would ask for rewrites (let chains) all over
+# the simulation for style only.
+msrv = "1.85"
