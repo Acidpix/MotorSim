@@ -20,7 +20,7 @@ use crate::network::{self, OpenEnd, Throttle, Volume0D};
 use crate::parallel::{SharedMut, StepPool};
 use crate::pipe::{Boundary, CellSource, ExternalConvection, FrictionModel, Pipe, PipeGroup, PipeSpec, MAX_GROUP, PipeWallSpec, WallHeatModel};
 use crate::combustion::duct_flame::{PipeFlame, VolumeFlame};
-use crate::prof::{time, Slot};
+use crate::prof::{time, Mark, Slot};
 use crate::thermo::mixture::{Composition, GasModel};
 
 /// Side of the engine a pipe belongs to (found from the graph).
@@ -811,6 +811,7 @@ impl DuctRuntime {
         coupling: Option<&[ValveCoupling]>,
         extra: (usize, &(dyn Fn(usize) + Sync)),
     ) {
+        let mut mark = Mark::start();
         let DuctStep { mut flux, mut pipes, mut flames, link_out, perf_out, warm, .. } = st;
         self.warm = warm;
         // Lateral sources of the perforated sections, applied in a fixed order.
@@ -829,6 +830,7 @@ impl DuctRuntime {
             *m = *v;
         }
         {
+            mark.lap(Slot::DuctBefore);
             let pipes_ptr = PipesPtr(pipes.as_mut_ptr());
             let flames_ptr = SharedMut::new(&mut flames);
             let limits = self.flame_limits;
@@ -882,13 +884,14 @@ impl DuctRuntime {
                 for (&i, p) in members.iter().zip(refs.iter_mut().flatten()) {
                     if let Some(lim) = limits {
                         // SAFETY: as above.
-                        unsafe { flames_ptr.get(i).step(p, gas, dt, lim) };
+                        time(Slot::DuctFlames, || unsafe { flames_ptr.get(i).step(p, gas, dt, lim) });
                     }
                     time(Slot::PipeEnds, || unsafe { *ends_ptr.get().add(i) = [p.end_state(End::Left), p.end_state(End::Right)] });
                 }
             });
             self.groups = groups;
         }
+        mark = Mark::start();
         self.valve_flux_mean = means;
         for f in &mut self.vol_net {
             *f = FaceFlux::zero();
@@ -970,6 +973,7 @@ impl DuctRuntime {
         self.perf_out = perf_out;
         self.ends = ends;
         self.ends_fresh = true;
+        mark.lap(Slot::DuctAfter);
     }
 
     /// A flame front leaves pipe end `from`: it enters the pipes on the other side of a junction,

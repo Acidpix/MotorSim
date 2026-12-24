@@ -21,13 +21,13 @@
 //! Burning is a conversion of lumps at constant energy (as in the cylinder): the temperature and
 //! pressure rise follow, and the pressure wave reaches the mouths as sound.
 
-use super::autoignition::duct_ignition_delay;
+use super::autoignition::duct_ignition_delay_x4;
 use super::flammability::is_flammable;
 use super::laminar_speed::{laminar_flame_speed_isooctane, laminar_flame_speed_raw};
 use crate::flow::face::End;
 use crate::network::Volume0D;
 use crate::pipe::Pipe;
-use crate::thermo::mixture::{fractions, GasModel, AIR, BURNED};
+use crate::thermo::mixture::{fractions, GasModel, AIR, BURNED, FUEL};
 use crate::thermo::transport::air_viscosity;
 
 /// Burnable mass fraction below which a cell counts as holding no mixture (numerical floor) **[S]**.
@@ -35,6 +35,8 @@ const MIN_BURNABLE: f64 = 1e-5;
 /// Temperature below which the autoignition integral is not advanced: the delay of the fit at 1 atm
 /// is then longer than 10³ s, a contribution below 10⁻⁶ per millisecond **[S]**.
 const T_MIN_AUTOIGNITION: f64 = 700.0;
+/// Cells of the ignition integral handled at a time.
+const LANES: usize = 4;
 /// Most fronts kept in one pipe (the oldest are kept) **[S]**.
 const MAX_FRONTS: usize = 16;
 
@@ -56,8 +58,10 @@ pub struct Front {
 /// Combustion state of one pipe.
 #[derive(Debug, Clone, Default)]
 pub struct PipeFlame {
-    /// Livengood–Wu integral of each cell.
+    /// Livengood–Wu integral of each cell (cell `i` at index `i + 1`, zeros around the pipe), and the work
+    /// buffer of its update.
     ign: Vec<f64>,
+    ign_new: Vec<f64>,
     ign_any: bool,
     /// Live fronts.
     pub fronts: Vec<Front>,
@@ -74,15 +78,12 @@ fn burnable(gas: &GasModel, air: f64, fuel: f64) -> f64 {
     fuel.min(air / gas.afr_st).max(0.0)
 }
 
-/// O₂ mole fraction of a composition (mass fractions): moles per kg of each lump are proportional to
+/// O₂ mole fraction of four compositions (mass fractions): moles per kg of each lump are proportional to
 /// `Y_k R_k`, and the air lump is 0.21 O₂ by mole.
-fn o2_mole_fraction(gas: &GasModel, y: &[f64; 3]) -> f64 {
-    let r = gas.lump_r();
-    let n_tot = y[0] * r[0] + y[1] * r[1] + y[2] * r[2];
-    if n_tot <= 0.0 {
-        return 0.0;
-    }
-    0.21 * y[AIR] * r[AIR] / n_tot
+#[inline(always)]
+fn o2_mole_fraction_x4(gas: &GasModel, ya: wide::f64x4, yf: wide::f64x4, yb: wide::f64x4) -> wide::f64x4 {
+    let r = gas.lump_r().map(wide::f64x4::splat);
+    wide::f64x4::splat(0.21) * ya * r[AIR] / (ya * r[AIR] + yf * r[FUEL] + yb * r[BURNED])
 }
 
 /// Turbulent burning velocity in a pipe cell (m/s): `S_L + u_τ`, with the floored laminar speed (the
@@ -113,6 +114,55 @@ impl PipeFlame {
         self.fronts.push(Front { x, dir, cell: usize::MAX, made: 0.0 });
     }
 
+    /// Advances the autoignition integral of every cell over `dt`, four cells at a time: first-order upwind
+    /// transport, then accumulation in the flammable cells above [`T_MIN_AUTOIGNITION`]; zero in the cells
+    /// without burnable mixture. Returns whether any cell holds a non-zero integral.
+    fn advance_ignition(&mut self, pipe: &mut Pipe, gas: &GasModel, dt: f64, limits: (f64, f64)) -> bool {
+        use wide::{f64x4, CmpGe, CmpGt, CmpLe};
+        let k = f64x4::splat;
+        let n = pipe.n_cells();
+        let courant = k(dt / pipe.dx());
+        let [u, p, yf, yb, t] = pipe.primitive_columns(gas);
+        let at = |c: &[f64], i: usize| -> f64x4 { f64x4::new(c[i..i + LANES].try_into().expect("four cells")) };
+        // The columns repeat the last cell in the unused lanes: they give no false positive.
+        let candidate = |i: usize| {
+            let (yf, yb) = (at(yf, i), at(yb, i));
+            let ya = k(1.0) - yf - yb;
+            // b > MIN with b = min(Y_F, Y_A/AFR).
+            let burnable = yf.cmp_gt(k(MIN_BURNABLE)) & ya.cmp_gt(k(MIN_BURNABLE * gas.afr_st));
+            // φ = Y_F/Y_A · AFR within the limits (Y_A > 0 where burnable).
+            let fuel = yf * k(gas.afr_st);
+            let flammable = fuel.cmp_ge(k(limits.0) * ya) & fuel.cmp_le(k(limits.1.min(1e300)) * ya);
+            (burnable, burnable & flammable & at(t, i).cmp_ge(k(T_MIN_AUTOIGNITION)))
+        };
+        if !self.ign_any && !(0..n).step_by(LANES).any(|i| candidate(i).1.move_mask() != 0) {
+            return false;
+        }
+        for i in (0..n).step_by(LANES) {
+            let (burnable, hot) = candidate(i);
+            let c = (at(u, i) * courant).max(k(-1.0)).min(k(1.0));
+            let old = at(&self.ign, i + 1);
+            let up = c.cmp_ge(k(0.0)).blend(at(&self.ign, i), at(&self.ign, i + 2));
+            let mut v = old - c.abs() * (old - up);
+            if hot.move_mask() != 0 {
+                let safe = |x: f64x4| hot.blend(x, k(1.0));
+                let (yf, yb) = (at(yf, i), at(yb, i));
+                let ya = k(1.0) - yf - yb;
+                let x_o2 = o2_mole_fraction_x4(gas, ya, yf, yb);
+                let tau = duct_ignition_delay_x4(at(p, i), at(t, i), safe(yf / ya * k(gas.afr_st)), safe(x_o2));
+                v = hot.blend(v + k(dt) / tau, v);
+            }
+            let v = burnable.blend(v, k(0.0)).to_array();
+            self.ign_new[i + 1..i + 1 + LANES].copy_from_slice(&v);
+        }
+        // Nothing beyond the ends of the pipe.
+        self.ign_new[n + 1..].fill(0.0);
+        let any = self.ign_new[1..=n].iter().any(|v| *v > 0.0);
+        std::mem::swap(&mut self.ign, &mut self.ign_new);
+        self.ign_any = any;
+        any
+    }
+
     /// Advances the duct combustion of `pipe` over `dt` (s), after the pipe's gas step. `limits`: the
     /// flammable equivalence-ratio range. Leaves the fronts that left the pipe in `exits`.
     pub fn step(&mut self, pipe: &mut Pipe, gas: &GasModel, dt: f64, limits: (f64, f64)) {
@@ -120,67 +170,23 @@ impl PipeFlame {
         let n = pipe.n_cells();
         let dx = pipe.dx();
         let length = dx * n as f64;
-        if self.ign.len() != n {
-            self.ign = vec![0.0; n];
+        if self.ign.len() != n + 2 * LANES + 1 {
+            self.ign = vec![0.0; n + 2 * LANES + 1];
+            self.ign_new = self.ign.clone();
         }
-        // Quick exit: nothing burnable and no front (normal running: rich exhaust has no air, lean
-        // exhaust no fuel, the intake is cold).
-        let mut hot_mixture = false;
-        {
-            let [mass, _, _, mf, mb, temp] = pipe.columns();
-            for i in 0..n {
-                let air = mass[i] - mf[i] - mb[i];
-                if burnable(gas, air, mf[i]) > MIN_BURNABLE * mass[i] && temp[i] >= T_MIN_AUTOIGNITION {
-                    hot_mixture = true;
-                    break;
-                }
-            }
-        }
-        if !hot_mixture && self.fronts.is_empty() {
-            if self.ign_any {
-                self.ign.fill(0.0);
-                self.ign_any = false;
-            }
+        // Autoignition integral. In normal running nothing in the pipe is burnable, hot and flammable at
+        // once (rich exhaust has no air, lean exhaust no fuel, the intake is cold): nothing to do then.
+        let active = self.advance_ignition(pipe, gas, dt, limits);
+        if !active && self.fronts.is_empty() {
             return;
         }
         let d = pipe.mean_diameter();
-
-        // Autoignition integral: upwind transport, then accumulation.
         let mut ignite: Vec<usize> = Vec::new();
-        {
-            let [mass, mom, _, mf, mb, temp] = pipe.columns();
-            let old = std::mem::take(&mut self.ign);
-            let mut new = vec![0.0; n];
-            let mut any = false;
-            for i in 0..n {
-                let m = mass[i];
-                let air = m - mf[i] - mb[i];
-                let b = burnable(gas, air, mf[i]);
-                if b <= MIN_BURNABLE * m {
-                    continue;
-                }
-                let u = mom[i] / m;
-                let c = (u * dt / dx).clamp(-1.0, 1.0);
-                let up = if c >= 0.0 { if i > 0 { old[i - 1] } else { 0.0 } } else if i + 1 < n { old[i + 1] } else { 0.0 };
-                let mut v = old[i] - c.abs() * (old[i] - up);
-                let t = temp[i];
-                if t >= T_MIN_AUTOIGNITION {
-                    let y = fractions(&[air, mf[i], mb[i]]);
-                    let rho = m / (pipe.cell_area(i) * dx);
-                    let p = rho * gas.r(&y) * t;
-                    if is_flammable(gas, &y, limits) {
-                        v += dt / duct_ignition_delay(p, t, gas.phi(&y), o2_mole_fraction(gas, &y));
-                    }
-                }
-                if v >= 1.0 {
-                    ignite.push(i);
-                    v = 0.0;
-                }
-                any |= v > 0.0;
-                new[i] = v;
+        for i in 0..n {
+            if self.ign[i + 1] >= 1.0 {
+                self.ign[i + 1] = 0.0;
+                ignite.push(i);
             }
-            self.ign = new;
-            self.ign_any = any;
         }
         for &i in &ignite {
             let [mass, _, _, mf, mb, _] = pipe.columns();

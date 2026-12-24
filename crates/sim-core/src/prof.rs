@@ -22,10 +22,14 @@ pub enum Slot {
     PipeUpdate,
     PipeEnds,
     CylThermoEnd,
+    HeunUpdate,
+    DuctFlames,
+    DuctBefore,
+    DuctAfter,
 }
 
 /// Number of [`Slot`]s.
-pub const N_SLOTS: usize = 16;
+pub const N_SLOTS: usize = 20;
 
 /// Display names, in the order of [`Slot`].
 pub const NAMES: [&str; N_SLOTS] = [
@@ -45,6 +49,10 @@ pub const NAMES: [&str; N_SLOTS] = [
     "pipe update",
     "pipe end states",
     "cyl thermo (end)",
+    "Heun update",
+    "duct flames",
+    "ducts, before pipes",
+    "ducts, after pipes",
 ];
 
 #[cfg(all(feature = "fine-profile", target_arch = "x86_64"))]

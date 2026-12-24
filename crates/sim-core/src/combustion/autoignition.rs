@@ -41,6 +41,15 @@ pub fn duct_ignition_delay(p: f64, t: f64, phi: f64, x_o2: f64) -> f64 {
     A * (p / P_STD).powf(P_EXP) * phi.powf(PHI_EXP) * x_o2.powf(O2_EXP) * (T_ACT / t).exp()
 }
 
+/// [`duct_ignition_delay`] of four states with `phi`, `x_o2`, `p` and `t` positive, the powers merged into
+/// one exponential.
+#[inline]
+pub fn duct_ignition_delay_x4(p: wide::f64x4, t: wide::f64x4, phi: wide::f64x4, x_o2: wide::f64x4) -> wide::f64x4 {
+    let k = wide::f64x4::splat;
+    let e = k(P_EXP) * (p * k(1.0 / P_STD)).ln() + k(PHI_EXP) * phi.ln() + k(O2_EXP) * x_o2.ln() + k(T_ACT) / t;
+    k(A) * e.exp()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -53,6 +62,16 @@ mod tests {
         // Vasu et al. 2005, air: 1144 K, 45.5 atm, φ = 0.25, 294 µs.
         let t = duct_ignition_delay(45.5 * P_STD, 1144.0, 0.25, 0.209);
         assert!((t / 294e-6).ln().abs() < 0.6, "{t}");
+    }
+
+    #[test]
+    fn four_delays_match_the_scalar_formula() {
+        use wide::f64x4;
+        let k = f64x4::splat;
+        for (p, t, phi, x) in [(1e5, 700.0, 1.0, 1e-3), (2.5e5, 1100.0, 0.7, 0.2), (8e4, 2300.0, 3.5, 1e-6)] {
+            let (a, b) = (duct_ignition_delay_x4(k(p), k(t), k(phi), k(x)).to_array(), duct_ignition_delay(p, t, phi, x));
+            assert!(a.iter().all(|a| (a / b - 1.0).abs() < 1e-11), "{a:?} {b}");
+        }
     }
 
     #[test]

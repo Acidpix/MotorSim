@@ -9,12 +9,13 @@ pub(crate) fn outgoing_invariant(end: &EndState) -> f64 {
     -end.u_in + 2.0 * end.sound_speed() / (end.gamma - 1.0)
 }
 
-/// Sound speed and density on the isentrope through `(a_ref, rho_ref, p_ref)` at pressure `p`, from a
-/// single logarithm (`exp(k·ln(p/p_ref))` for both powers: cheaper than two `powf`).
+/// Sound speed and density on the isentrope through `(a_ref, rho_ref, p_ref)` at pressure `p`, from one
+/// logarithm and one exponential: `ρ = ρ_ref (p/p_ref)^(1/γ)`, then `a² ∝ p/ρ`.
 #[inline]
 pub(crate) fn isentropic_pair(a_ref: f64, rho_ref: f64, p_ref: f64, p: f64, gamma: f64) -> (f64, f64) {
-    let lr = (p / p_ref).max(1e-300).ln();
-    (a_ref * ((gamma - 1.0) / (2.0 * gamma) * lr).exp(), rho_ref * (lr / gamma).exp())
+    let r = (p / p_ref).max(1e-300);
+    let d = (r.ln() / gamma).exp();
+    (a_ref * (r / d).sqrt(), rho_ref * d)
 }
 
 /// Assembles the flux of a mass flow `mass` (positive into the pipe) carrying composition `y` and total

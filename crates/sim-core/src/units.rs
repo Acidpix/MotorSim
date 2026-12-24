@@ -12,6 +12,20 @@
 use serde::{Deserialize, Serialize};
 use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub, SubAssign};
 
+/// `x` modulo `m > 0`, in `[0, m)`: `f64::rem_euclid` to the round-off of `x`, without the slow `fmod` of the
+/// C library (it is called for every valve at every step).
+#[inline]
+pub fn wrap(x: f64, m: f64) -> f64 {
+    let r = x - m * (x / m).floor();
+    if r < 0.0 {
+        0.0
+    } else if r >= m {
+        r - m
+    } else {
+        r
+    }
+}
+
 macro_rules! quantity {
     ($(#[$doc:meta])* $name:ident, $unit:literal) => {
         $(#[$doc])*
@@ -350,5 +364,18 @@ mod tests {
         assert!(matches!(parse_quantity("86 bar", Dim::Length), Err(UnitError::WrongUnit { .. })));
         assert!(matches!(parse_quantity("86", Dim::Length), Err(UnitError::Malformed(_))));
         assert!((parse_quantity("86mm", Dim::Length).unwrap() - 0.086).abs() < 1e-15);
+    }
+
+    #[test]
+    fn wrap_matches_rem_euclid() {
+        let m = 4.0 * std::f64::consts::PI;
+        for i in -2000..2000 {
+            let x = i as f64 * 1.2345;
+            let (a, b) = (wrap(x, m), x.rem_euclid(m));
+            assert!((0.0..m).contains(&a));
+            let d = (a - b).abs();
+            assert!(d.min(m - d) < 1e-12, "{x}: {a} {b}");
+        }
+        assert_eq!(wrap(-1e-30, m), 0.0);
     }
 }

@@ -212,9 +212,9 @@ impl OrificeK {
     }
 
     /// Mass flow of [`crate::flow::orifice::mass_flow`] from stagnation `(p0, t0, r)` to a sink with
-    /// `ln(p_sink/p0) = ln_ratio`, evaluated with one `exp` pair instead of `powf` calls.
+    /// `p_sink/p0 = ratio` and `ln(ratio) = ln_ratio`, evaluated with one `exp` instead of `powf` calls.
     #[inline]
-    fn mass(&self, a_eff: f64, p0: f64, t0: f64, r: f64, ln_ratio: f64) -> f64 {
+    fn mass(&self, a_eff: f64, p0: f64, t0: f64, r: f64, ratio: f64, ln_ratio: f64) -> f64 {
         if p0.is_nan() || p0 <= 0.0 || ln_ratio >= 0.0 {
             return 0.0;
         }
@@ -223,11 +223,11 @@ impl OrificeK {
         if ln_ratio <= self.ln_crit {
             return base * self.choked;
         }
-        let dp_rel = -ln_ratio.exp_m1();
+        let dp_rel = 1.0 - ratio;
         if dp_rel >= REGULARISATION_DP_REL {
-            let x = (ln_ratio / g).exp();
+            // ratio^(1/γ) = ratio / ratio^((γ−1)/γ).
             let y = (ln_ratio * (g - 1.0) / g).exp();
-            base * x * (2.0 * g / (g - 1.0) * (1.0 - y)).sqrt()
+            base * (ratio / y) * (2.0 * g / (g - 1.0) * (1.0 - y)).sqrt()
         } else {
             let th: f64 = 1.0 - REGULARISATION_DP_REL;
             let shape = th.powf(1.0 / g) * (2.0 * g / (g - 1.0) * (1.0 - th.powf((g - 1.0) / g))).sqrt();
@@ -282,15 +282,17 @@ impl<'a> ValveFace<'a> {
         let (vol, end) = (self.vol, self.end);
         let g = end.gamma;
         let lr = (p / end.p).max(1e-300).ln();
-        let a = self.a_e * ((g - 1.0) / (2.0 * g) * lr).exp();
-        let rho = end.rho * (lr / g).exp();
+        // Isentrope of the end cell: ρ ∝ p^(1/γ), a² ∝ p/ρ.
+        let d = (lr / g).exp();
+        let a = self.a_e * (p / (end.p * d)).sqrt();
+        let rho = end.rho * d;
         let u = 2.0 * a / (g - 1.0) - self.r_out;
         let ap = end.area;
         // ln(p/p_vol)
         let ln_p_pv = lr + self.ln_pe_pv;
         if p < vol.p {
             let k = *self.k_vol.get_or_insert_with(|| OrificeK::new(vol.gamma));
-            let m = k.mass(self.a_eff, vol.p, vol.t, vol.r, ln_p_pv);
+            let m = k.mass(self.a_eff, vol.p, vol.t, vol.r, p / vol.p, ln_p_pv);
             Eval { residual: m - rho * u * ap, mass: m, u, from_volume: true }
         } else {
             // Isentropic stagnation state of the face (frozen γ and c_p **[S]**).
@@ -300,7 +302,7 @@ impl<'a> ValveFace<'a> {
             let ln_tt = (t0 / t).ln();
             let p0 = p * (g / (g - 1.0) * ln_tt).exp();
             let k = *self.k_end.get_or_insert_with(|| OrificeK::new(g));
-            let m = k.mass(self.a_eff, p0, t0, end.r, -ln_p_pv - g / (g - 1.0) * ln_tt);
+            let m = k.mass(self.a_eff, p0, t0, end.r, vol.p / p0, -ln_p_pv - g / (g - 1.0) * ln_tt);
             Eval { residual: -m - rho * u * ap, mass: -m, u, from_volume: false }
         }
     }
@@ -347,10 +349,10 @@ mod fast_law_tests {
             let up = GasState { p: 2.3e5, t: 450.0, r: 290.0, gamma: g };
             for ratio in [0.01, 0.3, 0.5, 0.53, 0.7, 0.95, 0.985, 0.995, 0.9999] {
                 let want = mass_flow(2e-4, &up, ratio * up.p);
-                let got = k.mass(2e-4, up.p, up.t, up.r, f64::ln(ratio));
+                let got = k.mass(2e-4, up.p, up.t, up.r, ratio, f64::ln(ratio));
                 assert!(((got - want) / want).abs() < 1e-12, "g {g} ratio {ratio}: {got} vs {want}");
             }
-            assert_eq!(k.mass(2e-4, up.p, up.t, up.r, 0.0), 0.0);
+            assert_eq!(k.mass(2e-4, up.p, up.t, up.r, 1.0, 0.0), 0.0);
         }
     }
 }

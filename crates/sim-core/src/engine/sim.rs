@@ -31,7 +31,7 @@ use crate::combustion::wiebe::Wiebe;
 use crate::cylinder::{CylinderState, Thermo, ZoneError, ZoneMode};
 use crate::flow::face::{FaceFlux, VolumeState};
 use crate::flow::orifice::{signed_mass_flow, GasState};
-use crate::flow::valve::ValveKind;
+use crate::flow::valve::{LiftLaw, ValveKind};
 use crate::friction::chen_flynn::ChenFlynn;
 use crate::fuel::{jet_flow_step, orifice_area, FuelSystemKind, Pulse};
 use crate::head::chamber::SurfaceAreas;
@@ -46,7 +46,7 @@ use crate::thermal::engine_walls::{EngineWalls, EngineWallsSpec, WallValveSpec};
 use crate::thermal::network::NodeId;
 use crate::thermo::mixture::{fractions, total, Composition, GasModel, AIR, BURNED, FUEL};
 use crate::thermo::transport::air_viscosity;
-use crate::units::{Angle, P_STD};
+use crate::units::{wrap, Angle, P_STD};
 
 /// Base audio rate, Hz (architecture §3.3).
 pub const BASE_RATE: f64 = 48_000.0;
@@ -607,6 +607,21 @@ struct FuelState {
     limits: (f64, f64),
 }
 
+/// Angles at which a cam law lifts its valve off the seat and puts it back, rad (found by bisection on the
+/// lift: kept instead of being computed at every step), with the law they belong to.
+#[derive(Clone)]
+struct CamTiming {
+    law: LiftLaw,
+    opening: f64,
+    closing: f64,
+}
+
+impl CamTiming {
+    fn new(law: &LiftLaw) -> Self {
+        CamTiming { law: *law, opening: law.valve_opening().si(), closing: law.closing().si() }
+    }
+}
+
 /// Per-step work buffers (kept to avoid allocating in the real-time loop).
 #[derive(Clone, Default)]
 struct Scratch {
@@ -655,6 +670,8 @@ pub struct Engine {
     dt: f64,
     time: f64,
     deck_gap: f64,
+    /// Lift-off and seating angles of the intake cam law.
+    intake_timing: CamTiming,
     /// Wall areas of the chamber at zero gap (the liner area grows linearly with the gap).
     areas_at_deck: SurfaceAreas,
     y_intake: Composition,
@@ -940,6 +957,7 @@ impl Engine {
             dt,
             time: 0.0,
             deck_gap,
+            intake_timing: CamTiming::new(&cfg.intake_law),
             areas_at_deck: cfg.chamber.surface_areas(0.0),
             y_intake,
             h_intake,
@@ -1148,9 +1166,10 @@ impl Engine {
             ValveKind::Exhaust => &self.cfg.exhaust_law,
         };
         let base = v.lift(law, local);
-        if valve == self.decompressor_valve {
+        let dec = &self.cfg.decompressor;
+        if valve == self.decompressor_valve && dec.enabled && omega.abs() < dec.cut_out_speed {
             let a = self.angle_deg(local).to_radians();
-            base.max(self.cfg.decompressor.lift_at(a, omega))
+            base.max(dec.lift_at(a, omega))
         } else {
             base
         }
@@ -1214,8 +1233,9 @@ impl Engine {
         }
     }
 
-    /// Time derivative of the state of cylinder `c` at crank angle `theta` and speed `omega`.
-    fn cyl_deriv(&self, c: usize, x: &CylX, theta: f64, omega: f64, guess: &Thermo, hints: &[FaceHint; 2]) -> Result<(CylX, Aux, Thermo), SimError> {
+    /// Time derivative of the state of cylinder `c` at crank angle `theta` and speed `omega`. `first`: the
+    /// result of the first stage of the same step, for the second one.
+    fn cyl_deriv(&self, c: usize, x: &CylX, theta: f64, omega: f64, guess: &Thermo, hints: &[FaceHint; 2], first: Option<&Aux>) -> Result<(CylX, Aux, Thermo), SimError> {
         let cy = &self.cyl[c];
         let kin = &self.cfg.kin;
         let gas = &self.gas;
@@ -1315,7 +1335,10 @@ impl Engine {
                         }
                         lim
                     } else {
-                        network::closed_end(end)
+                        match first {
+                            Some(a) if a.port_area[s] <= 0.0 => a.port_flux[s],
+                            _ => network::closed_end(end),
+                        }
                     };
                     aux.port_flux[s] = f;
                     aux.port_gas[s] = vs;
@@ -1396,7 +1419,11 @@ impl Engine {
                     }
                     lim
                 } else {
-                    network::closed_end(end)
+                    // The pipe end is frozen over the step: so is the flux of a closed face.
+                    match first {
+                        Some(a) if a.port_area[s] <= 0.0 => a.port_flux[s],
+                        _ => network::closed_end(end),
+                    }
                 };
                 aux.port_flux[s] = f;
                 aux.port_gas[s] = vs;
@@ -1713,6 +1740,9 @@ impl Engine {
         if let Some(w) = self.load.imposed_speed() {
             self.omega = w;
         }
+        if self.intake_timing.law != self.cfg.intake_law {
+            self.intake_timing = CamTiming::new(&self.cfg.intake_law);
+        }
         let dt = self.dt;
         if let Some(d) = &mut self.ducts {
             d.snapshot(&self.gas);
@@ -1747,7 +1777,7 @@ impl Engine {
                 }
                 // SAFETY: element `c` of each buffer is written by this item only.
                 unsafe {
-                    match this.cyl_deriv(c, &this.cyl[c].x, theta0, omega0, &this.cyl[c].th, &this.cyl[c].hints) {
+                    match this.cyl_deriv(c, &this.cyl[c].x, theta0, omega0, &this.cyl[c].th, &this.cyl[c].hints, None) {
                         Ok((d, a, th)) => {
                             *d1.get(c) = d;
                             *a1.get(c) = a;
@@ -1780,7 +1810,7 @@ impl Engine {
             this.par_items(n, &|c| {
                 // SAFETY: as in stage 1.
                 unsafe {
-                    match this.cyl_deriv(c, &x1[c], theta1, omega1, &th1[c], &a1[c].hints) {
+                    match this.cyl_deriv(c, &x1[c], theta1, omega1, &th1[c], &a1[c].hints, Some(&a1[c])) {
                         Ok((d, a, _)) => {
                             *d2.get(c) = d;
                             *a2.get(c) = a;
@@ -1802,6 +1832,7 @@ impl Engine {
         let acc2 = self.crank_accel(theta1, omega1, tq2);
 
         // Heun update.
+        let mut mark = Mark::start();
         self.theta = theta0 + 0.5 * dt * (omega0 + omega1);
         self.omega = omega0 + 0.5 * dt * (acc1 + acc2);
         for c in 0..n {
@@ -1817,6 +1848,7 @@ impl Engine {
             let cy = &mut self.cyl[c];
             cy.x = cy.x.axpy(0.5 * dt, &s.d1[c]).axpy(0.5 * dt, &s.d2[c]);
         }
+        mark.lap(Slot::HeunUpdate);
         // Pipe steps, together with the new thermodynamic state of every cylinder (independent).
         {
             let (cyls, gas, kin, theta) = (&self.cyl, &self.gas, &self.cfg.kin, self.theta);
@@ -2048,7 +2080,7 @@ impl Engine {
         if cy.th.p > cy.acc.p_max {
             cy.acc.p_max = cy.th.p;
             let a = self.theta - cy.phase;
-            let mut deg = a.rem_euclid(self.cycle);
+            let mut deg = wrap(a, self.cycle);
             if deg > 0.5 * self.cycle {
                 deg -= self.cycle;
             }
@@ -2085,7 +2117,7 @@ impl Engine {
 
     /// Crank angle relative to firing TDC in degrees, within one engine cycle centred on it.
     fn angle_deg(&self, theta: f64) -> f64 {
-        let mut a = theta.rem_euclid(self.cycle);
+        let mut a = wrap(theta, self.cycle);
         if a > 0.5 * self.cycle {
             a -= self.cycle;
         }
@@ -2158,7 +2190,7 @@ impl Engine {
         // cylinder gas is then the mean of burned and unburned gas: it must also be able to propagate
         // a flame despite its dilution (diluted laminar speed of Metghalchi & Keck / Rhodes & Keck
         // above zero, i.e. burned fraction below 0.39; extrapolated **[SE]**).
-        if cy.flame_alive && self.crossed(t0, t1, self.cfg.intake_law.valve_opening().si()) {
+        if cy.flame_alive && self.crossed(t0, t1, self.intake_timing.opening) {
             cy.flame_alive = false;
             let y = fractions(&cy.x.st.mu);
             if is_flammable(&self.gas, &y, self.fuel.limits) && laminar_flame_speed_raw(self.gas.phi(&y), cy.th.t_u, cy.th.p, y[BURNED]) > 0.0 {
@@ -2238,7 +2270,7 @@ impl Engine {
         // turbulence, knock integral reset.
         let trapping = match &self.cfg.two_stroke {
             Some(_) => self.ts_angles.1,
-            None => self.cfg.intake_law.closing().si(),
+            None => self.intake_timing.closing,
         };
         if self.crossed(t0, t1, trapping) {
             let m = cy.x.st.mu;

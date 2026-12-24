@@ -659,6 +659,18 @@ impl Pipe {
         [&self.mass[..n], &self.mom[..n], &self.energy[..n], &self.mass_fuel[..n], &self.mass_burned[..n], &self.temp[..n]]
     }
 
+    /// Primitive columns of the current state: velocity (m/s), pressure (Pa), fuel and burned mass fractions,
+    /// temperature (K). The length is a multiple of 4; the entries past the last cell repeat it.
+    pub fn primitive_columns(&mut self, gas: &GasModel) -> [&[f64]; 5] {
+        if !self.fresh {
+            self.pad_cells();
+            self.primitives(gas);
+        }
+        let n = padded(self.n);
+        let w = &self.scratch.w;
+        [&w[1][..n], &w[2][..n], &w[3][..n], &w[4][..n], &self.temp[..n]]
+    }
+
     /// Cell-centre cross-section of cell `i`, m².
     pub fn cell_area(&self, i: usize) -> f64 {
         self.area[i]
