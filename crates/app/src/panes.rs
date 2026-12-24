@@ -4,14 +4,16 @@
 use std::f64::consts::TAU;
 
 use eframe::egui::{self, Color32, RichText};
-use egui_plot::{AxisHints, HPlacement, Legend, Line, Plot, PlotPoints};
+use egui_plot::{AxisHints, HPlacement, Line, Plot, PlotPoints};
 use sim_core::engine::config::CombustionKind;
 use sim_core::fuel::FuelSystemKind;
 
 use crate::dock::Pane;
 use crate::input::Action;
-use crate::theme::{ACCENT, ACCENT2, GOOD, MUTED, TEXT, WARN};
-use crate::ui_kit::{big_value, dial, kv, section};
+use egui_phosphor::regular as ic;
+
+use crate::theme::{ACCENT, ACCENT2, GOOD, LINE, MUTED, TEXT, WARN, strong};
+use crate::ui_kit::{command_button, dial, icon_button, instrument, legend_chip, row, row_with, section};
 use crate::view2d::{self, ColorBy};
 use crate::{App, plots};
 
@@ -32,6 +34,9 @@ pub enum ViewKind {
     /// Everything (former engine tab).
     All,
 }
+
+/// A series of the real-time plot: name, colour, value of a sample.
+type Series = (&'static str, Color32, fn(&HistorySample) -> f64);
 
 /// One sample of the scrolling real-time data.
 #[derive(Debug, Clone, Copy)]
@@ -55,13 +60,12 @@ impl App {
     pub(crate) fn pane(&mut self, ui: &mut egui::Ui, pane: Pane) {
         match pane {
             Pane::EngineSheet => self.pane_engine_sheet(ui),
-            Pane::ConfigMenu => self.pane_config_menu(ui),
-            Pane::Settings => self.settings_panel(ui),
+            Pane::ConfigMenu | Pane::Settings => self.settings_panel(ui),
             Pane::View => self.pane_view(ui),
             Pane::Instruments => self.pane_instruments(ui),
             Pane::Dials => self.pane_dials(ui),
             Pane::Conditions => self.pane_conditions(ui),
-            Pane::SimControl => self.driver_bar(ui),
+            Pane::SimControl => self.pane_sim_control(ui),
             Pane::TimeControl => self.time_bar(ui),
             Pane::Performance => self.pane_performance(ui),
             Pane::Curves => self.pane_curves(ui),
@@ -84,200 +88,237 @@ impl App {
             Pane::Spectrum => self.spectrum.ui(ui),
             Pane::Library => self.pane_library(ui),
             Pane::Controls => self.pane_controls(ui),
+            Pane::Blueprint => self.pane_blueprint(ui),
         }
+    }
+
+    /// Blueprint of the selected settings category, highlighting the zone of the last parameter
+    /// hovered or edited (full strength while touched, then fading over 1.5 s).
+    fn pane_blueprint(&mut self, ui: &mut egui::Ui) {
+        let specs = sim_core::params::registry(&self.cfg);
+        let touched = self.param_touch.as_ref().map(|(id, at)| (id.clone(), at.elapsed().as_secs_f32()));
+        let touched_group = touched.as_ref().and_then(|(id, _)| specs.iter().find(|s| s.id == *id).map(|s| s.group));
+        // While searching, follow the group of the touched parameter; otherwise the selected tab.
+        let group = if !self.settings_search.is_empty() {
+            touched_group.or(self.settings_filter)
+        } else {
+            self.settings_filter.or(touched_group)
+        }
+        .or_else(|| specs.first().map(|s| s.group))
+        .unwrap_or("Géométrie");
+        let hl = touched.as_ref().map(|(id, age)| crate::blueprint::Highlight {
+            id: id.as_str(),
+            strength: (1.0 - (age - 0.25).max(0.0) / 1.5).clamp(0.0, 1.0),
+        });
+        crate::blueprint::sheet(ui, &self.cfg, group, hl, self.started.elapsed().as_secs_f64());
     }
 
     fn pane_engine_sheet(&mut self, ui: &mut egui::Ui) {
         let c = &self.cfg;
-        ui.label(RichText::new(&c.name).size(16.0).strong());
-        ui.add_space(4.0);
         let n = c.cylinders.len();
         let arr = match c.arrangement {
             sim_core::engine::config::Arrangement::Inline => format!("{n} en ligne"),
-            sim_core::engine::config::Arrangement::V { bank_angle } => {
-                format!("V{n} ({:.0}°)", bank_angle.to_degrees())
-            }
+            sim_core::engine::config::Arrangement::V { bank_angle } => format!("V{n} ({:.0}°)", bank_angle.to_degrees()),
             sim_core::engine::config::Arrangement::Flat => format!("{n} à plat"),
         };
-        egui::Grid::new("sheet")
-            .num_columns(2)
-            .striped(true)
-            .spacing([18.0, 5.0])
-            .show(ui, |ui| {
-                kv(
-                    ui,
-                    "Cycle",
-                    if c.two_stroke.is_some() {
-                        "deux temps"
-                    } else {
-                        "quatre temps"
-                    },
-                );
-                kv(ui, "Architecture", arr);
-                kv(
-                    ui,
-                    "Cylindrée",
-                    format!("{:.0} cm³", c.kin.displacement() * n as f64 * 1e6),
-                );
-                kv(
-                    ui,
-                    "Alésage × course",
-                    format!(
-                        "{:.1} × {:.1} mm",
-                        c.kin.bore.si() * 1e3,
-                        c.kin.stroke.si() * 1e3
-                    ),
-                );
-                kv(
-                    ui,
-                    "Rapport volumétrique",
-                    format!("{:.1} : 1", c.kin.compression_ratio),
-                );
-                let dist = if c.two_stroke.is_some() {
-                    "lumières".to_string()
-                } else {
-                    format!(
-                        "{} adm. + {} éch. par cylindre",
-                        c.layout.intake_valves().count(),
-                        c.layout.exhaust_valves().count()
-                    )
-                };
-                kv(ui, "Distribution", dist);
-                kv(
-                    ui,
-                    "Combustion",
-                    match c.combustion {
-                        CombustionKind::Flame => {
-                            format!("allumage commandé, {} bougie(s)", c.layout.plugs.len())
-                        }
-                        CombustionKind::Wiebe => "allumage commandé (Wiebe)".into(),
-                        CombustionKind::Motoring => "entraîné (sans combustion)".into(),
-                        CombustionKind::Diesel => "diesel (allumage par compression)".into(),
-                    },
-                );
-                kv(
-                    ui,
-                    "Alimentation",
-                    match &c.fuel_system.kind {
-                        FuelSystemKind::Premixed => "mélange préparé",
-                        FuelSystemKind::PortInjection => "injection indirecte",
-                        FuelSystemKind::DirectInjection => "injection directe",
-                        FuelSystemKind::Carburettor(_) => "carburateur",
-                    },
-                );
-                kv(ui, "Carburant", c.fuel.name);
-                let turbos = c.ducts.as_ref().map(|d| d.turbos.len()).unwrap_or(0);
-                kv(
-                    ui,
-                    "Suralimentation",
-                    if turbos > 0 {
-                        format!("{turbos} turbocompresseur(s)")
-                    } else {
-                        "atmosphérique".into()
-                    },
-                );
-                kv(
-                    ui,
-                    "Refroidissement",
-                    if matches!(
-                        c.cooling.cooling,
-                        sim_core::thermal::engine_walls::Cooling::Air(_)
-                    ) {
-                        "air"
-                    } else {
-                        "liquide"
-                    },
-                );
-                if c.rev_limit.is_finite() {
-                    kv(ui, "Limiteur", format!("{:.0} tr/min", c.rev_limit * RPM));
-                }
-            });
-        if let Some(r) = self
-            .telemetry
-            .as_ref()
-            .and_then(|t| t.snapshot.last_cycle.as_ref())
-        {
+        // Header: engine pictogram and name.
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(ic::ENGINE).size(46.0).color(Color32::from_rgb(170, 182, 200)));
             ui.add_space(6.0);
-            section(ui, "Dernier cycle (simulation)");
-            egui::Grid::new("sheet_cycle")
-                .num_columns(2)
-                .spacing([18.0, 4.0])
-                .show(ui, |ui| {
-                    kv(ui, "PME", format!("{:.2} bar", r.bmep / 1e5));
-                    kv(ui, "Puissance", format!("{:.1} kW", r.power / 1e3));
-                    kv(ui, "Couple", format!("{:.1} N·m", r.torque));
-                    kv(
-                        ui,
-                        "Rendement effectif",
-                        format!("{:.1} %", r.brake_efficiency * 100.0),
-                    );
-                });
+            ui.vertical(|ui| {
+                ui.add_space(4.0);
+                ui.add(egui::Label::new(RichText::new(&c.name).font(strong(15.5)).color(TEXT)).wrap());
+            });
+        });
+        ui.add_space(4.0);
+        let disp = c.kin.displacement() * n as f64 * 1e6;
+        row(ui, None, "Cycle", if c.two_stroke.is_some() { "deux temps" } else { "quatre temps" }, None);
+        row(ui, None, "Architecture", &arr, None);
+        row(ui, None, "Cylindrée", &format!("{disp:.0} cm³"), None);
+        row(ui, None, "Alésage", &format!("{:.1} mm", c.kin.bore.si() * 1e3), None);
+        row(ui, None, "Course", &format!("{:.1} mm", c.kin.stroke.si() * 1e3), None);
+        row(ui, None, "Rapport volumétrique", &format!("{:.1} : 1", c.kin.compression_ratio), None);
+        let dist = if c.two_stroke.is_some() {
+            "lumières".to_string()
+        } else {
+            format!("{} adm. + {} éch. / cyl.", c.layout.intake_valves().count(), c.layout.exhaust_valves().count())
+        };
+        row(ui, None, "Distribution", &dist, None);
+        let comb = match c.combustion {
+            CombustionKind::Flame => format!("allumage commandé, {} bougie(s)", c.layout.plugs.len()),
+            CombustionKind::Wiebe => "allumage commandé (Wiebe)".into(),
+            CombustionKind::Motoring => "entraîné".into(),
+            CombustionKind::Diesel => "diesel".into(),
+        };
+        row(ui, None, "Combustion", &comb, None);
+        let feed = match &c.fuel_system.kind {
+            FuelSystemKind::Premixed => "mélange préparé",
+            FuelSystemKind::PortInjection => "injection indirecte",
+            FuelSystemKind::DirectInjection => "injection directe",
+            FuelSystemKind::Carburettor(_) => "carburateur",
+        };
+        row(ui, None, "Alimentation", feed, None);
+        row(ui, None, "Carburant", c.fuel.name, None);
+        let turbos = c.ducts.as_ref().map(|d| d.turbos.len()).unwrap_or(0);
+        row(ui, None, "Suralimentation", &if turbos > 0 { format!("{turbos} turbo(s)") } else { "atmosphérique".into() }, None);
+        let air = matches!(c.cooling.cooling, sim_core::thermal::engine_walls::Cooling::Air(_));
+        row(ui, None, "Refroidissement", if air { "air" } else { "liquide" }, None);
+        if c.rev_limit.is_finite() {
+            row(ui, None, "Régime max", &format!("{:.0} tr/min", c.rev_limit * RPM), None);
         }
     }
 
-    fn pane_config_menu(&mut self, ui: &mut egui::Ui) {
-        let specs = sim_core::params::registry(&self.cfg);
-        let mut groups: Vec<&'static str> = Vec::new();
-        for s in &specs {
-            if !groups.contains(&s.group) {
-                groups.push(s.group);
+    /// Simulation control (reference mock-up): start, pause, stop, throttle, starter, ignition, speed hold.
+    fn pane_sim_control(&mut self, ui: &mut egui::Ui) {
+        use sim_audio::model::ModelCommand;
+        use sim_audio::runtime::{ModeKind, SpeedMode};
+        let snap = self.telemetry.as_ref().map(|t| &t.snapshot);
+        let rpm = snap.map(|s| s.omega * RPM).unwrap_or(0.0);
+        let ignition = snap.map(|s| s.ignition).unwrap_or(true);
+        let paused = self.host.as_ref().is_some_and(|h| h.runtime.stats().mode == ModeKind::Pause);
+        ui.horizontal(|ui| {
+            if command_button(ui, ic::PLAY, "Démarrer : contact, démarreur jusqu'à 1000 tr/min, reprise du temps réel", true, false).clicked() {
+                if let Some(h) = &mut self.host {
+                    let _ = h.runtime.set_mode(SpeedMode::RealTime);
+                }
+                self.send(ModelCommand::Ignition(true));
+                if rpm < 500.0 {
+                    self.auto_start = Some(std::time::Instant::now());
+                    self.send(ModelCommand::Starter(true));
+                }
+            }
+            if command_button(ui, ic::PAUSE, "Pause / reprise", false, paused).clicked() {
+                self.do_action(Action::Pause);
+            }
+            if command_button(ui, ic::STOP, "Arrêt : coupe le contact", false, !ignition).clicked() {
+                self.send(ModelCommand::Ignition(false));
+            }
+        });
+        ui.add_space(6.0);
+        row_with(ui, Some(ic::GAUGE), "Régime", |ui| {
+            ui.label(RichText::new(format!("{rpm:.0} tr/min")).font(strong(15.0)));
+        });
+        let mut thr = self.throttle * 100.0;
+        let mut thr_changed = false;
+        row_with(ui, Some(ic::SLIDERS_HORIZONTAL), "Ouverture papillon", |ui| {
+            ui.spacing_mut().slider_width = (ui.available_width() - 60.0).max(60.0);
+            thr_changed = ui.add(egui::Slider::new(&mut thr, 0.0..=100.0).suffix(" %").fixed_decimals(0)).changed();
+        });
+        if thr_changed {
+            self.throttle = thr / 100.0;
+            self.cfg.throttle = self.throttle;
+            self.send(ModelCommand::Throttle(self.throttle));
+        }
+        let mut held = self.starter_held;
+        row_with(ui, Some(ic::BATTERY_FULL), "Démarreur", |ui| {
+            held = ui.add(egui::Button::new(format!("{}  maintenir", ic::HAND_GRABBING))).is_pointer_button_down_on();
+        });
+        if held != self.starter_held {
+            self.starter_held = held;
+            if self.auto_start.is_none() {
+                self.send(ModelCommand::Starter(held));
             }
         }
-        if ui
-            .selectable_label(self.settings_filter.is_none(), "Tous les réglages")
-            .clicked()
-        {
-            self.settings_filter = None;
+        let mut ign = ignition;
+        let mut ign_changed = false;
+        row_with(ui, Some(ic::KEY), "Contact", |ui| {
+            let label = if ign { "mis" } else { "coupé" };
+            ign_changed = ui.checkbox(&mut ign, label).changed();
+        });
+        if ign_changed {
+            self.send(ModelCommand::Ignition(ign));
         }
-        for g in groups {
-            let n = specs.iter().filter(|s| s.group == g).count();
-            let sel = self.settings_filter == Some(g);
-            let text = RichText::new(format!("{g}  ({n})")).color(if sel { ACCENT } else { TEXT });
-            let resp = ui.add(
-                egui::Button::selectable(sel, text)
-                    .min_size(egui::vec2(ui.available_width(), 26.0))
-                    .right_text("›"),
-            );
-            if resp.clicked() {
-                self.settings_filter = Some(g);
-                self.focus_pane(Pane::Settings);
-            }
+        let mut hold_changed = false;
+        let (mut on, mut target) = (self.hold_on, self.hold_rpm);
+        row_with(ui, Some(ic::LOCK_SIMPLE), "Régime imposé (banc)", |ui| {
+            hold_changed |= ui.checkbox(&mut on, "").on_hover_text("Coché : régime imposé. Décoché : vilebrequin libre.").changed();
+            hold_changed |= ui.add(egui::DragValue::new(&mut target).range(100.0..=20000.0).speed(10.0).suffix(" tr/min")).changed();
+        });
+        if hold_changed {
+            self.hold_on = on;
+            self.hold_rpm = target;
+            let cmd = if on { Some(target / RPM) } else { None };
+            self.send(ModelCommand::HoldSpeed(cmd));
+        }
+    }
+
+    /// Ends the automatic start once the engine runs (1000 rpm) or after 5 s; called every frame.
+    pub(crate) fn tick_auto_start(&mut self) {
+        let Some(t0) = self.auto_start else { return };
+        let rpm = self.telemetry.as_ref().map(|t| t.snapshot.omega * RPM).unwrap_or(0.0);
+        if rpm > 1000.0 || t0.elapsed() > std::time::Duration::from_secs(5) {
+            self.auto_start = None;
+            self.send(sim_audio::model::ModelCommand::Starter(self.starter_held));
         }
     }
 
     fn pane_view(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            for (k, name) in [
-                (ViewKind::Cross, "Coupe"),
-                (ViewKind::Head, "Culasse"),
-                (ViewKind::Wheel, "Distribution"),
-                (ViewKind::Ducts, "Conduits"),
-                (ViewKind::All, "Tout"),
-            ] {
-                ui.selectable_value(&mut self.view_kind, k, name);
+        let full = ui.available_rect_before_wrap();
+        // Toolbar at the bottom centre, information block at the top left (reference mock-up).
+        let bar_h = 44.0;
+        let view_rect = egui::Rect::from_min_max(full.min, egui::pos2(full.max.x, full.max.y - bar_h));
+        let bar_rect = egui::Rect::from_min_max(egui::pos2(full.min.x, full.max.y - bar_h), full.max);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(view_rect), |ui| {
+            if self.view_kind == ViewKind::All {
+                egui::ScrollArea::vertical().show(ui, |ui| self.tab_engine(ui));
+                return;
             }
-            ui.separator();
-            ui.label(RichText::new("Gaz :").color(MUTED));
-            ui.selectable_value(&mut self.view.color_by, ColorBy::Temperature, "T");
-            ui.selectable_value(&mut self.view.color_by, ColorBy::Pressure, "p");
-            ui.selectable_value(&mut self.view.color_by, ColorBy::Composition, "composition");
-            ui.checkbox(&mut self.view.wall_temperatures, "parois");
+            let (Some(h), Some(t)) = (&self.host, &self.telemetry) else {
+                return wait(ui);
+            };
+            let (geom, snap, opts) = (&h.geometry, &t.snapshot, &self.view);
+            match self.view_kind {
+                ViewKind::Cross => view2d::cross_section(ui, geom, snap, opts),
+                ViewKind::Head => view2d::head_top(ui, geom, snap),
+                ViewKind::Wheel => view2d::timing_wheel(ui, geom, snap),
+                ViewKind::Ducts => view2d::ducts(ui, geom, snap, opts),
+                ViewKind::All => {}
+            }
         });
-        if self.view_kind == ViewKind::All {
-            egui::ScrollArea::vertical().show(ui, |ui| self.tab_engine(ui));
-            return;
+        if self.view_kind != ViewKind::All {
+            let c = &self.cfg;
+            let n = c.cylinders.len();
+            let valves = if c.two_stroke.is_some() { 0 } else { c.layout.valves.len() * n };
+            let info = format!(
+                "Cylindres      {n}\nSoupapes       {valves}\nCylindrée      {:.2} L",
+                c.kin.displacement() * n as f64 * 1e3
+            );
+            ui.painter().text(egui::pos2(view_rect.max.x - 120.0, view_rect.min.y + 10.0), egui::Align2::LEFT_TOP, info, egui::FontId::proportional(12.5), MUTED);
         }
-        let (Some(h), Some(t)) = (&self.host, &self.telemetry) else {
-            return wait(ui);
-        };
-        let (geom, snap, opts) = (&h.geometry, &t.snapshot, &self.view);
-        match self.view_kind {
-            ViewKind::Cross => view2d::cross_section(ui, geom, snap, opts),
-            ViewKind::Head => view2d::head_top(ui, geom, snap),
-            ViewKind::Wheel => view2d::timing_wheel(ui, geom, snap),
-            ViewKind::Ducts => view2d::ducts(ui, geom, snap, opts),
-            ViewKind::All => {}
-        }
+        ui.scope_builder(egui::UiBuilder::new().max_rect(bar_rect), |ui| {
+            ui.horizontal_centered(|ui| {
+                let tools = [
+                    (ViewKind::Cross, ic::CUBE, "Coupe du cylindre"),
+                    (ViewKind::Head, ic::CIRCLES_FOUR, "Culasse vue de dessus (soupapes, bougies, fronts de flamme)"),
+                    (ViewKind::Wheel, ic::CLOCK_CLOCKWISE, "Diagramme de distribution"),
+                    (ViewKind::Ducts, ic::PIPE, "Conduits et ondes de pression"),
+                    (ViewKind::All, ic::SQUARES_FOUR, "Toutes les vues"),
+                ];
+                let w = tools.len() as f32 * 40.0 + 4.0 * 40.0 + 30.0;
+                ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
+                egui::Frame::new().fill(crate::theme::RAISED.gamma_multiply(0.6)).corner_radius(6).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for (k, icon, tip) in tools {
+                        if icon_button(ui, icon, tip, self.view_kind == k).clicked() {
+                            self.view_kind = k;
+                        }
+                    }
+                    ui.separator();
+                    for (cb, icon, tip) in [
+                        (ColorBy::Temperature, ic::THERMOMETER, "Gaz colorés par la température"),
+                        (ColorBy::Pressure, ic::GAUGE, "Gaz colorés par la pression"),
+                        (ColorBy::Composition, ic::FLASK, "Gaz colorés par la composition"),
+                    ] {
+                        if icon_button(ui, icon, tip, self.view.color_by == cb).clicked() {
+                            self.view.color_by = cb;
+                        }
+                    }
+                    if icon_button(ui, ic::FIRE, "Parois colorées par leur température", self.view.wall_temperatures).clicked() {
+                        self.view.wall_temperatures = !self.view.wall_temperatures;
+                    }
+                });
+            });
+        });
     }
 
     fn pane_instruments(&mut self, ui: &mut egui::Ui) {
@@ -287,89 +328,64 @@ impl App {
         let s = &t.snapshot;
         let last = s.last_cycle.as_ref();
         let rpm = s.omega * RPM;
-        let max_rpm = if self.cfg.rev_limit.is_finite() {
-            self.cfg.rev_limit * RPM
-        } else {
-            8000.0
-        };
-        let n = 6.0 + if s.turbos.is_empty() { 0.0 } else { 1.0 };
-        let w = (ui.available_width() / n as f32 - 8.0).clamp(80.0, 170.0);
-        let fmt = |v: Option<f64>, p: usize| {
-            v.filter(|x| x.is_finite())
-                .map(|x| format!("{x:.p$}"))
-                .unwrap_or_else(|| "—".into())
-        };
+        let max_rpm = if self.cfg.rev_limit.is_finite() { self.cfg.rev_limit * RPM } else { 8000.0 };
+        let fmt = |v: Option<f64>, p: usize| v.filter(|x| x.is_finite()).map(|x| format!("{x:.p$}")).unwrap_or_else(|| "—".into());
+        let tc = s.coolant.map(|c| c - K_ABS).unwrap_or(s.head - K_ABS);
+        let to = s.oil - K_ABS;
+        // Fuel flow from the last cycle: fuel per cycle × cycles per second, in litres per hour.
+        let lph = last.map(|r| r.fuel_mass * (r.rpm / 60.0 / self.cfg.revolutions_per_cycle()) / self.cfg.fuel.rho_liquid * 3.6e6);
+        let mut items: Vec<(&str, &str, String, String, Option<f32>)> = vec![
+            (ic::GAUGE, "Régime", format!("{rpm:.0}"), "tr/min".into(), None),
+            (ic::LIGHTNING, "Puissance", fmt(last.map(|r| r.power / 1e3), 1), "kW".into(), None),
+            (ic::SPEEDOMETER, "Couple", fmt(last.map(|r| r.torque), 1), "N·m".into(), None),
+            (ic::DROP, "Temp. huile", format!("{to:.0}"), "°C".into(), Some((to / 150.0) as f32)),
+            (ic::THERMOMETER, if s.coolant.is_some() { "Temp. liquide" } else { "Temp. culasse" }, format!("{tc:.0}"), "°C".into(), Some((tc / 120.0) as f32)),
+            (ic::GAS_PUMP, "Conso. inst.", fmt(lph, 1), "L/h".into(), None),
+        ];
+        if let Some((w_t, pr, _, _)) = s.turbos.first() {
+            items.push((ic::FAN, "Turbo", format!("{:.0}k", w_t * RPM / 1000.0), format!("tr/min · Π {pr:.2}"), None));
+        }
+        let n = items.len();
+        let w = ((ui.available_width() - (n as f32 - 1.0) * 9.0) / n as f32).max(70.0);
+        let analog = self.prefs.analog_tach;
+        let mut toggle = false;
         ui.horizontal(|ui| {
-            big_value(
-                ui,
-                "Régime",
-                &format!("{rpm:.0}"),
-                "tr/min",
-                Some((rpm / max_rpm) as f32),
-                w,
-            );
-            ui.separator();
-            big_value(
-                ui,
-                "Puissance",
-                &fmt(last.map(|r| r.power / 1e3), 1),
-                "kW (cycle)",
-                None,
-                w,
-            );
-            ui.separator();
-            big_value(
-                ui,
-                "Couple",
-                &fmt(last.map(|r| r.torque), 1),
-                "N·m (cycle)",
-                None,
-                w,
-            );
-            ui.separator();
-            let tc = s.coolant.map(|c| c - K_ABS).unwrap_or(s.head - K_ABS);
-            big_value(
-                ui,
-                if s.coolant.is_some() {
-                    "Liquide"
+            for (k, (icon, label, value, unit, level)) in items.into_iter().enumerate() {
+                if k > 0 {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(1.0, 100.0), egui::Sense::hover());
+                    ui.painter().rect_filled(r, 0.0, LINE);
+                }
+                if k == 0 {
+                    // Tachometer: needle dial or digits, switched by a click.
+                    let block = ui
+                        .scope(|ui| {
+                            if analog {
+                                let lim = max_rpm;
+                                let max = (lim * 1.1 / 1000.0).ceil() * 1000.0;
+                                let size = w.min(118.0);
+                                ui.allocate_ui_with_layout(egui::vec2(w, 118.0), egui::Layout::top_down(egui::Align::Center), |ui| {
+                                    dial(ui, size, rpm, 0.0, max, Some(lim), "tr/min × 1000", &format!("{rpm:.0}"), 1000.0);
+                                });
+                            } else {
+                                instrument(ui, icon, label, &value, &unit, level, w);
+                            }
+                        })
+                        .response
+                        .rect;
+                    let resp = ui.interact(block, ui.id().with("tach_block"), egui::Sense::click());
+                    if resp.on_hover_text("Cliquer : compte-tours à aiguille ou numérique").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        toggle = true;
+                    }
                 } else {
-                    "Culasse"
-                },
-                &format!("{tc:.0}"),
-                "°C",
-                Some((tc / 120.0) as f32),
-                w,
-            );
-            ui.separator();
-            let to = s.oil - K_ABS;
-            big_value(
-                ui,
-                "Huile",
-                &format!("{to:.0}"),
-                "°C",
-                Some((to / 150.0) as f32),
-                w,
-            );
-            ui.separator();
-            // Fuel flow from the last cycle: fuel per cycle × cycles per second, in litres per hour.
-            let lph = last.map(|r| {
-                r.fuel_mass * (r.rpm / 60.0 / self.cfg.revolutions_per_cycle())
-                    / self.cfg.fuel.rho_liquid
-                    * 3.6e6
-            });
-            big_value(ui, "Consommation", &fmt(lph, 1), "L/h (cycle)", None, w);
-            if let Some((w_t, pr, _, _)) = s.turbos.first() {
-                ui.separator();
-                big_value(
-                    ui,
-                    "Turbo",
-                    &format!("{:.0}", w_t * RPM / 1000.0),
-                    &format!("×1000 tr/min · Π {pr:.2}"),
-                    None,
-                    w,
-                );
+                    instrument(ui, icon, label, &value, &unit, level, w);
+                }
             }
         });
+        if toggle {
+            self.prefs.analog_tach = !self.prefs.analog_tach;
+            let _ = self.prefs.save();
+        }
+        ui.small(RichText::new("Puissance, couple et consommation : moyennes du dernier cycle simulé.").color(MUTED));
     }
 
     fn pane_dials(&mut self, ui: &mut egui::Ui) {
@@ -454,69 +470,20 @@ impl App {
 
     fn pane_conditions(&mut self, ui: &mut egui::Ui) {
         let mut change = None;
-        egui::Grid::new("cond")
-            .num_columns(2)
-            .spacing([18.0, 6.0])
-            .show(ui, |ui| {
-                ui.label(RichText::new("Température de l'air").color(MUTED));
-                let mut t = self.cfg.ambient_temperature - K_ABS;
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut t)
-                            .range(-40.0..=50.0)
-                            .speed(0.5)
-                            .suffix(" °C"),
-                    )
-                    .changed()
-                {
-                    change = Some(t + K_ABS);
-                }
-                ui.end_row();
-                kv(
-                    ui,
-                    "Pression atmosphérique",
-                    format!("{:.0} hPa", self.cfg.ambient_pressure / 100.0),
-                );
-                kv(
-                    ui,
-                    "Démarrage thermique",
-                    if self.cfg.thermal_start == sim_core::engine::config::ThermalStart::Warm {
-                        "à chaud (régime établi)"
-                    } else {
-                        "à froid"
-                    },
-                );
-                kv(
-                    ui,
-                    "Fréquence interne",
-                    format!("{:.0} kHz", self.cfg.rate_multiplier * 48.0),
-                );
-            });
-        ui.small(RichText::new("L'humidité n'est pas modélisée.").color(MUTED));
-        ui.add_space(6.0);
-        crate::ui_kit::level_row(
-            ui,
-            "Papillon",
-            &format!("{:.0} %", self.throttle * 100.0),
-            self.throttle as f32,
-        );
-        if let Some(t) = &self.telemetry {
-            let s = &t.snapshot;
-            if let Some(c) = s.coolant {
-                crate::ui_kit::level_row(
-                    ui,
-                    "Liquide",
-                    &format!("{:.0} °C", c - K_ABS),
-                    ((c - K_ABS) / 120.0).clamp(0.0, 1.0) as f32,
-                );
+        row_with(ui, Some(ic::THERMOMETER_SIMPLE), "Temp. air", |ui| {
+            let mut t = self.cfg.ambient_temperature - K_ABS;
+            if ui.add(egui::DragValue::new(&mut t).range(-40.0..=50.0).speed(0.5).suffix(" °C")).changed() {
+                change = Some(t + K_ABS);
             }
-            crate::ui_kit::level_row(
-                ui,
-                "Huile",
-                &format!("{:.0} °C", s.oil - K_ABS),
-                ((s.oil - K_ABS) / 150.0).clamp(0.0, 1.0) as f32,
-            );
+        });
+        if let Some(c) = self.telemetry.as_ref().and_then(|t| t.snapshot.coolant) {
+            row(ui, Some(ic::THERMOMETER_HOT), "Temp. liquide", &format!("{:.0} °C", c - K_ABS), None);
         }
+        row(ui, Some(ic::CLOUD), "Pression atmosph.", &format!("{:.0} hPa", self.cfg.ambient_pressure / 100.0), None);
+        let warm = self.cfg.thermal_start == sim_core::engine::config::ThermalStart::Warm;
+        row(ui, Some(if warm { ic::FIRE } else { ic::SNOWFLAKE }), "Démarrage", if warm { "à chaud (régime établi)" } else { "à froid" }, None);
+        row(ui, Some(ic::CPU), "Fréquence interne", &format!("{:.0} kHz", self.cfg.rate_multiplier * 48.0), None);
+        row(ui, Some(ic::DROP_HALF), "Humidité", "non modélisée", None);
         if let Some(v) = change {
             self.apply_param("thermal.ambient_temperature", v);
         }
@@ -525,48 +492,28 @@ impl App {
     fn pane_performance(&mut self, ui: &mut egui::Ui) {
         let pts = &self.bench_points;
         if pts.is_empty() {
-            ui.label("Lancez un balayage au banc (onglet Analyse) pour obtenir les performances simulées.");
+            ui.label(RichText::new("Lancez un balayage au banc (espace Analyse) pour obtenir les performances simulées.").color(MUTED));
             return;
         }
-        let best = |f: &dyn Fn(&crate::bench::BenchPoint) -> f64| {
-            pts.iter()
-                .max_by(|a, b| f(a).total_cmp(&f(b)))
-                .map(|p| (f(p), p.rpm))
-        };
+        let best = |f: &dyn Fn(&crate::bench::BenchPoint) -> f64| pts.iter().max_by(|a, b| f(a).total_cmp(&f(b))).map(|p| (f(p), p.rpm));
         let disp = self.cfg.kin.displacement() * self.cfg.cylinders.len() as f64 * 1e3; // L
-        egui::Grid::new("perf")
-            .num_columns(3)
-            .spacing([16.0, 6.0])
-            .show(ui, |ui| {
-                if let Some((p, r)) = best(&|p| p.result.power) {
-                    ui.label(RichText::new("Puissance max").color(MUTED));
-                    ui.label(RichText::new(format!("{:.1} kW", p / 1e3)).strong());
-                    ui.label(format!("@ {r:.0} tr/min"));
-                    ui.end_row();
-                    ui.label(RichText::new("Puissance spécifique").color(MUTED));
-                    ui.label(format!("{:.1} kW/L", p / 1e3 / disp));
-                    ui.label("");
-                    ui.end_row();
-                }
-                if let Some((t, r)) = best(&|p| p.result.torque) {
-                    ui.label(RichText::new("Couple max").color(MUTED));
-                    ui.label(RichText::new(format!("{t:.1} N·m")).strong());
-                    ui.label(format!("@ {r:.0} tr/min"));
-                    ui.end_row();
-                }
-                if let Some((e, r)) = best(&|p| p.result.brake_efficiency) {
-                    ui.label(RichText::new("Rendement effectif max").color(MUTED));
-                    ui.label(format!("{:.1} %", e * 100.0));
-                    ui.label(format!("@ {r:.0} tr/min"));
-                    ui.end_row();
-                }
-                if let Some((b, r)) = best(&|p| -p.result.bsfc) {
-                    ui.label(RichText::new("CSE mini").color(MUTED));
-                    ui.label(format!("{:.0} g/kWh", -b));
-                    ui.label(format!("@ {r:.0} tr/min"));
-                    ui.end_row();
-                }
-            });
+        let at = |r: f64| format!("@ {r:.0} tr/min");
+        if let Some((p, r)) = best(&|p| p.result.power) {
+            row(ui, Some(ic::LIGHTNING), "Puissance max", &format!("{:.1} kW", p / 1e3), Some(&at(r)));
+            row(ui, Some(ic::TREND_UP), "Puissance spécifique", &format!("{:.1} kW/L", p / 1e3 / disp), None);
+        }
+        if let Some((t, r)) = best(&|p| p.result.torque) {
+            row(ui, Some(ic::SPEEDOMETER), "Couple max", &format!("{t:.1} N·m"), Some(&at(r)));
+        }
+        if self.cfg.rev_limit.is_finite() {
+            row(ui, Some(ic::GAUGE), "Régime max", &format!("{:.0} tr/min", self.cfg.rev_limit * RPM), None);
+        }
+        if let Some((e, r)) = best(&|p| p.result.brake_efficiency) {
+            row(ui, Some(ic::GEAR), "Rendement effectif max", &format!("{:.1} %", e * 100.0), Some(&at(r)));
+        }
+        if let Some((b, r)) = best(&|p| -p.result.bsfc) {
+            row(ui, Some(ic::GAS_PUMP), "CSE mini", &format!("{:.0} g/kWh", -b), Some(&at(r)));
+        }
     }
 
     fn pane_curves(&mut self, ui: &mut egui::Ui) {
@@ -581,8 +528,13 @@ impl App {
         // Torque drawn scaled onto the power axis; the right axis shows its own values.
         let k = pmax / tmax;
         let torque: Vec<[f64; 2]> = pts.iter().map(|p| [p.rpm, p.result.torque * k]).collect();
+        ui.horizontal(|ui| {
+            ui.add_space((ui.available_width() / 2.0 - 110.0).max(0.0));
+            legend_chip(ui, ACCENT, "Puissance (kW)");
+            ui.add_space(14.0);
+            legend_chip(ui, ACCENT2, "Couple (N·m)");
+        });
         Plot::new("curves")
-            .legend(Legend::default())
             .x_axis_label("Régime (tr/min)")
             .custom_y_axes(vec![
                 AxisHints::new_y().label("Puissance (kW)"),
@@ -633,36 +585,48 @@ impl App {
             return wait(ui);
         }
         let t_end = self.history.back().map(|h| h.t).unwrap_or(0.0);
-        let col = |f: fn(&HistorySample) -> f64| -> Vec<[f64; 2]> {
-            self.history.iter().map(|h| [h.t - t_end, f(h)]).collect()
-        };
-        Plot::new("realtime")
-            .legend(
-                Legend::default()
-                    .position(egui_plot::Corner::LeftTop)
-                    .background_alpha(0.6),
-            )
-            .x_axis_label("temps (s)")
-            .show(ui, |pl| {
-                pl.line(
-                    Line::new(
-                        "Régime (×100 tr/min)",
-                        PlotPoints::from(col(|h| h.rpm / 100.0)),
-                    )
-                    .color(ACCENT),
-                );
-                pl.line(
-                    Line::new("Puissance (kW)", PlotPoints::from(col(|h| h.power))).color(ACCENT2),
-                );
-                pl.line(
-                    Line::new("Couple (N·m)", PlotPoints::from(col(|h| h.torque)))
-                        .color(Color32::from_rgb(190, 120, 255)),
-                );
-                pl.line(
-                    Line::new("Liquide (°C)", PlotPoints::from(col(|h| h.coolant))).color(WARN),
-                );
-                pl.line(Line::new("Huile (°C)", PlotPoints::from(col(|h| h.oil))).color(GOOD));
+        let series: [Series; 5] = [
+            ("Régime (×100 tr/min)", ACCENT, |h| h.rpm / 100.0),
+            ("Puissance (kW)", ACCENT2, |h| h.power),
+            ("Couple (N·m)", Color32::from_rgb(190, 120, 255), |h| h.torque),
+            ("Temp. liquide (°C)", WARN, |h| h.coolant),
+            ("Temp. huile (°C)", GOOD, |h| h.oil),
+        ];
+        let legend_w = 170.0;
+        let plot_w = (ui.available_width() - legend_w - 8.0).max(120.0);
+        let h = ui.available_height();
+        ui.horizontal(|ui| {
+            ui.allocate_ui(egui::vec2(plot_w, h), |ui| {
+                Plot::new("realtime").x_axis_label("Temps (s)").show(ui, |pl| {
+                    for (k, (name, col, f)) in series.iter().enumerate() {
+                        if self.rt_series[k] {
+                            let pts: Vec<[f64; 2]> = self.history.iter().map(|s| [s.t - t_end, f(s)]).collect();
+                            pl.line(Line::new(*name, PlotPoints::from(pts)).color(*col).width(1.8_f32));
+                        }
+                    }
+                });
             });
+            ui.vertical(|ui| {
+                ui.add_space(16.0);
+                for (k, (name, col, _)) in series.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let on = self.rt_series[k];
+                        let (r, resp) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::click());
+                        if on {
+                            ui.painter().rect_filled(r, 3.0, *col);
+                            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, ic::CHECK, egui::FontId::proportional(11.0), Color32::from_rgb(10, 15, 26));
+                        } else {
+                            ui.painter().rect_stroke(r, 3.0, egui::Stroke::new(1.5_f32, *col), egui::StrokeKind::Inside);
+                        }
+                        let lab = ui.add(egui::Label::new(RichText::new(*name).size(12.5)).sense(egui::Sense::click()));
+                        if resp.clicked() || lab.clicked() {
+                            self.rt_series[k] = !on;
+                        }
+                    });
+                    ui.add_space(4.0);
+                }
+            });
+        });
     }
 
     fn pane_cycle_plot(&mut self, ui: &mut egui::Ui, pane: Pane) {
@@ -721,7 +685,7 @@ impl App {
     }
 
     fn pane_library(&mut self, ui: &mut egui::Ui) {
-        if ui.button("Ouvrir un fichier…").clicked() {
+        if ui.button(format!("{}  Ouvrir un fichier…", ic::FOLDER_OPEN)).clicked() {
             self.open_preset();
         }
         ui.add_space(4.0);
@@ -760,7 +724,7 @@ impl App {
                 for (path, name) in &entries {
                     let fav = self.prefs.favorites.contains(path);
                     if ui
-                        .button(if fav { "★" } else { "☆" })
+                        .add(egui::Button::new(RichText::new(ic::STAR).size(16.0).color(if fav { WARN } else { MUTED })).frame(false))
                         .on_hover_text("Favori")
                         .clicked()
                     {
@@ -774,7 +738,7 @@ impl App {
                         ui.label(RichText::new(name).strong());
                         ui.label(RichText::new(file).color(MUTED).size(11.5));
                     });
-                    if ui.button("Ouvrir").clicked() {
+                    if ui.button(format!("{}  Ouvrir", ic::ARROW_SQUARE_OUT)).clicked() {
                         open = Some(path.clone());
                     }
                     ui.end_row();

@@ -1,9 +1,8 @@
 //! Time-control bar, driver controls and gauges (architecture §8.2, §9).
 
 use std::f64::consts::TAU;
-use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, Color32};
 use sim_audio::model::ModelCommand;
 use sim_audio::runtime::{ModeKind, SpeedMode, StepAmount};
 
@@ -94,54 +93,6 @@ impl App {
         }
     }
 
-    pub(crate) fn driver_bar(&mut self, ui: &mut egui::Ui) {
-        let snap = self.telemetry.as_ref().map(|t| &t.snapshot);
-        let rpm = snap.map(|s| s.omega * RPM).unwrap_or(0.0);
-        let ignition = snap.map(|s| s.ignition).unwrap_or(true);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(format!("{rpm:5.0} tr/min")).size(24.0).strong());
-            ui.separator();
-            ui.label("Papillon");
-            ui.spacing_mut().slider_width = 360.0;
-            let mut pct = self.throttle * 100.0;
-            if ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).suffix(" %")).changed() {
-                self.throttle = pct / 100.0;
-                self.cfg.throttle = self.throttle;
-                self.send(ModelCommand::Throttle(self.throttle));
-            }
-            ui.separator();
-            let starter = ui.add(egui::Button::new(RichText::new("Démarreur (maintenir)").size(16.0)).min_size(egui::vec2(170.0, 32.0)));
-            let held = starter.is_pointer_button_down_on();
-            if held != self.starter_held {
-                self.starter_held = held;
-                if self.auto_start.is_none() {
-                    self.send(ModelCommand::Starter(held));
-                }
-            }
-            if ui.button("Démarrer").on_hover_text("Lance le démarreur jusqu'à 1000 tr/min ou 5 s.").clicked() {
-                self.auto_start = Some(Instant::now());
-                self.send(ModelCommand::Starter(true));
-            }
-            if let Some(t0) = self.auto_start {
-                if rpm > 1000.0 || t0.elapsed() > Duration::from_secs(5) {
-                    self.auto_start = None;
-                    self.send(ModelCommand::Starter(self.starter_held));
-                }
-            }
-            let mut ign = ignition;
-            if ui.checkbox(&mut ign, "Allumage").changed() {
-                self.send(ModelCommand::Ignition(ign));
-            }
-            ui.separator();
-            let mut changed = ui.checkbox(&mut self.hold_on, "Tenir le régime").on_hover_text("Mode banc : régime imposé. Décoché : vilebrequin libre.").changed();
-            changed |= ui.add(egui::DragValue::new(&mut self.hold_rpm).range(100.0..=20000.0).speed(10.0).suffix(" tr/min")).changed();
-            if changed {
-                let cmd = if self.hold_on { Some(self.hold_rpm / RPM) } else { None };
-                self.send(ModelCommand::HoldSpeed(cmd));
-            }
-        });
-    }
-
     pub(crate) fn send(&mut self, cmd: ModelCommand) {
         if let Some(h) = &mut self.host {
             let _ = h.runtime.send(cmd);
@@ -149,7 +100,6 @@ impl App {
     }
 
     pub(crate) fn gauges(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Instruments");
         let Some(t) = &self.telemetry else {
             ui.label("En attente de la simulation…");
             return;

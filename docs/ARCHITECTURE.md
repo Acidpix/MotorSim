@@ -1864,6 +1864,38 @@ ces conduits feraient des sous-pas avec des faces de jonction figées.
 - **Thème** : palette sombre unique (`theme.rs`), widgets communs (`ui_kit.rs` : sections, couples
   clé-valeur, grandes valeurs, cadrans à 270° avec zone rouge, barres de niveau).
 
+### 33.1 bis Esthétique (rapprochée de la maquette `design/Designer.png`)
+
+- **Typographie** : Inter (licence SIL OFL, `crates/app/assets/fonts/`), en graisses normale et semi-grasse
+  (titres, grandes valeurs). La zone Unicode privée (U+E000–F8FF) est retirée des fichiers d'Inter
+  (sous-ensemble fontTools, noté dans la licence jointe), car Inter y place des variantes qui masquaient
+  les icônes.
+- **Icônes au trait** : Phosphor (licence MIT, crate `egui-phosphor` 0.10), partout : onglets de la barre
+  supérieure, titres des volets, lignes des tableaux (performances, conditions), instruments, boutons de
+  commande (lecture, pause, arrêt), barre d'outils de la vue, onglets des réglages, barre d'état.
+- **Volets en cartes** : la barre d'onglets d'un volet sert de ligne de titre (icône d'accent + titre
+  semi-gras), sans croix de fermeture (clic droit sur l'onglet : fermer, détacher).
+- **Réglages en onglets** : un onglet par catégorie, les paramètres en colonnes sur toute la largeur, avec
+  une recherche transversale. Dans l'Accueil, ce volet « Configuration » occupe toute la largeur du bas.
+- **Compte-tours** : numérique ou à aiguille (clic sur le bloc « Régime » des instruments), mémorisé dans
+  les préférences.
+- Les dispositions enregistrées portent un numéro de version : après un changement des dispositions par
+  défaut, une ancienne disposition est ignorée.
+
+### 33.1 ter Planches techniques (espace Configuration)
+
+- Un grand dessin par catégorie de réglages, en style « blueprint / rayons X » (fond bleu, grille, traits
+  clairs translucides, cotes), **tracé à partir de la configuration** : coupe cylindre-piston-bielle-
+  vilebrequin aux cotes réelles (alésage, course, bielle, volume mort et rapport volumétrique), culasse vue
+  de dessus avec l'implantation réelle des soupapes et des bougies, courbes de levée réelles sur le cycle
+  avec ouvertures, durées et levées, disque d'avance, réseau de conduits disposé depuis les sorties de
+  culasse (longueurs et diamètres réels, volumes, restrictions).
+- Les autres catégories (carburateur ou injecteur, démarreur, volant, refroidissement, maillage et pas de
+  temps, papillon, diesel, carter-pompe) sont des **schémas explicatifs** : leurs proportions ne viennent
+  pas de la configuration, seules les valeurs affichées en viennent.
+- **Surbrillance** : la zone que change le paramètre survolé ou en cours de modification s'allume en
+  orange pulsé, puis s'éteint en 1,5 s.
+
 ### 33.2 Commandes clavier et manette
 
 - Actions : papillon (monter, descendre, plein gaz), démarreur (maintenu), contact, pause, ralenti, pas de 1°,
@@ -1878,7 +1910,8 @@ ces conduits feraient des sous-pas avec des faces de jonction figées.
 
 ### 33.3 Limites
 
-- La coupe 2D garde le dessin du jalon 4 (pas encore de dégradés ni de textures).
+- La coupe 2D garde le dessin du jalon 4 (pas encore de dégradés ni de textures) ; elle sera complétée par
+  la vue 3D.
 - La comparaison de configurations superposées et la carte de rendement (balayage régime × charge) ne sont
   pas encore faites.
 - Embrayage et rapports attendront le modèle de véhicule.

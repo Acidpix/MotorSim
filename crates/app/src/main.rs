@@ -9,6 +9,7 @@ use sim_audio::engine_model::EngineTelemetry;
 use sim_core::engine::EngineConfig;
 
 mod bench;
+mod blueprint;
 mod dock;
 mod host;
 mod input;
@@ -23,7 +24,7 @@ mod ui_kit;
 mod view2d;
 
 use bench::{Bench, BenchPoint, ConvergenceJob};
-use dock::{Pane, Workspace, Workspaces};
+use dock::{Workspace, Workspaces};
 use host::Host;
 use panes::{HistorySample, ViewKind};
 use spectrum::Spectrum;
@@ -34,6 +35,9 @@ use view2d::ViewOptions;
 struct Prefs {
     /// Favourite preset files.
     favorites: Vec<String>,
+    /// Tachometer of the instruments drawn as a needle dial instead of digits.
+    #[serde(default)]
+    analog_tach: bool,
 }
 
 impl Prefs {
@@ -81,6 +85,12 @@ struct App {
     last_frame: Instant,
     muted_all: bool,
     themed: bool,
+    /// Series shown in the real-time plot.
+    rt_series: [bool; 5],
+    /// Last parameter hovered or edited in the settings, and when (blueprint highlight).
+    param_touch: Option<(String, Instant)>,
+    /// Start of the session (blueprint animation clock).
+    started: Instant,
     // Time control.
     slow_on: bool,
     slow_exp: f64,
@@ -133,6 +143,9 @@ impl App {
             last_frame: Instant::now(),
             muted_all: std::env::args().any(|a| a == "--mute"), // `--mute`: start silent (tests, screenshots)
             themed: false,
+            rt_series: [true; 5],
+            param_touch: None,
+            started: Instant::now(),
             slow_on: false,
             slow_exp: -3.0,
             hold_on: false,
@@ -233,23 +246,6 @@ impl App {
             }
             Err(e) => self.settings_error = Some(e),
         }
-    }
-
-    /// Brings a pane to the front: in the current workspace if it is there, otherwise in the first
-    /// workspace that has it (the configuration workspace for the settings).
-    fn focus_pane(&mut self, pane: Pane) {
-        let cur = Workspaces::index(self.workspaces.current);
-        let order: Vec<usize> = std::iter::once(cur)
-            .chain((0..Workspace::ALL.len()).filter(|i| *i != cur))
-            .collect();
-        for i in order {
-            if let Some((surface, node, tab)) = self.workspaces.layouts[i].find_tab(&pane) {
-                self.workspaces.current = Workspace::ALL[i];
-                self.workspaces.layouts[i].set_active_tab((surface, node, tab));
-                return;
-            }
-        }
-        self.workspaces.layouts[cur].push_to_first_leaf(pane);
     }
 
     /// Keyboard and gamepad (architecture §25.1).
@@ -375,22 +371,26 @@ impl App {
 
     fn draw(&mut self, ctx: &egui::Context) {
         if !self.themed {
+            // Fonts take effect at the next frame: draw nothing with them before.
             theme::apply(ctx);
             self.themed = true;
+            ctx.request_repaint();
+            return;
         }
         self.poll();
         self.handle_input(ctx);
+        self.tick_auto_start();
         self.sample_history();
         egui::TopBottomPanel::top("nav")
-            .exact_height(44.0)
+            .exact_height(48.0)
             .frame(
                 egui::Frame::new()
                     .fill(theme::CARD)
-                    .inner_margin(egui::Margin::symmetric(10, 6)),
+                    .inner_margin(egui::Margin::symmetric(10, 0)),
             )
             .show(ctx, |ui| self.nav_bar(ui));
         egui::TopBottomPanel::bottom("status")
-            .exact_height(28.0)
+            .exact_height(32.0)
             .frame(
                 egui::Frame::new()
                     .fill(theme::CARD)
@@ -416,77 +416,71 @@ impl App {
     }
 
     fn nav_bar(&mut self, ui: &mut egui::Ui) {
+        use egui_phosphor::regular as ic;
+        let full = ui.max_rect();
         ui.horizontal_centered(|ui| {
-            ui.label(
-                egui::RichText::new("⚙ MotorSim")
-                    .size(19.0)
-                    .strong()
-                    .color(theme::TEXT),
-            );
-            ui.add_space(18.0);
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(ic::GEAR_SIX).size(24.0).color(theme::TEXT));
+            ui.label(egui::RichText::new("MotorSim").font(theme::strong(19.0)).color(theme::TEXT));
+            ui.label(egui::RichText::new(concat!("v", env!("CARGO_PKG_VERSION"))).size(11.5).color(theme::MUTED));
+            ui.add_space(40.0);
+            ui.spacing_mut().item_spacing.x = 0.0;
+            // Workspace tabs: icon and label, thin rules between them, accent underline when active.
+            let line = |ui: &mut egui::Ui| {
+                let x = ui.cursor().min.x;
+                ui.painter().line_segment([egui::pos2(x, full.min.y + 10.0), egui::pos2(x, full.max.y - 10.0)], egui::Stroke::new(1.0_f32, theme::LINE));
+            };
+            line(ui);
             for w in Workspace::ALL {
                 let sel = self.workspaces.current == w;
-                let text = egui::RichText::new(w.label()).size(14.5).color(if sel {
-                    theme::ACCENT
-                } else {
-                    theme::MUTED
-                });
-                let resp = ui.add(
-                    egui::Button::new(text)
-                        .frame(false)
-                        .min_size(egui::vec2(110.0, 32.0)),
-                );
+                let text = format!("{}   {}", w.icon(), w.label());
+                let galley = ui.painter().layout_no_wrap(text, egui::FontId::proportional(14.0), egui::Color32::WHITE);
+                let width = galley.size().x + 44.0;
+                let (r, resp) = ui.allocate_exact_size(egui::vec2(width, full.height()), egui::Sense::click());
+                let p = ui.painter();
                 if sel {
-                    let r = resp.rect;
-                    ui.painter().rect_filled(
-                        egui::Rect::from_min_max(
-                            egui::pos2(r.min.x + 6.0, r.max.y + 2.0),
-                            egui::pos2(r.max.x - 6.0, r.max.y + 5.0),
-                        ),
-                        1.0,
-                        theme::ACCENT,
-                    );
+                    p.rect_filled(r, 0.0, theme::ACCENT.gamma_multiply(0.10));
+                    p.rect_filled(egui::Rect::from_min_max(egui::pos2(r.min.x, r.max.y - 3.0), r.max), 0.0, theme::ACCENT);
+                } else if resp.hovered() {
+                    p.rect_filled(r, 0.0, theme::RAISED.gamma_multiply(0.6));
                 }
-                if resp.clicked() {
+                let col = if sel { theme::ACCENT } else if resp.hovered() { theme::TEXT } else { egui::Color32::from_rgb(196, 205, 220) };
+                p.galley_with_override_text_color(egui::pos2(r.center().x - galley.size().x / 2.0, r.center().y - galley.size().y / 2.0), galley, col);
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     self.workspaces.current = w;
                 }
+                line(ui);
             }
+            ui.spacing_mut().item_spacing.x = 8.0;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.menu_button("☰ Menu", |ui| {
-                    if ui.button("Ouvrir un préréglage…").clicked() {
+                ui.menu_button(egui::RichText::new(format!("{}  Menu", ic::LIST)).size(14.0), |ui| {
+                    if ui.button(format!("{}  Ouvrir un préréglage…", ic::FOLDER_OPEN)).clicked() {
                         ui.close();
                         self.open_preset();
                     }
-                    if ui
-                        .button("Réinitialiser le moteur (démarrage à froid)")
-                        .clicked()
-                    {
+                    if ui.button(format!("{}  Réinitialiser le moteur (démarrage à froid)", ic::ARROWS_CLOCKWISE)).clicked() {
                         ui.close();
                         self.rebuild();
                     }
                     ui.separator();
-                    if ui.button("Enregistrer la disposition").clicked() {
+                    if ui.button(format!("{}  Enregistrer la disposition", ic::FLOPPY_DISK)).clicked() {
                         ui.close();
-                        self.banner = self
-                            .workspaces
-                            .save()
-                            .err()
-                            .map(|e| format!("Disposition non enregistrée : {e}"));
+                        self.banner = self.workspaces.save().err().map(|e| format!("Disposition non enregistrée : {e}"));
                     }
-                    if ui.button("Disposition par défaut (cet onglet)").clicked() {
+                    if ui.button(format!("{}  Disposition par défaut (cet onglet)", ic::LAYOUT)).clicked() {
                         ui.close();
                         self.workspaces.reset_current();
                     }
                     ui.separator();
-                    if ui.button("Quitter").clicked() {
+                    if ui.button(format!("{}  Quitter", ic::SIGN_OUT)).clicked() {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                 });
-                if self.rebuild_pending
-                    && ui
-                        .button(egui::RichText::new("⟳ Appliquer les réglages").color(theme::WARN))
-                        .clicked()
-                {
+                let mute_icon = if self.muted_all { ic::SPEAKER_SLASH } else { ic::SPEAKER_HIGH };
+                if crate::ui_kit::icon_button(ui, mute_icon, "Couper / rétablir le son", self.muted_all).clicked() {
+                    self.do_action(input::Action::MuteAll);
+                }
+                if self.rebuild_pending && ui.button(egui::RichText::new(format!("{}  Appliquer les réglages", ic::ARROWS_CLOCKWISE)).color(theme::WARN)).clicked() {
                     self.rebuild();
                 }
             });
@@ -494,59 +488,53 @@ impl App {
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
+        use egui_phosphor::regular as ic;
         let stats = self.host.as_ref().map(|h| h.runtime.stats());
-        let err = self
-            .telemetry
-            .as_ref()
-            .and_then(|t| t.error.as_ref())
-            .is_some();
+        let err = self.telemetry.as_ref().and_then(|t| t.error.as_ref()).is_some();
+        let sep = |ui: &mut egui::Ui| {
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(6.0);
+        };
         ui.horizontal_centered(|ui| {
             let (col, txt) = match (&stats, err) {
-                (_, true) => (theme::BAD, "Simulation arrêtée".to_string()),
+                (_, true) => (theme::BAD, "Simulation arrêtée"),
                 (Some(s), _) => match s.mode {
-                    sim_audio::runtime::ModeKind::Pause => (theme::WARN, "En pause".to_string()),
-                    sim_audio::runtime::ModeKind::Maximum => {
-                        (theme::ACCENT, "Vitesse maximale".to_string())
-                    }
-                    sim_audio::runtime::ModeKind::SlowMotion => {
-                        (theme::ACCENT, "Ralenti".to_string())
-                    }
-                    _ => (theme::GOOD, "Simulation en cours".to_string()),
+                    sim_audio::runtime::ModeKind::Pause => (theme::WARN, "En pause"),
+                    sim_audio::runtime::ModeKind::Maximum => (theme::ACCENT, "Vitesse maximale"),
+                    sim_audio::runtime::ModeKind::SlowMotion => (theme::ACCENT, "Ralenti"),
+                    _ => (theme::GOOD, "Simulation en cours"),
                 },
-                (None, _) => (theme::MUTED, "Pas de moteur".to_string()),
+                (None, _) => (theme::MUTED, "Pas de moteur"),
             };
-            let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+            let (r, _) = ui.allocate_exact_size(egui::vec2(11.0, 11.0), egui::Sense::hover());
             ui.painter().rect_filled(r, 2.0, col);
             ui.label(txt);
-            ui.separator();
-            ui.label(&self.cfg.name);
+            sep(ui);
+            // Right-hand items first; the engine name takes what is left, truncated.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(s) = &stats {
                     let t = s.sim_time;
-                    ui.label(format!(
-                        "Temps simulé : {:02}:{:02}:{:05.2}",
-                        (t / 3600.0) as u64,
-                        ((t / 60.0) as u64) % 60,
-                        t % 60.0
-                    ));
-                    ui.separator();
-                    ui.label(format!("× {:.2} temps réel", s.rtf_achieved));
-                    ui.separator();
+                    ui.label(format!("{}  Temps : {:02}:{:02}:{:05.2}", ic::TIMER, (t / 3600.0) as u64, ((t / 60.0) as u64) % 60, t % 60.0));
+                    sep(ui);
+                    ui.label(format!("{}  × {:.2} temps réel", ic::GAUGE, s.rtf_achieved));
+                    sep(ui);
                 }
-                ui.label(format!("{:.0} hPa", self.cfg.ambient_pressure / 100.0));
-                ui.separator();
-                ui.label(format!(
-                    "Air : {:.0} °C",
-                    self.cfg.ambient_temperature - 273.15
-                ));
+                ui.label(format!("{}  {:.0} hPa", ic::CLOUD, self.cfg.ambient_pressure / 100.0));
+                sep(ui);
                 if let Some(c) = self.telemetry.as_ref().and_then(|t| t.snapshot.coolant) {
-                    ui.separator();
-                    ui.label(format!("Liquide : {:.0} °C", c - 273.15));
+                    ui.label(format!("{}  Liquide : {:.0} °C", ic::THERMOMETER_HOT, c - 273.15));
+                    sep(ui);
                 }
+                ui.label(format!("{}  Air : {:.0} °C", ic::THERMOMETER_SIMPLE, self.cfg.ambient_temperature - 273.15));
                 if let Some(p) = &self.input.pad_name {
-                    ui.separator();
-                    ui.label(format!("🎮 {p}"));
+                    sep(ui);
+                    ui.label(format!("{}  {p}", ic::GAME_CONTROLLER));
                 }
+                sep(ui);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(format!("{}  {}", ic::ENGINE, self.cfg.name)).truncate());
+                });
             });
         });
     }
@@ -585,7 +573,10 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "MotorSim",
         options,
-        Box::new(|_cc| Ok(Box::new(App::new(cfg, true)))),
+        Box::new(|cc| {
+            theme::apply(&cc.egui_ctx);
+            Ok(Box::new(App::new(cfg, true)))
+        }),
     )
 }
 
@@ -608,7 +599,7 @@ mod tests {
             }
         }
         // Every pane draws without panicking.
-        for p in Pane::ALL {
+        for p in dock::Pane::ALL {
             app.workspaces.layouts[0] = egui_dock::DockState::new(vec![p]);
             app.workspaces.current = Workspace::Home;
             let _ = ctx.run(egui::RawInput::default(), |ctx| app.draw(ctx));

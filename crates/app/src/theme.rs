@@ -1,6 +1,38 @@
-//! Visual theme (architecture §25.1): dark navy background, blue accent, rounded cards.
+//! Visual theme (architecture §25.1): dark navy background, blue accent, cards with an icon title,
+//! Inter typeface (SIL Open Font License, `assets/fonts/Inter-LICENSE.txt`) and Phosphor line icons
+//! (MIT licence, crate `egui-phosphor`).
 
-use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Stroke, TextStyle};
+use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Stroke, TextStyle};
+
+/// Name of the semi-bold font family (titles, large values).
+const SEMIBOLD: &str = "semibold";
+
+/// Semi-bold font of the given size.
+pub fn strong(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(SEMIBOLD.into()))
+}
+
+/// Installs Inter (regular and semi-bold) with the Phosphor icons as fallback, then egui's own fonts
+/// for the remaining symbols.
+fn fonts(ctx: &egui::Context) {
+    let mut f = FontDefinitions::default();
+    f.font_data.insert("inter".into(), FontData::from_static(include_bytes!("../assets/fonts/Inter-Regular.ttf")).into());
+    f.font_data.insert("inter-semibold".into(), FontData::from_static(include_bytes!("../assets/fonts/Inter-SemiBold.ttf")).into());
+    f.font_data.insert("phosphor".into(), egui_phosphor::Variant::Regular.font_data().into());
+    let defaults = f.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    // Inter first. The bundled Inter files have their Private Use Area removed (fontTools subset,
+    // U+E000–F8FF), where Inter keeps alternates that would hide the Phosphor icons.
+    let mut prop = vec!["inter".to_string(), "phosphor".to_string()];
+    prop.extend(defaults.iter().cloned());
+    let mut semi = vec!["inter-semibold".to_string(), "phosphor".to_string()];
+    semi.extend(defaults);
+    f.families.insert(FontFamily::Proportional, prop);
+    f.families.insert(FontFamily::Name(SEMIBOLD.into()), semi);
+    if let Some(m) = f.families.get_mut(&FontFamily::Monospace) {
+        m.push("phosphor".into());
+    }
+    ctx.set_fonts(f);
+}
 
 /// Window background.
 pub const BG: Color32 = Color32::from_rgb(10, 15, 26);
@@ -27,6 +59,7 @@ pub const ACCENT2: Color32 = Color32::from_rgb(255, 92, 92);
 
 /// Applies the theme to the context.
 pub fn apply(ctx: &egui::Context) {
+    fonts(ctx);
     let mut style = (*ctx.style()).clone();
     let mut v = egui::Visuals::dark();
     v.panel_fill = BG;
@@ -68,14 +101,14 @@ pub fn apply(ctx: &egui::Context) {
             TextStyle::Heading,
             FontId::new(17.0, FontFamily::Proportional),
         ),
-        (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
+        (TextStyle::Body, FontId::new(13.5, FontFamily::Proportional)),
         (
             TextStyle::Monospace,
             FontId::new(13.0, FontFamily::Monospace),
         ),
         (
             TextStyle::Button,
-            FontId::new(14.0, FontFamily::Proportional),
+            FontId::new(13.5, FontFamily::Proportional),
         ),
         (
             TextStyle::Small,
@@ -86,26 +119,42 @@ pub fn apply(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
-/// Style of the dock area (tab bars) matching the theme.
+/// Style of the dock area: each leaf looks like a card whose tab bar is the card title row.
 pub fn dock_style(ctx: &egui::Context) -> egui_dock::Style {
     let mut s = egui_dock::Style::from_egui(ctx.style().as_ref());
-    s.tab_bar.bg_fill = BG;
+    s.tab_bar.bg_fill = CARD;
+    s.tab_bar.height = 34.0;
     s.tab_bar.hline_color = LINE;
-    s.tab_bar.corner_radius = CornerRadius::same(6);
-    s.tab.active.bg_fill = CARD;
-    s.tab.active.text_color = TEXT;
-    s.tab.inactive.bg_fill = BG;
-    s.tab.inactive.text_color = MUTED;
-    s.tab.focused.bg_fill = CARD;
-    s.tab.focused.text_color = ACCENT;
+    s.tab_bar.corner_radius = CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 };
+    s.tab_bar.fill_tab_bar = false;
+    for (t, text) in [
+        (&mut s.tab.active, TEXT),
+        (&mut s.tab.focused, TEXT),
+        (&mut s.tab.active_with_kb_focus, TEXT),
+        (&mut s.tab.focused_with_kb_focus, TEXT),
+        (&mut s.tab.inactive, MUTED),
+        (&mut s.tab.inactive_with_kb_focus, MUTED),
+        (&mut s.tab.hovered, TEXT),
+    ] {
+        t.bg_fill = CARD;
+        t.outline_color = Color32::TRANSPARENT;
+        t.text_color = text;
+        t.corner_radius = CornerRadius::ZERO;
+    }
     s.tab.hovered.bg_fill = RAISED;
+    s.tab.hline_below_active_tab_name = true;
     s.tab.tab_body.bg_fill = CARD;
     s.tab.tab_body.stroke = Stroke::new(1.0_f32, LINE);
-    s.tab.tab_body.corner_radius = CornerRadius::same(6);
+    s.tab.tab_body.corner_radius = CornerRadius { nw: 0, ne: 0, sw: 6, se: 6 };
+    s.tab.tab_body.inner_margin = Margin::symmetric(10, 8);
+    s.buttons.add_tab_color = MUTED;
+    s.buttons.add_tab_active_color = ACCENT;
+    s.buttons.add_tab_bg_fill = RAISED;
+    s.buttons.add_tab_border_color = Color32::TRANSPARENT;
     s.separator.color_idle = BG;
     s.separator.color_hovered = ACCENT.gamma_multiply(0.6);
     s.separator.color_dragged = ACCENT;
-    s.separator.width = 6.0;
+    s.separator.width = 8.0;
     s.main_surface_border_stroke = Stroke::NONE;
     s
 }

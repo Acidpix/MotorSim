@@ -61,11 +61,13 @@ pub enum Pane {
     Library,
     /// Keyboard and gamepad bindings.
     Controls,
+    /// Blueprint sheet of the selected settings category.
+    Blueprint,
 }
 
 impl Pane {
     /// Every pane, for the "add a pane" menu.
-    pub const ALL: [Pane; 24] = [
+    pub const ALL: [Pane; 25] = [
         Pane::EngineSheet,
         Pane::ConfigMenu,
         Pane::Settings,
@@ -90,7 +92,40 @@ impl Pane {
         Pane::Spectrum,
         Pane::Library,
         Pane::Controls,
+        Pane::Blueprint,
     ];
+
+    /// Line icon of the pane (Phosphor).
+    pub fn icon(self) -> &'static str {
+        use egui_phosphor::regular as ic;
+        match self {
+            Pane::EngineSheet => ic::ENGINE,
+            Pane::ConfigMenu => ic::SLIDERS_HORIZONTAL,
+            Pane::Settings => ic::GEAR_SIX,
+            Pane::View => ic::CUBE,
+            Pane::Instruments => ic::GAUGE,
+            Pane::Dials => ic::SPEEDOMETER,
+            Pane::Conditions => ic::THERMOMETER_SIMPLE,
+            Pane::SimControl => ic::STEERING_WHEEL,
+            Pane::TimeControl => ic::TIMER,
+            Pane::Performance => ic::LIGHTNING,
+            Pane::Curves => ic::CHART_LINE,
+            Pane::Bsfc => ic::GAS_PUMP,
+            Pane::RealTime => ic::PULSE,
+            Pane::Cylinders => ic::COLUMNS,
+            Pane::PV => ic::CHART_SCATTER,
+            Pane::PTheta => ic::CHART_LINE_UP,
+            Pane::Flows => ic::WIND,
+            Pane::Bench => ic::FLASK,
+            Pane::Convergence => ic::CROSSHAIR,
+            Pane::Thermal => ic::THERMOMETER_HOT,
+            Pane::Mixer => ic::SLIDERS,
+            Pane::Spectrum => ic::WAVEFORM,
+            Pane::Library => ic::BOOKS,
+            Pane::Controls => ic::GAME_CONTROLLER,
+            Pane::Blueprint => ic::BLUEPRINT,
+        }
+    }
 
     /// Title shown in the tab.
     pub fn title(self) -> &'static str {
@@ -102,7 +137,7 @@ impl Pane {
             Pane::Instruments => "Instruments",
             Pane::Dials => "Cadrans",
             Pane::Conditions => "Conditions",
-            Pane::SimControl => "Conduite",
+            Pane::SimControl => "Contrôle de simulation",
             Pane::TimeControl => "Contrôle du temps",
             Pane::Performance => "Performances (banc)",
             Pane::Curves => "Courbes principales",
@@ -119,6 +154,7 @@ impl Pane {
             Pane::Spectrum => "Spectre",
             Pane::Library => "Bibliothèque",
             Pane::Controls => "Commandes",
+            Pane::Blueprint => "Planche technique",
         }
     }
 }
@@ -151,15 +187,28 @@ impl Workspace {
         Workspace::Library,
     ];
 
-    /// Label with its icon.
+    /// Label of the top bar.
     pub fn label(self) -> &'static str {
         match self {
-            Workspace::Home => "⌂  Accueil",
-            Workspace::Config => "🔧  Configuration",
-            Workspace::Simulation => "▶  Simulation",
-            Workspace::Analysis => "📈  Analyse",
-            Workspace::Sound => "🔊  Son",
-            Workspace::Library => "📚  Bibliothèque",
+            Workspace::Home => "Accueil",
+            Workspace::Config => "Configuration",
+            Workspace::Simulation => "Simulation",
+            Workspace::Analysis => "Analyse",
+            Workspace::Sound => "Son",
+            Workspace::Library => "Bibliothèque",
+        }
+    }
+
+    /// Line icon of the top bar (Phosphor).
+    pub fn icon(self) -> &'static str {
+        use egui_phosphor::regular as ic;
+        match self {
+            Workspace::Home => ic::HOUSE,
+            Workspace::Config => ic::WRENCH,
+            Workspace::Simulation => ic::CLOCK,
+            Workspace::Analysis => ic::CHART_LINE_UP,
+            Workspace::Sound => ic::SPEAKER_HIGH,
+            Workspace::Library => ic::BOOKS,
         }
     }
 
@@ -167,28 +216,24 @@ impl Workspace {
     pub fn default_layout(self) -> DockState<Pane> {
         match self {
             Workspace::Home => {
+                // Overview, then instruments, then the configuration across the whole width.
                 let mut s = DockState::new(vec![Pane::View]);
                 let t = s.main_surface_mut();
-                let [top, bottom] = t.split_below(NodeIndex::root(), 0.64, vec![Pane::Instruments]);
-                let [b_mid, _b_left] =
-                    t.split_left(bottom, 0.24, vec![Pane::SimControl, Pane::TimeControl]);
-                t.split_right(b_mid, 0.72, vec![Pane::Conditions]);
-                let [center, left] = t.split_left(top, 0.22, vec![Pane::EngineSheet]);
-                t.split_below(left, 0.55, vec![Pane::ConfigMenu]);
-                let [_, right] = t.split_right(center, 0.66, vec![Pane::Curves, Pane::Performance]);
-                t.split_below(right, 0.5, vec![Pane::RealTime, Pane::Bsfc]);
+                let [top, _] = t.split_below(NodeIndex::root(), 0.72, vec![Pane::ConfigMenu]);
+                let [upper, middle] = t.split_below(top, 0.57, vec![Pane::Instruments]);
+                let [m_mid, _] = t.split_left(middle, 0.24, vec![Pane::SimControl, Pane::TimeControl]);
+                t.split_right(m_mid, 0.70, vec![Pane::Conditions]);
+                let [center, _] = t.split_left(upper, 0.22, vec![Pane::EngineSheet]);
+                t.split_right(center, 0.62, vec![Pane::Curves, Pane::Performance, Pane::RealTime, Pane::Bsfc]);
                 s
             }
             Workspace::Config => {
-                let mut s = DockState::new(vec![Pane::Settings]);
+                // Large blueprint of the selected category above the settings tabs.
+                let mut s = DockState::new(vec![Pane::Blueprint]);
                 let t = s.main_surface_mut();
-                let [center, _] = t.split_left(
-                    NodeIndex::root(),
-                    0.22,
-                    vec![Pane::ConfigMenu, Pane::Library],
-                );
-                let [_, right] = t.split_right(center, 0.6, vec![Pane::EngineSheet]);
-                t.split_below(right, 0.4, vec![Pane::View]);
+                let [top, _] = t.split_below(NodeIndex::root(), 0.60, vec![Pane::Settings]);
+                let [center, _] = t.split_left(top, 0.22, vec![Pane::EngineSheet, Pane::Library]);
+                t.split_right(center, 0.74, vec![Pane::View]);
                 s
             }
             Workspace::Simulation => {
@@ -237,9 +282,15 @@ impl Workspace {
     }
 }
 
+/// Version of the default layouts: saved layouts of another version are replaced by the defaults.
+const LAYOUT_VERSION: u32 = 4;
+
 /// All workspaces with their layouts.
 #[derive(Serialize, Deserialize)]
 pub struct Workspaces {
+    /// [`LAYOUT_VERSION`] when saved.
+    #[serde(default)]
+    pub version: u32,
     /// Current workspace.
     pub current: Workspace,
     /// Layout of each workspace, in [`Workspace::ALL`] order.
@@ -249,6 +300,7 @@ pub struct Workspaces {
 impl Default for Workspaces {
     fn default() -> Self {
         Workspaces {
+            version: LAYOUT_VERSION,
             current: Workspace::Home,
             layouts: Workspace::ALL.iter().map(|w| w.default_layout()).collect(),
         }
@@ -277,7 +329,7 @@ impl Workspaces {
         Self::path()
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|s| ron::from_str::<Workspaces>(&s).ok())
-            .filter(|w| w.layouts.len() == Workspace::ALL.len())
+            .filter(|w| w.version == LAYOUT_VERSION && w.layouts.len() == Workspace::ALL.len())
             .unwrap_or_default()
     }
 
@@ -314,7 +366,19 @@ impl TabViewer for Viewer<'_> {
     type Tab = Pane;
 
     fn title(&mut self, tab: &mut Pane) -> egui::WidgetText {
-        tab.title().into()
+        // Accent icon, then the title in the tab colour (placeholder colour = the dock's text colour).
+        let mut job = egui::text::LayoutJob::default();
+        job.append(
+            tab.icon(),
+            0.0,
+            egui::TextFormat { font_id: egui::FontId::proportional(15.0), color: crate::theme::ACCENT, valign: egui::Align::Center, ..Default::default() },
+        );
+        job.append(
+            tab.title(),
+            8.0,
+            egui::TextFormat { font_id: crate::theme::strong(13.5), color: egui::Color32::PLACEHOLDER, valign: egui::Align::Center, ..Default::default() },
+        );
+        job.into()
     }
 
     fn id(&mut self, tab: &mut Pane) -> egui::Id {
@@ -328,6 +392,7 @@ impl TabViewer for Viewer<'_> {
     fn scroll_bars(&self, tab: &Pane) -> [bool; 2] {
         match tab {
             Pane::View
+            | Pane::Blueprint
             | Pane::Instruments
             | Pane::Dials
             | Pane::Curves
@@ -345,7 +410,7 @@ impl TabViewer for Viewer<'_> {
         ui.set_min_width(200.0);
         ui.label(egui::RichText::new("Ajouter un volet").strong());
         for p in Pane::ALL {
-            if ui.button(p.title()).clicked() {
+            if ui.button(format!("{}  {}", p.icon(), p.title())).clicked() {
                 self.added.push((surface, node, p));
                 ui.close();
             }
@@ -358,6 +423,7 @@ impl App {
     pub(crate) fn dock(&mut self, ui: &mut egui::Ui) {
         let i = Workspaces::index(self.workspaces.current);
         let mut state = std::mem::replace(&mut self.workspaces.layouts[i], DockState::new(vec![]));
+        state.translations = french();
         let style = crate::theme::dock_style(ui.ctx());
         let mut viewer = Viewer {
             app: self,
@@ -366,6 +432,8 @@ impl App {
         DockArea::new(&mut state)
             .style(style)
             .show_add_buttons(true)
+            .show_close_buttons(false)
+            .tab_context_menus(true)
             .show_leaf_collapse_buttons(false)
             .show_inside(ui, &mut viewer);
         let added = std::mem::take(&mut viewer.added);
@@ -375,4 +443,15 @@ impl App {
         }
         self.workspaces.layouts[i] = state;
     }
+}
+
+/// French texts of the dock area (tab context menu: right click on a tab).
+fn french() -> egui_dock::Translations {
+    let mut t = egui_dock::Translations::english();
+    t.tab_context_menu.close_button = "Fermer ce volet".into();
+    t.tab_context_menu.eject_button = "Détacher dans une fenêtre".into();
+    t.leaf.close_button_disabled_tooltip = "Ce volet ne peut pas être fermé".into();
+    t.leaf.close_all_button = "Fermer tous les volets".into();
+    t.leaf.minimize_button = "Réduire".into();
+    t
 }
