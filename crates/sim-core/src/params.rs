@@ -98,17 +98,17 @@ fn count(id: &str, group: &'static str, label: &str, min: f64, max: f64, tooltip
 pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
     use ApplyKind::{Hot, Rebuild};
     let mut r = vec![
-        p("controls.throttle", "Commande et mélange", "Papillon", "%", 100.0, 0.0, 1.0, Hot, "Ouverture commandée du papillon."),
-        p("controls.idle_throttle", "Commande et mélange", "Butée de ralenti", "%", 100.0, 0.0, 0.3, Hot, "Ouverture laissée par la vis de butée quand le papillon est relâché."),
+        p("controls.throttle", "Carburant", "Papillon", "%", 100.0, 0.0, 1.0, Hot, "Ouverture commandée du papillon."),
+        p("controls.idle_throttle", "Carburant", "Butée de ralenti", "%", 100.0, 0.0, 0.3, Hot, "Ouverture laissée par la vis de butée quand le papillon est relâché."),
         p("ignition.advance", "Allumage", "Avance", "° av. PMH", DEG, (-10f64).to_radians(), 60f64.to_radians(), Hot, "Avance à l'allumage au-dessus du régime d'avance complète."),
         p("ignition.cranking_advance", "Allumage", "Avance au démarrage", "° av. PMH", DEG, (-10f64).to_radians(), 30f64.to_radians(), Hot, "Avance pendant le lancement et à bas régime."),
         p("ignition.rev_limit", "Allumage", "Limiteur de régime", "tr/min", RPM, 1000.0 / RPM, 20_000.0 / RPM, Hot, "L'allumage est coupé au-dessus de ce régime."),
         count("ignition.n_plugs", "Allumage", "Bougies par cylindre", 1.0, 4.0, "Plus de bougies : plus de fronts de flamme, combustion plus rapide, moins de cliquetis."),
         p("ignition.cyclic_variability", "Allumage", "Dispersion cycle à cycle", "σ ln u′", 1.0, 0.0, 0.5, Hot, "Variation aléatoire de la turbulence d'un cycle à l'autre [SE]."),
-        p("mixture.octane", "Commande et mélange", "Indice d'octane", "", 1.0, 70.0, 110.0, Hot, "Résistance au cliquetis (délai de Douaud-Eyzat)."),
-        p("mixture.phi", "Commande et mélange", "Richesse", "", 1.0, 0.6, 1.6, Rebuild, "Rapport carburant/air divisé par la stœchiométrie (1 = stœchiométrique, > 1 riche). Mélange préparé : richesse de la charge. Injection : cible du calculateur. Carburateur : sans effet (les gicleurs fixent le mélange)."),
-        ParamSpec { apply: Hot, ..count("mixture.misfire", "Commande et mélange", "Ratés hors limites d'inflammabilité (0/1)", 0.0, 1.0, "Une charge hors des limites d'inflammabilité (iso-octane : 1,1 à 6,0 % en volume, soit une richesse de 0,66 à 3,8 ; fiche ICSC 0496) n'est pas allumée par l'étincelle : raté, la charge part imbrûlée à l'échappement [SE].") },
-        ParamSpec { apply: Hot, ..count("mixture.duct_combustion", "Commande et mélange", "Combustion dans les conduits (0/1)", 0.0, 1.0, "Retours de flamme à l'admission et pétarades à l'échappement : auto-inflammation (délai ajusté sur les mesures de tube à choc de Stanford) et fronts de flamme qui suivent un mélange inflammable dans les conduits [SE].") },
+        p("mixture.octane", "Carburant", "Indice d'octane", "", 1.0, 70.0, 110.0, Hot, "Résistance au cliquetis (délai de Douaud-Eyzat)."),
+        p("mixture.phi", "Carburant", "Richesse", "", 1.0, 0.6, 1.6, Rebuild, "Rapport carburant/air divisé par la stœchiométrie (1 = stœchiométrique, > 1 riche). Mélange préparé : richesse de la charge. Injection : cible du calculateur. Carburateur : sans effet (les gicleurs fixent le mélange)."),
+        ParamSpec { apply: Hot, ..count("mixture.misfire", "Carburant", "Ratés hors limites d'inflammabilité (0/1)", 0.0, 1.0, "Une charge hors des limites d'inflammabilité (iso-octane : 1,1 à 6,0 % en volume, soit une richesse de 0,66 à 3,8 ; fiche ICSC 0496) n'est pas allumée par l'étincelle : raté, la charge part imbrûlée à l'échappement [SE].") },
+        ParamSpec { apply: Hot, ..count("mixture.duct_combustion", "Carburant", "Combustion dans les conduits (0/1)", 0.0, 1.0, "Retours de flamme à l'admission et pétarades à l'échappement : auto-inflammation (délai ajusté sur les mesures de tube à choc de Stanford) et fronts de flamme qui suivent un mélange inflammable dans les conduits [SE].") },
         p("starter.free_speed", "Démarreur", "Vitesse du démarreur (à vide)", "tr/min", RPM, 50.0 / RPM, 1500.0 / RPM, Hot, "Vitesse de lancement à vide, ramenée au vilebrequin."),
         p("starter.stall_torque", "Démarreur", "Couple au calage", "N·m", 1.0, 5.0, 400.0, Hot, "Couple du démarreur au vilebrequin à l'arrêt."),
         p("starter.battery_voltage", "Démarreur", "Tension batterie", "V", 1.0, 6.0, 14.5, Hot, "Tension à vide : une batterie faible lance moins vite."),
@@ -119,6 +119,8 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
         p("geometry.compression_ratio", "Géométrie", "Taux de compression", "", 1.0, 6.0, 16.0, Rebuild, "(V_d + V_c)/V_c."),
         count("valves.n_intake", "Distribution", "Soupapes d'admission", 1.0, 5.0, "Soupapes d'admission par cylindre."),
         count("valves.n_exhaust", "Distribution", "Soupapes d'échappement", 1.0, 4.0, "Soupapes d'échappement par cylindre."),
+        p("valves.intake_diameter", "Distribution", "Diamètre soupape adm.", "mm", 1e3, 10e-3, 70e-3, Rebuild, "Diamètre de tête des soupapes d'admission. Les soupapes et les bougies restent en place tant que les ponts minimaux tiennent, sinon la culasse est réagencée. La masse des soupapes ne change pas."),
+        p("valves.exhaust_diameter", "Distribution", "Diamètre soupape éch.", "mm", 1e3, 10e-3, 70e-3, Rebuild, "Diamètre de tête des soupapes d'échappement. Les soupapes et les bougies restent en place tant que les ponts minimaux tiennent, sinon la culasse est réagencée. La masse des soupapes ne change pas."),
         p("valves.intake_opening", "Distribution", "Début came admission", "°", DEG, 0.0, 720f64.to_radians(), Hot, "Angle (0 = PMH combustion) où commence la came d'admission, rampes comprises."),
         p("valves.intake_duration", "Distribution", "Durée admission", "°", DEG, 120f64.to_radians(), 360f64.to_radians(), Hot, "Durée de la came d'admission, rampes comprises."),
         p("valves.intake_max_lift", "Distribution", "Levée admission", "mm", 1e3, 2e-3, 16e-3, Hot, "Levée maximale des soupapes d'admission."),
@@ -147,6 +149,7 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
             plugs.push(p(&format!("plug.{k}.x"), "Allumage", &format!("{name} : position x"), "mm", 1e3, -rb, rb, Rebuild, "Position de l'axe de la bougie dans le plan de culasse, vers l'échappement (0 = axe du cylindre). Se règle aussi en faisant glisser la bougie sur la planche. Les soupapes et le bord de l'alésage gardent leur pont minimal."));
             plugs.push(p(&format!("plug.{k}.y"), "Allumage", &format!("{name} : position y"), "mm", 1e3, -rb, rb, Rebuild, "Position de l'axe de la bougie dans le plan de culasse, le long de l'axe du vilebrequin (0 = axe du cylindre)."));
         }
+        plugs.push(p("ignition.plug_hole_diameter", "Allumage", "Diamètre du trou de bougie", "mm", 1e3, 6e-3, 20e-3, Rebuild, "Encombrement de la bougie dans la culasse (filetage courant : 10, 12 ou 14 mm). Plus petit : plus de place pour les soupapes."));
         r.splice(at..at, plugs);
     }
     // Piston dome: offered when the roof leaves room for one and the crown has no bowl.
@@ -179,25 +182,25 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
     use crate::fuel::FuelSystemKind as K;
     let fs = &cfg.fuel_system;
     if let K::Carburettor(_) = fs.kind {
-        r.push(p("fuel_system.main_jet", "Alimentation", "Gicleur principal", "mm", 1e3, 0.3e-3, 4e-3, Hot, "Diamètre du gicleur principal (débouche au col du venturi). Plus gros : plus riche à charge moyenne et forte."));
-        r.push(p("fuel_system.idle_jet", "Alimentation", "Gicleur de ralenti", "mm", 1e3, 0.0, 1.5e-3, Hot, "Alimente le circuit de ralenti et les trous de progression (0 = pas de circuit de ralenti)."));
-        r.push(p("fuel_system.idle_screw", "Alimentation", "Vis de richesse (diamètre effectif)", "mm", 1e3, 0.0, 0.6e-3, Hot, "Section effective de l'orifice de ralenti réglée par la vis de richesse."));
-        r.push(p("fuel_system.float_head", "Alimentation", "Hauteur au-dessus de la cuve", "mm", 1e3, 0.0, 20e-3, Hot, "Hauteur de la sortie des gicleurs au-dessus du niveau de cuve : dépression d'amorçage ρ g h."));
-        r.push(p("fuel_system.pump_volume", "Alimentation", "Pompe de reprise", "cm³", 1e6, 0.0, 3e-6, Hot, "Volume injecté pour une ouverture complète du papillon (proportionnel à l'ouverture)."));
+        r.push(p("fuel_system.main_jet", "Carburant", "Gicleur principal", "mm", 1e3, 0.3e-3, 4e-3, Hot, "Diamètre du gicleur principal (débouche au col du venturi). Plus gros : plus riche à charge moyenne et forte."));
+        r.push(p("fuel_system.idle_jet", "Carburant", "Gicleur de ralenti", "mm", 1e3, 0.0, 1.5e-3, Hot, "Alimente le circuit de ralenti et les trous de progression (0 = pas de circuit de ralenti)."));
+        r.push(p("fuel_system.idle_screw", "Carburant", "Vis de richesse (diamètre effectif)", "mm", 1e3, 0.0, 0.6e-3, Hot, "Section effective de l'orifice de ralenti réglée par la vis de richesse."));
+        r.push(p("fuel_system.float_head", "Carburant", "Hauteur au-dessus de la cuve", "mm", 1e3, 0.0, 20e-3, Hot, "Hauteur de la sortie des gicleurs au-dessus du niveau de cuve : dépression d'amorçage ρ g h."));
+        r.push(p("fuel_system.pump_volume", "Carburant", "Pompe de reprise", "cm³", 1e6, 0.0, 3e-6, Hot, "Volume injecté pour une ouverture complète du papillon (proportionnel à l'ouverture)."));
     }
     if matches!(fs.kind, K::PortInjection | K::DirectInjection) {
         let direct = matches!(fs.kind, K::DirectInjection);
-        r.push(p("fuel_system.start_of_injection", "Alimentation", "Début d'injection", "° ap. PMH comb.", DEG, 0.0, 720f64.to_radians(), Hot, "Angle de début d'injection après le PMH combustion du cylindre."));
-        r.push(p("fuel_system.rail_pressure", "Alimentation", "Pression d'injection", "bar", 1e-5, if direct { 20e5 } else { 1e5 }, if direct { 350e5 } else { 10e5 }, Hot, if direct { "Pression de la rampe ; la différence avec la pression du cylindre fixe le débit (loi d'orifice)." } else { "Différence de pression aux bornes de l'injecteur (régulateur référencé au collecteur)." }));
-        r.push(p("fuel_system.dead_time", "Alimentation", "Temps mort injecteur", "ms", 1e3, 0.0, 3e-3, Hot, "Retard d'ouverture de l'injecteur, compensé par le calculateur."));
+        r.push(p("fuel_system.start_of_injection", "Carburant", "Début d'injection", "° ap. PMH", DEG, 0.0, 720f64.to_radians(), Hot, "Angle de début d'injection après le PMH combustion du cylindre."));
+        r.push(p("fuel_system.rail_pressure", "Carburant", "Pression d'injection", "bar", 1e-5, if direct { 20e5 } else { 1e5 }, if direct { 350e5 } else { 10e5 }, Hot, if direct { "Pression de la rampe ; la différence avec la pression du cylindre fixe le débit (loi d'orifice)." } else { "Différence de pression aux bornes de l'injecteur (régulateur référencé au collecteur)." }));
+        r.push(p("fuel_system.dead_time", "Carburant", "Temps mort injecteur", "ms", 1e3, 0.0, 3e-3, Hot, "Retard d'ouverture de l'injecteur, compensé par le calculateur."));
     }
     if matches!(fs.kind, K::PortInjection | K::Carburettor(_)) {
-        r.push(p("fuel_system.film_fraction", "Alimentation", "Film pariétal : fraction déposée", "", 1.0, 0.0, 0.95, Hot, "Modèle X-τ d'Aquino (SAE 810494) [SE] : fraction du carburant qui mouille les parois. 0 = sans film (aucune valeur publiée vérifiée)."));
-        r.push(p("fuel_system.film_time_constant", "Alimentation", "Film pariétal : constante de temps", "s", 1.0, 0.005, 5.0, Hot, "Constante de temps d'évaporation du film."));
+        r.push(p("fuel_system.film_fraction", "Carburant", "Film pariétal : fraction déposée", "", 1.0, 0.0, 0.95, Hot, "Modèle X-τ d'Aquino (SAE 810494) [SE] : fraction du carburant qui mouille les parois. 0 = sans film (aucune valeur publiée vérifiée)."));
+        r.push(p("fuel_system.film_time_constant", "Carburant", "Film pariétal : constante de temps", "s", 1.0, 0.005, 5.0, Hot, "Constante de temps d'évaporation du film."));
     }
     if fs.delivers() {
-        r.push(ParamSpec { apply: Hot, ..count("fuel_system.fuel_cut", "Alimentation", "Coupure en décélération (0/1)", 0.0, 1.0, "Pas d'injection papillon relâché au-dessus du régime de coupure (supprime les imbrûlés, donc les pétarades).") });
-        r.push(p("fuel_system.fuel_cut_speed", "Alimentation", "Régime de coupure", "tr/min", RPM, 500.0 / RPM, 6000.0 / RPM, Hot, "Régime au-dessus duquel la coupure en décélération agit."));
+        r.push(ParamSpec { apply: Hot, ..count("fuel_system.fuel_cut", "Carburant", "Coupure en décélération (0/1)", 0.0, 1.0, "Pas d'injection papillon relâché au-dessus du régime de coupure (supprime les imbrûlés, donc les pétarades).") });
+        r.push(p("fuel_system.fuel_cut_speed", "Carburant", "Régime de coupure", "tr/min", RPM, 500.0 / RPM, 6000.0 / RPM, Hot, "Régime au-dessus duquel la coupure en décélération agit."));
     }
     if let Some(d) = &cfg.ducts {
         for pp in &d.pipes {
@@ -206,6 +209,15 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
         }
         for v in &d.volumes {
             r.push(p(&format!("volume.{}.volume", v.name), "Conduits", &format!("{} : volume", v.name), "L", 1e3, 0.05e-3, 100e-3, Rebuild, "Volume de la chambre."));
+        }
+        for f in &d.perforates {
+            let n = &d.pipes[f.pipe].name;
+            r.push(p(&format!("silencer.{n}.porosity"), "Conduits", &format!("{n} : perforation du silencieux"), "%", 100.0, 0.02, 0.30, Rebuild, "Surface des trous du tube perforé sur sa surface totale (2 à 30 % ; Munjal 2014). Plus élevée : les gaz communiquent mieux avec l'enveloppe, le silencieux agit plus tôt en fréquence."));
+            r.push(count(&format!("silencer.{n}.fibre"), "Conduits", &format!("{n} : laine absorbante (0/1)"), 0.0, 1.0, "Enveloppe garnie de laine de basalte ou de verre (absorption). Sans : simple chambre autour du tube perforé."));
+            if f.perforate.absorbent.is_some() {
+                r.push(p(&format!("silencer.{n}.resistivity"), "Conduits", &format!("{n} : densité de la laine"), "kPa·s/m²", 1e-3, 1e3, 60e3, Rebuild, "Résistivité au passage de l'air de la laine (Delany et Bazley 1970) : plus elle est tassée, plus elle est élevée."));
+                r.push(p(&format!("silencer.{n}.thickness"), "Conduits", &format!("{n} : épaisseur de laine"), "mm", 1e3, 5e-3, 100e-3, Rebuild, "Épaisseur de laine autour du tube perforé."));
+            }
         }
         for l in &d.links {
             if let crate::engine::ducts::DuctLink::Valve { a, .. } = l {
@@ -256,6 +268,9 @@ pub fn get(cfg: &EngineConfig, id: &str) -> Option<f64> {
         "chamber.dome_height" => cfg.chamber.dome_top(),
         "valves.n_intake" => cfg.layout.intake_valves().count() as f64,
         "valves.n_exhaust" => cfg.layout.exhaust_valves().count() as f64,
+        "valves.intake_diameter" => cfg.layout.intake_valves().next()?.head_diameter.si(),
+        "valves.exhaust_diameter" => cfg.layout.exhaust_valves().next()?.head_diameter.si(),
+        "ignition.plug_hole_diameter" => cfg.layout.plug_hole_diameter.si(),
         "valves.intake_opening" => cfg.intake_law.opening.si(),
         "valves.intake_duration" => cfg.intake_law.duration.si(),
         "valves.intake_max_lift" => cfg.intake_law.max_lift.si(),
@@ -299,6 +314,16 @@ pub fn get(cfg: &EngineConfig, id: &str) -> Option<f64> {
                     0.5 * (p.d_left + p.d_right)
                 }
                 ("volume", "volume") => d.volumes.iter().find(|v| v.name == name)?.volume,
+                ("silencer", _) => {
+                    let f = &d.perforates.iter().find(|f| d.pipes[f.pipe].name == name)?.perforate;
+                    match field {
+                        "porosity" => f.porosity,
+                        "fibre" => f64::from(u8::from(f.absorbent.is_some())),
+                        "resistivity" => f.absorbent?.resistivity,
+                        "thickness" => f.absorbent?.thickness,
+                        _ => return None,
+                    }
+                }
                 ("orifice", "diameter") => {
                     let i = d.pipes.iter().position(|p| p.name == name)?;
                     d.links.iter().find_map(|l| match l {
@@ -519,6 +544,28 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
             }
             *cfg = cfg.with_counts(ni, ne, np).map_err(|e| e.to_string())?;
         }
+        "valves.intake_diameter" | "valves.exhaust_diameter" | "ignition.plug_hole_diameter" => {
+            use crate::flow::valve::ValveKind;
+            let mut c = cfg.clone();
+            let d = Length::new(v);
+            if id == "ignition.plug_hole_diameter" {
+                c.layout.plug_hole_diameter = d;
+            } else {
+                let kind = if id == "valves.intake_diameter" { ValveKind::Intake } else { ValveKind::Exhaust };
+                for valve in c.layout.valves.iter_mut().filter(|x| x.kind == kind) {
+                    // The stem follows the head in the same proportion.
+                    valve.stem_diameter = valve.stem_diameter * (v / valve.head_diameter.si());
+                    valve.head_diameter = d;
+                }
+            }
+            // In place if every bridge holds, otherwise the head is laid out again.
+            if c.layout.validate(c.min_bridge).is_err() {
+                let (ni, ne, np) = (c.layout.intake_valves().count(), c.layout.exhaust_valves().count(), c.layout.plugs.len());
+                c = c.with_counts(ni, ne, np).map_err(|e| e.to_string())?;
+            }
+            check_chamber(&c)?;
+            *cfg = c;
+        }
         "valves.intake_opening" => cfg.intake_law.opening = Angle::new(v),
         "valves.intake_duration" => cfg.intake_law.duration = Angle::new(v),
         "valves.intake_max_lift" => cfg.intake_law.max_lift = Length::new(v),
@@ -539,7 +586,26 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
             let (kind, name, field) = pipe_name(id).ok_or_else(|| format!("unknown parameter '{id}'"))?;
             let d = cfg.ducts.as_mut().ok_or("no ducts")?;
             match (kind, field) {
-                ("pipe", "length") => d.pipes.iter_mut().find(|p| p.name == name).ok_or("unknown pipe")?.length = v,
+                ("pipe", "length") => {
+                    let i = d.pipes.iter().position(|p| p.name == name).ok_or("unknown pipe")?;
+                    // A silencer keeps its perforated share of the pipe.
+                    let k = v / d.pipes[i].length;
+                    for f in d.perforates.iter_mut().filter(|f| f.pipe == i) {
+                        f.range = (f.range.0 * k, f.range.1 * k);
+                    }
+                    d.pipes[i].length = v;
+                }
+                ("silencer", _) => {
+                    let pipes = &d.pipes;
+                    let f = &mut d.perforates.iter_mut().find(|f| pipes[f.pipe].name == name).ok_or("unknown silencer")?.perforate;
+                    match (field, &mut f.absorbent) {
+                        ("porosity", _) => f.porosity = v,
+                        ("fibre", a) => *a = (v >= 0.5).then(|| a.unwrap_or(crate::engine::ducts::SILENCER_FIBRE)),
+                        ("resistivity", Some(a)) => a.resistivity = v,
+                        ("thickness", Some(a)) => a.thickness = v,
+                        _ => return Err(format!("'{id}' needs a silencer with fibre")),
+                    }
+                }
                 ("pipe", "diameter") => {
                     let p = d.pipes.iter_mut().find(|p| p.name == name).ok_or("unknown pipe")?;
                     let k = v / (0.5 * (p.d_left + p.d_right));
@@ -619,6 +685,24 @@ mod tests {
 
     fn cfg() -> EngineConfig {
         EngineConfig::from_toml(include_str!("../../../presets/single_cylinder_4t_si_ducts.toml")).unwrap()
+    }
+
+    #[test]
+    fn valve_size_keeps_the_plug_in_place_or_is_refused() {
+        let mut c = EngineConfig::from_toml(include_str!("../../../presets/inline4_4t_si.toml")).unwrap();
+        let (plug, valve) = (c.layout.plugs[0], c.layout.valves[0]);
+        // Smaller valves: nothing else moves, the plug gains room.
+        set(&mut c, "valves.intake_diameter", 28e-3).unwrap();
+        assert!((get(&c, "valves.intake_diameter").unwrap() - 28e-3).abs() < 1e-12);
+        assert_eq!(c.layout.plugs[0], plug);
+        assert_eq!((c.layout.valves[0].x, c.layout.valves[0].y), (valve.x, valve.y));
+        assert!(c.layout.valves[0].stem_diameter.si() < valve.stem_diameter.si());
+        assert!((get(&c, "valves.exhaust_diameter").unwrap() - 27e-3).abs() < 1e-12, "the other side is unchanged");
+        // Far too large for the bore: refused, configuration untouched.
+        let before = c.layout.clone();
+        assert!(set(&mut c, "valves.intake_diameter", 60e-3).is_err());
+        assert_eq!(c.layout, before);
+        c.layout.validate(c.min_bridge).unwrap();
     }
 
     #[test]

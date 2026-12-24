@@ -18,7 +18,7 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot) {
     let c = rect.center();
     let p = |x: f64, y: f64| Pos2::new(c.x + (x * s) as f32, c.y - (y * s) as f32);
     let px = |m: f64| (m * s) as f32;
-    painter.rect_filled(rect, 0.0, Color32::from_rgb(24, 26, 30));
+    painter.rect_filled(rect, 8.0, Color32::from_rgb(24, 26, 30));
 
     let bore = circle_points(c, px(b / 2.0), 96);
     fill_poly(&painter, bore.clone(), Color32::from_rgb(58, 60, 68), Stroke::new(2.0_f32, Color32::GRAY));

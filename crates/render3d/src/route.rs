@@ -172,6 +172,24 @@ pub struct Site<'a> {
 
 type End = (usize, bool);
 
+/// Edge radius of a silencer can of inner radius `r` and half length `h` around a core `core`.
+pub fn silencer_edge(r: f32, core: f32, h: f32) -> f32 {
+    (0.18 * h).min(0.8 * (r - core)).max(0.0)
+}
+
+/// Inner radius of a can with rounded edges holding `volume` around a core of radius `core`.
+pub fn silencer_radius(volume: f32, core: f32, h: f32) -> f32 {
+    let (mut lo, mut hi) = (core, core + 1.0);
+    for _ in 0..40 {
+        let r = 0.5 * (lo + hi);
+        let c = silencer_edge(r, core, h);
+        // Each rounded edge removes a ring of section (1 − π/4)c², centroid 0.2234 c from the rim.
+        let edges = 2.0 * (1.0 - PI / 4.0) * c * c * TAU * (r - 0.2234 * c);
+        if PI * (r * r - core * core) * 2.0 * h - edges < volume { lo = r } else { hi = r }
+    }
+    hi
+}
+
 /// Smallest centre-line bend radius over the outer diameter (tight mandrel bends: 1.5) **[S]**.
 const BEND: f32 = 1.5;
 /// Clearance between ducts and to the engine, m **[S]**.
@@ -1300,17 +1318,28 @@ pub fn layout(geom: &EngineGeometry, site: &Site) -> Layout {
                 c.radii.push((s0, 0.5 * d0 + wall));
                 c.len += (p.length as f32).max(0.002);
                 c.radii.push((c.len - 1e-5, 0.5 * d1 + wall));
-                if let Some(&(_, v)) = geom.perforates.iter().find(|q| q.0 == e.0) {
-                    // Silencer: a canister around the straight perforated pipe, with its shell volume.
-                    let r = 0.5 * d0.max(d1) + wall;
-                    let l = (p.length as f32).max(0.05);
-                    let vol = geom.volumes.get(v).map(|v| v.1 as f32).unwrap_or(1e-3);
-                    let shell = (vol / (PI * 0.94 * l) + r * r).sqrt();
-                    c.straight.push((s0, c.len));
-                    c.inline.push((ElementKind::Silencer { volume: v }, 0.5 * (s0 + c.len), 2.0 * shell, 0.47 * l));
-                    let (last, first) = (c.radii.len() - 1, c.radii.len() - 2);
-                    c.radii[first].1 = shell;
-                    c.radii[last].1 = shell;
+                // Silencers: canisters around the perforated part of the straight core, with their
+                // shell volume.
+                let l = (p.length as f32).max(0.002);
+                let r = 0.5 * d0.max(d1) + wall;
+                let mut cans: Vec<(f32, f32, f32)> = Vec::new();
+                for sil in geom.silencers.iter().filter(|q| q.pipe == e.0) {
+                    let Some(v) = sil.shell else { continue };
+                    let (a, b) = ((sil.range.0 as f32).clamp(0.0, l), (sil.range.1 as f32).clamp(0.0, l));
+                    let (a, b) = if e.1 { (l - b, l - a) } else { (a, b) };
+                    let h = 0.5 * (b - a).max(0.02);
+                    let shell = silencer_radius(geom.volumes.get(v).map(|v| v.1 as f32).unwrap_or(1e-3), r, h);
+                    c.straight.push((s0 + a, s0 + b));
+                    c.inline.push((ElementKind::Silencer { volume: v }, s0 + 0.5 * (a + b), 2.0 * shell, h));
+                    cans.push((a, b, shell));
+                }
+                if !cans.is_empty() {
+                    cans.sort_by(|x, y| x.0.total_cmp(&y.0));
+                    let last = c.radii.pop().unwrap();
+                    for (a, b, shell) in cans {
+                        c.radii.extend([(s0 + a, shell), (s0 + b, shell)]);
+                    }
+                    c.radii.push(last);
                 }
                 let far = (e.0, !e.1);
                 let Some(&li) = link_of.get(&far) else { break };

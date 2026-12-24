@@ -7,7 +7,7 @@ use render3d::env::EnvPreset;
 use render3d::{Background, EnvMap, Section};
 
 use crate::App;
-use crate::theme::{MUTED, WARN};
+use crate::theme::{muted, warn};
 use crate::ui_kit::{row, row_with};
 use crate::view3d::View3dPrefs;
 
@@ -69,7 +69,7 @@ impl App {
                     }
                 }
                 if now.is_none() {
-                    ui.label(RichText::new("Personnalisé").color(MUTED));
+                    ui.label(RichText::new("Personnalisé").color(muted()));
                 }
             });
         });
@@ -118,7 +118,7 @@ impl App {
                 });
             }
             if let Some(e) = &env_error {
-                ui.colored_label(WARN, e);
+                ui.colored_label(warn(), e);
             }
             setting(ui, ic::ARROWS_CLOCKWISE, "Rotation", &mut p.env_yaw_deg, &def.env_yaw_deg, |ui, v| {
                 ui.add(egui::Slider::new(v, 0.0..=360.0).suffix("°")).on_hover_text("Fait tourner les lumières autour du moteur");
@@ -205,6 +205,9 @@ impl App {
             setting(ui, ic::FIRE, "Incandescence", &mut p.glow, &def.glow, |ui, v| {
                 ui.checkbox(v, "corps noir à la température simulée");
             });
+            setting(ui, ic::PAINT_BRUSH, "Métal nu", &mut p.metal, &def.metal, |ui, v| {
+                ui.checkbox(v, "aucune couleur de données (gaz, parois, flammes)");
+            });
             setting(ui, ic::THERMOMETER, "Gaz coloré", &mut p.gas, &def.gas, |ui, v| {
                 ui.checkbox(v, "cylindres et intérieur des conduits (palette de la vue)");
             });
@@ -251,16 +254,16 @@ impl App {
         if ui.button(format!("{}  Tout remettre par défaut", ic::ARROW_COUNTER_CLOCKWISE)).clicked() {
             *p = View3dPrefs { recent_hdri: std::mem::take(&mut p.recent_hdri), ..def };
         }
-        ui.small(RichText::new("Ces réglages ne changent que l'image, jamais la simulation. Coudes, visserie, soudures et teintes d'oxydation sont illustratifs ; longueurs, diamètres et volumes sont ceux de la simulation.").color(MUTED));
+        ui.small(RichText::new("Ces réglages ne changent que l'image, jamais la simulation. Coudes, visserie, soudures et teintes d'oxydation sont illustratifs ; longueurs, diamètres et volumes sont ceux de la simulation.").color(muted()));
 
         if let (Some(path), Some(v)) = (save_png, &mut self.view3d) {
             v.export_png(&path, &self.prefs.view3d);
         }
         if let Some(m) = self.view3d.as_ref().and_then(|v| v.export_msg.clone()) {
-            ui.colored_label(MUTED, m);
+            ui.colored_label(muted(), m);
         }
         if let Some((n, t)) = self.view3d.as_ref().and_then(|v| v.progress) {
-            ui.colored_label(MUTED, format!("{n} / {t} échantillons par pixel"));
+            ui.colored_label(muted(), format!("{n} / {t} échantillons par pixel"));
         }
         if reframe && let Some(v) = &mut self.view3d {
             v.reframe();

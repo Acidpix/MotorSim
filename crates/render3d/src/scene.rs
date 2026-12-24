@@ -1213,6 +1213,7 @@ pub(crate) mod tests {
         EngineGeometry {
             bore: 0.08,
             dome_height: 0.0,
+            silencers: vec![],
             stroke: 0.086,
             rod_length: 0.14,
             pin_offset: 0.0005,
@@ -1277,6 +1278,26 @@ pub(crate) mod tests {
                 assert!(lo.is_finite() && hi.is_finite() && hi.z > lo.z);
             }
         }
+    }
+
+    #[test]
+    fn silencer_shell_encloses_its_core_with_the_simulated_volume() {
+        use sim_core::engine::snapshot::SilencerGeom;
+        let mut g = geometry(RoofGeom::Flat, 1, 0.0);
+        let pipe = g.pipes.iter().position(|p| p.exhaust).unwrap();
+        g.volumes.push(("shell".into(), 5e-3));
+        g.silencers = vec![SilencerGeom { pipe, shell: Some(g.volumes.len() - 1), range: (0.03, 0.37) }];
+        let s = EngineScene::new(&g);
+        let can = s.ducts.iter().find(|p| p.volume == Some(g.volumes.len() - 1) && p.inside).expect("shell");
+        let m = &s.meshes[can.mesh as usize];
+        // The inside of the can is open around the core: divergence theorem about its centre with
+        // the core cylinder (radius of the 35 mm pipe and its wall) taken out.
+        let c = m.positions.iter().sum::<Vec3>() / m.positions.len() as f32;
+        let shell: f32 = m.indices.chunks(3).map(|t| { let [a, b, d] = [t[0], t[1], t[2]].map(|i| m.positions[i as usize] - c); a.dot(b.cross(d)) / 6.0 }).sum::<f32>().abs();
+        let core = 0.0175 + 0.0015;
+        // The cone from the centre to the open core surface: a third of area times radius.
+        let hole = std::f32::consts::PI * core * core * 0.34 * 2.0 / 3.0;
+        assert!(((shell - hole) / 5e-3 - 1.0).abs() < 0.02, "volume {}", shell - hole);
     }
 
     #[test]

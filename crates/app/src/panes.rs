@@ -1,4 +1,4 @@
-//! Content of the dockable panes (architecture §25.1). Every value shown is a simulation result or a
+//! Content of the panes (architecture §25.1). Every value shown is a simulation result or a
 //! configuration value, never manufacturer data.
 
 use std::f64::consts::TAU;
@@ -8,18 +8,21 @@ use egui_plot::{AxisHints, HPlacement, Line, Plot, PlotPoints};
 use sim_core::engine::config::CombustionKind;
 use sim_core::fuel::FuelSystemKind;
 
-use crate::dock::Pane;
+use crate::layout::Pane;
 use crate::input::Action;
 use egui_phosphor::regular as ic;
 
-use crate::theme::{ACCENT, ACCENT2, GOOD, LINE, MUTED, TEXT, WARN, strong};
-use crate::ui_kit::{dial, icon_button, instrument, legend_chip, row, row_with, section};
+use crate::theme::{accent, accent2, bg, good, line, muted, soft, strong, text, warn};
+use crate::ui_kit::{dial, fig, icon_button, instrument, legend_chip, row, row_with, section, text_button};
 use crate::view2d::{self, ColorBy};
 use render3d::scene::Section;
 use crate::{App, plots};
 
 const RPM: f64 = 60.0 / TAU;
 const K_ABS: f64 = 273.15;
+
+/// Width reserved for the values of a vertical plot axis, so that the plot does not move with them.
+const Y_AXIS_W: f32 = 34.0;
 
 /// Which drawing the engine view shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,14 +67,11 @@ impl App {
         match pane {
             Pane::EngineSheet => self.pane_engine_sheet(ui),
             Pane::ConfigMenu => self.settings_vertical(ui),
-            Pane::Settings => self.settings_panel(ui),
             Pane::View => self.pane_view(ui),
             Pane::Instruments => self.pane_instruments(ui),
             Pane::Dials => self.pane_dials(ui),
             Pane::Conditions => self.pane_conditions(ui),
-            Pane::Performance => self.pane_performance(ui),
-            Pane::Curves => self.pane_curves(ui),
-            Pane::Bsfc => self.pane_bsfc(ui),
+            Pane::BenchSummary => self.pane_bench_summary(ui),
             Pane::RealTime => self.pane_realtime(ui),
             Pane::Cylinders => match &self.telemetry {
                 Some(t) if t.snapshot.cylinders.len() > 1 => {
@@ -89,7 +89,6 @@ impl App {
             Pane::Mixer => self.pane_mixer(ui),
             Pane::Spectrum => self.spectrum.ui(ui),
             Pane::Library => self.pane_library(ui),
-            Pane::Controls => self.pane_controls(ui),
             Pane::Blueprint => self.pane_blueprint(ui),
             Pane::Render3d => self.pane_render3d(ui),
             Pane::Cinema => self.pane_cinema(ui),
@@ -98,13 +97,14 @@ impl App {
                     return wait(ui);
                 };
                 let (geom, snap) = (&h.geometry, &t.snapshot);
+                let mut focus = None;
                 match pane {
-                    Pane::HeadTop => view2d::head_top(ui, geom, snap),
-                    Pane::Timing => view2d::timing_wheel(ui, geom, snap),
-                    _ => view2d::ducts(ui, geom, snap, &self.view),
+                    Pane::HeadTop => { ui.vertical_centered(|ui| view2d::head_top(ui, geom, snap)); },
+                    Pane::Timing => { ui.vertical_centered(|ui| view2d::timing_wheel(ui, geom, snap)); },
+                    _ => focus = view2d::ducts(ui, geom, snap, &self.view),
                 }
+                self.set_focus(focus);
             }
-            Pane::SimSettings => self.pane_sim_settings(ui),
             Pane::Preferences => self.pane_preferences(ui),
         }
     }
@@ -125,30 +125,65 @@ impl App {
         }
         .or_else(|| groups.first().copied())
         .unwrap_or("Géométrie");
-        let action = crate::blueprint::sheet(ui, &self.cfg, group, hl.as_ref().map(|(id, s)| crate::blueprint::Highlight { id, strength: *s }), self.started.elapsed().as_secs_f64());
+        // Ducts: the whole network of small engines, otherwise the path of one cylinder.
+        let n = self.cfg.cylinders.len();
+        let cylinder = match self.duct_tab {
+            crate::settings::DuctTab::Cylinder(c) if n > 1 && c < n => Some(c),
+            _ if n > 4 => Some(0),
+            _ => None,
+        };
+        let action = crate::blueprint::sheet(ui, &self.cfg, group, hl.as_ref().map(|(id, s)| crate::blueprint::Highlight { id, strength: *s }), self.started.elapsed().as_secs_f64(), cylinder);
         match action {
             Some(crate::blueprint::SheetAction::Touch(id)) => self.param_touch = Some((id, std::time::Instant::now())),
-            Some(crate::blueprint::SheetAction::PlugMoved { index, x, y }) => {
-                // Both coordinates on a trial copy: a move is kept only if the final position is valid.
-                let mut trial = self.cfg.clone();
-                let k = index + 1;
-                let r = sim_core::params::set(&mut trial, &format!("plug.{k}.x"), x).and_then(|_| sim_core::params::set(&mut trial, &format!("plug.{k}.y"), y));
-                match r {
-                    Ok(()) => {
-                        self.cfg = trial;
-                        self.settings_error = None;
-                        self.rebuild_pending = true;
-                    }
-                    Err(e) => self.settings_error = Some(format!("Bougie {k} : {e}")),
-                }
-                self.param_touch = Some((format!("plug.{k}.x"), std::time::Instant::now()));
+            Some(crate::blueprint::SheetAction::Set { values, base }) => {
+                self.param_touch = values.first().map(|v| (v.0.clone(), std::time::Instant::now()));
+                let values = values.into_iter().flat_map(|(id, v)| self.same_on_all_cylinders(id).into_iter().map(move |i| (i, v))).collect();
+                self.apply_params(values, base.map(|b| (*b).clone()));
             }
             None => {}
         }
     }
 
-    /// General preferences: instruments display and layouts.
+    /// Shows a cylinder in detail in every view (no effect without a choice).
+    pub(crate) fn set_focus(&mut self, cylinder: Option<usize>) {
+        if let Some(c) = cylinder {
+            self.send(sim_audio::model::ModelCommand::Param(sim_audio::engine_model::FOCUS_CYLINDER.into(), c as f64));
+        }
+    }
+
+    /// Software settings: side menu on the left, the selected page on the right.
     fn pane_preferences(&mut self, ui: &mut egui::Ui) {
+        use crate::settings::PrefPage;
+        let full = ui.available_rect_before_wrap();
+        let menu_w = 190.0_f32.min(full.width() * 0.4);
+        let menu = egui::Rect::from_min_max(full.min, egui::pos2(full.min.x + menu_w, full.max.y));
+        let page = egui::Rect::from_min_max(egui::pos2(menu.max.x + 22.0, full.min.y), full.max);
+        ui.painter().line_segment([egui::pos2(menu.max.x + 10.0, full.min.y), egui::pos2(menu.max.x + 10.0, full.max.y)], egui::Stroke::new(1.0_f32, line()));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(menu), |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            for p in PrefPage::ALL {
+                if crate::ui_kit::menu_entry(ui, p.icon(), p.label(), self.pref_page == p).clicked() {
+                    self.pref_page = p;
+                }
+            }
+        });
+        ui.scope_builder(egui::UiBuilder::new().max_rect(page), |ui| {
+            egui::ScrollArea::vertical().id_salt(("pref_page", self.pref_page.label())).auto_shrink([false, false]).show(ui, |ui| {
+                // Readable line length on wide screens.
+                ui.set_max_width(ui.available_width().min(820.0));
+                match self.pref_page {
+                    PrefPage::Simulation => self.pane_sim_settings(ui),
+                    PrefPage::Render3d => self.pane_render3d(ui),
+                    PrefPage::General => self.pref_general(ui),
+                    PrefPage::Controls => self.pane_controls(ui),
+                    PrefPage::Colors => self.pref_colors(ui),
+                }
+            });
+        });
+    }
+
+    /// General preferences: instruments display and sound.
+    fn pref_general(&mut self, ui: &mut egui::Ui) {
         section(ui, "Affichage");
         let mut analog = self.prefs.analog_tach;
         row_with(ui, Some(ic::GAUGE), "Compte-tours à aiguille", |ui| {
@@ -165,18 +200,51 @@ impl App {
                 self.do_action(Action::MuteAll);
             }
         });
-        ui.add_space(8.0);
-        section(ui, "Dispositions des onglets");
+    }
+
+    /// Interface colours: ready-made sets and one picker per colour, applied at once.
+    fn pref_colors(&mut self, ui: &mut egui::Ui) {
+        use crate::theme::{Colors, Slot, THEMES};
+        let before = self.prefs.colors;
+        let mut c = before;
+        section(ui, "Thèmes");
         ui.horizontal_wrapped(|ui| {
-            if ui.button(format!("{}  Enregistrer", ic::FLOPPY_DISK)).clicked() {
-                self.banner = self.workspaces.save().err().map(|e| format!("Disposition non enregistrée : {e}"));
-            }
-            if ui.button(format!("{}  Toutes par défaut", ic::LAYOUT)).on_hover_text("Remet chaque onglet dans sa disposition d'origine").clicked() {
-                let current = self.workspaces.current;
-                self.workspaces = crate::dock::Workspaces::default();
-                self.workspaces.current = current;
+            for (name, set) in THEMES {
+                if crate::ui_kit::theme_swatch(ui, name, &set, c == set).clicked() {
+                    c = set;
+                }
             }
         });
+        ui.add_space(10.0);
+        section(ui, "Couleurs");
+        // Defaults of the per-colour reset: the closest ready-made set (most colours in common).
+        let base: Colors = THEMES.iter().map(|t| t.1).max_by_key(|t| t.0.iter().zip(&c.0).filter(|(a, b)| a == b).count()).unwrap_or_default();
+        for slot in Slot::ALL {
+            let i = slot as usize;
+            row_with(ui, None, slot.label(), |ui| {
+                ui.color_edit_button_srgb(&mut c.0[i]);
+                let hex = format!("#{:02X}{:02X}{:02X}", c.0[i][0], c.0[i][1], c.0[i][2]);
+                ui.label(RichText::new(hex).font(egui::FontId::monospace(12.0)).color(muted()));
+                if c.0[i] != base.0[i] && ui.small_button(ic::ARROW_COUNTER_CLOCKWISE).on_hover_text("Reprendre la couleur du thème").clicked() {
+                    c.0[i] = base.0[i];
+                }
+            });
+        }
+        ui.add_space(8.0);
+        if ui.button(format!("{}  Tout remettre par défaut", ic::ARROW_COUNTER_CLOCKWISE)).clicked() {
+            c = Colors::default();
+        }
+        ui.small(RichText::new("Les échelles de température, de pression et de composition gardent leurs couleurs : elles représentent des valeurs.").color(muted()));
+        if c != before {
+            self.prefs.colors = c;
+            crate::theme::set_colors(ui.ctx(), &c);
+            self.colors_dirty = true;
+        }
+        // Saved once the drag in the picker is over, not at every frame of it.
+        if self.colors_dirty && !ui.input(|i| i.pointer.any_down()) {
+            self.colors_dirty = false;
+            let _ = self.prefs.save();
+        }
     }
 
     fn pane_engine_sheet(&mut self, ui: &mut egui::Ui) {
@@ -189,11 +257,11 @@ impl App {
         };
         // Header: engine pictogram and name.
         ui.horizontal(|ui| {
-            ui.label(RichText::new(ic::ENGINE).size(46.0).color(Color32::from_rgb(170, 182, 200)));
+            ui.label(RichText::new(ic::ENGINE).size(38.0).color(soft()));
             ui.add_space(6.0);
             ui.vertical(|ui| {
                 ui.add_space(4.0);
-                ui.add(egui::Label::new(RichText::new(&c.name).font(strong(15.5)).color(TEXT)).wrap());
+                ui.add(egui::Label::new(RichText::new(&c.name).font(strong(15.5)).color(text())).wrap());
             });
         });
         ui.add_space(4.0);
@@ -250,6 +318,7 @@ impl App {
         let bar_h = 44.0;
         let view_rect = egui::Rect::from_min_max(full.min, egui::pos2(full.max.x, full.max.y - bar_h));
         let bar_rect = egui::Rect::from_min_max(egui::pos2(full.min.x, full.max.y - bar_h), full.max);
+        let mut focus = None;
         ui.scope_builder(egui::UiBuilder::new().max_rect(view_rect), |ui| {
             if self.view_kind == ViewKind::All {
                 egui::ScrollArea::vertical().show(ui, |ui| self.tab_engine(ui));
@@ -281,17 +350,21 @@ impl App {
                         self.view3d = Some(v);
                     }
                     (None, None) => {
-                        ui.centered_and_justified(|ui| ui.colored_label(MUTED, "Vue 3D indisponible : pas de rendu wgpu."));
+                        ui.centered_and_justified(|ui| ui.colored_label(muted(), "Vue 3D indisponible : pas de rendu wgpu."));
                     }
                 },
                 ViewKind::Cross => view2d::cross_section(ui, geom, snap, opts),
                 ViewKind::Head => view2d::head_top(ui, geom, snap),
                 ViewKind::Wheel => view2d::timing_wheel(ui, geom, snap),
-                ViewKind::Ducts => view2d::ducts(ui, geom, snap, opts),
+                ViewKind::Ducts => focus = view2d::ducts(ui, geom, snap, opts),
                 ViewKind::All => {}
             }
         });
-        if !matches!(self.view_kind, ViewKind::All) {
+        self.set_focus(focus);
+        if self.view_kind == ViewKind::Scene3d {
+            crate::layout::round_corners(ui.painter(), view_rect, 8.0);
+        }
+        if !matches!(self.view_kind, ViewKind::All | ViewKind::Ducts) {
             let c = &self.cfg;
             let n = c.cylinders.len();
             let valves = if c.two_stroke.is_some() { 0 } else { c.layout.valves.len() * n };
@@ -299,13 +372,13 @@ impl App {
                 "Cylindres      {n}\nSoupapes       {valves}\nCylindrée      {:.2} L",
                 c.kin.displacement() * n as f64 * 1e3
             );
-            ui.painter().text(egui::pos2(view_rect.max.x - 120.0, view_rect.min.y + 10.0), egui::Align2::LEFT_TOP, info, egui::FontId::proportional(12.5), MUTED);
+            ui.painter().text(egui::pos2(view_rect.max.x - 120.0, view_rect.min.y + 10.0), egui::Align2::LEFT_TOP, info, egui::FontId::proportional(12.5), Color32::from_rgb(165, 172, 188));
         }
         if self.view_kind == ViewKind::Scene3d {
             // 3D options: a compact tool row in the top-left corner of the view.
             let row_rect = egui::Rect::from_min_size(view_rect.min + egui::vec2(8.0, 8.0), egui::vec2(8.0 * 40.0 + 40.0, 40.0));
             ui.scope_builder(egui::UiBuilder::new().max_rect(row_rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-                egui::Frame::new().fill(crate::theme::RAISED.gamma_multiply(0.7)).corner_radius(6).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
+                egui::Frame::new().fill(crate::theme::raised().gamma_multiply(0.7)).corner_radius(crate::theme::CARD_RADIUS).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     let p = &mut self.prefs.view3d;
                     let before = p.clone();
@@ -349,9 +422,12 @@ impl App {
                     (ViewKind::Ducts, ic::PIPE, "Conduits et ondes de pression"),
                     (ViewKind::All, ic::SQUARES_FOUR, "Toutes les vues"),
                 ];
-                let w = tools.len() as f32 * 40.0 + 4.0 * 40.0 + 30.0;
+                let in_3d = self.view_kind == ViewKind::Scene3d;
+                let metal = in_3d && self.prefs.view3d.metal;
+                let mut leave_metal = false;
+                let w = tools.len() as f32 * 40.0 + 4.0 * 40.0 + if in_3d { 105.0 } else { 30.0 };
                 ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
-                egui::Frame::new().fill(crate::theme::RAISED.gamma_multiply(0.6)).corner_radius(6).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
+                egui::Frame::new().fill(crate::theme::raised().gamma_multiply(0.6)).corner_radius(crate::theme::CARD_RADIUS).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     for (k, icon, tip) in tools {
                         if icon_button(ui, icon, tip, self.view_kind == k).clicked() {
@@ -364,15 +440,32 @@ impl App {
                         (ColorBy::Pressure, ic::GAUGE, "Gaz colorés par la pression"),
                         (ColorBy::Composition, ic::FLASK, "Gaz colorés par la composition"),
                     ] {
-                        if icon_button(ui, icon, tip, self.view.color_by == cb).clicked() {
+                        if icon_button(ui, icon, tip, !metal && self.view.color_by == cb).clicked() {
                             self.view.color_by = cb;
+                            leave_metal = true;
+                            if in_3d && !self.prefs.view3d.gas {
+                                // A colour asked for in 3D shows, even if the gas was switched off.
+                                self.prefs.view3d.gas = true;
+                                let _ = self.prefs.save();
+                            }
                         }
                     }
-                    if icon_button(ui, ic::FIRE, "Parois colorées par leur température", self.view.wall_temperatures).clicked() {
-                        self.view.wall_temperatures = !self.view.wall_temperatures;
+                    if icon_button(ui, ic::FIRE, "Parois colorées par leur température", !metal && self.view.wall_temperatures).clicked() {
+                        self.view.wall_temperatures = metal || !self.view.wall_temperatures;
+                        leave_metal = true;
                     }
-
+                    if in_3d {
+                        ui.separator();
+                        if text_button(ui, "Métal", "Aucune couleur de données : métaux nus (tubes, pistons, culasse). Les parois chaudes rougeoient à leur température simulée.", metal).clicked() {
+                            self.prefs.view3d.metal = !metal;
+                            let _ = self.prefs.save();
+                        }
+                    }
                 });
+                if leave_metal && metal {
+                    self.prefs.view3d.metal = false;
+                    let _ = self.prefs.save();
+                }
             });
         });
     }
@@ -435,7 +528,7 @@ impl App {
         let mut replace = None;
         egui::Grid::new("shot_keys").striped(true).num_columns(6).spacing([8.0, 4.0]).show(ui, |ui| {
             for h in ["Temps", "Focale", "Ouverture", "Papillon", ""] {
-                ui.colored_label(MUTED, h);
+                ui.colored_label(muted(), h);
             }
             ui.end_row();
             for (i, k) in self.prefs.shot.keys.iter_mut().enumerate() {
@@ -515,7 +608,7 @@ impl App {
         let job = self.prefs.shot.job.clone();
         let frames = job.frames(dur);
         ui.colored_label(
-            MUTED,
+            muted(),
             format!(
                 "{frames} images, {dur:.1} s de film, {:.2} s simulées. Son : {}.",
                 dur * job.speed,
@@ -523,7 +616,7 @@ impl App {
             ),
         );
         if let Some(m) = &self.cinema_msg {
-            ui.colored_label(TEXT, m);
+            ui.colored_label(text(), m);
         }
         if let Some(task) = &self.cinema_task {
             let p = task.progress();
@@ -545,7 +638,7 @@ impl App {
         } else {
             let can = self.prefs.shot.keys.len() >= 2 && self.view3d.is_some() && self.host.is_some();
             if ui
-                .add_enabled(can, egui::Button::new(format!("{} Lancer le rendu", ic::FILM_STRIP)).fill(ACCENT.gamma_multiply(0.35)))
+                .add_enabled(can, egui::Button::new(format!("{} Lancer le rendu", ic::FILM_STRIP)).fill(accent().gamma_multiply(0.35)))
                 .on_hover_text("Rend le plan image par image à partir d'une copie du moteur dans son état actuel ; MP4 si ffmpeg est installé")
                 .clicked()
             {
@@ -597,21 +690,33 @@ impl App {
         // Fuel flow from the last cycle: fuel per cycle × cycles per second, in litres per hour.
         let lph = last.map(|r| r.fuel_mass * (r.rpm / 60.0 / self.cfg.revolutions_per_cycle()) / self.cfg.fuel.rho_liquid * 3.6e6);
         let mut items: Vec<(&str, &str, String, String, Option<f32>)> = vec![
-            (ic::GAUGE, "Régime", format!("{rpm:.0}"), "tr/min".into(), None),
+            (ic::GAUGE, "Régime", fig(rpm, 5, 0), "tr/min".into(), None),
             (ic::LIGHTNING, "Puissance", fmt(last.map(|r| r.power / 1e3), 1), "kW".into(), None),
             (ic::SPEEDOMETER, "Couple", fmt(last.map(|r| r.torque), 1), "N·m".into(), None),
             (ic::DROP, "Temp. huile", format!("{to:.0}"), "°C".into(), Some((to / 150.0) as f32)),
             (ic::THERMOMETER, if s.coolant.is_some() { "Temp. liquide" } else { "Temp. culasse" }, format!("{tc:.0}"), "°C".into(), Some((tc / 120.0) as f32)),
             (ic::GAS_PUMP, "Conso. inst.", fmt(lph, 1), "L/h".into(), None),
         ];
-        if let Some((w_t, pr, _, _)) = s.turbos.first() {
-            items.push((ic::FAN, "Turbo", format!("{:.0}k", w_t * RPM / 1000.0), format!("tr/min · Π {pr:.2}"), None));
+        // Boost above ambient at the compressor outlet; the bar is full at 1.3 × the pressure that
+        // opens the wastegate fully when the engine has one.
+        let target = self.wastegate_open();
+        let many = s.turbos.len() > 1;
+        for (k, (w_t, pr, _, _)) in s.turbos.iter().enumerate() {
+            let p = self.boost.get(k).copied().unwrap_or(f64::NAN);
+            let v = if p.is_finite() { format!("{:+.2}", p / 1e5) } else { "—".into() };
+            let level = target.filter(|_| p.is_finite()).map(|t| (p / (1.3 * t)).max(0.0) as f32);
+            items.push((ic::ARROWS_IN_LINE_VERTICAL, ["Pression turbo", "Pression turbo 2", "Pression turbo 3", "Pression turbo 4"][if many { k.min(3) } else { 0 }], v, "bar".into(), level));
+            if k == 0 {
+                items.push((ic::FAN, "Turbo", format!("{:.0}k", w_t * RPM / 1000.0), format!("tr/min · Π {pr:.2}"), None));
+            }
         }
+        // Speed, then boost, then the rest.
+        items.sort_by_key(|i| if i.0 == ic::GAUGE { 0 } else if i.0 == ic::ARROWS_IN_LINE_VERTICAL { 1 } else { 2 });
         // As many columns as fit (at least 90 px each), wrapping into rows in a narrow pane.
         let n = items.len();
         let avail = ui.available_width();
-        let cols = (((avail + 10.0) / 100.0).floor() as usize).clamp(1, n);
-        let w = ((avail - (cols as f32 - 1.0) * 10.0) / cols as f32).max(70.0);
+        let cols = (((avail + 17.0) / 112.0).floor() as usize).clamp(1, n);
+        let w = ((avail - (cols as f32 - 1.0) * 17.0) / cols as f32).max(70.0);
         let analog = self.prefs.analog_tach;
         let mut toggle = false;
         let mut it = items.into_iter().enumerate().peekable();
@@ -620,8 +725,8 @@ impl App {
                 for c in 0..cols {
                     let Some((k, (icon, label, value, unit, level))) = it.next() else { break };
                     if c > 0 {
-                        let (r, _) = ui.allocate_exact_size(egui::vec2(1.0, 100.0), egui::Sense::hover());
-                        ui.painter().rect_filled(r, 0.0, LINE);
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(1.0, crate::ui_kit::INSTRUMENT_H), egui::Sense::hover());
+                        ui.painter().rect_filled(r, 0.0, line());
                     }
                     if k == 0 {
                         // Tachometer: needle dial or digits, switched by a click.
@@ -630,8 +735,8 @@ impl App {
                                 if analog {
                                     let lim = max_rpm;
                                     let max = (lim * 1.1 / 1000.0).ceil() * 1000.0;
-                                    let size = w.min(118.0);
-                                    ui.allocate_ui_with_layout(egui::vec2(w, 118.0), egui::Layout::top_down(egui::Align::Center), |ui| {
+                                    let size = w.min(crate::ui_kit::INSTRUMENT_H / 1.1);
+                                    ui.allocate_ui_with_layout(egui::vec2(w, crate::ui_kit::INSTRUMENT_H), egui::Layout::top_down(egui::Align::Center), |ui| {
                                         dial(ui, size, rpm, 0.0, max, Some(lim), "tr/min × 1000", &format!("{rpm:.0}"), 1000.0);
                                     });
                                 } else {
@@ -655,7 +760,17 @@ impl App {
             self.prefs.analog_tach = !self.prefs.analog_tach;
             let _ = self.prefs.save();
         }
-        ui.small(RichText::new("Puissance, couple et consommation : moyennes du dernier cycle simulé.").color(MUTED));
+        ui.small(RichText::new("Puissance, couple et consommation : moyennes du dernier cycle simulé.").color(muted()));
+    }
+
+    /// Boost at which the wastegate is fully open (valve on the exhaust side against ambient), Pa.
+    fn wastegate_open(&self) -> Option<f64> {
+        use sim_core::engine::ducts::DuctLink;
+        let (d, h) = (self.cfg.ducts.as_ref()?, self.host.as_ref()?);
+        d.links.iter().find_map(|l| match l {
+            DuctLink::Valve { a, reference: None, threshold, span, .. } if h.geometry.pipes.get(a.pipe).is_some_and(|p| p.exhaust) && *threshold > 0.0 => Some(threshold + span),
+            _ => None,
+        })
     }
 
     fn pane_dials(&mut self, ui: &mut egui::Ui) {
@@ -701,7 +816,7 @@ impl App {
                     0.0,
                     3.0,
                     Some(2.6),
-                    "pression collecteur (bar abs)",
+                    "collecteur (bar abs)",
                     &format!("{:.2} bar", p_man / 1e5),
                     1.0,
                 );
@@ -759,95 +874,98 @@ impl App {
         }
     }
 
-    fn pane_performance(&mut self, ui: &mut egui::Ui) {
-        let pts = &self.bench_points;
-        if pts.is_empty() {
-            ui.label(RichText::new("Lancez un balayage au banc (espace Analyse) pour obtenir les performances simulées.").color(MUTED));
+    /// Bench results in one card: power and torque, consumption under them on the same speed axis,
+    /// key figures beside (or under, in a narrow card).
+    fn pane_bench_summary(&mut self, ui: &mut egui::Ui) {
+        if self.bench_points.is_empty() {
+            ui.vertical_centered(|ui| {
+                ui.add_space((ui.available_height() * 0.5 - 30.0).max(4.0));
+                ui.label(RichText::new("Aucun point de banc.").color(muted()));
+                if ui.button(format!("{}  Aller au banc de puissance", ic::FLASK)).clicked() {
+                    self.workspace = crate::layout::Workspace::Analysis;
+                }
+            });
             return;
         }
-        let best = |f: &dyn Fn(&crate::bench::BenchPoint) -> f64| pts.iter().max_by(|a, b| f(a).total_cmp(&f(b))).map(|p| (f(p), p.rpm));
+        let full = ui.available_rect_before_wrap();
+        let side = full.width() > 380.0;
+        let fig_w = 172.0;
+        let plots = if side { egui::Rect::from_min_max(full.min, egui::pos2(full.max.x - fig_w - 10.0, full.max.y)) } else { egui::Rect::from_min_max(full.min, egui::pos2(full.max.x, full.min.y + full.height() * 0.66)) };
+        let figures = if side { egui::Rect::from_min_max(egui::pos2(plots.max.x + 10.0, full.min.y), full.max) } else { egui::Rect::from_min_max(egui::pos2(full.min.x, plots.max.y + 6.0), full.max) };
+        ui.scope_builder(egui::UiBuilder::new().max_rect(plots), |ui| self.bench_curves(ui));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(figures), |ui| {
+            egui::ScrollArea::vertical().id_salt("bench_figures").auto_shrink([false, false]).show(ui, |ui| self.bench_figures(ui));
+        });
+    }
+
+    /// Key figures of the bench points.
+    fn bench_figures(&self, ui: &mut egui::Ui) {
+        let pts = &self.bench_points;
+        let best = |f: &dyn Fn(&crate::bench::BenchPoint) -> f64| pts.iter().filter(|p| f(p).is_finite()).max_by(|a, b| f(a).total_cmp(&f(b))).map(|p| (f(p), p.rpm));
         let disp = self.cfg.kin.displacement() * self.cfg.cylinders.len() as f64 * 1e3; // L
-        let at = |r: f64| format!("@ {r:.0} tr/min");
+        ui.spacing_mut().item_spacing.y = 1.0;
+        ui.spacing_mut().interact_size.y = 14.0;
+        let line = |ui: &mut egui::Ui, label: &str, value: String, at: Option<f64>| {
+            ui.label(RichText::new(label).size(11.0).color(muted()));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(value).font(strong(13.5)).color(text()));
+                if let Some(r) = at {
+                    ui.label(RichText::new(format!("{r:.0} tr/min")).size(11.5).color(muted()));
+                }
+            });
+        };
         if let Some((p, r)) = best(&|p| p.result.power) {
-            row(ui, Some(ic::LIGHTNING), "Puissance max", &format!("{:.1} kW", p / 1e3), Some(&at(r)));
-            row(ui, Some(ic::TREND_UP), "Puissance spécifique", &format!("{:.1} kW/L", p / 1e3 / disp), None);
+            line(ui, "Puissance max", format!("{:.1} kW", p / 1e3), Some(r));
+            line(ui, "Puissance spécifique", format!("{:.1} kW/L", p / 1e3 / disp), None);
         }
         if let Some((t, r)) = best(&|p| p.result.torque) {
-            row(ui, Some(ic::SPEEDOMETER), "Couple max", &format!("{t:.1} N·m"), Some(&at(r)));
-        }
-        if self.cfg.rev_limit.is_finite() {
-            row(ui, Some(ic::GAUGE), "Régime max", &format!("{:.0} tr/min", self.cfg.rev_limit * RPM), None);
-        }
-        if let Some((e, r)) = best(&|p| p.result.brake_efficiency) {
-            row(ui, Some(ic::GEAR), "Rendement effectif max", &format!("{:.1} %", e * 100.0), Some(&at(r)));
+            line(ui, "Couple max", format!("{t:.1} N·m"), Some(r));
         }
         if let Some((b, r)) = best(&|p| -p.result.bsfc) {
-            row(ui, Some(ic::GAS_PUMP), "CSE mini", &format!("{:.0} g/kWh", -b), Some(&at(r)));
+            line(ui, "Conso. spécifique mini", format!("{:.0} g/kWh", -b), Some(r));
+        }
+        if let Some((e, r)) = best(&|p| p.result.brake_efficiency) {
+            line(ui, "Rendement effectif max", format!("{:.1} %", e * 100.0), Some(r));
         }
     }
 
-    fn pane_curves(&mut self, ui: &mut egui::Ui) {
-        let pts = &self.bench_points;
-        if pts.is_empty() {
-            ui.label("Pas encore de point de banc.");
-            return;
-        }
+    /// Power and torque (own axes), consumption in a strip below, linked speed axis.
+    fn bench_curves(&self, ui: &mut egui::Ui) {
+        let mut pts: Vec<&crate::bench::BenchPoint> = self.bench_points.iter().collect();
+        pts.sort_by(|a, b| a.rpm.total_cmp(&b.rpm));
         let power: Vec<[f64; 2]> = pts.iter().map(|p| [p.rpm, p.result.power / 1e3]).collect();
         let pmax = power.iter().map(|p| p[1]).fold(1.0, f64::max);
         let tmax = pts.iter().map(|p| p.result.torque).fold(1.0, f64::max);
         // Torque drawn scaled onto the power axis; the right axis shows its own values.
         let k = pmax / tmax;
         let torque: Vec<[f64; 2]> = pts.iter().map(|p| [p.rpm, p.result.torque * k]).collect();
+        let bsfc: Vec<[f64; 2]> = pts.iter().filter(|p| p.result.bsfc.is_finite()).map(|p| [p.rpm, p.result.bsfc]).collect();
+        ui.spacing_mut().item_spacing.y = 2.0;
         ui.horizontal(|ui| {
-            ui.add_space((ui.available_width() / 2.0 - 110.0).max(0.0));
-            legend_chip(ui, ACCENT, "Puissance (kW)");
-            ui.add_space(14.0);
-            legend_chip(ui, ACCENT2, "Couple (N·m)");
+            legend_chip(ui, accent(), "kW");
+            legend_chip(ui, accent2(), "N·m");
+            legend_chip(ui, good(), "g/kWh");
         });
+        let h = ui.available_height();
+        let link = ui.id().with("bench_rpm_axis");
+        let one = |c: Color32, name: &'static str, v: Vec<[f64; 2]>| Line::new(name, PlotPoints::from(v)).color(c).width(2.0_f32);
         Plot::new("curves")
-            .x_axis_label("Régime (tr/min)")
+            .height(h * 0.6)
+            .link_axis(link, [true, false])
+            .show_axes([false, true])
             .custom_y_axes(vec![
-                AxisHints::new_y().label("Puissance (kW)"),
-                AxisHints::new_y()
-                    .label("Couple (N·m)")
-                    .placement(HPlacement::Right)
-                    .formatter(move |m, _| format!("{:.0}", m.value / k)),
+                AxisHints::new_y().min_thickness(Y_AXIS_W),
+                AxisHints::new_y().min_thickness(Y_AXIS_W).placement(HPlacement::Right).formatter(move |m, _| format!("{:.0}", m.value / k)),
             ])
             .show(ui, |pl| {
-                pl.line(
-                    Line::new("Puissance (kW)", PlotPoints::from(power))
-                        .color(ACCENT)
-                        .width(2.0_f32),
-                );
-                pl.line(
-                    Line::new("Couple (N·m)", PlotPoints::from(torque))
-                        .color(ACCENT2)
-                        .width(2.0_f32),
-                );
+                pl.line(one(accent(), "Puissance (kW)", power));
+                pl.line(one(accent2(), "Couple (N·m)", torque));
             });
-    }
-
-    fn pane_bsfc(&mut self, ui: &mut egui::Ui) {
-        let pts: Vec<[f64; 2]> = self
-            .bench_points
-            .iter()
-            .filter(|p| p.result.bsfc.is_finite())
-            .map(|p| [p.rpm, p.result.bsfc])
-            .collect();
-        if pts.is_empty() {
-            ui.label("Pas encore de point de banc.");
-            return;
-        }
         Plot::new("bsfc")
-            .x_axis_label("Régime (tr/min)")
-            .y_axis_label("g/kWh")
-            .show(ui, |pl| {
-                pl.line(
-                    Line::new("CSE", PlotPoints::from(pts))
-                        .color(GOOD)
-                        .width(2.0_f32),
-                );
-            });
+            .height(h * 0.4 - 2.0)
+            .link_axis(link, [true, false])
+            .custom_y_axes(vec![AxisHints::new_y().min_thickness(Y_AXIS_W), AxisHints::new_y().min_thickness(Y_AXIS_W).placement(HPlacement::Right).formatter(|_, _| String::new())])
+            .show(ui, |pl| pl.line(one(good(), "Conso. spécifique (g/kWh)", bsfc)));
     }
 
     fn pane_realtime(&mut self, ui: &mut egui::Ui) {
@@ -856,18 +974,18 @@ impl App {
         }
         let t_end = self.history.back().map(|h| h.t).unwrap_or(0.0);
         let series: [Series; 5] = [
-            ("Régime (×100 tr/min)", ACCENT, |h| h.rpm / 100.0),
-            ("Puissance (kW)", ACCENT2, |h| h.power),
+            ("Régime (×100 tr/min)", accent(), |h| h.rpm / 100.0),
+            ("Puissance (kW)", accent2(), |h| h.power),
             ("Couple (N·m)", Color32::from_rgb(190, 120, 255), |h| h.torque),
-            ("Temp. liquide (°C)", WARN, |h| h.coolant),
-            ("Temp. huile (°C)", GOOD, |h| h.oil),
+            ("Temp. liquide (°C)", warn(), |h| h.coolant),
+            ("Temp. huile (°C)", good(), |h| h.oil),
         ];
         let legend_w = 170.0;
-        let plot_w = (ui.available_width() - legend_w - 8.0).max(120.0);
+        let plot_w = (ui.available_width() - legend_w - 8.0).max(100.0);
         let h = ui.available_height();
         ui.horizontal(|ui| {
             ui.allocate_ui(egui::vec2(plot_w, h), |ui| {
-                Plot::new("realtime").x_axis_label("Temps (s)").show(ui, |pl| {
+                Plot::new("realtime").x_axis_label("Temps (s)").y_axis_min_width(Y_AXIS_W).show(ui, |pl| {
                     for (k, (name, col, f)) in series.iter().enumerate() {
                         if self.rt_series[k] {
                             let pts: Vec<[f64; 2]> = self.history.iter().map(|s| [s.t - t_end, f(s)]).collect();
@@ -884,7 +1002,7 @@ impl App {
                         let (r, resp) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::click());
                         if on {
                             ui.painter().rect_filled(r, 3.0, *col);
-                            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, ic::CHECK, egui::FontId::proportional(11.0), Color32::from_rgb(10, 15, 26));
+                            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, ic::CHECK, egui::FontId::proportional(11.0), bg());
                         } else {
                             ui.painter().rect_stroke(r, 3.0, egui::Stroke::new(1.5_f32, *col), egui::StrokeKind::Inside);
                         }
@@ -994,7 +1112,7 @@ impl App {
                 for (path, name) in &entries {
                     let fav = self.prefs.favorites.contains(path);
                     if ui
-                        .add(egui::Button::new(RichText::new(ic::STAR).size(16.0).color(if fav { WARN } else { MUTED })).frame(false))
+                        .add(egui::Button::new(RichText::new(ic::STAR).size(16.0).color(if fav { warn() } else { muted() })).frame(false))
                         .on_hover_text("Favori")
                         .clicked()
                     {
@@ -1006,7 +1124,7 @@ impl App {
                         .unwrap_or_default();
                     ui.vertical(|ui| {
                         ui.label(RichText::new(name).strong());
-                        ui.label(RichText::new(file).color(MUTED).size(11.5));
+                        ui.label(RichText::new(file).color(muted()).size(11.5));
                     });
                     if ui.button(format!("{}  Ouvrir", ic::ARROW_SQUARE_OUT)).clicked() {
                         open = Some(path.clone());
@@ -1030,8 +1148,8 @@ impl App {
     fn pane_controls(&mut self, ui: &mut egui::Ui) {
         let pad = self.input.pad_name.clone();
         ui.label(match &pad {
-            Some(n) => RichText::new(format!("Manette : {n}")).color(GOOD),
-            None => RichText::new("Aucune manette détectée").color(MUTED),
+            Some(n) => RichText::new(format!("Manette : {n}")).color(good()),
+            None => RichText::new("Aucune manette détectée").color(muted()),
         });
         ui.add_space(4.0);
         let capture = self.input.capture;
@@ -1133,5 +1251,5 @@ impl App {
 const PAD_HINT: &[&str] = &crate::input::PAD_BUTTONS;
 
 fn wait(ui: &mut egui::Ui) {
-    ui.label(RichText::new("En attente de la simulation…").color(ACCENT));
+    ui.label(RichText::new("En attente de la simulation…").color(accent()));
 }

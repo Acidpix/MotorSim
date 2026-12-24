@@ -40,6 +40,8 @@ pub struct View3dPrefs {
     pub gas: bool,
     /// Flame fronts.
     pub flame: bool,
+    /// Bare metals: no data colour at all (gas, walls, flame), only the incandescence of hot walls.
+    pub metal: bool,
     /// Lens focal length, mm.
     pub focal_mm: f32,
     /// Photorealistic rendering (path tracing) instead of the real-time view.
@@ -80,6 +82,7 @@ impl Default for View3dPrefs {
             glow: true,
             gas: true,
             flame: true,
+            metal: false,
             focal_mm: 50.0,
             path_traced: false,
             max_spp: 1024,
@@ -136,10 +139,10 @@ impl View3dPrefs {
         SceneOptions {
             section: self.section,
             camera,
-            gas: self.gas,
-            wall_colors,
+            gas: self.gas && !self.metal,
+            wall_colors: wall_colors && !self.metal,
             glow: self.glow,
-            flame: self.flame,
+            flame: self.flame && !self.metal,
             visible: self.visible,
             reference_luminance: 0.6 * 1.2 * 2f32.powf(self.ev100(env_lux)),
         }
@@ -402,7 +405,7 @@ impl View3d {
             for v in [cam.position.x, cam.position.y, cam.position.z, cam.target.x, cam.target.y, cam.target.z, cam.focal_mm, cam.f_number, settings.ev100, settings.env_yaw] {
                 v.to_bits().hash(&mut h);
             }
-            (snap.time.to_bits(), snap.theta.to_bits(), size, prefs.bounces, prefs.section, prefs.glow, prefs.flame, wall_colors, color_by as u8, prefs.visible, prefs.gas).hash(&mut h);
+            (snap.time.to_bits(), snap.theta.to_bits(), size, prefs.bounces, prefs.section, prefs.glow, prefs.flame, wall_colors, color_by as u8, prefs.visible, prefs.gas, prefs.metal).hash(&mut h);
             (prefs.background_blur.to_bits(), settings.env_intensity.to_bits(), format!("{:?}", prefs.background)).hash(&mut h);
             let key = h.finish() | 1;
             let changed = key != t.key;

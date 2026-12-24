@@ -69,6 +69,7 @@ pub fn pv(ui: &mut egui::Ui, trace: &[TracePoint], current: Option<(f64, f64)>) 
     };
     let pts: Vec<[f64; 2]> = trace.iter().map(|t| map(t.v, t.p)).collect();
     let mut plot = Plot::new("pv_plot")
+        .y_axis_min_width(42.0)
         .height(ui.available_height().max(180.0))
         .x_axis_label("V (cm³)")
         .y_axis_label("p (bar)")
@@ -105,6 +106,7 @@ pub fn p_theta(ui: &mut egui::Ui, trace: &[TracePoint], current_angle: Option<f6
     let xb: Vec<[f64; 2]> = trace.iter().map(|t| [t.angle_deg, t.x_b]).collect();
     let link = ui.id().with("ptheta_link");
     Plot::new("ptheta_p")
+        .y_axis_min_width(42.0)
         .height(total * 0.62)
         .x_axis_label("° ATDC")
         .y_axis_label("p (bar)")
@@ -118,6 +120,7 @@ pub fn p_theta(ui: &mut egui::Ui, trace: &[TracePoint], current_angle: Option<f6
             }
         });
     Plot::new("ptheta_xb")
+        .y_axis_min_width(42.0)
         .height(total * 0.3)
         .x_axis_label("° ATDC")
         .y_axis_label("burned fraction")
@@ -146,6 +149,7 @@ pub fn flows(ui: &mut egui::Ui, trace: &[TracePoint]) {
     };
     let link = ui.id().with("flows_link");
     Plot::new("flows_lift")
+        .y_axis_min_width(42.0)
         .height(total * 0.45)
         .y_axis_label("valve lift (mm)")
         .legend(Legend::default())
@@ -155,6 +159,7 @@ pub fn flows(ui: &mut egui::Ui, trace: &[TracePoint]) {
             pui.line(line("exhaust", series(&|t| t.lift_exhaust * 1e3), RED));
         });
     Plot::new("flows_mdot")
+        .y_axis_min_width(42.0)
         .height(total * 0.45)
         .x_axis_label("° ATDC")
         .y_axis_label("mass flow (g/s)")

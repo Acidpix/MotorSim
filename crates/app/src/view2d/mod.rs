@@ -42,9 +42,9 @@ pub fn head_top(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot)
     head::draw(ui, geom, snap);
 }
 
-/// Intake and exhaust ducts coloured by the gas state of every cell.
-pub fn ducts(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opts: &ViewOptions) {
-    ducts::draw(ui, geom, snap, opts);
+/// Intake and exhaust ducts coloured by the gas state of every cell. Returns the cylinder clicked.
+pub fn ducts(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opts: &ViewOptions) -> Option<usize> {
+    ducts::draw(ui, geom, snap, opts)
 }
 
 /// Circular valve-timing diagram with the current crank angle.
@@ -67,6 +67,7 @@ mod tests {
         EngineGeometry {
             bore: 0.08,
             dome_height: 0.0,
+            silencers: vec![],
             stroke: 0.09,
             rod_length: 0.15,
             pin_offset: 0.0,

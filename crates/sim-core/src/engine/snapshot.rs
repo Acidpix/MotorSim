@@ -1,7 +1,7 @@
 //! Engine state for display (architecture §2, "indépendance 2D"): `sim-core` exposes numbers and an
 //! abstract geometry; all drawing happens in the application.
 
-use super::ducts::{DuctHeat, DuctLink, PerforateTarget};
+use super::ducts::{DuctHeat, DuctLink};
 use super::sim::{CycleResult, Engine};
 use crate::cylinder::ZoneMode;
 use crate::flow::face::End;
@@ -196,14 +196,14 @@ pub struct EngineGeometry {
     pub volumes: Vec<(String, f64)>,
     /// Duct graph connections.
     pub links: Vec<LinkGeom>,
-    /// Perforated pipes and the volume around them (silencers): `(pipe, volume)`.
-    pub perforates: Vec<(usize, usize)>,
     /// Volumes that cool their gas (intercoolers).
     pub coolers: Vec<usize>,
     /// Turbochargers, in the order of [`EngineSnapshot::turbos`].
     pub turbos: Vec<TurboGeom>,
     /// Air-cooled engine (finned barrels and heads).
     pub air_cooled: bool,
+    /// Silencers: perforated sections of pipes.
+    pub silencers: Vec<SilencerGeom>,
     /// Cylinders: firing angle (rad), bank, position along the crankshaft (m).
     pub cylinders: Vec<CylinderGeom>,
     /// Angle between the banks, rad (0 for an inline engine, π for a flat engine).
@@ -213,6 +213,17 @@ pub struct EngineGeometry {
     /// Valve events in degrees relative to firing TDC: (intake opening, intake closing, exhaust
     /// opening, exhaust closing), as lift-off / seating angles.
     pub valve_events_deg: [f64; 4],
+}
+
+/// A perforated pipe section and what surrounds it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SilencerGeom {
+    /// Perforated pipe.
+    pub pipe: usize,
+    /// Shell volume (`None`: the outside is another pipe).
+    pub shell: Option<usize>,
+    /// Start and end of the section, m from the left end.
+    pub range: (f64, f64),
 }
 
 /// Place of one cylinder.
@@ -396,6 +407,21 @@ impl Engine {
                 })
                 .unwrap_or_default(),
             volumes: self.ducts.as_ref().map(|d| d.sys.volumes.iter().map(|v| (v.name.clone(), v.volume)).collect()).unwrap_or_default(),
+            silencers: self
+                .ducts
+                .as_ref()
+                .map(|d| {
+                    d.sys
+                        .perforates
+                        .iter()
+                        .map(|f| SilencerGeom {
+                            pipe: f.pipe,
+                            shell: if let super::ducts::PerforateTarget::Volume(v) = f.target { Some(v) } else { None },
+                            range: f.range,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             links: self
                 .ducts
                 .as_ref()
@@ -417,20 +443,6 @@ impl Engine {
                             DuctLink::Compressor { a, b, turbo } => LinkGeom::Turbo { turbo: *turbo, turbine: false, a: port(a), b: port(b) },
                             DuctLink::Turbine { a, b, turbo } => LinkGeom::Turbo { turbo: *turbo, turbine: true, a: port(a), b: port(b) },
                             DuctLink::Valve { a, b, .. } => LinkGeom::Orifice { a: port(a), b: port(b) },
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-            perforates: self
-                .ducts
-                .as_ref()
-                .map(|d| {
-                    d.sys
-                        .perforates
-                        .iter()
-                        .filter_map(|p| match p.target {
-                            PerforateTarget::Volume(v) => Some((p.pipe, v)),
-                            _ => None,
                         })
                         .collect()
                 })

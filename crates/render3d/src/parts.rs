@@ -3,7 +3,7 @@
 //! turbocharger wheels are the simulated ones; bolts, beads, clamps and ribs are illustrative **[S]**.
 
 use crate::mesh::Mesh;
-use crate::route::{BOX_ROUND, Element, ElementKind, Layout, Port, RoutedPipe, Shape, turbo_spacing};
+use crate::route::{BOX_ROUND, Element, ElementKind, Layout, Port, RoutedPipe, Shape, silencer_edge, turbo_spacing};
 use crate::sdf::{Prim, Solid};
 use glam::{Mat4, Quat, Vec2, Vec3};
 use sim_core::engine::snapshot::{EngineGeometry, TurboGeom};
@@ -630,20 +630,20 @@ fn element(geom: &EngineGeometry, layout: &Layout, e: &Element, detail: Detail) 
             }
             ElementKind::Silencer { volume } => {
                 let (r, h) = (e.half.x, e.half.z);
-                let core = layout.pipes.iter().enumerate().find(|(i, _)| geom.perforates.contains(&(*i, volume)));
+                let core = layout.pipes.iter().enumerate().find(|(i, _)| geom.silencers.iter().any(|s| s.pipe == *i && s.shell == Some(volume)));
                 let ri = core.and_then(|(i, p)| p.as_ref().map(|p| 0.5 * p.d[0].max(p.d[1]) + geom.pipes[i].wall_thickness as f32)).unwrap_or(0.4 * r);
                 let src = core.map(|(i, _)| Source::PipeEnd(i, false)).unwrap_or(Source::None);
                 // Rolled can with dished ends; the inside follows at the sheet thickness.
-                let c = (0.18 * h).min(0.8 * (r - ri));
+                let c = silencer_edge(r, ri, h);
                 let prof = |g: f32| -> Vec<(f32, f32)> {
-                    let mut v = vec![(ri, -h + g)];
-                    v.extend((0..=8).map(|k| { let a = FRAC_PI_2 * k as f32 / 8.0; (r - g - c + c * a.sin(), -h + g + c * (1.0 - a.cos())) }));
-                    v.extend((0..=8).rev().map(|k| { let a = FRAC_PI_2 * k as f32 / 8.0; (r - g - c + c * a.sin(), h - g - c * (1.0 - a.cos())) }));
-                    v.push((ri, h - g));
+                    let mut v = vec![(ri, -h - g)];
+                    v.extend((0..=8).map(|k| { let a = FRAC_PI_2 * k as f32 / 8.0; (r + g - c + c * a.sin(), -h - g + c * (1.0 - a.cos())) }));
+                    v.extend((0..=8).rev().map(|k| { let a = FRAC_PI_2 * k as f32 / 8.0; (r + g - c + c * a.sin(), h + g - c * (1.0 - a.cos())) }));
+                    v.push((ri, h + g));
                     v
                 };
-                out.push(part(Mesh::lathe_smooth(&prof(0.0), detail.segments(72)).transformed(f), Finish::Wall(WallMaterial::StainlessSteel), src, Group::Ducts));
-                out.push(Part { inside: true, volume: Some(volume), ..part(Mesh::lathe_smooth(&prof(0.0012), segs).flipped().transformed(f), Finish::Wall(WallMaterial::StainlessSteel), src, Group::Ducts) });
+                out.push(part(Mesh::lathe_smooth(&prof(0.0012), detail.segments(72)).transformed(f), Finish::Wall(WallMaterial::StainlessSteel), src, Group::Ducts));
+                out.push(Part { inside: true, volume: Some(volume), ..part(Mesh::lathe_smooth(&prof(0.0), detail.segments(72)).flipped().transformed(f), Finish::Wall(WallMaterial::StainlessSteel), src, Group::Ducts) });
                 let mut seams = Mesh::default();
                 for s in [-1.0f32, 1.0] {
                     seams.append(&weld(ri, segs).transformed(Mat4::from_translation(Vec3::Z * s * h)));
