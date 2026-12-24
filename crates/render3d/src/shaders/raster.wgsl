@@ -11,7 +11,7 @@ struct Globals {
     plane: vec4<f32>,
     // x: section active, y: environment intensity, z: environment yaw, w: last mip level
     params: vec4<f32>,
-    // x, y: viewport size in pixels
+    // x, y: viewport size in pixels, z: rim of the clear parts
     viewport: vec4<f32>,
     // bottom colour, 1: replaces the environment; top colour, blur of the environment
     bg0: vec4<f32>,
@@ -138,13 +138,15 @@ fn fs_main(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32
         if (cut) {
             // Cut face of a solid: flat, facing the removed half, hatched at 45° on screen.
             n = normalize(g.plane.xyz);
-            let h = fract((i.clip.x + i.clip.y) / 10.0);
-            base = mix(vec3<f32>(0.62, 0.63, 0.65), base, 0.25);
-            if (h < 0.14 && GAS.d.y > 0.5) {
-                base = base * 0.45;
+            if ((flags & 16u) == 0u) {
+                let h = fract((i.clip.x + i.clip.y) / (10.0 * GAS.d.z));
+                base = mix(vec3<f32>(0.62, 0.63, 0.65), base, 0.25);
+                if (h < 0.14) {
+                    base = base * (1.0 - GAS.d.y);
+                }
             }
             metallic = 0.0;
-            rough = 0.9;
+            rough = select(0.9, 0.35, (flags & 16u) != 0u);
             emission = vec3<f32>(0.0);
         } else {
             n = -n;
@@ -160,6 +162,7 @@ fn fs_main(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32
     // main lights (an approximation of the cosine-weighted irradiance).
     let diff = base * (1.0 - metallic) * env(n, max(top - 4.0, 0.0));
     var color = diff + spec + emission;
+    var veil = 0.0;
     if ((flags & 8u) != 0u && front) {
         // Inside of a duct, through its gas. Axis of the tube: the direction along the surface in
         // which the cell coordinate grows.
@@ -179,11 +182,13 @@ fn fs_main(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32
         }
         let m = duct_film(gas, glow, n, v, ax, r, reach, i.world);
         color = color * m.t + m.e;
+        // Thick gas hides what is behind a clear wall.
+        veil = 1.0 - m.t;
     }
     var alpha = i.base.a;
     if ((flags & 4u) != 0u) {
         // Ghost housing: rim-lit, nearly clear face-on.
-        alpha = clamp(i.base.a + 0.6 * pow(1.0 - nv, 3.0), 0.0, 0.85);
+        alpha = max(clamp(i.base.a + g.viewport.z * pow(1.0 - nv, 3.0), 0.0, 0.95), veil);
     }
     return vec4<f32>(color, alpha);
 }

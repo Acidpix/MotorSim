@@ -16,6 +16,8 @@ const F_TWO_SIDED: u32 = 2;
 const F_GLASS: u32 = 4;
 const F_PASS: u32 = 8;
 const F_GAS: u32 = 16;
+const F_FILM: u32 = 32;
+const F_LIQUID: u32 = 64;
 
 /// Most motion-blur poses per image.
 pub const MAX_SLICES: usize = 16;
@@ -105,7 +107,7 @@ pub struct PathTracer {
 
 /// Instance data of the path tracer for a scene instance, or `None` if it is not drawn (raster-only
 /// translucent data such as the gas in the cylinders).
-fn pt_instance(i: &Instance, root: u32, cell_offset: u32) -> Option<PtInstance> {
+fn pt_instance(i: &Instance, root: u32, cell_offset: u32, tint: [f32; 3]) -> Option<PtInstance> {
     let m = &i.material;
     let mut f = 0;
     let (mut base, mut metallic, mut rough, mut ior) = (m.base, m.metallic, m.roughness, m.ior);
@@ -118,11 +120,16 @@ fn pt_instance(i: &Instance, root: u32, cell_offset: u32) -> Option<PtInstance> 
     if m.flags & flags::GAS != 0 {
         f |= F_GAS;
     }
-    if m.flags & flags::GHOST != 0 {
-        // X-ray housings become clear glass (n = 1.5, crown glass).
+    if m.flags & flags::LIQUID != 0 {
+        f |= F_LIQUID;
+    }
+    if m.flags & flags::FILM != 0 {
+        f |= F_FILM;
+    } else if m.flags & flags::GHOST != 0 {
+        // Clear parts become glass.
         f |= F_GLASS;
-        ior = 1.5;
-        base = [0.96, 0.98, 1.0];
+        ior = m.ior.max(1.0001);
+        base = tint;
         metallic = 0.0;
         rough = 0.0;
     } else if m.ior > 0.0 {
@@ -438,7 +445,7 @@ impl PathTracer {
             let mut hw: Vec<wgpu::TlasInstance> = Vec::new();
             for i in &f.instances {
                 let Some(m) = self.meshes.get(i.mesh as usize).copied() else { continue };
-                if let Some(p) = pt_instance(i, if self.hw { m.tris[0] } else { m.root }, cells.len() as u32) {
+                if let Some(p) = pt_instance(i, if self.hw { m.tris[0] } else { m.root }, cells.len() as u32, f.glass) {
                     if self.hw {
                         let Some(blas) = self.hw_blas.get(i.mesh as usize).and_then(|b| b.as_ref()) else { continue };
                         let t = i.transform.transpose().to_cols_array();

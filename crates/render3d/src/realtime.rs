@@ -285,7 +285,7 @@ impl Realtime {
         self.particles.advance(gpu, &mut enc, &frame.flow, &frame.gas, &frame.particles);
         let (projection, view) = (camera.projection(aspect), camera.view());
         let shift = Mat4::from_translation(Vec3::new(-2.0 * jitter[0] / traced[0] as f32, 2.0 * jitter[1] / traced[1] as f32, 0.0));
-        let bind = self.particles.view_over(gpu, shift * projection * view, camera.position, frame.plane, traced[1] as f32, exposure, fwd_of(&camera), &im.depth);
+        let bind = self.particles.view_over(gpu, shift * projection * view, camera.position, frame.plane.filter(|_| frame.particles.cut), traced[1] as f32, exposure, fwd_of(&camera), &im.depth);
         if let Some(b) = &bind {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("realtime particles"),

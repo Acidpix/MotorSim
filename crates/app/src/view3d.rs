@@ -94,6 +94,10 @@ pub struct View3dPrefs {
     pub env_intensity: f32,
     /// Fineness of the duct meshes (1: normal).
     pub detail: f32,
+    /// Opacity of the data colours in clear ducts and cylinders.
+    pub colour_opacity: f32,
+    /// Surface states.
+    pub surfaces: render3d::surfaces::Surfaces,
     /// Families of parts shown.
     pub visible: Visible,
     /// Trace rays on the RT cores when the card has them (otherwise the software traversal).
@@ -136,6 +140,8 @@ impl Default for View3dPrefs {
             background_blur: 0.25,
             env_intensity: 1.0,
             detail: 1.0,
+            colour_opacity: 0.35,
+            surfaces: Default::default(),
             visible: Visible::default(),
             rt_cores: true,
             recent_hdri: Vec::new(),
@@ -201,6 +207,8 @@ impl View3dPrefs {
             wall_colors,
             glow: self.glow,
             flame: self.flame,
+            colour_opacity: self.colour_opacity,
+            surfaces: self.surfaces,
             visible: self.visible,
             reference_luminance: 0.6 * 1.2 * 2f32.powf(self.ev100(env_lux)),
         }
@@ -262,6 +270,43 @@ struct Live {
     key: u64,
 }
 
+/// Section plane that follows the camera: it changes side only once the camera is well past the
+/// plane, and slides out of the engine and back in from the other side instead of jumping.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Follow {
+    section: Section,
+    /// The side of the normal is removed.
+    normal: bool,
+    /// Progress of a change of side, 0..1.
+    turning: Option<f32>,
+}
+
+/// Camera elevation over the plane at which the followed side changes (sine): the plane is seen
+/// from behind by about 10°.
+const FOLLOW_MARGIN: f32 = 0.17;
+/// Length of the change, s.
+const FOLLOW_TIME: f32 = 0.7;
+
+impl Follow {
+    /// Advances by `dt` seconds for a camera seen from the plane under the sine `s` of its angle.
+    /// Returns the side to remove and the shift of the plane towards that side, as a fraction of
+    /// the way out of the engine.
+    fn step(&mut self, s: f32, dt: f32) -> (bool, f32) {
+        let behind = if self.normal { s < -FOLLOW_MARGIN } else { s > FOLLOW_MARGIN };
+        if self.turning.is_none() && behind {
+            self.turning = Some(0.0);
+        }
+        let Some(t) = self.turning else { return (self.normal, 0.0) };
+        let n = t + dt.min(0.1) / FOLLOW_TIME;
+        if t < 0.5 && n >= 0.5 {
+            self.normal = !self.normal;
+        }
+        self.turning = (n < 1.0).then_some(n);
+        let x = if n < 0.5 { 2.0 * n } else { (2.0 - 2.0 * n).max(0.0) };
+        (self.normal, x * x * (3.0 - 2.0 * x))
+    }
+}
+
 /// GPU state of the 3D view.
 pub struct View3d {
     gpu: Gpu,
@@ -299,6 +344,9 @@ pub struct View3d {
     pub dragged_cut: Option<f32>,
     /// The handle is being dragged.
     dragging_cut: bool,
+    follow: Option<Follow>,
+    /// Cylinder followed by the last image.
+    focus: usize,
     /// The image on screen belongs to a renderer that is gone.
     texture_stale: bool,
 }
@@ -334,6 +382,8 @@ impl View3d {
             override_cut: None,
             dragged_cut: None,
             dragging_cut: false,
+            follow: None,
+            focus: 0,
             texture_stale: false,
         }
     }
@@ -351,6 +401,24 @@ impl View3d {
     /// The camera of the interactive orbit.
     pub fn orbit_camera(&self, prefs: &View3dPrefs) -> Camera {
         Camera { f_number: prefs.f_number, ..self.orbit.camera() }
+    }
+
+    /// Side of a section plane the camera is on.
+    pub fn facing_side(&self, section: Section, cut: &render3d::scene::SectionCut) -> render3d::scene::CutSide {
+        use render3d::scene::CutSide;
+        let Some(b) = &self.scene else { return CutSide::Normal };
+        let (n, p) = b.scene.section_reference(section, cut, self.focus);
+        if (self.orbit.camera().position - p - n * cut.offset).dot(n) >= 0.0 { CutSide::Normal } else { CutSide::Opposite }
+    }
+
+    /// The side now kept by `cut`.
+    pub fn opposite_side(&self, cut: &render3d::scene::SectionCut) -> render3d::scene::CutSide {
+        use render3d::scene::CutSide;
+        match cut.removed {
+            CutSide::Normal => CutSide::Opposite,
+            CutSide::Opposite => CutSide::Normal,
+            CutSide::Camera => if self.follow.is_some_and(|f| f.normal) { CutSide::Opposite } else { CutSide::Normal },
+        }
     }
 
     /// Asks for the camera to frame the engine again.
@@ -473,6 +541,29 @@ impl View3d {
         if let Some(c) = self.override_cut.take() {
             c.apply(&mut opts.cut);
         }
+        self.focus = snap.focus;
+        if prefs.section.is_cut() && opts.cut.removed == render3d::scene::CutSide::Camera {
+            let (n, p) = scene.section_reference(opts.section, &opts.cut, snap.focus);
+            let p = p + n * opts.cut.offset;
+            let s = (cam.position - p).normalize_or_zero().dot(n);
+            let f = self.follow.get_or_insert(Follow { section: opts.section, normal: s >= 0.0, turning: None });
+            if f.section != opts.section {
+                *f = Follow { section: opts.section, normal: s >= 0.0, turning: None };
+            }
+            let (normal, out) = f.step(s, ui.input(|i| i.stable_dt));
+            if f.turning.is_some() {
+                ui.ctx().request_repaint();
+            }
+            // Way out of the engine on the removed side.
+            let (lo, hi) = scene.core_bounds();
+            let (c, h) = ((lo + hi) * 0.5, (hi - lo) * 0.5);
+            let side = if normal { 1.0 } else { -1.0 };
+            let way = (side * (c - p).dot(n) + h.dot(n.abs())).max(0.0) + 0.02;
+            opts.cut.offset += side * way * out;
+            opts.cut.removed = if normal { render3d::scene::CutSide::Normal } else { render3d::scene::CutSide::Opposite };
+        } else {
+            self.follow = None;
+        }
         // The handle first: it takes the drag from the camera.
         let handle = (prefs.cut_handle && prefs.section.is_cut()).then(|| cut_handle(ui, rect, scene, &opts, &cam, snap.focus, &mut self.dragging_cut, &mut self.dragged_cut)).flatten();
         let palette = AppPalette(color_by);
@@ -505,7 +596,7 @@ impl View3d {
                         l.env_gen = self.env_gen;
                     }
                     let mut h = std::collections::hash_map::DefaultHasher::new();
-                    (prefs.section, prefs.look, prefs.visible, format!("{:?}{:?}{:?}", prefs.cut.side, prefs.cut.clear_ducts, prefs.background)).hash(&mut h);
+                    (prefs.section, prefs.look, prefs.visible, format!("{:?}{:?}{:?}{:?}{:?}", opts.cut.removed, prefs.cut.clear_ducts, prefs.background, prefs.surfaces, prefs.colour_opacity)).hash(&mut h);
                     let key = h.finish();
                     if key != l.key {
                         r.reset();
@@ -553,7 +644,7 @@ impl View3d {
                 v.to_bits().hash(&mut h);
             }
             (snap.time.to_bits(), snap.theta.to_bits(), size, prefs.bounces, prefs.section, prefs.glow, prefs.flame, wall_colors, color_by as u8).hash(&mut h);
-            (prefs.visible, prefs.gas, prefs.look, format!("{:?}{:?}", opts.cut, prefs.medium)).hash(&mut h);
+            (prefs.visible, prefs.gas, prefs.look, format!("{:?}{:?}{:?}{:?}", opts.cut, prefs.medium, prefs.surfaces, prefs.colour_opacity)).hash(&mut h);
             (prefs.background_blur.to_bits(), settings.env_intensity.to_bits(), format!("{:?}", prefs.background)).hash(&mut h);
             let key = h.finish() | 1;
             let changed = key != t.key;
@@ -663,6 +754,28 @@ impl Drop for View3d {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_followed_plane_waits_then_slides_across_without_a_jump() {
+        let mut f = Follow { section: Section::Longitudinal, normal: true, turning: None };
+        // Around the plane nothing moves, whichever side the camera is on.
+        for s in [0.3, 0.05, -0.05, -0.15, 0.1] {
+            assert_eq!(f.step(s, 0.016), (true, 0.0));
+        }
+        // Well behind: out on one side, back in from the other.
+        let mut last = 0.0;
+        let mut turned = false;
+        for _ in 0..60 {
+            let (normal, out) = f.step(-0.5, 0.016);
+            assert!((out - last).abs() < 0.12, "jump from {last} to {out}");
+            if normal != !turned {
+                turned = true;
+                assert!(out > 0.85, "side changed inside the engine: {out}");
+            }
+            last = out;
+        }
+        assert!(turned && last == 0.0 && f.turning.is_none() && !f.normal);
+    }
 
     #[test]
     fn preferences_round_trip_and_read_older_files() {

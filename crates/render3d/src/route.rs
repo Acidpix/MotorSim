@@ -163,7 +163,7 @@ impl Obstacle {
 /// The engine as the ducts see it.
 pub struct Site<'a> {
     /// Port of a cylinder: `port(cylinder, exhaust)`.
-    pub port: &'a dyn Fn(usize, bool) -> PortSite,
+    pub port: &'a (dyn Fn(usize, bool) -> PortSite + Sync),
     /// Housings.
     pub obstacles: Vec<Obstacle>,
     /// Bounds of the engine.
@@ -216,6 +216,8 @@ struct Hub {
     ports: Option<Vec<(Vec3, Vec3)>>,
     /// Body as spheres, for contacts.
     body: Vec<(Vec3, f32)>,
+    /// Index of its element, for a vessel or a turbocharger.
+    element: Option<usize>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -240,6 +242,10 @@ impl Chain {
         let i = self.radii.partition_point(|r| r.0 < s).clamp(1, self.radii.len().max(2) - 1);
         let (Some(a), Some(b)) = (self.radii.get(i - 1), self.radii.get(i)) else { return 0.01 };
         a.1 + (b.1 - a.1) * ((s - a.0) / (b.0 - a.0).max(1e-9)).clamp(0.0, 1.0)
+    }
+    /// 1 for a pipe too short to bend, 0 from eight diameters on.
+    fn stiffness(&self) -> f32 {
+        (1.0 - self.len / (16.0 * self.radius(0.5 * self.len))).clamp(0.0, 1.0)
     }
     fn is_straight(&self, s: f32) -> bool {
         self.straight.iter().any(|&(a, b)| s > a && s < b)
@@ -365,6 +371,7 @@ pub fn turbo_spacing(g: &sim_core::engine::snapshot::TurboGeom, d: [f32; 4]) -> 
 /// Candidate place of a hub: cost, frame, world ports, paths of the arrivals.
 type Pose = (f32, Mat4, Vec<(Vec3, Vec3)>, Vec<Vec<Vec3>>);
 
+#[derive(Clone)]
 struct Placer<'a> {
     geom: &'a EngineGeometry,
     site: &'a Site<'a>,
@@ -373,6 +380,8 @@ struct Placer<'a> {
     elements: Vec<Element>,
     mouths: Vec<(Vec3, Vec3, f32)>,
     centre: Vec3,
+    /// Cap of the plenums that takes the inlets (`None`: whichever is cheaper there and then).
+    cap: Option<usize>,
 }
 
 fn pipe_d(g: &EngineGeometry, e: End) -> f32 {
@@ -455,7 +464,12 @@ impl Placer<'_> {
             let s = c.len * k as f32 / (n - 1) as f32;
             let r = c.radius(s);
             let engine = !(ends_on_engine[0] && s < r + 2.0 * GAP) && !(ends_on_engine[1] && c.len - s < r + 2.0 * GAP);
-            let e = self.clash(p, r, engine, &near, &[]) + 0.7 * (floor - p.z).max(0.0);
+            // A pipe leaves its own hub straight away: past its first bend it keeps clear of it.
+            let own = |k: usize, s: f32| -> f32 {
+                let Some(h) = c.hubs[k].filter(|_| s > 3.0 * r) else { return 0.0 };
+                self.hubs[h].body.iter().map(|&(q, rq)| r + rq + GAP - p.distance(q)).fold(0.0, f32::max)
+            };
+            let e = self.clash(p, r, engine, &near, &[]).max(own(0, s)).max(own(1, c.len - s)) + 0.7 * (floor - p.z).max(0.0);
             worst = worst.max(e);
             sum += e;
         }
@@ -618,7 +632,7 @@ impl Placer<'_> {
         let r = match b.shape {
             Shape::Box | Shape::Cooler => b.half.x.min(b.half.y),
             _ => b.half.x,
-        } + 0.003;
+        } + 0.007;
         let nz = ((b.half.z / r).ceil() as i32).max(1);
         let nx = if matches!(b.shape, Shape::Box | Shape::Cooler) { ((b.half.x / r).ceil() as i32).max(1) } else { 1 };
         let mut v = Vec::new();
@@ -626,6 +640,19 @@ impl Placer<'_> {
             for j in 0..nx {
                 let u = |k: i32, n: i32, h: f32| if n < 2 { 0.0 } else { (h - r).max(0.0) * (2.0 * k as f32 / (n - 1) as f32 - 1.0) };
                 v.push((f.transform_point3(Vec3::new(u(j, nx, b.half.x), 0.0, u(i, nz, b.half.z))), r));
+            }
+        }
+        if matches!(b.shape, Shape::Box | Shape::Cooler) {
+            // Rounded edges and corners, outside the big spheres.
+            let e = 1.3 * BOX_ROUND * b.half.min_element();
+            let (h, n) = (b.half - Vec3::splat(e), 4);
+            for i in 0..n {
+                let t = 2.0 * i as f32 / (n - 1) as f32 - 1.0;
+                for (s, q) in [(-1.0f32, -1.0f32), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
+                    for p in [Vec3::new(t, s, q), Vec3::new(s, t, q), Vec3::new(s, q, t)] {
+                        v.push((f.transform_point3(p * h), e));
+                    }
+                }
             }
         }
         v
@@ -766,7 +793,11 @@ impl Placer<'_> {
                 let ports: Vec<(Vec3, Vec3)> = body.ports.iter().map(|p| (f.transform_point3(p.0), f.transform_vector3(p.1))).collect();
                 let mut k = cost;
                 for (p, r) in Self::body_spheres(&body, &f) {
-                    k += 25.0 * self.clash(p, r, true, &placed, &[h]) + 8.0 * (self.site.bounds.0.z - 0.04 + r - p.z).max(0.0);
+                    k += 60.0 * self.clash(p, r, true, &placed, &[h]) + 8.0 * (self.site.bounds.0.z - 0.04 + r - p.z).max(0.0);
+                    if body.shape == Shape::Cooler {
+                        // In the air stream, not above the engine.
+                        k += 0.4 * (p.z - self.centre.z).max(0.0);
+                    }
                 }
                 for (i, p) in ports.iter().enumerate() {
                     if i != end {
@@ -793,6 +824,7 @@ impl Placer<'_> {
         let volume = if let HubKind::Volume(v) = self.hubs[h].kind { Some(v) } else { None };
         let list = self.hubs[h].ends.iter().zip(&ports).map(|(&e, p)| { let (d, wall) = self.end_d(e); Port { pos: p.0, out: p.1, d, wall } }).collect();
         self.elements.push(Element { kind: ElementKind::Vessel { volume, shape: body.shape }, frame: f, half: body.half, exhaust: self.hubs[h].exhaust, ports: list });
+        self.hubs[h].element = Some(self.elements.len() - 1);
         self.hubs[h].body = Self::body_spheres(&body, &f);
         self.hubs[h].ports = Some(ports);
         for (e, p) in paths {
@@ -814,6 +846,21 @@ impl Placer<'_> {
         let body = self.body(h, arrivals);
         let exhaust = self.hubs[h].exhaust;
         let plenum = body.shape == Shape::Plenum;
+        let mut bodies = vec![body.clone()];
+        if plenum {
+            // The same with the inlets on the other cap.
+            let mut other = body.clone();
+            for (i, p) in other.ports.iter_mut().enumerate() {
+                if !arrivals.contains(&i) && p.1.z.abs() > 0.5 {
+                    (p.0.z, p.1.z) = (-p.0.z, -p.1.z);
+                }
+            }
+            bodies.push(other);
+            if let Some(k) = self.cap {
+                bodies = vec![bodies.swap_remove(k)];
+            }
+        }
+        let stiff: Vec<f32> = ends.iter().map(|&e| self.chains[e.0].stiffness()).collect();
         let reach = self.reach(h);
         let placed = self.placed();
         let axes: Vec<Vec3> = if plenum { vec![Vec3::X] } else { directions() };
@@ -821,7 +868,7 @@ impl Placer<'_> {
         let (lo, hi) = self.site.bounds;
         let square = matches!(body.shape, Shape::Box | Shape::Cooler);
         // Cost of a pose from the port positions alone, and the ports.
-        let coarse = |f: &Mat4| -> (f32, Vec<(Vec3, Vec3)>) {
+        let coarse = |body: &Body, f: &Mat4| -> (f32, Vec<(Vec3, Vec3)>) {
             let (c, u) = (f.w_axis.truncate(), f.z_axis.truncate());
             let mut ports = body.ports.clone();
             for p in &mut ports {
@@ -836,12 +883,13 @@ impl Placer<'_> {
                 let (q, o) = ports[i];
                 let v = q - from[k].0;
                 let ratio = v.length() / lens[k];
-                cost += 40.0 * (ratio - 0.86).max(0.0) + 0.9 * (0.82 - ratio).max(0.0).powi(2);
+                let t = stiff[k];
+                cost += 40.0 * (ratio - 0.86 - 0.13 * t).max(0.0) + (0.9 + 14.0 * t) * (0.82 + 0.14 * t - ratio).max(0.0).powi(2);
                 let w = v.normalize_or(Vec3::Z);
-                cost += (0.12 * (1.0 - w.dot(from[k].1)) + 0.16 * (1.0 + w.dot(o))) / n.sqrt();
+                cost += ((0.12 + t) * (1.0 - w.dot(from[k].1)) + (0.16 + t) * (1.0 + w.dot(o))) / n.sqrt();
             }
-            for (p, r) in Self::body_spheres(&body, f) {
-                cost += 25.0 * self.clash(p, r, true, &placed, &[h]) + 8.0 * (lo.z - 0.04 + r - p.z).max(0.0);
+            for (p, r) in Self::body_spheres(body, f) {
+                cost += 40.0 * self.clash(p, r, true, &placed, &[h]) + 8.0 * (lo.z - 0.04 + r - p.z).max(0.0);
             }
             cost += self.reach_cost(&reach, &ports);
             if square {
@@ -851,6 +899,10 @@ impl Placer<'_> {
                 // Facing its cylinders.
                 let dx = arrivals.iter().enumerate().map(|(k, &i)| ports[i].0.x - from[k].0.x).sum::<f32>() / n;
                 cost += 12.0 * dx.abs();
+                // Over its own bank, so that the runners of a V do not cross.
+                if self.geom.bank_angle > 0.0 && from.iter().all(|p| p.0.y * from[0].0.y > 0.0) {
+                    cost += 10.0 * (body.half.x + 0.01 - c.y * mean.y.signum()).max(0.0);
+                }
             }
             cost += 0.5 * (c - c.clamp(lo, hi)).length();
             cost += if exhaust {
@@ -861,8 +913,9 @@ impl Placer<'_> {
             (cost, ports)
         };
         // The same with the real paths: contacts and length.
-        let full = |f: &Mat4| -> (f32, Vec<(Vec3, Vec3)>, Vec<Vec<Vec3>>) {
-            let (mut k, ports) = coarse(f);
+        let full = |body: &Body, f: &Mat4| -> (f32, Vec<(Vec3, Vec3)>, Vec<Vec<Vec3>>) {
+            let (mut k, ports) = coarse(body, f);
+            let spheres = Self::body_spheres(body, f);
             let mut paths = Vec::new();
             for (j, &i) in arrivals.iter().enumerate() {
                 let (c, b) = ends[j];
@@ -873,12 +926,20 @@ impl Placer<'_> {
                     reverse(&mut ch);
                     on.swap(0, 1);
                 }
-                k += self.path_cost(&ch, &path, &placed, on) / n + 400.0 * (length(&path) / lens[j] - 1.002).max(0.0);
+                k += self.path_cost(&ch, &path, &placed, on) / n;
+                // The body being placed is not known to `path_cost`.
+                let pts = resample(&path, 24);
+                let inside = pts.iter().enumerate().map(|(q, p)| {
+                    let s = lens[j] * q as f32 / 23.0;
+                    let r = ch.radius(s);
+                    if lens[j] - s < 3.0 * r { 0.0 } else { spheres.iter().map(|b| r + b.1 + GAP - p.distance(b.0)).fold(0.0, f32::max) }
+                }).fold(0.0, f32::max);
+                k += 25.0 * inside / n + 400.0 * (length(&path) / lens[j] - 1.002).max(0.0);
                 paths.push(path);
             }
             (k, ports, paths)
         };
-        let mut cands: Vec<(f32, Mat4)> = Vec::new();
+        let mut cands: Vec<(f32, usize, Mat4)> = Vec::new();
         for a in directions().into_iter().chain([Vec3::ZERO]) {
             for m in [0.3, 0.45, 0.6, 0.75, 0.9] {
                 for &u in &axes {
@@ -887,7 +948,7 @@ impl Placer<'_> {
                             // Room for the body itself behind its ports.
                             let c = mean + a * m * reachable + lat * 0.12 * reachable;
                             let f = frame(if plenum { c } else { c + u * body.half.z }, u, v);
-                            cands.push((coarse(&f).0, f));
+                            cands.extend(bodies.iter().enumerate().map(|(i, b)| (coarse(b, &f).0, i, f)));
                         }
                     }
                 }
@@ -895,12 +956,13 @@ impl Placer<'_> {
         }
         cands.sort_by(|a, b| a.0.total_cmp(&b.0));
         cands.truncate(30);
-        let mut cands: Vec<(f32, Mat4)> = cands.into_iter().map(|(_, f)| (full(&f).0, f)).collect();
+        let mut cands: Vec<(f32, usize, Mat4)> = cands.into_iter().map(|(_, i, f)| (full(&bodies[i], &f).0, i, f)).collect();
         cands.sort_by(|a, b| a.0.total_cmp(&b.0));
         cands.truncate(4);
         // Pattern search on the position around the best few.
-        let mut best: Option<Pose> = None;
-        for (mut k, mut f) in cands {
+        let mut best: Option<(usize, Pose)> = None;
+        for (mut k, i, mut f) in cands {
+            let body = &bodies[i];
             let mut step = 0.035f32;
             while step > 0.004 {
                 let mut moved = false;
@@ -909,7 +971,7 @@ impl Placer<'_> {
                 for (t, q) in shifts.into_iter().chain(turns.into_iter().filter(|_| !plenum)) {
                     let o = f.w_axis.truncate();
                     let g = Mat4::from_translation(o + t) * Mat4::from_quat(q) * Mat4::from_translation(-o) * f;
-                    let c = full(&g).0;
+                    let c = full(body, &g).0;
                     if c < k - 1e-4 {
                         (k, f) = (c, g);
                         moved = true;
@@ -919,12 +981,13 @@ impl Placer<'_> {
                     step *= 0.5;
                 }
             }
-            if best.as_ref().is_none_or(|b| k < b.0) {
-                let (_, ports, paths) = full(&f);
-                best = Some((k, f, ports, paths));
+            if best.as_ref().is_none_or(|b| k < b.1.0) {
+                let (_, ports, paths) = full(body, &f);
+                best = Some((i, (k, f, ports, paths)));
             }
         }
-        if let Some((_, f, ports, paths)) = best {
+        if let Some((i, (_, f, ports, paths))) = best {
+            let body = bodies.swap_remove(i);
             let inv = f.inverse();
             let local = ports.iter().map(|p| (inv.transform_point3(p.0), inv.transform_vector3(p.1))).collect();
             self.commit(h, Body { ports: local, ..body }, f, ends.into_iter().zip(paths).collect());
@@ -1010,6 +1073,7 @@ impl Placer<'_> {
             exhaust: true,
             ports: (0..4).map(|r| { let (pos, out) = world(r); Port { pos, out, d: d[r], wall: walls[r] } }).collect(),
         });
+        self.hubs[h].element = Some(self.elements.len() - 1);
         self.hubs[h].body = vec![
             (f.transform_point3(Vec3::ZERO), 0.62 * g.turbine_tip as f32 + 0.8 * d[0]),
             (f.transform_point3(Vec3::Z * 0.5 * zc), 0.6 * g.turbine_tip as f32),
@@ -1065,6 +1129,192 @@ fn smooth(p: &[Vec3], sub: usize) -> Vec<Vec3> {
     out
 }
 
+/// Second look at the places of the vessels and turbochargers. The first pass puts each one down
+/// before knowing the next; here each is adjusted in turn, by pattern search, with everything
+/// around it: its pipes must reach at their length and meet its ports squarely, nothing may touch.
+fn refine(pl: &mut Placer) {
+    let movable: Vec<usize> = (0..pl.hubs.len()).filter(|&h| pl.hubs[h].element.is_some()).collect();
+    let home: Vec<Vec3> = pl.hubs.iter().map(|h| h.element.map_or(Vec3::ZERO, |e| pl.elements[e].frame.w_axis.truncate())).collect();
+    for round in 0..10 {
+        let mut moved = false;
+        for &h in &movable {
+            let own: Vec<usize> = pl.hubs[h].ends.iter().map(|e| e.0).collect();
+            // Everything else: bodies, and the chains that end elsewhere.
+            let kept: Vec<Option<Vec<Vec3>>> = own.iter().map(|&c| pl.chains[c].path.take()).collect();
+            let body = std::mem::take(&mut pl.hubs[h].body);
+            let others = pl.placed();
+            for (&c, p) in own.iter().zip(kept) {
+                pl.chains[c].path = p;
+            }
+            pl.hubs[h].body = body;
+            let element = pl.hubs[h].element.unwrap();
+            let turbo = matches!(pl.hubs[h].kind, HubKind::Turbo(_));
+            let plenum = matches!(pl.elements[element].kind, ElementKind::Vessel { shape: Shape::Plenum, .. });
+            let start = pl.pose_cost(h, Mat4::IDENTITY, &others, home[h]);
+            let (mut best, mut at) = (start.0, Mat4::IDENTITY);
+            let origin = pl.elements[element].frame.w_axis.truncate();
+            let turned = |at: Mat4, axis: Vec3, angle: f32| {
+                let o = at.transform_point3(origin);
+                Mat4::from_translation(o) * Mat4::from_axis_angle(axis, angle) * Mat4::from_translation(-o) * at
+            };
+            let axes = [Vec3::X, Vec3::Y, Vec3::Z];
+            // Quarter turns first: the way round may be the problem.
+            if round < 3 && !plenum && !turbo {
+                for ax in axes {
+                    for q in [0.5 * PI, -0.5 * PI, PI] {
+                        let g = turned(Mat4::IDENTITY, ax, q);
+                        let c = pl.pose_cost(h, g, &others, home[h]).0;
+                        if c < best - 0.05 {
+                            (best, at) = (c, g);
+                        }
+                    }
+                }
+            }
+            // A short pipe leaves little choice: square in front of its other end, at every roll.
+            if round < 3 && !plenum && !turbo && best > 0.8 {
+                for (k, &(c, b)) in pl.hubs[h].ends.iter().enumerate() {
+                    let ch = &pl.chains[c];
+                    let Some((q, oq)) = pl.other_port((c, b)).filter(|_| ch.stiffness() > 0.0) else { continue };
+                    let (p, o) = pl.hubs[h].ports.as_ref().unwrap()[k];
+                    let turn = Mat4::from_quat(Quat::from_rotation_arc(o, -oq));
+                    for roll in 0..12 {
+                        let r = Mat4::from_axis_angle(oq, TAU * roll as f32 / 12.0) * turn;
+                        let g = Mat4::from_translation(q + oq * 0.97 * ch.len) * r * Mat4::from_translation(-p);
+                        let c = pl.pose_cost(h, g, &others, home[h]).0;
+                        if c < best {
+                            (best, at) = (c, g);
+                        }
+                    }
+                }
+            }
+            let mut step = if round == 0 { 0.08f32 } else { 0.03 };
+            while step > 0.002 {
+                let mut better = false;
+                for ax in axes {
+                    for s in [step, -step] {
+                        let mut tries = vec![Mat4::from_translation(ax * s) * at];
+                        // A plenum stays along its cylinders and rolls; a turbocharger shaft stays level.
+                        if !(plenum && ax != Vec3::X || turbo && ax != Vec3::Z) {
+                            tries.push(turned(at, ax, 5.0 * s));
+                        }
+                        for g in tries {
+                            let c = pl.pose_cost(h, g, &others, home[h]).0;
+                            if c < best - 1e-4 {
+                                (best, at) = (c, g);
+                                better = true;
+                            }
+                        }
+                    }
+                }
+                if !better {
+                    step *= 0.5;
+                }
+            }
+            if best < start.0 - 1e-3 {
+                moved = true;
+                let (_, ports, spheres, paths) = pl.pose_cost(h, at, &others, home[h]);
+                pl.hubs[h].ports = Some(ports);
+                pl.hubs[h].body = spheres;
+                let e = &mut pl.elements[element];
+                e.frame = at * e.frame;
+                for p in &mut e.ports {
+                    (p.pos, p.out) = (at.transform_point3(p.pos), at.transform_vector3(p.out).normalize());
+                }
+                for (c, p) in own.into_iter().zip(paths) {
+                    if p.is_some() {
+                        pl.chains[c].path = p;
+                    }
+                }
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+    // The free ends find their way again from where the vessels now are.
+    let open: Vec<usize> = (0..pl.hubs.len()).filter(|&h| matches!(pl.hubs[h].kind, HubKind::Open | HubKind::Closed) && !pl.hubs[h].ends.is_empty()).collect();
+    for &h in &open {
+        let c = pl.hubs[h].ends[0].0;
+        (pl.chains[c].path, pl.hubs[h].ports) = (None, None);
+    }
+    for &h in &open {
+        pl.place(h);
+    }
+}
+
+/// Cost, ports, body and paths (in the order of its ends) of a hub moved by some transform.
+type Moved = (f32, Vec<(Vec3, Vec3)>, Vec<(Vec3, f32)>, Vec<Option<Vec<Vec3>>>);
+
+impl Placer<'_> {
+    fn pose_cost(&self, h: usize, g: Mat4, others: &[(Vec3, f32, usize)], home: Vec3) -> Moved {
+        let hub = &self.hubs[h];
+        let e = &self.elements[hub.element.unwrap()];
+        let ports: Vec<(Vec3, Vec3)> = hub.ports.iter().flatten().map(|p| (g.transform_point3(p.0), g.transform_vector3(p.1).normalize())).collect();
+        let body: Vec<(Vec3, f32)> = hub.body.iter().map(|&(p, r)| (g.transform_point3(p), r)).collect();
+        let frame = g * e.frame;
+        let c = frame.w_axis.truncate();
+        let mut cost = 0.25 * c.distance(home);
+        let floor = self.site.bounds.0.z - 0.04;
+        let mut touch = 0.0f32;
+        for &(p, r) in &body {
+            touch = touch.max(self.clash(p, r, true, others, &[]));
+            cost += 4.0 * (floor + r - p.z).max(0.0);
+        }
+        cost += 90.0 * touch;
+        if let ElementKind::Vessel { shape, .. } = e.kind {
+            if matches!(shape, Shape::Box | Shape::Cooler) {
+                cost += 1.5 * (2.0 - frame.y_axis.truncate().abs().max_element() - frame.z_axis.truncate().abs().max_element());
+            }
+            if shape == Shape::Cooler {
+                cost += 1.0 * (c.z - self.centre.z).max(0.0);
+            }
+        }
+        let mut paths: Vec<Option<Vec<Vec3>>> = Vec::new();
+        for (&(ci, b), &(p, o)) in hub.ends.iter().zip(&ports) {
+            let ch = &self.chains[ci];
+            let far = ch.hubs[usize::from(!b)];
+            let loose = far.is_none_or(|k| matches!(self.hubs[k].kind, HubKind::Open | HubKind::Closed));
+            let on = self.on_engine(ci);
+            if loose {
+                // Traced again at the end: it needs a way out, to the rear for an exhaust.
+                let r = 0.5 * self.end_d((ci, b)).0;
+                for a in [3.0, 6.0, 10.0] {
+                    cost += 8.0 * self.clash(p + o * a * r, r, true, others, &[]);
+                }
+                if hub.exhaust {
+                    cost += 0.8 * (1.0 + o.x) + 0.6 * o.z.max(0.0);
+                }
+                paths.push(None);
+                continue;
+            }
+            let Some((q, oq)) = self.other_port((ci, b)) else {
+                paths.push(None);
+                continue;
+            };
+            let v = q - p;
+            let ratio = v.length() / ch.len;
+            let w = v.normalize_or(Vec3::Z);
+            let t = ch.stiffness();
+            cost += 60.0 * (ratio - 0.88 - 0.115 * t).max(0.0) + (1.0 + 16.0 * t) * (0.80 + 0.17 * t - ratio).max(0.0).powi(2);
+            cost += (0.10 + 1.2 * t) * (2.0 - w.dot(o) + w.dot(oq));
+            let mut path = hermite(p, o, q, -oq, ch.len, 32);
+            if b {
+                path.reverse();
+            }
+            // Clear of the vessel itself, away from the port.
+            let n = path.len() - 1;
+            let own = path.iter().enumerate().step_by(2).map(|(k, x)| {
+                let s = ch.len * k as f32 / n as f32;
+                let r = ch.radius(s);
+                if (if b { ch.len - s } else { s }) < 3.0 * r { 0.0 } else { body.iter().map(|m| r + m.1 + GAP - x.distance(m.0)).fold(0.0, f32::max) }
+            }).fold(0.0, f32::max);
+            cost += 40.0 * own + 2.0 * self.path_cost(ch, &path, others, on);
+            paths.push(Some(path));
+        }
+        (cost, ports, body, paths)
+    }
+}
+
 /// Elastic rods with contacts: every routed chain is relaxed at its exact length.
 fn relax(pl: &mut Placer) {
     struct Rod {
@@ -1090,7 +1340,7 @@ fn relax(pl: &mut Placer) {
     let rmax = rods.iter().flat_map(|r| r.r.iter().copied()).fold(0.01, f32::max);
     let cell = 2.0 * rmax + GAP;
     let key = |p: Vec3| (p / cell).floor().as_ivec3();
-    let iters = 330;
+    let iters = 460;
     for it in 0..iters {
         let contacts = it < iters - 60;
         if contacts && it % 3 == 0 {
@@ -1134,7 +1384,7 @@ fn relax(pl: &mut Placer) {
                         }
                     }
                     for &(q, rq, h) in &bodies {
-                        let own = ca.hubs.contains(&Some(h));
+                        let own = ca.hubs[0] == Some(h) && s < 3.0 * ra.r[i] || ca.hubs[1] == Some(h) && ca.len - s < 3.0 * ra.r[i];
                         let need = ra.r[i] + rq + GAP;
                         let e = p - q;
                         if !own && e.length() < need {
@@ -1181,6 +1431,19 @@ fn relax(pl: &mut Placer) {
             }
             for &(a, b) in &c.straight {
                 let (i, j) = ((a / r.ds).floor().max(0.0) as usize, ((b / r.ds).ceil() as usize).min(n - 1));
+                // Next to a hub: square to its face.
+                if a <= 1e-4 && let (false, Some((p, o))) = (r.free_end[0], ends[0]) {
+                    for (k, x) in r.x[..=j].iter_mut().enumerate() {
+                        *x = x.lerp(p + o * r.ds * k as f32, 0.8);
+                    }
+                    continue;
+                }
+                if b >= c.len - 1e-4 && let (false, Some((p, o))) = (r.free_end[1], ends[1]) {
+                    for (k, x) in r.x[i..].iter_mut().rev().enumerate() {
+                        *x = x.lerp(p + o * r.ds * k as f32, 0.8);
+                    }
+                    continue;
+                }
                 if j > i + 1 {
                     let (p, q) = (r.x[i], r.x[j]);
                     for (k, x) in r.x[i + 1..j].iter_mut().enumerate() {
@@ -1234,6 +1497,29 @@ fn relax(pl: &mut Placer) {
     }
 }
 
+/// Places every hub, looks at them again and relaxes the pipes. Returns how badly it all fits.
+fn settle(pl: &mut Placer) -> f32 {
+    let centre = pl.centre;
+    // Everything that branches comes before the free ends, which fit around it.
+    while let Some(h) = (0..pl.hubs.len())
+        .filter(|&h| pl.hubs[h].ports.is_none() && pl.hubs[h].ends.iter().any(|&e| pl.other_port(e).is_some()))
+        .min_by_key(|&h| (matches!(pl.hubs[h].kind, HubKind::Open | HubKind::Closed), !pl.hubs[h].exhaust, pl.hubs[h].depth, h))
+    {
+        pl.place(h);
+        if pl.hubs[h].ports.is_none() {
+            // Nothing fits (degenerate input): leave it out.
+            pl.hubs[h].ports = Some(vec![(centre, Vec3::X); pl.hubs[h].ends.len()]);
+        }
+    }
+    refine(pl);
+    relax(pl);
+    // Lengths missed, and what the poses cost.
+    let others = pl.placed();
+    let missed: f32 = pl.chains.iter().filter_map(|c| c.path.as_ref().map(|p| (length(p) / c.len.max(1e-3) - 1.0).abs())).sum();
+    let touch: f32 = (0..pl.hubs.len()).map(|h| pl.hubs[h].body.iter().map(|&(p, r)| pl.clash(p, r, true, &others, &[h])).fold(0.0, f32::max)).sum();
+    100.0 * missed + 60.0 * touch + (0..pl.hubs.len()).filter(|&h| pl.hubs[h].element.is_some()).map(|h| pl.pose_cost(h, Mat4::IDENTITY, &[], pl.elements[pl.hubs[h].element.unwrap()].frame.w_axis.truncate()).0).sum::<f32>()
+}
+
 /// Places every pipe reachable from the cylinder head.
 pub fn layout(geom: &EngineGeometry, site: &Site) -> Layout {
     let ports_of = |l: &LinkGeom| -> Vec<End> {
@@ -1253,7 +1539,7 @@ pub fn layout(geom: &EngineGeometry, site: &Site) -> Layout {
     let mut hubs: Vec<Hub> = Vec::new();
     let mut hub_of: Vec<Option<usize>> = vec![None; geom.links.len()];
     let add = |hubs: &mut Vec<Hub>, kind: HubKind, ex: bool| {
-        hubs.push(Hub { kind, ends: Vec::new(), exhaust: ex, depth: usize::MAX, ports: None, body: Vec::new() });
+        hubs.push(Hub { kind, ends: Vec::new(), exhaust: ex, depth: usize::MAX, ports: None, body: Vec::new(), element: None });
         hubs.len() - 1
     };
     let mut pipes: Vec<Option<RoutedPipe>> = vec![None; geom.pipes.len()];
@@ -1311,6 +1597,8 @@ pub fn layout(geom: &EngineGeometry, site: &Site) -> Layout {
             let role = |l: &LinkGeom, k: usize| if let LinkGeom::Turbo { turbine, .. } = l { if *turbine { k } else { 2 + k } } else { 0 };
             let mut c = Chain { hubs: [Some(h0), None], role: [role(l, k0), 0], ..Chain::default() };
             let mut e = start;
+            // Places where something larger sits on the pipe.
+            let mut bumps: Vec<(f32, f32, f32)> = Vec::new();
             loop {
                 let p = &geom.pipes[e.0];
                 used[e.0] = true;
@@ -1358,16 +1646,33 @@ pub fn layout(geom: &EngineGeometry, site: &Site) -> Layout {
                 }
                 let d = d1.max(pipe_d(geom, next));
                 let item = match &geom.links[li] {
+                    // Radius taken by each around the duct, beyond the bore.
                     LinkGeom::Throttle { .. } => Some((ElementKind::Throttle, 0.45 * d)),
                     LinkGeom::Filter { .. } => Some((ElementKind::Filter, 0.55 * d)),
                     LinkGeom::Orifice { .. } => Some((ElementKind::Orifice, 0.5 * d)),
                     _ => None,
                 };
                 if let Some((kind, half)) = item {
-                    c.straight.push((c.len - 1.2 * half, c.len + 1.2 * half));
+                    // Room to the vessels before and after.
+                    let after = geom.pipes[next.0].length as f32;
+                    let next_far = link_of.get(&(next.0, !next.1)).is_some_and(|&i| hub_of[i].is_some());
+                    let room = c.len.min(if next_far { after } else { f32::MAX });
+                    let half = half.min((room - 0.012) / if matches!(kind, ElementKind::Filter) { 1.8 } else { 1.15 }).max(0.010);
+                    // Straight through it, and all the way to a vessel close by.
+                    let near = 1.6 * d + half;
+                    let a = if c.len < near { 0.0 } else { c.len - 1.2 * half };
+                    c.straight.push((a, c.len + if next_far && after < near { after } else { 1.2 * half }));
                     c.inline.push((kind, c.len, d, half));
+                    let (reach, body) = match kind { ElementKind::Filter => (0.95 * d + 0.006, 1.75 * half), _ => (0.5 * d + 0.014, half) };
+                    bumps.push((c.len - body, c.len + body, reach));
                 }
                 e = next;
+            }
+            for (a, b, r) in bumps {
+                let old = c.clone();
+                c.radii.retain(|x| x.0 < a || x.0 > b);
+                c.radii.extend([(a - 1e-4, old.radius(a - 1e-4)), (a, r.max(old.radius(a))), (b, r.max(old.radius(b))), (b + 1e-4, old.radius(b + 1e-4))]);
+                c.radii.sort_by(|x, y| x.0.total_cmp(&y.0));
             }
             let id = chains.len();
             for (b, h) in c.hubs.into_iter().enumerate() {
@@ -1399,19 +1704,26 @@ pub fn layout(geom: &EngineGeometry, site: &Site) -> Layout {
         }
     }
     let centre = (site.bounds.0 + site.bounds.1) * 0.5;
-    let mut pl = Placer { geom, site, hubs, chains, elements: Vec::new(), mouths: Vec::new(), centre };
-    // Everything that branches comes before the free ends, which fit around it.
-    while let Some(h) = (0..pl.hubs.len())
-        .filter(|&h| pl.hubs[h].ports.is_none() && pl.hubs[h].ends.iter().any(|&e| pl.other_port(e).is_some()))
-        .min_by_key(|&h| (matches!(pl.hubs[h].kind, HubKind::Open | HubKind::Closed), !pl.hubs[h].exhaust, pl.hubs[h].depth, h))
-    {
-        pl.place(h);
-        if pl.hubs[h].ports.is_none() {
-            // Nothing fits (degenerate input): leave it out.
-            pl.hubs[h].ports = Some(vec![(centre, Vec3::X); pl.hubs[h].ends.len()]);
-        }
-    }
-    relax(&mut pl);
+    let mut pl = Placer { geom, site, hubs, chains, elements: Vec::new(), mouths: Vec::new(), centre, cap: None };
+    // An intake with a plenum can go round the engine either way: worth trying both.
+    let pl = if geom.cylinders.len() < 2 {
+        settle(&mut pl);
+        pl
+    } else {
+        let mut ways: Vec<(f32, Placer)> = std::thread::scope(|s| {
+            let runs: Vec<_> = [None, Some(0), Some(1)]
+                .into_iter()
+                .map(|cap| {
+                    let mut p = Placer { cap, ..pl.clone() };
+                    s.spawn(move || (settle(&mut p), p))
+                })
+                .collect();
+            runs.into_iter().filter_map(|r| r.join().ok()).collect()
+        });
+        ways.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if ways.is_empty() { pl } else { ways.swap_remove(0).1 }
+    };
+    let mut pl = pl;
     // Cut the chains back into pipes and put the elements that sit on them.
     let mut elements = std::mem::take(&mut pl.elements);
     for c in &pl.chains {

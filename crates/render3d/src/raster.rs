@@ -388,7 +388,7 @@ impl RasterRenderer {
             camera: camera.position.extend(1.0).to_array(),
             plane: frame.plane.map(|p| p.to_array()).unwrap_or([0.0; 4]),
             params: [if frame.plane.is_some() { 1.0 } else { 0.0 }, settings.env_intensity, settings.env_yaw, (env.mips.saturating_sub(1)) as f32],
-            viewport: [size[0] as f32, size[1] as f32, 0.0, 0.0],
+            viewport: [size[0] as f32, size[1] as f32, frame.rim, 0.0],
             background: settings.background.uniform(settings.ev100, settings.background_blur),
         };
         gpu.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
@@ -441,7 +441,7 @@ impl RasterRenderer {
         let t = self.targets.as_ref().unwrap();
         let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("raster") });
         self.particles.advance(gpu, &mut enc, &frame.flow, &frame.gas, &frame.particles);
-        let particles = self.particles.view(gpu, vp, camera.position, frame.plane, size[1] as f32);
+        let particles = self.particles.view(gpu, vp, camera.position, frame.plane.filter(|_| frame.particles.cut), size[1] as f32);
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("raster"),

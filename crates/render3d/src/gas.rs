@@ -29,11 +29,13 @@ pub struct GasOptions {
     pub soot: f32,
     /// Steps of the march through a cylinder.
     pub steps: u32,
+    /// The section plane cuts the gas of the cylinders too.
+    pub cut: bool,
 }
 
 impl Default for GasOptions {
     fn default() -> Self {
-        GasOptions { fresh: true, combustion: true, exhaust: true, opacity: 1.0, flame: 1.0, wrinkle: 1.0, soot: 0.004, steps: 28 }
+        GasOptions { fresh: true, combustion: true, exhaust: true, opacity: 1.0, flame: 1.0, wrinkle: 1.0, soot: 0.004, steps: 28, cut: true }
     }
 }
 
@@ -72,14 +74,14 @@ impl GasFrame {
         self.c[1] as u32
     }
 
-    /// Sets the options. `natural`: veils and flame colours (otherwise black-body light only);
+    /// Sets the options. `hatch`: darkness and spacing of the section hatching. `natural`: veils and flame colours (otherwise black-body light only);
     /// `phase`: turbulence time, a small multiple of the crank revolutions.
-    pub(crate) fn set_options(&mut self, o: &GasOptions, natural: bool, ambient: f32, phase: f32, cut: bool, hatch: bool) {
+    pub(crate) fn set_options(&mut self, o: &GasOptions, natural: bool, ambient: f32, phase: f32, cut: bool, hatch: [f32; 2]) {
         let f = |b: bool| f32::from(b);
         self.a = [f(o.fresh), f(o.combustion), f(o.exhaust), o.opacity.max(0.0)];
         self.b = [o.flame.max(0.0), o.wrinkle.max(0.0), o.soot.max(0.0), ambient];
         self.c = [o.steps.clamp(4, 128) as f32, self.c[1], f(natural), phase];
-        self.d = [f(cut), f(hatch), 0.0, 0.0];
+        self.d = [f(cut), hatch[0], hatch[1], 0.0];
     }
 
     /// Adds a cylinder. `frame`: its frame (lateral, −crank axis, bore axis; origin on the

@@ -191,9 +191,9 @@ fn particles_follow_the_simulated_flow() {
     let snap = crate::scene::tests::snapshot(&g, 30.0);
     let frame = scene.frame(&snap, &SceneOptions { look: crate::scene::Look::Realistic, ..SceneOptions::default() }, &Grey);
     let mut gas: GasFrame = frame.gas;
-    gas.set_options(&GasOptions::default(), true, 100.0, 0.0, false, false);
+    gas.set_options(&GasOptions::default(), true, 100.0, 0.0, false, [0.0, 1.0]);
     let o = ParticleOptions { count: 4096, turbulence: 0.0, life: 1e6, ..Default::default() };
-    let mut flow = FlowFrame::new(&g, &snap, false);
+    let mut flow = FlowFrame::new(&g, &snap);
     let mut go = |time: f64, u: f32| {
         flow.time = time;
         for c in &mut flow.cells {
@@ -280,7 +280,7 @@ fn section_plane_follows_its_settings() {
     let scene = EngineScene::new(&g);
     for (yaw, pitch, offset) in [(0.0f32, 0.0f32, 0.0f32), (30.0, 20.0, 0.05), (-120.0, -60.0, -0.08), (90.0, 89.0, 0.02)] {
         for side in [CutSide::Camera, CutSide::Normal, CutSide::Opposite] {
-            let cut = SectionCut { offset, yaw_deg: yaw, pitch_deg: pitch, side, ..Default::default() };
+            let cut = SectionCut { offset, yaw_deg: yaw, pitch_deg: pitch, removed: side, ..Default::default() };
             let opt = SceneOptions { section: Section::Free, cut, camera: glam::Vec3::new(0.3, 2.0, 0.7), ..SceneOptions::default() };
             let (n, o) = scene.section_reference(Section::Free, &cut, 0);
             let p = scene.section_plane(&opt, 0);
