@@ -28,7 +28,7 @@ struct GasParams {
     b: vec4<f32>,
     // march steps, number of cylinders (0: no gas), natural look (0: black body only), time phase
     c: vec4<f32>,
-    // the section plane applies to the gas (0/1), hatched caps (0/1)
+    // the section plane applies to the gas (0/1), darkness and spacing of the hatching
     d: vec4<f32>,
     cyl: array<Cyl, 32>,
 };

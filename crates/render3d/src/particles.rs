@@ -34,11 +34,13 @@ pub struct ParticleOptions {
     pub cylinders: bool,
     /// In the ducts.
     pub ducts: bool,
+    /// The section plane removes them too (by default the flow stays whole).
+    pub cut: bool,
 }
 
 impl Default for ParticleOptions {
     fn default() -> Self {
-        ParticleOptions { on: true, count: 100_000, size_mm: 0.45, life: 6.0, turbulence: 1.0, trail: 1.0, cylinders: true, ducts: true }
+        ParticleOptions { on: true, count: 100_000, size_mm: 0.45, life: 6.0, turbulence: 1.0, trail: 1.0, cylinders: true, ducts: true, cut: false }
     }
 }
 
@@ -115,13 +117,11 @@ pub struct FlowFrame {
     pub cells: Vec<[f32; 4]>,
     /// Per cylinder: speed in through the intake, out through the exhaust (m/s), crank speed.
     pub cylinders: Vec<[f32; 4]>,
-    /// The section plane also cuts the ducts.
-    pub ducts_cut: bool,
 }
 
 impl FlowFrame {
     /// Reads a snapshot.
-    pub fn new(g: &EngineGeometry, s: &EngineSnapshot, ducts_cut: bool) -> FlowFrame {
+    pub fn new(g: &EngineGeometry, s: &EngineSnapshot) -> FlowFrame {
         let mut cells = Vec::new();
         for (k, p) in g.pipes.iter().enumerate() {
             let n = p.n_cells.max(1);
@@ -145,7 +145,7 @@ impl FlowFrame {
                 }
             }
         }
-        FlowFrame { time: s.time, omega: s.omega as f32, cells, cylinders, ducts_cut }
+        FlowFrame { time: s.time, omega: s.omega as f32, cells, cylinders }
     }
 }
 

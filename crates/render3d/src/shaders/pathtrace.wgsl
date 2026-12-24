@@ -20,6 +20,8 @@ const F_TWO_SIDED: u32 = 2u;
 const F_GLASS: u32 = 4u;
 const F_PASS: u32 = 8u;
 const F_GAS: u32 = 16u;
+const F_FILM: u32 = 32u;
+const F_LIQUID: u32 = 64u;
 
 struct Node {
     bmin: vec3<f32>,
@@ -344,6 +346,15 @@ fn path(ro0: vec3<f32>, rd0: vec3<f32>, jy: f32, slice: u32) -> vec3<f32> {
             }
             continue;
         }
+        if ((I.flags & F_FILM) != 0u && !h.cap && rand() >= I.base.a) {
+            // Coloured film: this share of the light goes through.
+            ro = p + rd * 1e-5;
+            passes += 1u;
+            if (passes > 24u) {
+                break;
+            }
+            continue;
+        }
         // Normals.
         let tv = tris[h.tri];
         let w0 = 1.0 - h.u - h.v;
@@ -390,10 +401,12 @@ fn path(ro0: vec3<f32>, rd0: vec3<f32>, jy: f32, slice: u32) -> vec3<f32> {
             ng = select(P.plane.xyz, -P.plane.xyz, dot(P.plane.xyz, rd) > 0.0);
             ns = ng;
             let tb = onb(P.plane.xyz);
-            let k = fract((dot(p, tb[0]) + dot(p, tb[1])) / 0.007);
-            s.base = mix(vec3<f32>(0.62, 0.63, 0.65), s.base, 0.25) * select(1.0, 0.45, k < 0.14 && GAS.d.y > 0.5);
+            let k = fract((dot(p, tb[0]) + dot(p, tb[1])) / (0.007 * GAS.d.z));
+            if ((I.flags & F_LIQUID) == 0u) {
+                s.base = mix(vec3<f32>(0.62, 0.63, 0.65), s.base, 0.25) * select(1.0, 1.0 - GAS.d.y, k < 0.14);
+            }
             s.metallic = 0.0;
-            s.rough = 0.9;
+            s.rough = select(0.9, 0.35, (I.flags & F_LIQUID) != 0u);
         } else if (!h.front) {
             ns = -ns;
             ng = -ng;

@@ -31,6 +31,17 @@ fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     ui.add_space(4.0);
 }
 
+/// Colour button that writes only what the user picks: egui's own conversions would otherwise
+/// change the value by a rounding at every image.
+fn colour(ui: &mut egui::Ui, c: &mut [f32; 3]) -> egui::Response {
+    let mut x = *c;
+    let r = ui.color_edit_button_rgb(&mut x);
+    if r.changed() {
+        *c = x;
+    }
+    r
+}
+
 fn display(c: [f32; 3]) -> egui::Color32 {
     egui::Rgba::from_rgb(c[0], c[1], c[2]).into()
 }
@@ -69,6 +80,8 @@ impl App {
             (_, Some(g)) if !g.dlss => Some("DLSS Ray Reconstruction indisponible sur cette carte".into()),
             _ => None,
         };
+        // What the buttons of the section side set: the side facing the camera, the one now kept.
+        let opposite = self.view3d.as_ref().map_or((CutSide::Normal, CutSide::Opposite), |v| (v.facing_side(self.prefs.view3d.section, &self.prefs.view3d.cut), v.opposite_side(&self.prefs.view3d.cut)));
         let thumbs = &mut self.env_thumbs;
         let p = &mut self.prefs.view3d;
 
@@ -153,11 +166,11 @@ impl App {
                 }
                 match b {
                     Background::Colour(c) => {
-                        ui.color_edit_button_rgb(c);
+                        colour(ui, c);
                     }
                     Background::Gradient(a, c) => {
-                        ui.color_edit_button_rgb(a).on_hover_text("Bas");
-                        ui.color_edit_button_rgb(c).on_hover_text("Haut");
+                        colour(ui, a).on_hover_text("Bas");
+                        colour(ui, c).on_hover_text("Haut");
                     }
                     _ => {}
                 }
@@ -201,6 +214,9 @@ impl App {
                 setting(ui, ic::THERMOMETER, "Gaz coloré", &mut p.gas, &def.gas, |ui, v| {
                     ui.checkbox(v, "cylindres et intérieur des conduits ouverts");
                 });
+                setting(ui, ic::DROP_HALF, "Opacité des couleurs", &mut p.colour_opacity, &def.colour_opacity, |ui, v| {
+                    ui.add(egui::Slider::new(v, 0.0..=1.0)).on_hover_text("Dans les cylindres et les conduits transparents (réglables dans Coupe)");
+                });
                 setting(ui, ic::FLAME, "Fronts de flamme", &mut p.flame, &def.flame, |ui, v| {
                     ui.checkbox(v, "sphères autour des bougies");
                 });
@@ -209,7 +225,7 @@ impl App {
 
         group(ui, "Coupe", |ui| {
             setting(ui, ic::SCISSORS, "Carters", &mut p.section, &def.section, |ui, v| {
-                for (sec, label) in [(Section::Closed, "Fermés"), (Section::Longitudinal, "Longue"), (Section::Transverse, "Travers"), (Section::Horizontal, "Horizontale"), (Section::Free, "Libre"), (Section::XRay, "Rayons X")] {
+                for (sec, label) in [(Section::Closed, "Fermés"), (Section::Longitudinal, "Longue"), (Section::Transverse, "Travers"), (Section::Horizontal, "Horiz."), (Section::Free, "Libre"), (Section::XRay, "Rayons X")] {
                     ui.selectable_value(v, sec, label);
                 }
             });
@@ -237,10 +253,17 @@ impl App {
                         }
                     });
                 }
-                setting(ui, ic::SWAP, "Côté retiré", &mut c.side, &d.side, |ui, v| {
-                    ui.selectable_value(v, CutSide::Camera, "Vers la caméra");
-                    ui.selectable_value(v, CutSide::Normal, "Un côté");
-                    ui.selectable_value(v, CutSide::Opposite, "L'autre");
+                row_with(ui, Some(ic::SWAP), "Côté retiré", |ui| {
+                    let follows = c.removed == CutSide::Camera;
+                    if ui.selectable_label(!follows, "Fixe").on_hover_text("La coupe ne change pas quand la caméra tourne").clicked() && follows {
+                        c.removed = opposite.0;
+                    }
+                    if ui.selectable_label(follows, "Suit la caméra").on_hover_text("Passé 10° derrière le plan, la coupe glisse d'un côté à l'autre du moteur").clicked() {
+                        c.removed = CutSide::Camera;
+                    }
+                    if ui.button(format!("{} Inverser", ic::SWAP)).clicked() {
+                        c.removed = opposite.1;
+                    }
                 });
                 row_with(ui, Some(ic::KNIFE), "Pièces coupées", |ui| {
                     ui.checkbox(&mut c.housings, "carters");
@@ -251,15 +274,73 @@ impl App {
                     ui.checkbox(&mut c.turbo, "turbo");
                     ui.checkbox(&mut c.moving, "pièces mobiles");
                 });
+                row_with(ui, Some(ic::DOTS_NINE), "Gaz coupés", |ui| {
+                    ui.checkbox(&mut p.medium.cut, "gaz des cylindres");
+                    ui.checkbox(&mut p.particles.cut, "particules");
+                });
+                if p.section != Section::Longitudinal {
+                    setting(ui, ic::ENGINE, "Pièces isolées", &mut c.keep_loose, &d.keep_loose, |ui, v| {
+                        ui.checkbox(v, "garder les pièces mobiles du côté retiré");
+                    });
+                }
                 setting(ui, ic::LINE_SEGMENTS, "Hachures", &mut c.hatch, &d.hatch, |ui, v| {
                     ui.checkbox(v, "sur les faces de coupe");
                 });
+                if c.hatch {
+                    setting(ui, ic::CIRCLE_HALF, "Contraste des hachures", &mut p.surfaces.hatch, &def.surfaces.hatch, |ui, v| {
+                        ui.add(egui::Slider::new(v, 0.0..=1.0));
+                    });
+                    setting(ui, ic::ARROWS_OUT_LINE_HORIZONTAL, "Pas des hachures", &mut p.surfaces.hatch_size, &def.surfaces.hatch_size, |ui, v| {
+                        ui.add(egui::Slider::new(v, 0.3..=4.0).logarithmic(true).prefix("× "));
+                    });
+                }
                 setting(ui, ic::HAND_GRABBING, "Poignée", &mut p.cut_handle, &def.cut_handle, |ui, v| {
-                    ui.checkbox(v, "affichée dans la vue (glisser : déplacer, double clic : recentrer)");
+                    ui.checkbox(v, "affichée dans la vue").on_hover_text("Glisser : déplacer le plan ; double clic : le recentrer");
                 });
             }
             setting(ui, ic::PIPE, "Conduits", &mut p.cut.clear_ducts, &def.cut.clear_ducts, |ui, v| {
                 ui.checkbox(v, "transparents, pour voir le gaz circuler");
+            });
+        });
+
+        group(ui, "Matières", |ui| {
+            use render3d::surfaces::{Surface, Surfaces};
+            type Get = fn(&mut Surfaces) -> &mut Surface;
+            let families: [(&str, &str, &str, Get); 9] = [
+                (ic::CUBE, "Fonderies d'aluminium", "bloc, culasse, plénum", |s| &mut s.castings),
+                (ic::GEAR, "Aluminium usiné", "pistons, brides, échangeur", |s| &mut s.machined),
+                (ic::WRENCH, "Acier", "vilebrequin, bielles, soupapes, visserie", |s| &mut s.steel),
+                (ic::HAMMER, "Fonte", "volant, paliers, carter de turbine", |s| &mut s.iron),
+                (ic::PAINT_ROLLER, "Peinture", "couvre-culasse", |s| &mut s.paint),
+                (ic::PACKAGE, "Plastique", "carter d'huile, boîte à air", |s| &mut s.plastic),
+                (ic::PIPE, "Conduits d'admission", "aluminium", |s| &mut s.intake),
+                (ic::PIPE, "Conduits d'échappement", "acier, avant les teintes d'oxydation", |s| &mut s.exhaust),
+                (ic::DROP, "Huile", "au fond du carter", |s| &mut s.oil),
+            ];
+            let mut std = def.surfaces;
+            for (icon, label, what, get) in families {
+                let d = *get(&mut std);
+                setting(ui, icon, label, get(&mut p.surfaces), &d, |ui, v| {
+                    colour(ui, &mut v.colour).on_hover_text(what);
+                    ui.add(egui::Slider::new(&mut v.roughness, 0.02..=1.0).text("rugosité")).on_hover_text("0 : miroir, 1 : mat");
+                    let mut metal = v.metallic > 0.5;
+                    if ui.checkbox(&mut metal, "métal").changed() {
+                        v.metallic = f32::from(metal);
+                    }
+                });
+            }
+            let (g, d) = (&mut p.surfaces.glass, &def.surfaces.glass);
+            setting(ui, ic::DROP_HALF, "Opacité du verre", &mut g.opacity, &d.opacity, |ui, v| {
+                ui.add(egui::Slider::new(v, 0.0..=0.8)).on_hover_text("Conduits transparents et carters en rayons X, vue rapide");
+            });
+            setting(ui, ic::CIRCLE_DASHED, "Contour du verre", &mut g.rim, &d.rim, |ui, v| {
+                ui.add(egui::Slider::new(v, 0.0..=1.0)).on_hover_text("Éclat des bords vus de biais, vue rapide");
+            });
+            setting(ui, ic::DIAMOND, "Indice de réfraction", &mut g.ior, &d.ior, |ui, v| {
+                ui.add(egui::Slider::new(v, 1.0..=2.4)).on_hover_text("Vues à rayons tracés. 1,0 : aucune déviation ; 1,5 : verre ; 2,4 : diamant");
+            });
+            setting(ui, ic::EYEDROPPER, "Teinte du verre", &mut g.tint, &d.tint, |ui, v| {
+                colour(ui, v).on_hover_text("Lumière transmise par chaque paroi, vues à rayons tracés");
             });
         });
 
@@ -326,6 +407,7 @@ impl App {
                 ui.checkbox(&mut v.ducts, "conduits");
                 ui.checkbox(&mut v.turbo, "turbo");
                 ui.checkbox(&mut v.details, "visserie");
+                ui.checkbox(&mut v.oil, "huile");
             });
             setting(ui, ic::POLYGON, "Finesse des formes", &mut p.detail, &def.detail, |ui, v| {
                 // Rebuilt when the slider is released, not at every step of the drag.

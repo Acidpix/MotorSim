@@ -497,8 +497,10 @@ pub fn build(geom: &EngineGeometry, layout: &Layout, detail: Detail) -> Vec<Part
         Some((a, (a - b).normalize_or(Vec3::Z), 0.5 * q.d[usize::from(right)], if q.head_port { 0.0 } else { geom.pipes[p].wall_thickness.max(0.0008) as f32 }))
     };
     let hot = |p: usize| geom.pipes[p].exhaust;
-    let fit = |a: (usize, bool), head: bool, out: &mut Vec<Part>| {
+    // `face`: direction out of the head, when a port cast in it gives it.
+    let fit = |a: (usize, bool), head: bool, face: Option<Vec3>, out: &mut Vec<Part>| {
         let Some((q, n, r, w)) = end(a) else { return };
+        let n = face.map_or(n, |f| -f);
         let ro = r + w;
         if head {
             let (m, s) = flange(ro + 0.0002, if hot(a.0) { 0.010 } else { 0.012 }, segs);
@@ -516,7 +518,7 @@ pub fn build(geom: &EngineGeometry, layout: &Layout, detail: Detail) -> Vec<Part
             LinkGeom::Junction { ports } if ports.len() == 2 => {
                 let heads: Vec<bool> = ports.iter().map(|p| geom.pipes.get(p.0).is_some_and(|g| g.head_port)).collect();
                 if heads[0] != heads[1] {
-                    fit(ports[usize::from(heads[0])], true, &mut out);
+                    fit(ports[usize::from(heads[0])], true, end(ports[usize::from(heads[1])]).map(|e| e.1), &mut out);
                     continue;
                 }
                 let (Some(a), Some(b)) = (end(ports[0]), end(ports[1])) else { continue };
@@ -532,7 +534,7 @@ pub fn build(geom: &EngineGeometry, layout: &Layout, detail: Detail) -> Vec<Part
                     }
                 }
             }
-            LinkGeom::Valves { port, .. } if geom.pipes.get(port.0).is_some_and(|g| !g.head_port) => fit(*port, true, &mut out),
+            LinkGeom::Valves { port, .. } if geom.pipes.get(port.0).is_some_and(|g| !g.head_port) => fit(*port, true, None, &mut out),
             LinkGeom::Open { port } => {
                 // Rolled edge of an open end.
                 if let Some((q, n, r, w)) = end(*port) {
@@ -692,12 +694,14 @@ fn element(geom: &EngineGeometry, layout: &Layout, e: &Element, detail: Detail) 
 /// Weld (hot side) or bead ring with clamp (cold side) where a pipe meets an element.
 fn joint(q: &Port, hot: bool, src: Source, segs: usize, part: &dyn Fn(Mesh, Finish, Source, Group) -> Part) -> Vec<Part> {
     let ro = 0.5 * q.d + q.wall;
+    // The sleeve holds the pipe just outside the wall.
+    let at = q.pos + q.out * 0.0085;
     if hot {
         vec![part(weld(ro + 0.0004, segs).transformed(pose(q.pos, q.out)), Finish::Weld, src, Group::Details)]
     } else {
         vec![
-            part(ring(ro, ro + 0.0032, 0.007, segs).transformed(pose(q.pos, q.out)), Finish::Rubber, Source::None, Group::Ducts),
-            part(clamp_band(ro + 0.0033, segs).transformed(pose_x(q.pos, q.out, Vec3::Z)), Finish::Bolt, Source::None, Group::Details),
+            part(ring(ro, ro + 0.0032, 0.007, segs).transformed(pose(at, q.out)), Finish::Rubber, Source::None, Group::Ducts),
+            part(clamp_band(ro + 0.0033, segs).transformed(pose_x(at, q.out, Vec3::Z)), Finish::Bolt, Source::None, Group::Details),
         ]
     }
 }

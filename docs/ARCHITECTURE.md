@@ -2269,6 +2269,33 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
 - **Limite** : au régime réel, le vilebrequin fait plus d'un tour par image. Aucune image passée ne sert alors à
   reconstruire ces pièces, qui restent plus floues qu'au ralenti.
 
+### 34.13 F4 — contacts, sièges, huile, matières (réalisé)
+
+- **Aucune pièce n'en traverse une autre.** Un test mesure, à plusieurs instants du cycle, la profondeur à laquelle
+  les sommets de chaque pièce entrent dans les autres (nombre d'enroulement par lancer de rayons, distance au
+  triangle le plus proche). Seuils : 2,5 mm pour une pièce mobile, 7,5 mm pour un conduit (brides et raccords).
+  Six préréglages sont vérifiés ; `AUDIT=<preset> cargo test -p render3d audit -- --ignored --nocapture` liste tout.
+- **Placement des conduits** (`route.rs`) : la pose gloutonne est suivie de `refine`. Chaque volume et le turbo y
+  sont repris tour à tour, en connaissant leurs voisins (longueurs, contacts, ports d'équerre). Trois variantes
+  d'entrée de plénum sont calculées en parallèle, la meilleure est gardée ; les lignes libres sont retracées à la fin.
+  Un conduit court reste droit. Filtres et papillons se raccourcissent si la place manque.
+- **Distribution** : poussoirs à tête bombée [S]. Le profil de chaque came est l'enveloppe de son poussoir (loi de
+  levée simulée, décalage latéral compris) : contact à 0,6 mm près sur tout le cycle. Un rayon égal à la levée
+  mordrait sur les flancs, et la loi simulée est trop vive pour un poussoir plat (came creuse).
+- **Sièges et guides de soupapes** : bague frittée à portée de 45° sur laquelle repose la soupape fermée, guide en
+  bronze ; logements usinés dans la culasse. Diamètre de soupape simulé, reste [S].
+- Plans de joint dressés (les congés des champs de distance les faisaient gonfler), piston évidé sous la calotte,
+  bouts de vilebrequin qui ne traversent plus les bielles, manetons plus étroits quand deux bielles se côtoient (V).
+- **Huile** au fond du carter jusque sous les contrepoids [S], sauf en deux-temps. Niveau immobile.
+- **Coupe** : le côté retiré est fixe par défaut, choisi face à la caméra au moment du clic. En option il suit la
+  caméra : passé 10° derrière le plan, celui-ci sort du moteur puis rentre par l'autre côté, sans saut. Hors coupe
+  longitudinale, les pièces mobiles entièrement du côté retiré disparaissent. Les particules ne sont plus coupées
+  (réglable, comme le gaz des cylindres).
+- **Matières** (`surfaces.rs`) : couleur, rugosité et caractère métallique de neuf familles ; opacité, contour,
+  indice et teinte du verre ; hachures ; opacité des couleurs de données dans les conduits transparents et les
+  cylindres (en rayons tracés, film traversé au hasard à cette proportion). Les cousines d'une matière suivent en
+  proportion ; les valeurs par défaut redonnent les matériaux de référence.
+
 ## 35. Passe d'optimisation de la simulation
 
 Mesures sur Ryzen 5 5600X (6 cœurs, 12 fils) : µs par pas interne, meilleur de trois, exemple `realtime`.

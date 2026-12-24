@@ -16,7 +16,7 @@ use crate::theme::{accent, accent2, bg, good, line, muted, soft, strong, text, w
 use crate::ui_kit::{dial, fig, icon_button, instrument, legend_chip, row, row_with, section, text_button};
 use crate::view2d::{self, ColorBy};
 use crate::view3d::Renderer;
-use render3d::scene::{Look, Section};
+use render3d::scene::{CutSide, Look, Section};
 use crate::{App, plots};
 
 const RPM: f64 = 60.0 / TAU;
@@ -386,7 +386,7 @@ impl App {
         }
         if self.view_kind == ViewKind::Scene3d {
             // 3D options: a compact tool row in the top-left corner of the view.
-            let row_rect = egui::Rect::from_min_size(view_rect.min + egui::vec2(8.0, 8.0), egui::vec2(13.0 * 40.0 + 40.0, 40.0));
+            let row_rect = egui::Rect::from_min_size(view_rect.min + egui::vec2(8.0, 8.0), egui::vec2(14.0 * 40.0 + 40.0, 40.0));
             ui.scope_builder(egui::UiBuilder::new().max_rect(row_rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
                 egui::Frame::new().fill(crate::theme::raised().gamma_multiply(0.7)).corner_radius(crate::theme::CARD_RADIUS).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
@@ -394,7 +394,7 @@ impl App {
                     let before = p.clone();
                     for (sec, icon, tip) in [
                         (Section::Closed, ic::CUBE, "Moteur fermé"),
-                        (Section::Longitudinal, ic::SCISSORS, "Coupe longitudinale (la moitié tournée vers la caméra est retirée)"),
+                        (Section::Longitudinal, ic::SCISSORS, "Coupe longitudinale (retire le côté qui fait face à la caméra au moment du clic)"),
                         (Section::Transverse, ic::SQUARE_HALF, "Coupe transversale par le cylindre suivi"),
                         (Section::Horizontal, ic::SQUARE_HALF_BOTTOM, "Coupe horizontale sous le plan de joint"),
                         (Section::Free, ic::ANGLE, "Coupe libre (angles dans Paramètres, Rendu 3D ; glisser la poignée orange pour la déplacer)"),
@@ -402,7 +402,15 @@ impl App {
                     ] {
                         if icon_button(ui, icon, tip, p.section == sec).clicked() {
                             p.section = sec;
+                            if let (Some(v), true) = (&self.view3d, sec.is_cut() && p.cut.removed != CutSide::Camera) {
+                                p.cut.removed = v.facing_side(sec, &p.cut);
+                            }
                         }
+                    }
+                    if p.section.is_cut() && icon_button(ui, ic::SWAP, "Retirer l'autre côté du plan de coupe", false).clicked()
+                        && let Some(v) = &self.view3d
+                    {
+                        p.cut.removed = v.opposite_side(&p.cut);
                     }
                     ui.separator();
                     if icon_button(ui, ic::SUN, "Incandescence des parois chaudes (corps noir à la température simulée)", p.glow).clicked() {
