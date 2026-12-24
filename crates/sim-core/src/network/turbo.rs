@@ -114,38 +114,53 @@ impl Compressor {
         (self.eta_max * (1.0 - 0.6 * ((phi - d) / d).powi(2))).clamp(0.2, self.eta_max)
     }
 
-    /// Euler work coefficient Δh₀/U₂² at the flow coefficient `phi`.
-    fn euler(&self, phi: f64) -> f64 {
-        let cm_over_u = phi * self.tip_diameter / (std::f64::consts::PI * self.exit_width);
-        self.slip() - cm_over_u * self.backsweep.tan()
-    }
-
-    /// Flow coefficient and head of the peak of the efficiency-weighted Euler line.
-    fn peak(&self) -> (f64, f64) {
-        let mut best = (self.design_flow_coefficient, f64::MIN);
+    /// The characteristic of this geometry.
+    pub fn characteristic(&self) -> Characteristic {
+        let mut c = Characteristic { compressor: *self, slip: self.slip(), tan_backsweep: self.backsweep.tan(), peak: (self.design_flow_coefficient, f64::MIN) };
         let n = 400;
         for i in 1..=n {
             let phi = 2.0 * self.design_flow_coefficient * i as f64 / n as f64;
-            let psi = self.efficiency(phi) * self.euler(phi);
-            if psi > best.1 {
-                best = (phi, psi);
+            let psi = self.efficiency(phi) * c.euler(phi);
+            if psi > c.peak.1 {
+                c.peak = (phi, psi);
             }
         }
-        best
+        c
+    }
+}
+
+/// Characteristic of a compressor, with what depends on its geometry only computed once: the search of the
+/// peak used to take about 2.5 µs, twice per step.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Characteristic {
+    /// Geometry.
+    pub compressor: Compressor,
+    slip: f64,
+    tan_backsweep: f64,
+    /// Flow coefficient and head of the peak of the efficiency-weighted Euler line.
+    peak: (f64, f64),
+}
+
+impl Characteristic {
+    /// Euler work coefficient Δh₀/U₂² at the flow coefficient `phi`.
+    fn euler(&self, phi: f64) -> f64 {
+        let cm_over_u = phi * self.compressor.tip_diameter / (std::f64::consts::PI * self.compressor.exit_width);
+        self.slip - cm_over_u * self.tan_backsweep
     }
 
     /// Isentropic head coefficient ψ and efficiency at the flow coefficient `phi` (any sign).
     pub fn head(&self, phi: f64) -> (f64, f64) {
-        let (phi_pk, psi_pk) = self.peak();
+        let c = &self.compressor;
+        let (phi_pk, psi_pk) = self.peak;
         if phi >= phi_pk {
-            let eta = self.efficiency(phi);
+            let eta = c.efficiency(phi);
             return (eta * self.euler(phi), eta);
         }
-        let psi0 = self.shut_off_head();
+        let psi0 = c.shut_off_head();
         let h = 0.5 * (psi_pk - psi0);
         let w = 0.5 * phi_pk;
         let s = phi / w - 1.0;
-        (psi0 + h * (1.0 + 1.5 * s - 0.5 * s * s * s), self.efficiency(phi.max(0.0)))
+        (psi0 + h * (1.0 + 1.5 * s - 0.5 * s * s * s), c.efficiency(phi.max(0.0)))
     }
 }
 
@@ -166,7 +181,8 @@ pub struct CompressorOut {
 
 /// Compressor between the inlet end `a` and the outlet end `b` at shaft speed `omega`, advancing the
 /// Greitzer mass-flow state `mdot` over `dt` (semi-implicit in the flow: stable for any step).
-pub fn compressor_between(gas: &GasModel, c: &Compressor, a: &EndState, b: &EndState, omega: f64, mdot: f64, dt: f64) -> CompressorOut {
+pub fn compressor_between(gas: &GasModel, line: &Characteristic, a: &EndState, b: &EndState, omega: f64, mdot: f64, dt: f64) -> CompressorOut {
+    let c = &line.compressor;
     let st = a.stagnation_gas();
     let cp = st.gamma * st.r / (st.gamma - 1.0);
     let rho01 = st.p / (st.r * st.t);
@@ -177,7 +193,7 @@ pub fn compressor_between(gas: &GasModel, c: &Compressor, a: &EndState, b: &EndS
             return (1.0, 0.0, 1.0);
         }
         let phi = m / (rho01 * u2 * c.tip_diameter * c.tip_diameter);
-        let (psi, eta) = c.head(phi);
+        let (psi, eta) = line.head(phi);
         let pr = (1.0 + psi * u2 * u2 / (cp * st.t)).max(0.05).powf(k);
         (pr, psi, eta)
     };
@@ -261,16 +277,17 @@ mod tests {
 
     #[test]
     fn characteristic_is_continuous_with_a_peak_and_shut_off_head() {
-        let c = comp();
+        let g = comp();
+        let c = g.characteristic();
         // Wiesner slip for 12 blades, 30° backsweep.
-        assert!((c.slip() - (1.0 - 30f64.to_radians().cos().sqrt() / 12f64.powf(0.7))).abs() < 1e-12);
+        assert!((g.slip() - (1.0 - 30f64.to_radians().cos().sqrt() / 12f64.powf(0.7))).abs() < 1e-12);
         assert!((c.head(0.0).0 - 0.5 * (1.0 - (0.044f64 / 0.06).powi(2))).abs() < 1e-12);
-        let (pk, psi_pk) = c.peak();
+        let (pk, psi_pk) = c.peak;
         // Continuity at the peak, zero slope there, falling beyond.
         assert!((c.head(pk - 1e-9).0 - psi_pk).abs() < 1e-6);
         assert!(c.head(0.5 * pk).0 < psi_pk && c.head(1.5 * pk).0 < psi_pk);
         // Reverse flow: the cubic rises (stable reverse branch).
-        assert!(c.head(-0.02).0 > c.shut_off_head());
+        assert!(c.head(-0.02).0 > g.shut_off_head());
         // Positive slope below the peak: the surge region.
         assert!(c.head(0.5 * pk).0 > c.head(0.25 * pk).0);
     }

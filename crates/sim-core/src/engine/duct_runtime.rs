@@ -21,7 +21,7 @@ use crate::flow::face::{End, EndState, FaceFlux, VolumeState};
 use crate::flow::valve::ValveKind;
 use crate::network::batch::{self, Warm, LANES};
 use crate::network::valve::FaceHint;
-use crate::network::{self, OpenEnd, Throttle, Volume0D};
+use crate::network::{self, Characteristic, OpenEnd, Throttle, Volume0D};
 use crate::parallel::{balance, run_stages_serial, Schedule, SharedMut, Stage, StepPool};
 use crate::pipe::{Boundary, CellSource, ExternalConvection, FrictionModel, Pipe, PipeGroup, PipeSpec, MAX_GROUP, PipeWallSpec, WallHeatModel};
 use crate::combustion::duct_flame::{PipeFlame, VolumeFlame};
@@ -116,6 +116,8 @@ pub struct DuctRuntime {
     port_link: Vec<[usize; 2]>,
     /// Turbochargers, in the order of `sys.turbos`.
     pub turbos: Vec<TurboState>,
+    /// Their compressor characteristics.
+    compressors: Vec<Characteristic>,
     /// Energy lost by the turbocharger shafts (bearing friction, with the integration residual that
     /// closes the shaft energy balance exactly), J.
     pub turbo_loss: f64,
@@ -437,6 +439,7 @@ impl DuctRuntime {
         let n = pipes.len();
         let n_volumes = volumes.len();
         let turbos0: Vec<TurboState> = sys.turbos.iter().map(|t| TurboState { omega: t.initial_speed, ..Default::default() }).collect();
+        let compressors = sys.turbos.iter().map(|t| t.compressor.characteristic()).collect();
         let sys_links_len = sys.links.len();
         let links = |kind: &dyn Fn(&DuctLink) -> bool| sys.links.iter().enumerate().filter(|(_, l)| kind(l)).map(|(i, _)| i).collect();
         let mut rt = DuctRuntime {
@@ -472,6 +475,7 @@ impl DuctRuntime {
             flame_limits: None,
             port_link: Vec::new(),
             turbos: turbos0,
+            compressors,
             turbo_loss: 0.0,
             valve_opening: vec![0.0; sys_links_len],
             p_amb,
@@ -751,7 +755,7 @@ impl DuctRuntime {
                 put(b, fb);
             }
             DuctLink::Compressor { a, b, turbo } => {
-                let c = &self.sys.turbos[*turbo].compressor;
+                let c = &self.compressors[*turbo];
                 let r = network::compressor_between(gas, c, end(a), end(b), self.turbos[*turbo].omega, prev.state, dt);
                 out.state = r.mdot;
                 out.power = r.power;
