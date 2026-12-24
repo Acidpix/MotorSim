@@ -847,6 +847,8 @@ impl Engine {
                 p.dx = cfg.scaled_dx(p.length, p.dx);
             }
             let mut d = DuctRuntime::new(sys, &gas, cfg.ambient_pressure, cfg.ambient_temperature, y_intake, y_exhaust, [1.0, 0.0, 0.0]);
+            // Its schedule also runs the cylinders: none may be missing (the preset loader checks it).
+            assert_eq!(d.cylinders(), cfg.cylinders.len(), "every cylinder must be connected to the ducts");
             d.set_capacity_scale(cfg.thermal_acceleration);
             d.throttle = cfg.throttle;
             d.idle = cfg.idle_throttle;
@@ -1751,7 +1753,7 @@ impl Engine {
 
     /// Mean friction torque (Chen-Flynn FMEP over the total displacement), N·m.
     fn friction_torque(&self) -> f64 {
-        ChenFlynn::mean_torque(self.fmep, self.cfg.kin.displacement() * self.cyl.len() as f64, self.cfg.revolutions_per_cycle())
+        ChenFlynn::mean_torque(self.fmep, self.cfg.kin.displacement() * self.phases.len() as f64, self.cfg.revolutions_per_cycle())
     }
 
     /// Crank acceleration for the summed gas torque `torque_gas` at (`theta`, `omega`).
@@ -1809,7 +1811,7 @@ impl Engine {
             // stage, and the stages that use them follow each other; `crank` is written by the end of a stage
             // and read by the stages after it.
             let stage1 = |c: usize| unsafe {
-                let (cy, w) = (&*cp.get(c), wp.get(c));
+                let (cy, w) = (cp.read(c), wp.get(c));
                 match this.cyl_deriv(cy, &cy.x, theta0, omega0, &cy.th, None) {
                     Ok((d, a, th)) => {
                         w.x1 = cy.x.axpy(dt, &d);
@@ -1819,13 +1821,13 @@ impl Engine {
                 }
             };
             let end1 = || unsafe {
-                let torque: f64 = (0..n).map(|c| (*wp.get(c)).a.torque_gas).sum();
+                let torque: f64 = (0..n).map(|c| wp.read(c).a.torque_gas).sum();
                 let k = &mut kp.get(0).0;
                 k.acc1 = this.crank_accel(theta0, omega0, torque);
                 (k.theta1, k.omega1) = (theta0 + dt * omega0, omega0 + dt * k.acc1);
             };
             let stage2 = |c: usize| unsafe {
-                let (cy, w, k) = (cp.get(c), wp.get(c), kp.get(0).0);
+                let (cy, w, k) = (cp.get(c), wp.get(c), kp.read(0).0);
                 if w.err.is_some() {
                     return;
                 }
@@ -1846,7 +1848,7 @@ impl Engine {
                 }
             };
             let end2 = || unsafe {
-                let torque: f64 = (0..n).map(|c| (*wp.get(c)).torque2).sum();
+                let torque: f64 = (0..n).map(|c| wp.read(c).torque2).sum();
                 let k = &mut kp.get(0).0;
                 let acc2 = this.crank_accel(k.theta1, k.omega1, torque);
                 k.theta = theta0 + 0.5 * dt * (omega0 + k.omega1);
@@ -1855,7 +1857,7 @@ impl Engine {
             // End of the step of a cylinder, after its valve pipes: thermodynamic state, own bookkeeping and
             // events (what the cylinders share is booked afterwards, in a fixed order).
             let end_cylinder = |c: usize| unsafe {
-                let (cy, w, k) = (cp.get(c), wp.get(c), kp.get(0).0);
+                let (cy, w, k) = (cp.get(c), wp.get(c), kp.read(0).0);
                 if w.err.is_some() {
                     return;
                 }
@@ -1888,8 +1890,8 @@ impl Engine {
             };
             match (&this.ducts, &duct_step) {
                 (Some(d), Some(st)) => {
-                    let flux = |c: usize| unsafe { (*wp.get(c)).flux };
-                    let couple = |c: usize| unsafe { &(*wp.get(c)).couple };
+                    let flux = |c: usize| unsafe { wp.read(c).flux };
+                    let couple = |c: usize| unsafe { &wp.read(c).couple };
                     d.run_stages(&[
                         Stage { after: 0, item: &stage1, end: &end1 },
                         Stage { after: 0, item: &|j| d.job(st, j, gas, dt), end: &|| d.finish_links(st, dt) },

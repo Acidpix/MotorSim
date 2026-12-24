@@ -262,7 +262,7 @@ impl DuctStep {
     /// After [`DuctRuntime::step_ports`] for this cylinder, on the same participant or after its stage.
     pub unsafe fn valve_flux_mean(&self, cyl: usize) -> [FaceFlux; 2] {
         // SAFETY: guaranteed by the caller.
-        *unsafe { self.at.valve_flux_mean.get(cyl) }
+        *unsafe { self.at.valve_flux_mean.read(cyl) }
     }
 
     /// State at the end of the step of the pipe end `port`.
@@ -271,7 +271,7 @@ impl DuctStep {
     /// After the step of this pipe, on the same participant or after its stage.
     pub unsafe fn new_end(&self, port: PortRef) -> EndState {
         // SAFETY: guaranteed by the caller.
-        unsafe { (*self.at.ends.get(port.pipe))[idx(port.end)] }
+        unsafe { self.at.ends.read(port.pipe)[idx(port.end)] }
     }
 }
 
@@ -804,7 +804,7 @@ impl DuctRuntime {
                 let pf = &self.sys.perforates[*section];
                 let PerforateTarget::Volume(v) = pf.target else { return };
                 // SAFETY: pipes and volumes are only read by the link jobs.
-                let (pipe, volume) = unsafe { (&*st.at.pipes.get(pf.pipe), &*st.at.volumes.get(v)) };
+                let (pipe, volume) = unsafe { (st.at.pipes.read(pf.pipe), st.at.volumes.read(v)) };
                 let vs = network::volume_as_cell(&self.vol_state[v], volume.mass(), self.perf_count[*section]);
                 let cells = at.map(|j| pipe.cell_state(self.perf_cells[j].1));
                 let out = batch::perforated_cells(&pf.perforate, &cells.each_ref(), pipe.dx(), &self.vol_state[v], &vs, dt, warm);
@@ -822,7 +822,7 @@ impl DuctRuntime {
         let mut mark = Mark::start();
         // SAFETY: no other item of the step runs on the pipes or the results of the link jobs meanwhile.
         for (j, &(k, i)) in self.perf_cells.iter().enumerate() {
-            unsafe { st.at.pipes.get(self.sys.perforates[k].pipe).add_lateral(i, &st.at.perf_out.get(j).0) };
+            unsafe { st.at.pipes.get(self.sys.perforates[k].pipe).add_lateral(i, &st.at.perf_out.read(j).0) };
         }
         for pf in &self.sys.perforates {
             // Sections between two pipes: both receive lateral sources.
@@ -929,7 +929,7 @@ impl DuctRuntime {
         let members: [usize; MAX_GROUP] = std::array::from_fn(|k| *group.members().get(k).unwrap_or(&usize::MAX));
         let members = &members[..group.members().len()];
         let mut refs: [Option<&mut Pipe>; MAX_GROUP] = std::array::from_fn(|k| members.get(k).map(|&i| unsafe { st.at.pipes.get(i) }));
-        let faces: [[FaceFlux; 2]; MAX_GROUP] = std::array::from_fn(|k| members.get(k).map_or([FaceFlux::zero(); 2], |&i| *unsafe { st.at.flux.get(i) }));
+        let faces: [[FaceFlux; 2]; MAX_GROUP] = std::array::from_fn(|k| members.get(k).map_or([FaceFlux::zero(); 2], |&i| *unsafe { st.at.flux.read(i) }));
         group.step(&mut refs[..members.len()], &faces, gas, dt, &mut |k, p| {
             if !alone(members[k], p, &faces[k]) {
                 p.step(gas, dt, &faces[k][0], &faces[k][1]);
@@ -964,12 +964,12 @@ impl DuctRuntime {
             };
             for (li, link) in self.sys.links.iter().enumerate() {
                 if let DuctLink::Volume { volume, .. } = link {
-                    add(*volume, &(*st.at.link_out.get(li)).volume);
+                    add(*volume, &st.at.link_out.read(li).volume);
                 }
             }
             for (j, &(k, _)) in self.perf_cells.iter().enumerate() {
                 if let PerforateTarget::Volume(v) = self.sys.perforates[k].target {
-                    add(v, &(*st.at.perf_out.get(j)).1);
+                    add(v, &st.at.perf_out.read(j).1);
                 }
             }
             for i in 0..n {
@@ -1141,6 +1141,11 @@ impl DuctRuntime {
     /// Number of participants stepping the ducts (1 = serial).
     pub fn threads(&self) -> usize {
         self.pool.threads.max(1)
+    }
+
+    /// Number of cylinders whose work the schedule of the step shares out.
+    pub fn cylinders(&self) -> usize {
+        self.valve_port.len()
     }
 
     /// Runs the stages of a step on the worker pool (serially without one): see [`DuctRuntime::plan`].

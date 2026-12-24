@@ -378,6 +378,14 @@ impl<T> SharedMut<T> {
 }
 
 impl<T> SharedMut<T> {
+    /// Element `i`, to read.
+    ///
+    /// # Safety
+    /// `i` is in bounds, the buffer outlives the use, and no participant writes element `i` meanwhile.
+    pub unsafe fn read(&self, i: usize) -> &T {
+        unsafe { &*self.0.add(i) }
+    }
+
     /// Pointer to element `i`, in bounds (for parts of an element written by different participants).
     pub fn get_raw(&self, i: usize) -> *mut T {
         self.0.wrapping_add(i)

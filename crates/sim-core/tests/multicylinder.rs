@@ -133,6 +133,27 @@ fn air_cooled_engine_has_no_coolant_and_cools_with_air() {
     assert!(fast > 330.0, "head {fast} K");
 }
 
+/// Without a brake, the kinetic energy of the crank train changes by the work of the gas minus the friction
+/// (over one engine cycle, where the work against the crankcase pressure cancels).
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn free_engine_follows_its_energy_balance() {
+    let mut e = Engine::new(cfg(), rpm(3000.0)).unwrap();
+    e.load = sim_core::load::Load::Free;
+    e.run_cycles(1).unwrap();
+    let phases: Vec<f64> = (0..e.n_cylinders()).map(|c| e.firing_angle(c)).collect();
+    let kinetic = |e: &Engine| e.cfg.crank.kinetic_energy(&e.cfg.kin, e.theta(), e.omega(), &phases, 0.0);
+    let (k0, t0, theta0) = (kinetic(&e), e.totals(), e.theta());
+    while e.theta() < theta0 + e.cycle_angle() {
+        e.step().unwrap();
+    }
+    let t1 = e.totals();
+    let (work, friction) = (t1.work - t0.work, t1.friction - t0.friction);
+    let change = kinetic(&e) - k0;
+    assert!(friction > 50.0, "friction work {friction} J");
+    assert!((change - (work - friction)).abs() < 0.02 * friction, "kinetic energy {change} J, work {work} J, friction {friction} J");
+}
+
 /// Tip-in: closed throttle at high speed (deep manifold vacuum), then wide open: the engine pulls
 /// again (it used to choke the throttle-body end and starve).
 #[test]

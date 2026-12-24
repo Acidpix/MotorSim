@@ -1,8 +1,9 @@
 //! Trajectory of a preset, to compare two builds or two settings of the solver.
 //!
-//! `cargo run --release -p sim-core --example trace -- <preset> <out.bin> [cycles] [rpm] [threads] [rate_khz] [cell_scale] [double]`
+//! `cargo run --release -p sim-core --example trace -- <preset> <out.bin> [cycles] [rpm] [threads] [rate_khz] [cell_scale] [double|single] [free]`
 //! writes, as little-endian `f64`, one row per 48 kHz sample: time (s), pressure of every cylinder (Pa),
-//! mass flow at every mouth (kg/s). The first word is the row length.
+//! mass flow at every mouth (kg/s). The first word is the row length. `free`: no brake, the speed follows from the
+//! torque (instead of being imposed).
 //!
 //! `… --example trace -- diff <a.bin> <b.bin>` prints the largest and RMS differences, relative to the
 //! RMS of each signal of `a`.
@@ -49,11 +50,14 @@ fn main() {
         cfg.rate_multiplier = snap_rate(khz / 48.0);
     }
     cfg.cell_scale = num(6, cfg.cell_scale);
-    if args.get(7).is_some() {
+    if args.get(7).is_some_and(|s| s == "double") {
         cfg.double_precision = true;
     }
     let omega = num(3, 4000.0) * std::f64::consts::TAU / 60.0;
     let mut e = Engine::new(cfg, omega).expect("engine");
+    if args.get(8).is_some_and(|s| s == "free") {
+        e.load = sim_core::load::Load::Free;
+    }
     let end = num(2, 6.0) * e.cycle_angle() / omega;
     let every = (1.0 / (48_000.0 * e.dt())).round().max(1.0) as u64;
     let n = e.n_cylinders();
