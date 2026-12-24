@@ -281,6 +281,16 @@ pub struct EngineConfig {
     pub flame_table_size: (usize, usize),
 }
 
+/// Error text when the clearance volume is smaller than the chamber's fixed volume, with the piston
+/// dome height that would make the compression ratio fit (if one can).
+pub fn clearance_message(chamber: &Chamber, clearance: f64) -> String {
+    let base = "compression ratio too high for the chamber shape (clearance volume below roof + bowl − dome volume)";
+    match (chamber.crown, chamber.dome_height_for_volume(clearance)) {
+        (PistonCrown::Bowl { .. }, _) | (_, None) => base.into(),
+        (_, Some(h)) => format!("{base}: needs a piston dome of at least {:.1} mm", h * 1e3),
+    }
+}
+
 impl EngineConfig {
     /// Builds the configuration from a preset text.
     pub fn from_toml(text: &str) -> Result<Self, PresetError> {
@@ -300,19 +310,26 @@ impl EngineConfig {
             "hemispherical" => RoofShape::Hemispherical,
             _ => RoofShape::Flat,
         };
-        let crown = match t.choice_or("chamber.crown", &["flat", "bowl"], "flat")?.as_str() {
+        let crown = match t.choice_or("chamber.crown", &["flat", "bowl", "dome"], "flat")?.as_str() {
             "bowl" => PistonCrown::Bowl {
                 diameter: Length::new(t.quantity("chamber.bowl_diameter", Dim::Length)?),
                 depth: Length::new(t.quantity("chamber.bowl_depth", Dim::Length)?),
             },
+            "dome" => PistonCrown::Dome { height: Length::new(t.quantity("chamber.dome_height", Dim::Length)?) },
             _ => PistonCrown::Flat,
         };
         let chamber = Chamber { bore: kin.bore, roof, crown };
+        if let PistonCrown::Dome { height } = crown {
+            let max = chamber.max_roof_height();
+            if height.si() < 0.0 || height.si() > max + 1e-12 {
+                return Err(PresetError::Invalid {
+                    key: "chamber.dome_height".into(),
+                    msg: format!("dome height must be between 0 and the roof height ({:.2} mm)", max * 1e3),
+                });
+            }
+        }
         if chamber.gap_for_volume(kin.clearance_volume()).is_none() {
-            return Err(PresetError::Invalid {
-                key: "geometry.compression_ratio".into(),
-                msg: "clearance volume smaller than the roof + bowl volume: compression ratio too high for this chamber".into(),
-            });
+            return Err(PresetError::Invalid { key: "geometry.compression_ratio".into(), msg: clearance_message(&chamber, kin.clearance_volume()) });
         }
 
         let combustion = match t.choice_or("ignition.model", &["flame", "wiebe", "motoring", "diesel"], "flame")?.as_str() {

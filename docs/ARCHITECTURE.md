@@ -149,8 +149,11 @@ Bielle à deux masses ponctuelles **[S]**. m_alt = m_piston + m_bielle,pied.
 - Implantations par défaut calculées pour chaque combinaison ; positions modifiables.
 - **Contrôle de faisabilité géométrique** : têtes de soupapes et bougies dans l'alésage, pontets minimaux entre
   elles (paramètre, défaut 3 mm). Une configuration impossible est refusée avec un message explicite.
-- **Géométrie de chambre** : culasse plate, toit (pent-roof, angle réglable) ou hémisphérique ; piston plat ou
-  à bol. Le volume de la forme et le taux de compression fixent la garde piston-culasse (refus si négative).
+- **Géométrie de chambre** : culasse plate, toit (pent-roof, angle réglable) ou hémisphérique ; piston plat,
+  à bol ou bombé. Le dôme suit le toit, décalé vers le vilebrequin [S] (sans encoches de soupapes) : dôme en toit
+  de même angle sous un pent-roof, calotte de la sphère de culasse sous un toit hémisphérique ; volume et surfaces
+  exacts. Le volume de la forme et le taux de compression fixent la garde piston-culasse (refus si négative, avec
+  la hauteur de dôme qui suffirait ; refus aussi si le dôme touche une bougie au PMH).
   Cette géométrie sert au front de flamme (§5.2) et aux surfaces d'échange thermique (§6.2).
 
 ### 4.5 Écoulement compressible à travers un orifice (Heywood, annexe C)

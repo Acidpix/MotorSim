@@ -3,10 +3,12 @@
 //! Coordinates: origin on the bore axis in the deck (gasket) plane, `z` positive toward the
 //! crankshaft. The roof occupies `-roof_height(x, y) <= z <= 0`, the piston crown plane is at
 //! `z = gap >= 0`, and an optional bowl occupies `gap <= z <= gap + depth` inside radius `d/2`.
+//! A domed crown rises above the crown plane: the piston surface is `z = gap - dome_height(x, y)`.
 //!
 //! All coefficients here are exact geometry, not empirical fits; the only simplifications are
-//! flagged **[S]**: the bowl is a cylinder with a flat floor, and the hemispherical head is a
-//! sphere of radius `B/2` centred in the deck plane.
+//! flagged **[S]**: the bowl is a cylinder with a flat floor, the hemispherical head is a
+//! sphere of radius `B/2` centred in the deck plane, and the dome is the roof surface shifted
+//! toward the crankshaft (no valve reliefs, no fire-land chamfer).
 
 use crate::units::{Angle, Length};
 use std::f64::consts::PI;
@@ -41,6 +43,16 @@ pub enum PistonCrown {
         diameter: Length,
         /// Bowl depth below the crown plane.
         depth: Length,
+    },
+    /// Domed crown [S] following the roof: the dome surface is the roof surface shifted by
+    /// `s = max_roof_height − height` toward the crankshaft and clipped at the crown plane,
+    /// `dome(x, y) = max(0, roof_height(x, y) − s)`. The gas layer between dome and roof is then
+    /// `gap + min(roof_height, s)` thick: `gap` at the squish band, `gap + s` over the dome.
+    /// Pent roof: a pent-shaped dome of the same face angle; hemispherical head: a spherical cap
+    /// of the head sphere. `height` (dome top above the crown plane) is at most the roof height.
+    Dome {
+        /// Height of the dome top above the crown plane.
+        height: Length,
     },
 }
 
@@ -77,9 +89,82 @@ impl Chamber {
     #[inline]
     pub fn bowl_dims(&self) -> Option<(f64, f64)> {
         match self.crown {
-            PistonCrown::Flat => None,
+            PistonCrown::Flat | PistonCrown::Dome { .. } => None,
             PistonCrown::Bowl { diameter, depth } => Some((0.5 * diameter.si(), depth.si())),
         }
+    }
+
+    /// Dome height above the crown plane in metres (0 without a dome), clamped to the roof height.
+    #[inline]
+    pub fn dome_top(&self) -> f64 {
+        match self.crown {
+            PistonCrown::Dome { height } => height.si().clamp(0.0, self.max_roof_height()),
+            _ => 0.0,
+        }
+    }
+
+    /// Offset `s` between roof and dome surfaces (m): thickness of the gas layer over the dome at
+    /// zero gap.
+    #[inline]
+    fn dome_offset(&self) -> f64 {
+        self.max_roof_height() - self.dome_top()
+    }
+
+    /// Height of the piston surface above the crown plane at `(x, y)` (m, ≥ 0): the dome, or 0.
+    #[inline]
+    pub fn dome_height(&self, x: f64, y: f64) -> f64 {
+        if self.dome_top() <= 0.0 {
+            return 0.0;
+        }
+        (self.roof_height(x, y) - self.dome_offset()).max(0.0)
+    }
+
+    /// Area element `dA_surface / dA_projected` of the piston crown at `(x, y)` (≥ 1).
+    pub fn crown_area_element(&self, x: f64, y: f64) -> f64 {
+        if self.dome_height(x, y) > 0.0 { self.roof_area_element(x, y) } else { 1.0 }
+    }
+
+    /// Volume of the dome above the crown plane (m³); 0 without a dome.
+    ///
+    /// Pent roof (face angle θ, dome half-width `a = H / tan θ`):
+    /// `4 tan θ ∫₀^a (a − x) √(R² − x²) dx`, exact. Hemispherical: spherical cap `πH²(3R − H)/3`.
+    pub fn dome_volume(&self) -> f64 {
+        let h = self.dome_top();
+        if h <= 0.0 {
+            return 0.0;
+        }
+        let r = self.radius();
+        match self.roof {
+            RoofShape::Flat => 0.0,
+            RoofShape::PentRoof { roof_angle } => {
+                let t = roof_angle.si().tan();
+                let a = (h / t).min(r);
+                4.0 * t * (a * strip_area_quarter(r, a) - strip_moment_quarter(r, a))
+            }
+            RoofShape::Hemispherical => PI * h * h * (3.0 * r - h) / 3.0,
+        }
+    }
+
+    /// Smallest dome height (m) that brings the chamber volume at zero gap down to `v` (m³), or
+    /// `None` if even a dome filling the roof cannot (bowl larger than `v`) or `v` already fits
+    /// without a dome (returns `Some(0)`).
+    pub fn dome_height_for_volume(&self, v: f64) -> Option<f64> {
+        let with = |h: f64| Chamber { crown: PistonCrown::Dome { height: Length::new(h) }, ..*self };
+        let fixed = |c: &Chamber| c.roof_volume() + c.bowl_volume() - c.dome_volume();
+        let base = Chamber { crown: PistonCrown::Flat, ..*self };
+        if fixed(&base) <= v {
+            return Some(0.0);
+        }
+        let h_max = self.max_roof_height();
+        if h_max <= 0.0 || fixed(&with(h_max)) > v {
+            return None;
+        }
+        let (mut lo, mut hi) = (0.0, h_max);
+        for _ in 0..60 {
+            let mid = 0.5 * (lo + hi);
+            if fixed(&with(mid)) > v { lo = mid } else { hi = mid }
+        }
+        Some(hi)
     }
 
     /// Piston area `A_p = π B²/4` in m².
@@ -150,14 +235,14 @@ impl Chamber {
         }
     }
 
-    /// Total chamber volume at piston gap `gap` (m): roof + bowl + `A_p · gap`.
+    /// Total chamber volume at piston gap `gap` (m): roof + bowl − dome + `A_p · gap`.
     pub fn volume(&self, gap: f64) -> f64 {
-        self.roof_volume() + self.bowl_volume() + self.piston_area() * gap
+        self.roof_volume() + self.bowl_volume() - self.dome_volume() + self.piston_area() * gap
     }
 
-    /// Gap giving chamber volume `v` (m³), or `None` if `v` is below roof + bowl volume.
+    /// Gap giving chamber volume `v` (m³), or `None` if `v` is below roof + bowl − dome volume.
     pub fn gap_for_volume(&self, v: f64) -> Option<f64> {
-        let fixed = self.roof_volume() + self.bowl_volume();
+        let fixed = self.roof_volume() + self.bowl_volume() - self.dome_volume();
         if v < fixed {
             None
         } else {
@@ -173,7 +258,7 @@ impl Chamber {
         if r2 > r * r {
             return false;
         }
-        if z >= self.roof_z(x, y) && z <= gap {
+        if z >= self.roof_z(x, y) && z <= gap - self.dome_height(x, y) {
             return true;
         }
         match self.bowl_dims() {
@@ -186,7 +271,8 @@ impl Chamber {
     ///
     /// - `head`: roof surface (flat: `πB²/4`; pent: `πB²/4 · sec θ`; hemispherical: `2π(B/2)²`).
     /// - `piston`: crown `πB²/4` (the bowl opening is replaced by the bowl floor) plus bowl wall
-    ///   `π d · depth`.
+    ///   `π d · depth`; with a dome, the dome surface replaces its footprint (pent: footprint
+    ///   `· sec θ`; hemispherical cap: `2πRH`).
     /// - `liner`: `∫ (gap − z_roof,edge(θ)) · (B/2) dθ`. For flat and hemispherical heads this is
     ///   `π B · gap` as in the architecture document; for a pent roof the liner extends down to the
     ///   roof edge, which is higher than the deck plane at `y = ±B/2` (exact integral, [S] on the
@@ -202,11 +288,34 @@ impl Chamber {
             None => 0.0,
             Some((rb, depth)) => 2.0 * PI * rb * depth,
         };
-        let piston = PI * r * r + bowl_wall;
-        // Edge roof height at angle θ: (r − r|cos θ|) tan α for pent; the integral over θ is
+        let h = self.dome_top();
+        let dome_extra = if h <= 0.0 {
+            0.0
+        } else {
+            match self.roof {
+                RoofShape::Flat => 0.0,
+                RoofShape::PentRoof { roof_angle } => {
+                    let a = (h / roof_angle.si().tan()).min(r);
+                    4.0 * strip_area_quarter(r, a) * (1.0 / roof_angle.si().cos() - 1.0)
+                }
+                RoofShape::Hemispherical => {
+                    let s = r - h;
+                    2.0 * PI * r * h - PI * (r * r - s * s)
+                }
+            }
+        };
+        let piston = PI * r * r + bowl_wall + dome_extra;
+        // Exposed liner height at the bore edge, angle φ: gap + min(h_edge(φ), s), with
+        // h_edge = r(1 − |cos φ|) tan α for a pent roof (s = r tan α without a dome). Integral over φ:
+        // 4 [r tan α (φ₀ − sin φ₀) + s (π/2 − φ₀)], cos φ₀ = 1 − s / (r tan α); without a dome this is
         // r · tan α · r · (2π − 4).
         let edge_extra = match self.roof {
-            RoofShape::PentRoof { roof_angle } => r * r * roof_angle.si().tan() * (2.0 * PI - 4.0),
+            RoofShape::PentRoof { roof_angle } => {
+                let rt = r * roof_angle.si().tan();
+                let s = self.dome_offset();
+                let phi0 = if rt > 0.0 { (1.0 - s / rt).clamp(-1.0, 1.0).acos() } else { 0.0 };
+                r * 4.0 * (rt * (phi0 - phi0.sin()) + s * (0.5 * PI - phi0))
+            }
             _ => 0.0,
         };
         let liner = 2.0 * PI * r * gap + edge_extra;
@@ -218,6 +327,18 @@ impl Chamber {
     pub fn plug_point(&self, x: f64, y: f64, protrusion: f64) -> [f64; 3] {
         [x, y, self.roof_z(x, y) + protrusion]
     }
+}
+
+/// `∫₀^a √(R² − x²) dx`: a quarter of the area of the strip `|x| < a` of the disc of radius `R`.
+fn strip_area_quarter(r: f64, a: f64) -> f64 {
+    let a = a.clamp(0.0, r);
+    0.5 * (a * (r * r - a * a).max(0.0).sqrt() + r * r * (a / r).asin())
+}
+
+/// `∫₀^a x √(R² − x²) dx`.
+fn strip_moment_quarter(r: f64, a: f64) -> f64 {
+    let a = a.clamp(0.0, r);
+    (r.powi(3) - (r * r - a * a).max(0.0).powf(1.5)) / 3.0
 }
 
 #[cfg(test)]
@@ -359,6 +480,91 @@ mod tests {
         assert!(!c.contains([0.0, 0.0, 0.011], 0.01));
         assert!(!c.contains([0.0, 0.0, -0.001], 0.01));
         assert!(!c.contains([0.05, 0.0, 0.005], 0.01));
+    }
+
+    fn domed(roof: RoofShape, h_mm: f64) -> Chamber {
+        Chamber { bore: Length::from_mm(97.0), roof, crown: PistonCrown::Dome { height: Length::from_mm(h_mm) } }
+    }
+
+    /// Midpoint-rule integrals over the bore disc of the dome height and of the crown area element.
+    fn numeric_dome(c: &Chamber, n: usize) -> (f64, f64) {
+        let r = c.radius();
+        let h = 2.0 * r / n as f64;
+        let (mut vol, mut area) = (0.0, 0.0);
+        for i in 0..n {
+            for j in 0..n {
+                let x = -r + (i as f64 + 0.5) * h;
+                let y = -r + (j as f64 + 0.5) * h;
+                if x * x + y * y <= r * r {
+                    vol += c.dome_height(x, y) * h * h;
+                    area += c.crown_area_element(x, y) * h * h;
+                }
+            }
+        }
+        (vol, area)
+    }
+
+    #[test]
+    fn dome_volume_and_area_match_numeric() {
+        for (roof, h) in [
+            (RoofShape::PentRoof { roof_angle: Angle::from_deg(18.0) }, 11.5),
+            (RoofShape::PentRoof { roof_angle: Angle::from_deg(12.0) }, 3.0),
+            (RoofShape::Hemispherical, 20.0),
+        ] {
+            let c = domed(roof, h);
+            let (vol, area) = numeric_dome(&c, 1200);
+            assert!((vol - c.dome_volume()).abs() / c.dome_volume() < 2e-3, "{roof:?}: {vol} vs {}", c.dome_volume());
+            let s = c.surface_areas(0.0);
+            assert!((area - s.piston).abs() / s.piston < 2e-3, "{roof:?}: {area} vs {}", s.piston);
+            // Gas layer over the dome top: s = roof height − dome height.
+            let s_off = c.max_roof_height() - h * 1e-3;
+            assert!((c.roof_height(0.0, 0.0) - c.dome_height(0.0, 0.0) - s_off).abs() < 1e-12);
+        }
+        // A dome filling the whole roof has the roof volume.
+        let p = Chamber { roof: RoofShape::PentRoof { roof_angle: Angle::from_deg(18.0) }, ..flat(97.0) };
+        let full = Chamber { crown: PistonCrown::Dome { height: Length::new(p.max_roof_height()) }, ..p };
+        assert!((full.dome_volume() - p.roof_volume()).abs() / p.roof_volume() < 1e-12);
+        assert!(full.volume(0.0).abs() < 1e-15);
+        // A flat roof leaves no room for a dome.
+        assert_eq!(domed(RoofShape::Flat, 5.0).dome_volume(), 0.0);
+    }
+
+    #[test]
+    fn dome_liner_area_matches_numeric() {
+        let c = domed(RoofShape::PentRoof { roof_angle: Angle::from_deg(18.0) }, 11.5);
+        let r = c.radius();
+        let gap = 0.002;
+        let n = 200_000;
+        let mut num = 0.0;
+        for i in 0..n {
+            let th = (i as f64 + 0.5) / n as f64 * 2.0 * PI;
+            let (x, y) = (r * th.cos(), r * th.sin());
+            num += (gap - c.dome_height(x, y) - c.roof_z(x, y)) * r * (2.0 * PI / n as f64);
+        }
+        let s = c.surface_areas(gap);
+        assert!((s.liner - num).abs() / num < 1e-5, "{} vs {num}", s.liner);
+    }
+
+    #[test]
+    fn dome_lowers_clearance_and_is_solved_for() {
+        // 450 cc single: bore 97, stroke 60, CR 13.1, 18° pent roof. Clearance 36.6 cc is below the
+        // roof volume (67 cc): impossible with a flat crown, possible with a dome.
+        let p = Chamber { roof: RoofShape::PentRoof { roof_angle: Angle::from_deg(18.0) }, ..flat(97.0) };
+        let vd = PI / 4.0 * 0.097f64.powi(2) * 0.060;
+        let vc = vd / 12.1;
+        assert!(p.gap_for_volume(vc).is_none());
+        let h = p.dome_height_for_volume(vc).unwrap();
+        let c = Chamber { crown: PistonCrown::Dome { height: Length::new(h) }, ..p };
+        assert!(c.gap_for_volume(vc).unwrap().abs() < 1e-9);
+        assert!(h > 0.0 && h < c.max_roof_height());
+        let d = domed(p.roof, 11.5);
+        let gap = d.gap_for_volume(vc).unwrap();
+        assert!((d.volume(gap) - vc).abs() < 1e-15);
+        // Inside: just above the dome top; outside: inside the dome.
+        let top = gap - d.dome_height(0.0, 0.0);
+        assert!(d.contains([0.0, 0.0, top - 1e-4], gap));
+        assert!(!d.contains([0.0, 0.0, top + 1e-4], gap));
+        assert_eq!(flat(97.0).dome_height_for_volume(vc), Some(0.0));
     }
 
     #[test]

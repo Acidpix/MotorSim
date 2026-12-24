@@ -712,7 +712,14 @@ impl Engine {
         let deck_gap = cfg
             .chamber
             .gap_for_volume(cfg.kin.clearance_volume())
-            .ok_or_else(|| SimError::Config("compression ratio too high for the chamber".into()))?;
+            .ok_or_else(|| SimError::Config(crate::engine::config::clearance_message(&cfg.chamber, cfg.kin.clearance_volume())))?;
+        // The plug electrode must stay in the gas at TDC (a piston dome can reach it).
+        for p in &cfg.layout.plugs {
+            let tip = cfg.chamber.plug_point(p.x.si(), p.y.si(), p.protrusion.si());
+            if !cfg.chamber.contains(tip, deck_gap) {
+                return Err(SimError::Config("the piston dome hits the spark plug at TDC: lower the dome or the compression ratio".into()));
+            }
+        }
         cfg.layout.validate(cfg.min_bridge).map_err(|e| SimError::Config(e.to_string()))?;
         let n_cyl = cfg.cylinders.len();
         if n_cyl == 0 {

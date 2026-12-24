@@ -168,15 +168,17 @@ impl GapSamples {
         // Head: roof samples are gap-independent.
         let head: Vec<(f64, f64)> = roof.iter().map(|&(p, w)| (nearest(p, plugs), w)).collect();
 
-        // Piston: crown annulus (bowl radius .. r) at z = gap, bowl floor and bowl wall.
+        // Piston: crown annulus (bowl radius .. r) on the crown surface (z = gap minus the dome),
+        // bowl floor and bowl wall.
         let n = SURFACE_SAMPLES;
         let mut piston = Vec::with_capacity(3 * n);
         let w_crown = PI * (r * r - rb * rb) / n as f64;
         for i in 1..=n {
             let rho = (rb * rb + halton(i, 2) * (r * r - rb * rb)).sqrt();
             let phi = 2.0 * PI * halton(i, 3);
-            let p = [rho * phi.cos(), rho * phi.sin(), gap];
-            piston.push((nearest(p, plugs), w_crown));
+            let (x, y) = (rho * phi.cos(), rho * phi.sin());
+            let p = [x, y, gap - chamber.dome_height(x, y)];
+            piston.push((nearest(p, plugs), w_crown * chamber.crown_area_element(x, y)));
         }
         if rb > 0.0 {
             let w_floor = PI * rb * rb / n as f64;
@@ -195,15 +197,17 @@ impl GapSamples {
             }
         }
 
-        // Liner: from the roof edge (z_edge(θ)) up to the crown plane, area element r dθ dz.
+        // Liner: from the roof edge (z_edge(θ)) up to the piston surface at the bore edge, area
+        // element r dθ dz.
         let mut liner = Vec::with_capacity(n);
         for i in 1..=n {
             let th = 2.0 * PI * halton(i, 2);
             let (c, s) = (th.cos(), th.sin());
             let z_edge = chamber.roof_z(r * c, r * s);
-            let z = z_edge + halton(i, 3) * (gap - z_edge);
+            let z_piston = gap - chamber.dome_height(r * c, r * s);
+            let z = z_edge + halton(i, 3) * (z_piston - z_edge);
             let p = [r * c, r * s, z];
-            let w = 2.0 * PI * r * (gap - z_edge) / n as f64;
+            let w = 2.0 * PI * r * (z_piston - z_edge) / n as f64;
             liner.push((nearest(p, plugs), w));
         }
 
@@ -547,6 +551,27 @@ mod tests {
         let d = FlameTables::max_travel_distance(&ch, &[[0.0, 0.0, 0.0]], GAP);
         let exact = ((BORE / 2.0).powi(2) + GAP * GAP).sqrt();
         assert!((d - exact).abs() / exact < 0.02, "d {d} exact {exact}");
+    }
+
+    #[test]
+    fn domed_piston_full_flame_covers_chamber_and_wets_everything() {
+        // 97 mm bore, 18° pent roof, 11.5 mm dome (450 cc single, CR ≈ 13): the sampled volume and
+        // wall areas must match the exact dome geometry of `Chamber`.
+        for roof in [RoofShape::PentRoof { roof_angle: Angle::from_deg(18.0) }, RoofShape::Hemispherical] {
+            let ch = Chamber { bore: Length::from_mm(97.0), roof, crown: PistonCrown::Dome { height: Length::from_mm(11.5) } };
+            let plug = ch.plug_point(0.0, 0.0, 0.002);
+            let gap = 0.002;
+            let t = FlameTables::compute(&ch, &[plug], gap, gap, 40, 1);
+            let rmax = t.max_radius();
+            let total = ch.volume(gap);
+            let v = t.volume(rmax, gap);
+            assert!((v - total).abs() / total < 0.02, "{roof:?}: v {v} total {total}");
+            let w = t.wetted(rmax, gap);
+            let s = ch.surface_areas(gap);
+            assert!((w.head - s.head).abs() / s.head < 0.02, "{roof:?}: head {} {}", w.head, s.head);
+            assert!((w.piston - s.piston).abs() / s.piston < 0.02, "{roof:?}: piston {} {}", w.piston, s.piston);
+            assert!((w.liner - s.liner).abs() / s.liner < 0.02, "{roof:?}: liner {} {}", w.liner, s.liner);
+        }
     }
 
     #[test]

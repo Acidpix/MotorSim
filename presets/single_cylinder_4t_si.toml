@@ -14,7 +14,7 @@ compression_ratio = 10.5        # typical NA SI 8.5-12 (Heywood 1988 §1.8)
 [chamber]
 roof = "pent_roof"              # flat | pent_roof | hemispherical
 roof_angle = "18 deg"           # each roof plane vs deck plane
-crown = "flat"
+crown = "flat"                  # flat | bowl (bowl_diameter, bowl_depth) | dome (dome_height)
 
 [valves]
 n_intake = 2

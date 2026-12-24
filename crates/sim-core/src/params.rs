@@ -135,6 +135,12 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
         p("simulation.cell_scale", "Simulation", "Taille des mailles des conduits", "×", 1.0, crate::engine::config::MIN_CELL_SCALE, crate::engine::config::MAX_CELL_SCALE, Rebuild, "Facteur sur la longueur des mailles de tous les conduits. Le coût des conduits varie comme 1/facteur² : × 1,5 le divise par environ 2,2 (gros moteurs en temps réel), mais les ondes ne sont bien résolues que jusqu'à une fréquence divisée par le facteur (environ 1,2 kHz à l'admission et 1,6 kHz à l'échappement pour les presets à × 1)."),
         p("simulation.rate_multiplier", "Simulation", "Fréquence interne", "kHz", 48.0, crate::engine::config::MIN_RATE_MULTIPLIER, crate::engine::config::MAX_RATE_MULTIPLIER, Rebuild, "Fréquence du calcul physique, de 20 à 192 kHz. Plus basse : calcul moins coûteux (gros moteurs en temps réel), son limité à 0,45 × la fréquence, précision moindre (PMI à 20 kHz : -0,3 % sur le monocylindre, -3 % sur le 4 cylindres, par rapport à 48 kHz ; 48 kHz lui-même est à environ -1,7 % de la valeur extrapolée sur le 4 cylindres, voir l'étude de convergence). 48 kHz : défaut. Plus haute : plus fin, plus lent (hors ligne). 24, 48, 96 et 192 kHz utilisent des filtres exacts."),
     ];
+    // Piston dome: offered when the roof leaves room for one and the crown has no bowl.
+    let roof_h = cfg.chamber.max_roof_height();
+    if roof_h > 0.0 && !matches!(cfg.chamber.crown, crate::head::chamber::PistonCrown::Bowl { .. }) {
+        let at = r.iter().position(|q| q.id == "geometry.compression_ratio").map_or(r.len(), |i| i + 1);
+        r.insert(at, p("chamber.dome_height", "Géométrie", "Hauteur du dôme de piston", "mm", 1e3, 0.0, roof_h, Rebuild, "Hauteur du sommet du dôme au-dessus du plan du piston (0 = piston plat). Le dôme suit la forme du toit de culasse, décalé vers le bas : il remplit le toit pour atteindre les taux de compression élevés des culasses à 4 soupapes [S] (sans encoches de soupapes). Maximum : hauteur du toit."));
+    }
     if let Some(ts) = &cfg.two_stroke {
         use crate::twostroke::PortKind;
         r.retain(|p| !p.id.starts_with("valves."));
@@ -228,6 +234,7 @@ pub fn get(cfg: &EngineConfig, id: &str) -> Option<f64> {
         "geometry.stroke" => cfg.kin.stroke.si(),
         "geometry.rod_length" => cfg.kin.rod_length.si(),
         "geometry.compression_ratio" => cfg.kin.compression_ratio,
+        "chamber.dome_height" => cfg.chamber.dome_top(),
         "valves.n_intake" => cfg.layout.intake_valves().count() as f64,
         "valves.n_exhaust" => cfg.layout.exhaust_valves().count() as f64,
         "valves.intake_opening" => cfg.intake_law.opening.si(),
@@ -358,6 +365,18 @@ fn fuel_set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
     Ok(())
 }
 
+/// Checks that the clearance volume fits the chamber and that a piston dome clears the plugs at TDC.
+fn check_chamber(c: &EngineConfig) -> Result<(), String> {
+    let vc = c.kin.clearance_volume();
+    let gap = c.chamber.gap_for_volume(vc).ok_or_else(|| crate::engine::config::clearance_message(&c.chamber, vc))?;
+    for p in &c.layout.plugs {
+        if !c.chamber.contains(c.chamber.plug_point(p.x.si(), p.y.si(), p.protrusion.si()), gap) {
+            return Err("the piston dome hits the spark plug at TDC: lower the dome or the compression ratio".into());
+        }
+    }
+    Ok(())
+}
+
 /// Writes a parameter (SI) into a configuration and re-derives what depends on it.
 pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
     let kin = |cfg: &EngineConfig, bore: f64, stroke: f64, rod: f64, cr: f64| {
@@ -413,14 +432,26 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
             let mut c = cfg.clone();
             c.kin = k;
             c.chamber.bore = c.kin.bore;
-            if c.chamber.gap_for_volume(c.kin.clearance_volume()).is_none() {
-                return Err("compression ratio too high for the chamber shape".into());
-            }
+            check_chamber(&c)?;
             if id == "geometry.bore" {
                 c.layout.bore = c.kin.bore;
                 let (ni, ne, np) = (c.layout.intake_valves().count(), c.layout.exhaust_valves().count(), c.layout.plugs.len());
                 c = c.with_counts(ni, ne, np).map_err(|e| e.to_string())?;
             }
+            *cfg = c;
+        }
+        "chamber.dome_height" => {
+            use crate::head::chamber::PistonCrown;
+            if matches!(cfg.chamber.crown, PistonCrown::Bowl { .. }) {
+                return Err("the piston has a bowl, not a dome".into());
+            }
+            let mut c = cfg.clone();
+            c.chamber.crown = if v > 0.0 {
+                PistonCrown::Dome { height: Length::new(v.min(c.chamber.max_roof_height())) }
+            } else {
+                PistonCrown::Flat
+            };
+            check_chamber(&c)?;
             *cfg = c;
         }
         "ignition.n_plugs" if cfg.two_stroke.is_some() => {
@@ -612,5 +643,30 @@ mod tests {
         assert!((get(&c, "pipe.header.diameter").unwrap() - 0.05).abs() < 1e-12);
         assert!(set(&mut c, "geometry.compression_ratio", 40.0).is_err());
         assert!(set(&mut c, "nope", 1.0).is_err());
+    }
+
+    #[test]
+    fn piston_dome_allows_high_compression() {
+        // 450 cc single: bore 97, stroke 60, CR 13.1 in the 18° pent-roof head of the preset.
+        let mut c = cfg();
+        let err = set(&mut c.clone(), "geometry.bore", 0.097).unwrap_err();
+        assert!(err.contains("needs a piston dome of at least"), "{err}");
+        set(&mut c, "chamber.dome_height", 11.5e-3).unwrap();
+        set(&mut c, "geometry.bore", 0.097).unwrap();
+        set(&mut c, "geometry.stroke", 0.060).unwrap();
+        set(&mut c, "geometry.compression_ratio", 13.1).unwrap();
+        assert!((get(&c, "chamber.dome_height").unwrap() - 11.5e-3).abs() < 1e-15);
+        // A dome filling the roof leaves the clearance as a uniform gap (about 5 mm): the plug
+        // (2 mm protrusion) clears it; at CR 40 the gap is 1.5 mm and the plug hits the piston.
+        let mut full = c.clone();
+        set(&mut full, "chamber.dome_height", c.chamber.max_roof_height()).unwrap();
+        let err = set(&mut full, "geometry.compression_ratio", 40.0).unwrap_err();
+        assert!(err.contains("spark plug"), "{err}");
+        // Back to a flat crown: refused at CR 13.1, accepted at CR 7 (clearance 74 cc > roof 67 cc).
+        assert!(set(&mut c.clone(), "chamber.dome_height", 0.0).is_err());
+        set(&mut c, "geometry.compression_ratio", 7.0).unwrap();
+        set(&mut c, "chamber.dome_height", 0.0).unwrap();
+        assert_eq!(c.chamber.crown, crate::head::chamber::PistonCrown::Flat);
+        assert!(registry(&c).iter().any(|p| p.id == "chamber.dome_height"));
     }
 }

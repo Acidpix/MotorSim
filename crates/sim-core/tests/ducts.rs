@@ -245,3 +245,37 @@ fn gas_side_heat_split_follows_the_published_ranges() {
     let plain = run(false);
     assert!(plain[2] > 0.30, "plain Woschni liner share {plain:?}");
 }
+
+/// 450 cc single (bore 97, stroke 60, CR 13.1) in the 18° pent-roof head: possible only with a
+/// domed piston. The engine builds, conserves mass and energy, and fires.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn domed_piston_450_runs_and_conserves() {
+    use sim_core::params::set;
+    let mut c = cfg();
+    set(&mut c, "chamber.dome_height", 11.5e-3).unwrap();
+    set(&mut c, "geometry.bore", 0.097).unwrap();
+    set(&mut c, "geometry.stroke", 0.060).unwrap();
+    set(&mut c, "geometry.compression_ratio", 13.1).unwrap();
+    let mut e = Engine::new(c, rpm(6000.0)).unwrap();
+    assert!(e.deck_gap() > 0.0 && e.deck_gap() < 3e-3, "TDC gap {} m", e.deck_gap());
+    e.run_cycles(2).unwrap();
+    let snap = |e: &Engine| {
+        let d = e.ducts.as_ref().unwrap();
+        let net = &e.walls.net;
+        let t = e.totals();
+        let mass = e.cylinder().mass() + d.gas_mass() - d.boundary_mass.iter().sum::<f64>();
+        let energy = e.cylinder().u + d.gas_energy() + net.stored_energy() + net.energy_to_boundaries() + net.pending_deposits() + d.wall_side_energy()
+            - d.boundary_energy
+            + t.work
+            - t.friction;
+        (mass, energy, e.cylinder().u.abs() + d.gas_energy().abs() + net.stored_energy().abs() + d.wall_side_energy().abs())
+    };
+    let (m0, e0, scale) = snap(&e);
+    let r = e.run_cycles(3).unwrap().expect("cycle result");
+    let (m1, e1, _) = snap(&e);
+    assert!((m1 - m0).abs() < 1e-11 * m0, "mass drift {} kg of {m0}", m1 - m0);
+    assert!((e1 - e0).abs() < 1e-13 * scale, "energy drift {} J (scale {scale})", e1 - e0);
+    eprintln!("450 domed: gap {:.2} mm, IMEP {:.2} bar, VE {:.3}", e.deck_gap() * 1e3, r.imep * 1e-5, r.volumetric_efficiency);
+    assert!(r.imep > 5e5, "IMEP {} bar", r.imep * 1e-5);
+}
