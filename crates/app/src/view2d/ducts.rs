@@ -1,297 +1,668 @@
-//! Schematic layout of the duct graph, coloured by the gas state of every cell.
+//! Duct network coloured by the gas state of every cell: intake on the left, one row per cylinder in
+//! the middle, exhaust on the right. Each element stands in the column of its distance from the
+//! valves; elements that serve several cylinders are centred on the rows they serve.
 
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
+use std::collections::HashMap;
+
+use eframe::egui::{self, Align2, Color32, FontId, Mesh, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
 
 use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot, LinkGeom};
 
-use super::colors::{gas_color, lerp_color, pressure_diverging, temperature_color, wall_color};
-use super::geom2d::{fill_poly, finite};
+use super::colors::{composition_color, gas_color, lerp_color, pressure_diverging, temperature_color, wall_color};
+use super::geom2d::finite;
 use super::{ColorBy, ViewOptions};
+use crate::theme;
 
 type Port = (usize, bool);
 
-/// Virtual length (m) given to throttle / orifice elements and volume boxes.
-const ELEM_LEN: f64 = 0.06;
-const BOX_LEN: f64 = 0.10;
-const ROW_STEP: f32 = 64.0;
 const HALF_RANGE_PA: f64 = 50_000.0;
+/// Above this number of cylinders the view opens on one cylinder only.
+const ALL_UP_TO: usize = 8;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Elem {
-    Throttle,
-    Orifice,
+const BACK: Color32 = Color32::from_rgb(24, 26, 30);
+const EDGE: Color32 = Color32::from_rgb(128, 132, 142);
+const NAME: Color32 = Color32::from_rgb(165, 168, 178);
+const INTAKE: Color32 = Color32::from_rgb(110, 180, 255);
+const EXHAUST: Color32 = Color32::from_rgb(255, 120, 90);
+
+/// An element of the network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Node {
+    Pipe(usize),
     Volume(usize),
+    /// Two-port element: index of its link.
+    Link(usize),
 }
 
-#[derive(Debug, Clone, Copy)]
-enum Item {
-    Pipe { idx: usize, near_right: bool, u0: f64, row: f32 },
-    Elem { kind: Elem, u0: f64, row: f32, d: f64 },
-    Open { u: f64, row: f32, d: f64 },
-    Closed { u: f64, row: f32, d: f64 },
+/// A placed element.
+#[derive(Debug, Clone)]
+struct Placed {
+    node: Node,
+    exhaust: bool,
+    /// Column, 0 next to the cylinders.
+    rank: usize,
+    /// Centre, in rows.
+    row: f32,
+    /// First and last row served (indices in the shown cylinders).
+    span: (f32, f32),
+    /// For a pipe: its right end is the one towards the cylinder.
+    near_right: bool,
 }
 
-#[derive(Default)]
-struct Layout {
-    items: Vec<Item>,
-    visited: Vec<bool>,
-    u_max: f64,
+/// The whole placement: elements, connections (towards the cylinder first), number of rows.
+#[derive(Debug, Default)]
+struct Net {
+    placed: Vec<Placed>,
+    joins: Vec<(usize, usize)>,
+    rows: usize,
 }
 
-fn links_at(geom: &EngineGeometry, port: Port) -> Vec<&LinkGeom> {
-    geom.links
-        .iter()
-        .filter(|l| match l {
-            LinkGeom::Valves { port: p, .. } | LinkGeom::Open { port: p } | LinkGeom::Closed { port: p } | LinkGeom::Volume { port: p, .. } => *p == port,
-            LinkGeom::Junction { ports } => ports.contains(&port),
-            LinkGeom::Throttle { a, b } | LinkGeom::Orifice { a, b } | LinkGeom::Filter { a, b } | LinkGeom::Turbo { a, b, .. } => *a == port || *b == port,
-        })
-        .collect()
-}
-
-fn branch_offset(k: usize) -> f32 {
-    if k == 0 { 0.0 } else { k.div_ceil(2) as f32 * ROW_STEP * if k % 2 == 1 { -1.0 } else { 1.0 } }
-}
-
-impl Layout {
-    fn place(&mut self, geom: &EngineGeometry, pipe: usize, near_right: bool, u0: f64, row: f32, depth: usize) {
-        if pipe >= geom.pipes.len() || self.visited[pipe] || depth > 24 {
-            return;
-        }
-        self.visited[pipe] = true;
-        let pg = &geom.pipes[pipe];
-        let len = finite(pg.length, 0.1).max(0.01);
-        let u1 = u0 + len;
-        self.u_max = self.u_max.max(u1);
-        self.items.push(Item::Pipe { idx: pipe, near_right, u0, row });
-        let far: Port = (pipe, !near_right);
-        let d_far = if far.1 { pg.d_right } else { pg.d_left };
-        let mut branch = 0usize;
-        for l in links_at(geom, far) {
-            match l {
-                LinkGeom::Open { .. } => self.items.push(Item::Open { u: u1, row, d: d_far }),
-                LinkGeom::Closed { .. } => self.items.push(Item::Closed { u: u1, row, d: d_far }),
-                LinkGeom::Valves { .. } => {}
-                LinkGeom::Junction { ports } => {
-                    for &(pp, e) in ports.iter().filter(|q| **q != far) {
-                        // The end connected to the junction is the near end of the next pipe.
-                        self.place(geom, pp, e, u1, row + branch_offset(branch), depth + 1);
-                        branch += 1;
-                    }
-                }
-                LinkGeom::Throttle { a, b } | LinkGeom::Orifice { a, b } | LinkGeom::Filter { a, b } | LinkGeom::Turbo { a, b, .. } => {
-                    let kind = if matches!(l, LinkGeom::Throttle { .. }) { Elem::Throttle } else { Elem::Orifice };
-                    let other = if *a == far { *b } else { *a };
-                    self.items.push(Item::Elem { kind, u0: u1, row, d: d_far });
-                    self.u_max = self.u_max.max(u1 + ELEM_LEN);
-                    self.place(geom, other.0, other.1, u1 + ELEM_LEN, row, depth + 1);
-                }
-                LinkGeom::Volume { volume, .. } => {
-                    self.items.push(Item::Elem { kind: Elem::Volume(*volume), u0: u1, row, d: d_far });
-                    self.u_max = self.u_max.max(u1 + BOX_LEN);
-                    for l2 in &geom.links {
-                        if let LinkGeom::Volume { volume: v2, port: p2 } = l2
-                            && v2 == volume
-                            && *p2 != far
-                        {
-                            self.place(geom, p2.0, p2.1, u1 + BOX_LEN, row + branch_offset(branch), depth + 1);
-                            branch += 1;
-                        }
-                    }
-                }
-            }
-        }
+fn link_ports(l: &LinkGeom) -> Vec<Port> {
+    match l {
+        LinkGeom::Valves { port, .. } | LinkGeom::Open { port } | LinkGeom::Closed { port } | LinkGeom::Volume { port, .. } => vec![*port],
+        LinkGeom::Junction { ports } => ports.clone(),
+        LinkGeom::Throttle { a, b } | LinkGeom::Orifice { a, b } | LinkGeom::Filter { a, b } | LinkGeom::Turbo { a, b, .. } => vec![*a, *b],
     }
 }
 
-fn build_layout(geom: &EngineGeometry, exhaust: bool) -> Layout {
-    let mut lay = Layout { visited: vec![false; geom.pipes.len()], ..Default::default() };
+/// Connections between elements: (node, pipe end used if it is a pipe) pairs.
+fn edges(geom: &EngineGeometry) -> Vec<(Node, bool, Node, bool)> {
+    let mut out = Vec::new();
+    for (k, l) in geom.links.iter().enumerate() {
+        match l {
+            LinkGeom::Junction { ports } => {
+                for (i, a) in ports.iter().enumerate() {
+                    for b in &ports[i + 1..] {
+                        out.push((Node::Pipe(a.0), a.1, Node::Pipe(b.0), b.1));
+                    }
+                }
+            }
+            LinkGeom::Volume { volume, port } => out.push((Node::Pipe(port.0), port.1, Node::Volume(*volume), false)),
+            LinkGeom::Throttle { a, b } | LinkGeom::Orifice { a, b } | LinkGeom::Filter { a, b } | LinkGeom::Turbo { a, b, .. } => {
+                out.push((Node::Pipe(a.0), a.1, Node::Link(k), false));
+                out.push((Node::Pipe(b.0), b.1, Node::Link(k), true));
+            }
+            LinkGeom::Valves { .. } | LinkGeom::Open { .. } | LinkGeom::Closed { .. } => {}
+        }
+    }
+    out
+}
+
+/// Places the network of the cylinders `shown` (rows in that order).
+fn place(geom: &EngineGeometry, shown: &[usize]) -> Net {
+    let edges = edges(geom);
+    let mut adj: HashMap<Node, Vec<(Node, bool)>> = HashMap::new();
+    for &(a, ea, b, eb) in &edges {
+        adj.entry(a).or_default().push((b, eb));
+        adj.entry(b).or_default().push((a, ea));
+    }
+    // Breadth-first from the valves of every cylinder, whatever is shown, so that the owners are known.
+    struct Info {
+        exhaust: bool,
+        rank: usize,
+        near_right: bool,
+        cylinders: Vec<usize>,
+    }
+    let mut info: HashMap<Node, Info> = HashMap::new();
+    let mut order: Vec<Node> = Vec::new();
     for l in &geom.links {
-        if let LinkGeom::Valves { exhaust: e, port, .. } = l
-            && *e == exhaust
-        {
-            lay.place(geom, port.0, port.1, 0.0, 0.0, 0);
+        if let LinkGeom::Valves { exhaust, port, cylinder, .. } = l {
+            let n = Node::Pipe(port.0);
+            info.entry(n).or_insert_with(|| {
+                order.push(n);
+                Info { exhaust: *exhaust, rank: 0, near_right: port.1, cylinders: Vec::new() }
+            }).cylinders.push(*cylinder);
         }
     }
-    lay
-}
-
-fn sound_icon(painter: &egui::Painter, pos: Pos2, dir: f32, size: f32, col: Color32) {
-    for k in 1..=3 {
-        let r = size * k as f32 / 3.0;
-        let pts: Vec<Pos2> = (-4..=4).map(|i| {
-            let a = i as f32 / 4.0 * 0.7;
-            let ang = if dir > 0.0 { a } else { std::f32::consts::PI + a };
-            Pos2::new(pos.x + r * ang.cos(), pos.y + r * ang.sin())
-        }).collect();
-        painter.add(egui::Shape::line(pts, Stroke::new(1.5_f32, col)));
-    }
-}
-
-pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opts: &ViewOptions) {
-    let w = ui.available_width();
-    let w = if w.is_finite() && w > 120.0 { w } else { 500.0 };
-    let lays = [build_layout(geom, false), build_layout(geom, true)];
-    // Pipes not reachable from the valves: stacked as isolated bands.
-    let mut orphans: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
-    for (i, pg) in geom.pipes.iter().enumerate() {
-        let side = pg.exhaust as usize;
-        if !lays[0].visited.get(i).copied().unwrap_or(false) && !lays[1].visited.get(i).copied().unwrap_or(false) {
-            orphans[side].push(i);
-        }
-    }
-    let dmax = geom.pipes.iter().flat_map(|p| [p.d_left, p.d_right]).filter(|d| d.is_finite()).fold(0.01_f64, f64::max);
-    let max_thick = (w / 14.0).clamp(14.0, 40.0);
-    let thick = |d: f64| ((finite(d, dmax) / dmax) as f32 * max_thick).clamp(4.0, max_thick);
-
-    let mut row_min = 0.0_f32;
-    let mut row_max = 0.0_f32;
-    for lay in &lays {
-        for it in &lay.items {
-            if let Item::Pipe { row, .. } = it {
-                row_min = row_min.min(*row);
-                row_max = row_max.max(*row);
+    let mut at = 0;
+    while at < order.len() {
+        let n = order[at];
+        at += 1;
+        let (exhaust, rank, cyl) = (info[&n].exhaust, info[&n].rank, info[&n].cylinders.clone());
+        for &(m, end) in adj.get(&n).into_iter().flatten() {
+            let i = info.entry(m).or_insert_with(|| {
+                order.push(m);
+                Info { exhaust, rank: rank + 1, near_right: end, cylinders: Vec::new() }
+            });
+            // Elements are visited by increasing rank: the cylinders of `n` are complete here.
+            if i.rank == rank + 1 {
+                for c in &cyl {
+                    if !i.cylinders.contains(c) {
+                        i.cylinders.push(*c);
+                    }
+                }
             }
         }
     }
-    let orphan_rows = orphans.iter().map(|o| o.len()).max().unwrap_or(0) as f32;
-    let orphan_base = row_max;
-    row_max += orphan_rows * ROW_STEP;
-    let margin = max_thick + 14.0;
-    let legend_h = 44.0;
-    let height = ((row_max - row_min) + 2.0 * margin + legend_h + 20.0).max(180.0);
-    let (resp, painter) = ui.allocate_painter(Vec2::new(w, height), Sense::hover());
+    let row_of = |c: usize| shown.iter().position(|s| *s == c).map(|r| r as f32);
+    let mut placed: Vec<Placed> = Vec::new();
+    for n in &order {
+        let i = &info[n];
+        let rows: Vec<f32> = i.cylinders.iter().filter_map(|c| row_of(*c)).collect();
+        if rows.is_empty() {
+            continue; // serves hidden cylinders only
+        }
+        let (lo, hi) = rows.iter().fold((f32::MAX, f32::MIN), |(a, b), r| (a.min(*r), b.max(*r)));
+        let row = rows.iter().sum::<f32>() / rows.len() as f32;
+        placed.push(Placed { node: *n, exhaust: i.exhaust, rank: i.rank, row, span: (lo, hi), near_right: i.near_right });
+    }
+    // Rows: as many as cylinders, or as the fullest column needs.
+    let mut columns: HashMap<(bool, usize), Vec<usize>> = HashMap::new();
+    for (k, p) in placed.iter().enumerate() {
+        columns.entry((p.exhaust, p.rank)).or_default().push(k);
+    }
+    let rows = columns.values().map(Vec::len).max().unwrap_or(1).max(shown.len());
+    let shift = (rows - shown.len()) as f32 * 0.5;
+    for p in &mut placed {
+        p.row += shift;
+        p.span = (p.span.0 + shift, p.span.1 + shift);
+    }
+    // One row at least between neighbours of a column, close to the wanted rows.
+    for list in columns.values_mut() {
+        list.sort_by(|a, b| placed[*a].row.total_cmp(&placed[*b].row).then(placed[*a].node.cmp(&placed[*b].node)));
+        let want: Vec<f32> = list.iter().map(|k| placed[*k].row).collect();
+        let mut y = want.clone();
+        for i in 1..y.len() {
+            y[i] = y[i].max(y[i - 1] + 1.0);
+        }
+        // Recentre each run of touching elements on its wanted rows.
+        let mut i = 0;
+        while i < y.len() {
+            let mut j = i + 1;
+            while j < y.len() && y[j] - y[j - 1] < 1.0 + 1e-4 {
+                j += 1;
+            }
+            let d = (i..j).map(|k| want[k] - y[k]).sum::<f32>() / (j - i) as f32;
+            let lowest = if i == 0 { 0.0 } else { y[i - 1] + 1.0 };
+            let d = d.max(lowest - y[i]);
+            y[i..j].iter_mut().for_each(|v| *v += d);
+            i = j;
+        }
+        let over = (y[y.len() - 1] - (rows - 1) as f32).max(0.0);
+        y.iter_mut().for_each(|v| *v -= over);
+        for (k, v) in list.iter().zip(y) {
+            placed[*k].row = v;
+        }
+    }
+    let index: HashMap<Node, usize> = placed.iter().enumerate().map(|(k, p)| (p.node, k)).collect();
+    let mut joins: Vec<(usize, usize)> = Vec::new();
+    for (a, _, b, _) in &edges {
+        if let (Some(&i), Some(&j)) = (index.get(a), index.get(b)) {
+            let e = if placed[i].rank <= placed[j].rank { (i, j) } else { (j, i) };
+            if i != j && !joins.contains(&e) {
+                joins.push(e);
+            }
+        }
+    }
+    Net { placed, joins, rows }
+}
+
+/// Share of a column's width wanted by an element.
+fn weight(geom: &EngineGeometry, n: Node) -> f32 {
+    match n {
+        Node::Pipe(i) => 0.5 + 1.6 * (finite(geom.pipes[i].length, 0.1).max(0.01) as f32).sqrt(),
+        Node::Volume(_) => 0.8,
+        Node::Link(k) => if matches!(geom.links[k], LinkGeom::Turbo { .. }) { 0.75 } else { 0.4 },
+    }
+}
+
+/// Draws the network into the available space. Returns the cylinder clicked, if any.
+pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opts: &ViewOptions) -> Option<usize> {
+    let avail = ui.available_size();
+    let w = if avail.x.is_finite() { avail.x.max(200.0) } else { 600.0 };
+    let n_cyl = geom.cylinders.len().max(1);
+    let h = if avail.y.is_finite() && avail.y < 3000.0 { avail.y.max(100.0) } else { (60.0 + 46.0 * n_cyl as f32).min(700.0) };
+    let (resp, painter) = ui.allocate_painter(vec2(w, h), Sense::hover());
     let rect = resp.rect;
-    painter.rect_filled(rect, 0.0, Color32::from_rgb(24, 26, 30));
-    let icon_half = 22.0_f32;
-    let cx = rect.center().x;
-    let cy = rect.top() + margin + 10.0 - row_min;
-    let budget = (w * 0.5 - icon_half - 40.0).max(20.0);
-    let u_max = lays.iter().map(|l| l.u_max).fold(0.0_f64, f64::max).max(orphans.iter().flatten().map(|&i| geom.pipes[i].length).fold(0.0, f64::max)).max(0.05);
-    let sc = budget as f64 / u_max;
+    painter.rect_filled(rect, 8.0, BACK);
+    let mut clicked = None;
 
-    // Cylinder icon.
-    let icon = Rect::from_center_size(Pos2::new(cx, cy), Vec2::new(icon_half * 2.0, 60.0));
-    painter.rect_filled(icon, 3.0, Color32::from_rgb(70, 72, 82));
-    painter.rect_stroke(icon, 3.0, Stroke::new(1.5_f32, Color32::GRAY), egui::StrokeKind::Inside);
-    let piston_y = icon.top() + 20.0 + 36.0 * (finite(snap.piston_from_tdc, 0.0) / finite(geom.stroke, 0.08).max(1e-3)).clamp(0.0, 1.0) as f32;
-    painter.rect_filled(Rect::from_min_max(Pos2::new(icon.left() + 4.0, piston_y - 8.0), Pos2::new(icon.right() - 4.0, piston_y)), 1.0, Color32::from_rgb(180, 182, 192));
+    // Every cylinder, or the one shown in detail.
+    let all_id = egui::Id::new(("ducts_all", n_cyl));
+    let mut all = ui.data(|d| d.get_temp::<bool>(all_id)).unwrap_or(n_cyl <= ALL_UP_TO);
+    if n_cyl > 1 {
+        let mut x = rect.center().x - 70.0;
+        for (label, value) in [("Tous", true), ("Cylindre affiché", false)] {
+            let on = all == value;
+            let g = painter.layout_no_wrap(label.into(), FontId::proportional(11.0), Color32::WHITE);
+            let r = Rect::from_min_size(pos2(x, rect.min.y + 4.0), g.size() + vec2(14.0, 4.0));
+            let b = ui.interact(r, resp.id.with(label), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            if on || b.hovered() {
+                painter.rect_filled(r, 6.0, if on { theme::accent().gamma_multiply(0.35) } else { Color32::from_rgb(48, 51, 58) });
+            }
+            painter.galley_with_override_text_color(r.min + vec2(7.0, 2.0), g, if on { Color32::WHITE } else { NAME });
+            if b.clicked() {
+                all = value;
+                ui.data_mut(|d| d.insert_temp(all_id, value));
+            }
+            x = r.max.x + 4.0;
+        }
+    }
+    let focus = snap.focus.min(n_cyl - 1);
+    // Rows grouped by bank, in cylinder order.
+    let mut shown: Vec<usize> = if all { (0..n_cyl).collect() } else { vec![focus] };
+    shown.sort_by_key(|c| (geom.cylinders.get(*c).map_or(0, |g| g.bank), *c));
+    let net = place(geom, &shown);
 
-    let sample = |p: usize, k: usize| snap.pipes.get(p).and_then(|v| v.get(k)).copied();
-    let color_of = |p: usize, k: usize| match sample(p, k) {
-        Some(c) => gas_color(opts.color_by, c.p, c.t, c.y_burned, c.y_fuel, Some(HALF_RANGE_PA)),
+    // Space: title row, network, legend.
+    let area = Rect::from_min_max(rect.min + vec2(12.0, 24.0), rect.max - vec2(12.0, 26.0));
+    let row_h = area.height() / net.rows as f32;
+    let y_of = |row: f32| area.min.y + (row + 0.5) * row_h;
+    let cyl_w = 30.0f32;
+    let cx = {
+        // The middle moves so that both sides use the width for their number of columns.
+        let need = |ex: bool| -> f32 { col_weights(geom, &net, ex).iter().sum::<f32>().max(0.5) };
+        let (l, r) = (need(false), need(true));
+        area.min.x + cyl_w / 2.0 + (area.width() - cyl_w) * (l / (l + r)).clamp(0.25, 0.75)
+    };
+    // Column edges on each side: near and far x.
+    let mut cols: [Vec<(f32, f32)>; 2] = [Vec::new(), Vec::new()];
+    for ex in [false, true] {
+        let ws = col_weights(geom, &net, ex);
+        let total: f32 = ws.iter().sum();
+        let room = if ex { area.max.x - cx } else { cx - area.min.x } - cyl_w / 2.0 - 20.0;
+        let gap = (room / (ws.len() as f32 + 1.0) * 0.22).clamp(3.0, 18.0);
+        let k = (room - gap * ws.len() as f32) / total.max(1e-3);
+        let dir = if ex { 1.0 } else { -1.0 };
+        let mut x = cx + dir * cyl_w / 2.0;
+        for wt in ws {
+            let a = x + dir * gap;
+            x = a + dir * wt * k;
+            cols[ex as usize].push((a, x));
+        }
+    }
+    let dmax = geom.pipes.iter().flat_map(|p| [p.d_left, p.d_right]).filter(|d| d.is_finite()).fold(0.01, f64::max);
+    let max_thick = (row_h * 0.6).clamp(3.0, 34.0);
+    let thick = |d: f64| ((finite(d, dmax) / dmax) as f32 * max_thick).max(2.0);
+    let vmax = geom.volumes.iter().map(|v| v.1).fold(1e-9, f64::max);
+    let vol_color = |v: usize| match snap.volumes.get(v) {
+        Some(&(p, t)) => gas_color(opts.color_by, p, t, 0.0, 0.0, Some(HALF_RANGE_PA)),
         None => Color32::from_rgb(70, 70, 76),
     };
+    let cell = |p: usize, k: usize| snap.pipes.get(p).and_then(|v| v.get(k)).map_or(Color32::from_rgb(70, 70, 76), |c| gas_color(opts.color_by, c.p, c.t, c.y_burned, c.y_fuel, Some(HALF_RANGE_PA)));
 
-    let draw_pipe = |side_dir: f32, idx: usize, near_right: bool, u0: f64, row: f32| {
-        let pg = &geom.pipes[idx];
-        let len = finite(pg.length, 0.1).max(0.01);
-        let n = pg.n_cells.max(1);
-        let (d_near, d_far) = if near_right { (pg.d_right, pg.d_left) } else { (pg.d_left, pg.d_right) };
-        let xs = |u: f64| cx + side_dir * (icon_half + (u * sc) as f32);
-        let y = cy + row;
-        let walls = snap.pipe_walls.get(idx).filter(|v| !v.is_empty());
-        for i in 0..n {
-            let (f0, f1) = (i as f64 / n as f64, (i + 1) as f64 / n as f64);
-            let th0 = thick(d_near + (d_far - d_near) * f0) / 2.0;
-            let th1 = thick(d_near + (d_far - d_near) * f1) / 2.0;
-            let (x0, x1) = (xs(u0 + len * f0), xs(u0 + len * f1));
-            let k = if near_right { n - 1 - i } else { i };
-            let col = color_of(idx, k);
-            fill_poly(&painter, vec![Pos2::new(x0, y - th0), Pos2::new(x1, y - th1), Pos2::new(x1, y + th1), Pos2::new(x0, y + th0)], col, Stroke::new(0.5_f32, col));
-            if opts.wall_temperatures && let Some(wv) = walls {
-                let t = wv[(k * wv.len() / n).min(wv.len() - 1)];
-                let sc_ = Stroke::new(2.5_f32, wall_color(t));
-                painter.line_segment([Pos2::new(x0, y - th0), Pos2::new(x1, y - th1)], sc_);
-                painter.line_segment([Pos2::new(x0, y + th0), Pos2::new(x1, y + th1)], sc_);
+    // A plenum faces every row it feeds: intake volume with several runners towards the cylinders.
+    let plenum: Vec<bool> = net
+        .placed
+        .iter()
+        .enumerate()
+        .map(|(k, p)| !p.exhaust && matches!(p.node, Node::Volume(_)) && net.joins.iter().filter(|j| j.1 == k && net.placed[j.0].rank < p.rank).count() > 1)
+        .collect();
+    // Box of every element.
+    let boxes: Vec<Rect> = net
+        .placed
+        .iter()
+        .zip(&plenum)
+        .map(|(p, tall)| {
+            let (a, b) = cols[p.exhaust as usize][p.rank];
+            let y = y_of(p.row);
+            let (half_h, width) = match p.node {
+                // Pipes of one column keep their relative lengths.
+                Node::Pipe(i) => {
+                    let most = net.placed.iter().filter(|q| q.exhaust == p.exhaust && q.rank == p.rank).map(|q| weight(geom, q.node)).fold(1e-3, f32::max);
+                    let g = &geom.pipes[i];
+                    (0.5 * thick(g.d_left.max(g.d_right)), (b - a).abs() * weight(geom, p.node) / most)
+                }
+                Node::Volume(v) => {
+                    let vol = geom.volumes.get(v).map_or(1e-3, |x| x.1);
+                    let tall = if *tall { 0.5 * (p.span.1 - p.span.0) * row_h } else { 0.0 };
+                    let size = (row_h * 0.42).min(8.0 + 30.0 * (vol / vmax).cbrt() as f32).max(3.0);
+                    (tall + size, (b - a).abs().min(16.0 + 40.0 * (vol / vmax).cbrt() as f32))
+                }
+                Node::Link(k) => (if matches!(geom.links[k], LinkGeom::Turbo { .. }) { (row_h * 0.46).min(22.0) } else { 0.5 * max_thick + 2.0 }, (b - a).abs()),
+            };
+            let far = a + (b - a).signum() * width;
+            Rect::from_two_pos(pos2(a, y - half_h), pos2(far, y + half_h))
+        })
+        .collect();
+    // Volumes that span rows are centred on them.
+    let boxes: Vec<Rect> = net.placed.iter().zip(boxes).zip(&plenum).map(|((p, r), tall)| {
+        if *tall { Rect::from_center_size(pos2(r.center().x, y_of(0.5 * (p.span.0 + p.span.1))), r.size()) } else { r }
+    }).collect();
+
+    // Diameter and colour of an element where a connection meets it.
+    let port = |k: usize, towards_cylinder: bool, y: f32| -> (Pos2, f32, Color32) {
+        let (p, r) = (&net.placed[k], boxes[k]);
+        let left = p.exhaust == towards_cylinder;
+        let x = if left { r.min.x } else { r.max.x };
+        match p.node {
+            Node::Pipe(i) => {
+                let g = &geom.pipes[i];
+                let right_end = p.near_right == towards_cylinder;
+                let d = if right_end { g.d_right } else { g.d_left };
+                (pos2(x, r.center().y), 0.5 * thick(d), cell(i, if right_end { g.n_cells.max(1) - 1 } else { 0 }))
             }
+            Node::Volume(v) => (pos2(x, y.clamp(r.min.y + 2.0, (r.max.y - 2.0).max(r.min.y + 2.0))), f32::INFINITY, vol_color(v)),
+            Node::Link(_) => (pos2(x, r.center().y), f32::INFINITY, Color32::TRANSPARENT),
         }
-        painter.text(Pos2::new(xs(u0 + len * 0.5), y + thick(d_near.max(d_far)) / 2.0 + 2.0), Align2::CENTER_TOP, &pg.name, FontId::proportional(9.0), Color32::from_rgb(150, 150, 160));
     };
-
-    for (side, lay) in lays.iter().enumerate() {
-        let dir = if side == 0 { -1.0 } else { 1.0 };
-        let xs = |u: f64| cx + dir * (icon_half + (u * sc) as f32);
-        // Link from the icon to the first pipe is implicit (the first pipe starts at the icon).
-        for it in &lay.items {
-            match *it {
-                Item::Pipe { idx, near_right, u0, row } => draw_pipe(dir, idx, near_right, u0, row),
-                Item::Elem { kind, u0, row, d } => {
-                    let y = cy + row;
-                    let th = thick(d);
-                    match kind {
-                        Elem::Throttle => {
-                            let xm = xs(u0 + ELEM_LEN / 2.0);
-                            painter.rect_filled(Rect::from_center_size(Pos2::new(xm, y), Vec2::new((ELEM_LEN * sc) as f32, th)), 0.0, Color32::from_rgb(60, 60, 66));
-                            let open = finite(snap.throttle, 1.0).clamp(0.0, 1.0) as f32;
-                            let a = (1.0 - open) * std::f32::consts::FRAC_PI_2;
-                            let h = th * 0.5;
-                            painter.line_segment([Pos2::new(xm - a.cos() * h, y - a.sin() * h), Pos2::new(xm + a.cos() * h, y + a.sin() * h)], Stroke::new(3.0_f32, Color32::from_rgb(240, 200, 60)));
-                            painter.text(Pos2::new(xm, y - th / 2.0 - 2.0), Align2::CENTER_BOTTOM, format!("{:.0} %", open * 100.0), FontId::proportional(9.0), Color32::from_rgb(240, 200, 60));
-                        }
-                        Elem::Orifice => {
-                            let xm = xs(u0 + ELEM_LEN / 2.0);
-                            for sgn in [-1.0_f32, 1.0] {
-                                painter.line_segment([Pos2::new(xm, y + sgn * th * 0.5), Pos2::new(xm, y + sgn * th * 0.17)], Stroke::new(3.0_f32, Color32::from_rgb(200, 200, 210)));
-                            }
-                        }
-                        Elem::Volume(v) => {
-                            let (xa, xb) = (xs(u0), xs(u0 + BOX_LEN));
-                            let vol = geom.volumes.get(v).map(|x| x.1).unwrap_or(1e-3).max(1e-9);
-                            let vmax = geom.volumes.iter().map(|x| x.1).fold(1e-9_f64, f64::max);
-                            let hh = (30.0 + 50.0 * (vol / vmax).cbrt() as f32).min(110.0);
-                            let col = match snap.volumes.get(v) {
-                                Some(&(p, t)) => gas_color(opts.color_by, p, t, 0.0, 0.0, Some(HALF_RANGE_PA)),
-                                None => Color32::from_rgb(70, 70, 76),
-                            };
-                            let r = Rect::from_two_pos(Pos2::new(xa, y - hh / 2.0), Pos2::new(xb, y + hh / 2.0));
-                            painter.rect_filled(r, 3.0, col);
-                            painter.rect_stroke(r, 3.0, Stroke::new(1.5_f32, Color32::from_rgb(200, 200, 210)), egui::StrokeKind::Inside);
-                            if let Some((name, _)) = geom.volumes.get(v) {
-                                painter.text(Pos2::new((xa + xb) / 2.0, y + hh / 2.0 + 2.0), Align2::CENTER_TOP, name, FontId::proportional(9.0), Color32::from_rgb(150, 150, 160));
-                            }
-                        }
+    // Connections: bands of gas from element to element.
+    for &(a, b) in &net.joins {
+        let (ra, rb) = (net.placed[a].rank, net.placed[b].rank);
+        if ra == rb {
+            // Same distance on both sides (loop): thin line at the far edge.
+            let (pa, _, _) = port(a, false, boxes[b].center().y);
+            let (pb, _, _) = port(b, false, boxes[a].center().y);
+            let out = if net.placed[a].exhaust { 8.0 } else { -8.0 };
+            painter.add(Shape::line(vec![pa, pa + vec2(out, 0.0), pb + vec2(out, 0.0), pb], Stroke::new(1.5_f32, EDGE)));
+            continue;
+        }
+        let (pa, ha, ca) = port(a, false, boxes[b].center().y);
+        let (pb, hb, cb) = port(b, true, pa.y);
+        let pa = if ha.is_infinite() { port(a, false, pb.y).0 } else { pa };
+        let (ha, hb) = match (ha.is_finite(), hb.is_finite()) {
+            (true, true) => (ha, hb),
+            (true, false) => (ha, ha),
+            (false, true) => (hb, hb),
+            _ => (2.0, 2.0),
+        };
+        let ca = if ca == Color32::TRANSPARENT { cb } else { ca };
+        let cb = if cb == Color32::TRANSPARENT { ca } else { cb };
+        band(&painter, pa, ha, ca, pb, hb, cb);
+    }
+    // Ports of the head to the cylinders.
+    for (k, p) in net.placed.iter().enumerate().filter(|(_, p)| p.rank == 0) {
+        let (at, half, col) = port(k, true, 0.0);
+        let dir = if p.exhaust { 1.0 } else { -1.0 };
+        band(&painter, pos2(cx + dir * cyl_w / 2.0, at.y), half * 0.8, col, at, half, col);
+    }
+    // Elements.
+    for (p, r) in net.placed.iter().zip(&boxes) {
+        let r = *r;
+        let mut tip: Option<String> = None;
+        let mut name: Option<&str> = None;
+        match p.node {
+            Node::Pipe(i) => {
+                let g = &geom.pipes[i];
+                // The left end of the pipe is on the left of the drawing on the exhaust side when it
+                // faces the cylinder, and the other way round.
+                let left_first = p.exhaust != p.near_right;
+                let (d0, d1) = if left_first { (g.d_left, g.d_right) } else { (g.d_right, g.d_left) };
+                let n = g.n_cells.max(1);
+                let y = r.center().y;
+                if let Some(s) = geom.silencers.iter().find(|s| s.pipe == i) {
+                    // Silencer: shell around the perforated part of its core.
+                    let l = finite(g.length, 0.1).max(1e-3);
+                    let (f0, f1) = ((s.range.0 / l) as f32, (s.range.1 / l) as f32);
+                    let (f0, f1) = if left_first { (f0, f1) } else { (1.0 - f1, 1.0 - f0) };
+                    let half = (r.height() * 1.15).min(row_h * 0.5);
+                    let shell = Rect::from_min_max(pos2(r.min.x + f0 * r.width(), y - half), pos2(r.min.x + f1 * r.width(), y + half));
+                    let col = s.shell.map_or(Color32::from_rgb(60, 62, 68), vol_color);
+                    painter.rect(shell, 5.0, col.gamma_multiply(0.55), Stroke::new(1.2_f32, EDGE), egui::StrokeKind::Inside);
+                }
+                let mut m = Mesh::default();
+                let walls = snap.pipe_walls.get(i).filter(|v| !v.is_empty());
+                for c in 0..n {
+                    let (f0, f1) = (c as f32 / n as f32, (c + 1) as f32 / n as f32);
+                    let k = if left_first { c } else { n - 1 - c };
+                    let half = |f: f32| 0.5 * thick(d0 + (d1 - d0) * f as f64);
+                    let (x0, x1) = (r.min.x + r.width() * f0, r.min.x + r.width() * f1);
+                    quad(&mut m, [pos2(x0, y - half(f0)), pos2(x1, y - half(f1)), pos2(x1, y + half(f1)), pos2(x0, y + half(f0))], cell(i, k), cell(i, k));
+                    let edge = match walls.filter(|_| opts.wall_temperatures) {
+                        Some(w) => Stroke::new(2.5_f32, wall_color(w[(k * w.len() / n).min(w.len() - 1)])),
+                        None => Stroke::new(1.0_f32, EDGE),
+                    };
+                    for s in [-1.0f32, 1.0] {
+                        painter.line_segment([pos2(x0, y + s * half(f0)), pos2(x1, y + s * half(f1))], edge);
                     }
                 }
-                Item::Open { u, row, d } => {
-                    let _ = d;
-                    sound_icon(&painter, Pos2::new(xs(u) + dir * 4.0, cy + row), dir, 16.0, Color32::from_rgb(240, 240, 120));
+                painter.add(Shape::mesh(m));
+                if geom.silencers.iter().any(|s| s.pipe == i) {
+                    let half = 0.5 * thick(d0.min(d1));
+                    for s in [-1.0, 1.0] {
+                        painter.extend(Shape::dotted_line(&[pos2(r.min.x + 4.0, y + s * half), pos2(r.max.x - 4.0, y + s * half)], Color32::WHITE, 5.0, 1.0));
+                    }
                 }
-                Item::Closed { u, row, d } => {
-                    let th = thick(d);
-                    painter.line_segment([Pos2::new(xs(u), cy + row - th / 2.0), Pos2::new(xs(u), cy + row + th / 2.0)], Stroke::new(4.0_f32, Color32::from_rgb(200, 200, 210)));
+                let state = snap.pipes.get(i).filter(|c| !c.is_empty()).map(|c| {
+                    let n = c.len() as f64;
+                    (c.iter().map(|x| x.p).sum::<f64>() / n, c.iter().map(|x| x.t).sum::<f64>() / n)
+                });
+                tip = Some(format!("{} : {:.0} mm × Ø {:.0} mm{}", g.name, g.length * 1e3, g.d_left.max(g.d_right) * 1e3, describe(state)));
+                name = Some(&g.name);
+            }
+            Node::Volume(v) => {
+                painter.rect(r, 5.0, vol_color(v), Stroke::new(1.2_f32, EDGE), egui::StrokeKind::Inside);
+                if let Some((n, vol)) = geom.volumes.get(v) {
+                    tip = Some(format!("{n} : {:.2} L{}", vol * 1e3, describe(snap.volumes.get(v).copied())));
+                    name = Some(n);
+                }
+            }
+            Node::Link(k) => {
+                let c = r.center();
+                match &geom.links[k] {
+                    LinkGeom::Throttle { .. } => {
+                        let open = finite(snap.throttle, 1.0).clamp(0.0, 1.0) as f32;
+                        painter.rect(Rect::from_center_size(c, vec2(r.width(), r.height())), 2.0, Color32::from_rgb(48, 51, 58), Stroke::new(1.0_f32, EDGE), egui::StrokeKind::Inside);
+                        let a = open * std::f32::consts::FRAC_PI_2;
+                        let d = vec2(a.sin(), -a.cos()) * (0.5 * r.height() - 1.5);
+                        painter.line_segment([c - d, c + d], Stroke::new(2.5_f32, Color32::from_rgb(240, 200, 60)));
+                        tip = Some(format!("Papillon ouvert à {:.0} %", open * 100.0));
+                    }
+                    LinkGeom::Filter { .. } => {
+                        painter.rect(r, 2.0, Color32::from_rgb(48, 51, 58), Stroke::new(1.0_f32, EDGE), egui::StrokeKind::Inside);
+                        let n = 4;
+                        let zig: Vec<Pos2> = (0..=2 * n).map(|i| pos2(if i % 2 == 0 { r.min.x + 2.0 } else { r.max.x - 2.0 }, r.min.y + r.height() * i as f32 / (2 * n) as f32)).collect();
+                        painter.add(Shape::line(zig, Stroke::new(1.3_f32, Color32::from_rgb(220, 205, 160))));
+                        tip = Some("Filtre à air".into());
+                    }
+                    LinkGeom::Turbo { turbine, turbo, .. } => {
+                        let rad = 0.5 * r.height().min(r.width());
+                        painter.circle(c, rad, Color32::from_rgb(48, 51, 58), Stroke::new(1.5_f32, EDGE));
+                        let speed = snap.turbos.get(*turbo).map_or(0.0, |t| t.0);
+                        // Slowed down a hundred times: at real speed the wheel would only flicker.
+                        let a0 = ((speed * 0.01 * snap.time) % std::f64::consts::TAU) as f32;
+                        for i in 0..6 {
+                            let a = a0 + i as f32 * std::f32::consts::TAU / 6.0;
+                            painter.line_segment([c, c + vec2(a.cos(), a.sin()) * rad * 0.8], Stroke::new(1.5_f32, if *turbine { EXHAUST } else { INTAKE }));
+                        }
+                        tip = Some(format!("{} : {:.0} tr/min", if *turbine { "Turbine" } else { "Compresseur" }, speed * 60.0 / std::f64::consts::TAU));
+                    }
+                    _ => {
+                        for s in [-1.0f32, 1.0] {
+                            painter.line_segment([pos2(c.x, c.y + s * r.height() * 0.5), pos2(c.x, c.y + s * r.height() * 0.14)], Stroke::new(3.0_f32, Color32::from_rgb(200, 200, 210)));
+                        }
+                        tip = Some("Restriction ou vanne".into());
+                    }
                 }
             }
         }
-        for (k, &idx) in orphans[side].iter().enumerate() {
-            let near_right = false;
-            draw_pipe(dir, idx, near_right, 0.0, orphan_base + (k as f32 + 1.0) * ROW_STEP);
+        if let Some(n) = name {
+            // Under the element, when it fits in its column and row.
+            let (a, b) = cols[p.exhaust as usize][p.rank];
+            let g = painter.layout_no_wrap(n.into(), FontId::proportional(10.0), NAME);
+            let tall = r.height() > row_h;
+            if row_h > 30.0 && g.size().x < (b - a).abs() + 14.0 && !tall {
+                painter.galley(pos2(r.center().x - g.size().x / 2.0, r.max.y + 1.0), g, NAME);
+            }
+        }
+        if let Some(t) = tip {
+            ui.interact(r.expand2(vec2(0.0, 3.0)), resp.id.with(p.node_key()), Sense::hover()).on_hover_text(t);
+        }
+        // Open and closed ends.
+        if let Node::Pipe(i) = p.node {
+            let far = !p.near_right;
+            for l in geom.links.iter().filter(|l| link_ports(l).contains(&(i, far))) {
+                let dir = if p.exhaust { 1.0f32 } else { -1.0 };
+                let x = if p.exhaust { r.max.x } else { r.min.x };
+                match l {
+                    LinkGeom::Open { .. } => waves(&painter, pos2(x + dir * 3.0, r.center().y), dir, (row_h * 0.3).clamp(5.0, 13.0)),
+                    LinkGeom::Closed { .. } => {
+                        painter.line_segment([pos2(x, r.min.y - 1.0), pos2(x, r.max.y + 1.0)], Stroke::new(3.0_f32, Color32::from_rgb(200, 200, 210)));
+                    }
+                    _ => {}
+                }
+            }
         }
     }
-
-    // Legend.
-    let bar = Rect::from_min_size(Pos2::new(rect.left() + 12.0, rect.bottom() - 30.0), Vec2::new((w - 24.0).min(260.0), 10.0));
-    let steps = 48;
-    let (lo, hi, unit, lo_s, hi_s) = match opts.color_by {
-        ColorBy::Temperature => (250.0, 2800.0, "T (K)", "250".to_string(), "2800".to_string()),
-        ColorBy::Pressure => (-HALF_RANGE_PA, HALF_RANGE_PA, "p − 1 atm (kPa)", format!("{:.0}", -HALF_RANGE_PA / 1e3), format!("+{:.0}", HALF_RANGE_PA / 1e3)),
-        ColorBy::Composition => (0.0, 1.0, "frais → gaz brûlés", "frais".to_string(), "brûlé".to_string()),
-    };
-    for i in 0..steps {
-        let t = (i as f64 + 0.5) / steps as f64;
-        let v = lo + (hi - lo) * t;
-        let col = match opts.color_by {
-            ColorBy::Temperature => temperature_color(v),
-            ColorBy::Pressure => pressure_diverging(101_325.0 + v, HALF_RANGE_PA),
-            ColorBy::Composition => lerp_color(super::colors::composition_color(0.0, 0.0), super::colors::composition_color(1.0, 0.0), t),
-        };
-        let x0 = bar.left() + bar.width() * i as f32 / steps as f32;
-        painter.rect_filled(Rect::from_min_max(Pos2::new(x0, bar.top()), Pos2::new(x0 + bar.width() / steps as f32 + 0.5, bar.bottom())), 0.0, col);
+    // Cylinders, one per row; a click shows it in detail in the other views.
+    let shift = (net.rows - shown.len()) as f32 * 0.5;
+    for (row, &c) in shown.iter().enumerate() {
+        let ch = (row_h * 0.84).min(74.0);
+        let r = Rect::from_center_size(pos2(cx, y_of(row as f32 + shift)), vec2(cyl_w, ch));
+        let on = n_cyl > 1 && c == focus;
+        painter.rect_filled(r, 4.0, Color32::from_rgb(58, 61, 70));
+        if let Some(s) = snap.cylinders.get(c) {
+            // Gas above the piston, piston at its height.
+            let x = (finite(s.piston_from_tdc, 0.0) / finite(geom.stroke, 0.08).max(1e-3)).clamp(0.0, 1.0) as f32;
+            let ph = (ch * 0.22).max(2.0);
+            let top = r.min.y + 2.0 + x * (ch - ph - 5.0);
+            let t = if s.burning { s.t_burned * s.burned_fraction + s.t_unburned * (1.0 - s.burned_fraction) } else { s.t_unburned };
+            painter.rect_filled(Rect::from_min_max(r.min + vec2(2.0, 1.5), pos2(r.max.x - 2.0, top)), 2.0, gas_color(opts.color_by, s.p, t, s.burned_fraction, 0.0, None));
+            painter.rect_filled(Rect::from_min_size(pos2(r.min.x + 2.0, top), vec2(cyl_w - 4.0, ph)), 1.0, Color32::from_rgb(180, 182, 192));
+        }
+        painter.rect_stroke(r, 4.0, Stroke::new(if on { 2.0 } else { 1.0_f32 }, if on { theme::accent() } else { EDGE }), egui::StrokeKind::Outside);
+        if ch > 13.0 {
+            let at = r.center();
+            for (d, col) in [(vec2(1.0, 1.0), Color32::from_black_alpha(190)), (vec2(0.0, 0.0), Color32::WHITE)] {
+                painter.text(at + d, Align2::CENTER_CENTER, c + 1, FontId::proportional(12.0), col);
+            }
+        }
+        if n_cyl > 1 && ui.interact(r, resp.id.with(("cyl", c)), Sense::click()).on_hover_text(format!("Cylindre {} : cliquer pour l'afficher en détail", c + 1)).clicked() {
+            clicked = Some(c);
+        }
     }
-    let txt_col = Color32::from_rgb(200, 200, 210);
-    painter.text(Pos2::new(bar.left(), bar.bottom() + 2.0), Align2::LEFT_TOP, lo_s, FontId::proportional(10.0), txt_col);
-    painter.text(Pos2::new(bar.right(), bar.bottom() + 2.0), Align2::RIGHT_TOP, hi_s, FontId::proportional(10.0), txt_col);
-    painter.text(Pos2::new(bar.center().x, bar.bottom() + 2.0), Align2::CENTER_TOP, unit, FontId::proportional(10.0), txt_col);
-    painter.text(Pos2::new(rect.left() + 6.0, rect.top() + 4.0), Align2::LEFT_TOP, "ADMISSION", FontId::proportional(10.0), Color32::from_rgb(110, 180, 255));
-    painter.text(Pos2::new(rect.right() - 6.0, rect.top() + 4.0), Align2::RIGHT_TOP, "ÉCHAPPEMENT", FontId::proportional(10.0), Color32::from_rgb(255, 120, 90));
+    painter.text(rect.min + vec2(8.0, 6.0), Align2::LEFT_TOP, "ADMISSION", FontId::proportional(10.0), INTAKE);
+    painter.text(pos2(rect.max.x - 8.0, rect.min.y + 6.0), Align2::RIGHT_TOP, "ÉCHAPPEMENT", FontId::proportional(10.0), EXHAUST);
+    if geom.pipes.is_empty() {
+        painter.text(pos2(cx, rect.max.y - 40.0), Align2::CENTER_CENTER, "Moteur sans conduits : soupapes reliées à des réservoirs.", FontId::proportional(12.0), NAME);
+    }
+    legend(&painter, rect, opts.color_by);
+    clicked
+}
+
+impl Placed {
+    /// Stable key of the element for the hover areas.
+    fn node_key(&self) -> (u8, usize) {
+        match self.node {
+            Node::Pipe(i) => (0, i),
+            Node::Volume(i) => (1, i),
+            Node::Link(i) => (2, i),
+        }
+    }
+}
+
+fn col_weights(geom: &EngineGeometry, net: &Net, exhaust: bool) -> Vec<f32> {
+    let n = net.placed.iter().filter(|p| p.exhaust == exhaust).map(|p| p.rank + 1).max().unwrap_or(0);
+    let mut v = vec![0.0f32; n];
+    for p in net.placed.iter().filter(|p| p.exhaust == exhaust) {
+        v[p.rank] = v[p.rank].max(weight(geom, p.node));
+    }
+    v
+}
+
+fn describe(state: Option<(f64, f64)>) -> String {
+    state.map_or(String::new(), |(p, t)| format!("\n{:.2} bar · {:.0} °C en moyenne", p / 1e5, t - 273.15))
+}
+
+fn quad(m: &mut Mesh, p: [Pos2; 4], left: Color32, right: Color32) {
+    let i = m.vertices.len() as u32;
+    for (q, c) in p.iter().zip([left, right, right, left]) {
+        m.colored_vertex(*q, c);
+    }
+    m.add_triangle(i, i + 1, i + 2);
+    m.add_triangle(i, i + 2, i + 3);
+}
+
+/// Smooth band from `a` (half height `ha`) to `b`.
+fn band(painter: &egui::Painter, a: Pos2, ha: f32, ca: Color32, b: Pos2, hb: f32, cb: Color32) {
+    let n = if (a.y - b.y).abs() < 0.5 { 1 } else { 14 };
+    let at = |f: f32| {
+        let s = f * f * (3.0 - 2.0 * f);
+        (a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * s, ha + (hb - ha) * f)
+    };
+    let mut m = Mesh::default();
+    let (mut top, mut low) = (Vec::with_capacity(n + 1), Vec::with_capacity(n + 1));
+    for i in 0..=n {
+        let f = i as f32 / n as f32;
+        let (x, y, h) = at(f);
+        let c = lerp_color(ca, cb, f as f64);
+        m.colored_vertex(pos2(x, y - h), c);
+        m.colored_vertex(pos2(x, y + h), c);
+        top.push(pos2(x, y - h));
+        low.push(pos2(x, y + h));
+        if i > 0 {
+            let k = 2 * i as u32;
+            m.add_triangle(k - 2, k - 1, k);
+            m.add_triangle(k - 1, k, k + 1);
+        }
+    }
+    painter.add(Shape::mesh(m));
+    for l in [top, low] {
+        painter.add(Shape::line(l, Stroke::new(1.0_f32, EDGE)));
+    }
+}
+
+/// Sound leaving an open end.
+fn waves(painter: &egui::Painter, pos: Pos2, dir: f32, size: f32) {
+    for k in 1..=3 {
+        let r = size * k as f32 / 3.0;
+        let pts: Vec<Pos2> = (-4..=4).map(|i| i as f32 / 4.0 * 0.7).map(|a| pos2(pos.x + dir * r * a.cos(), pos.y + r * a.sin())).collect();
+        painter.add(Shape::line(pts, Stroke::new(1.4_f32, Color32::from_rgb(240, 240, 120))));
+    }
+}
+
+fn legend(painter: &egui::Painter, rect: Rect, color_by: ColorBy) {
+    let (lo, hi, unit, lo_s, hi_s) = match color_by {
+        ColorBy::Temperature => (250.0, 2800.0, "température du gaz (K)", "250".to_string(), "2800".to_string()),
+        ColorBy::Pressure => (-HALF_RANGE_PA, HALF_RANGE_PA, "écart à 1 atm (kPa)", format!("{:.0}", -HALF_RANGE_PA / 1e3), format!("+{:.0}", HALF_RANGE_PA / 1e3)),
+        ColorBy::Composition => (0.0, 1.0, "composition", "frais".to_string(), "brûlé".to_string()),
+    };
+    let y = rect.max.y - 13.0;
+    let txt = Color32::from_rgb(200, 200, 210);
+    let r = painter.text(pos2(rect.min.x + 10.0, y), Align2::LEFT_CENTER, lo_s, FontId::proportional(10.0), txt);
+    let bar = Rect::from_min_size(pos2(r.max.x + 6.0, y - 4.0), vec2(130.0, 8.0));
+    let steps = 40;
+    let mut m = Mesh::default();
+    for i in 0..steps {
+        let col = |k: usize| {
+            let t = k as f64 / steps as f64;
+            let v = lo + (hi - lo) * t;
+            match color_by {
+                ColorBy::Temperature => temperature_color(v),
+                ColorBy::Pressure => pressure_diverging(101_325.0 + v, HALF_RANGE_PA),
+                ColorBy::Composition => lerp_color(composition_color(0.0, 0.0), composition_color(1.0, 0.0), t),
+            }
+        };
+        let x = |k: usize| bar.min.x + bar.width() * k as f32 / steps as f32;
+        quad(&mut m, [pos2(x(i), bar.min.y), pos2(x(i + 1), bar.min.y), pos2(x(i + 1), bar.max.y), pos2(x(i), bar.max.y)], col(i), col(i + 1));
+    }
+    painter.add(Shape::mesh(m));
+    let r = painter.text(pos2(bar.max.x + 6.0, y), Align2::LEFT_CENTER, hi_s, FontId::proportional(10.0), txt);
+    painter.text(pos2(r.max.x + 10.0, y), Align2::LEFT_CENTER, unit, FontId::proportional(10.0), NAME);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_pipe_of_every_preset_has_its_own_place() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets");
+        for e in std::fs::read_dir(dir).unwrap() {
+            let path = e.unwrap().path();
+            if path.extension().is_none_or(|x| x != "toml") {
+                continue;
+            }
+            let cfg = crate::host::load_config(&path.to_string_lossy()).unwrap();
+            let geom = crate::host::build_model(&cfg).unwrap().geometry();
+            let n = geom.cylinders.len();
+            let net = place(&geom, &(0..n).collect::<Vec<_>>());
+            let pipes = net.placed.iter().filter(|p| matches!(p.node, Node::Pipe(_))).count();
+            assert_eq!(pipes, geom.pipes.len(), "{}: pipes placed", path.display());
+            for (i, a) in net.placed.iter().enumerate() {
+                assert!(a.row >= -1e-3 && a.row <= net.rows as f32 - 1.0 + 1e-3, "{}: {a:?} outside", path.display());
+                for b in &net.placed[i + 1..] {
+                    let same = a.exhaust == b.exhaust && a.rank == b.rank;
+                    assert!(!same || (a.row - b.row).abs() > 0.999, "{}: {a:?} over {b:?}", path.display());
+                }
+            }
+            // One cylinder: its own ports, not the others'.
+            if n > 1 {
+                let one = place(&geom, &[1]);
+                let heads = one.placed.iter().filter(|p| p.rank == 0).count();
+                assert_eq!(heads, 2, "{}", path.display());
+                assert!(one.placed.len() < net.placed.len());
+            }
+        }
+    }
 }

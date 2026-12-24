@@ -57,7 +57,7 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
     let wc = |name: &str, default: Color32| -> Color32 {
         if wall_on { wall1(snap, name).map(wall_color).unwrap_or(default) } else { default }
     };
-    painter.rect_filled(rect, 0.0, Color32::from_rgb(24, 26, 30));
+    painter.rect_filled(rect, 8.0, Color32::from_rgb(24, 26, 30));
 
     let from_tdc = finite(snap.piston_from_tdc, 0.0).clamp(0.0, stroke_len * 1.05);
     let crown_y = (crown_tdc - from_tdc).min(deck);

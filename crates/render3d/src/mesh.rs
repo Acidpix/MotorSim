@@ -12,6 +12,9 @@ pub struct Mesh {
     pub normals: Vec<Vec3>,
     /// Triangles, three indices each, counter-clockwise seen from the side the normals point to.
     pub indices: Vec<u32>,
+    /// Position of every vertex in the cells of a pipe (0 at the left end, `n_cells` at the right
+    /// one); empty for a mesh of uniform colour.
+    pub coords: Vec<f32>,
 }
 
 impl Mesh {
@@ -41,6 +44,11 @@ impl Mesh {
     /// Appends another mesh.
     pub fn append(&mut self, o: &Mesh) {
         let base = self.positions.len() as u32;
+        if !self.coords.is_empty() || !o.coords.is_empty() {
+            self.coords.resize(self.positions.len(), 0.0);
+            self.coords.extend_from_slice(&o.coords);
+            self.coords.resize(self.positions.len() + o.positions.len(), 0.0);
+        }
         self.positions.extend_from_slice(&o.positions);
         self.normals.extend_from_slice(&o.normals);
         self.indices.extend(o.indices.iter().map(|i| i + base));
@@ -54,6 +62,7 @@ impl Mesh {
             positions: self.positions.iter().map(|&p| m.transform_point3(p)).collect(),
             normals: self.normals.iter().map(|&v| (n * v).normalize_or_zero()).collect(),
             indices: self.indices.clone(),
+            coords: self.coords.clone(),
         };
         if Mat3::from_mat4(m).determinant() < 0.0 {
             for t in out.indices.chunks_mut(3) {

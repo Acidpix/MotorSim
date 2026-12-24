@@ -1,6 +1,5 @@
-//! Settings panels generated from the parameter registry (architecture §9): tabs across the
-//! Configuration workspace, a vertical list of categories on the home page, per-cylinder sub-tabs
-//! for the ducts, and the simulation settings of the Paramètres page.
+//! Settings generated from the parameter registry (architecture §9): a vertical list of categories,
+//! per-cylinder sub-tabs for the ducts, and the simulation settings of the Paramètres page.
 
 use eframe::egui::{self, Color32};
 use sim_audio::model::ModelCommand;
@@ -8,12 +7,56 @@ use sim_core::engine::ducts::{DuctOwner, DuctRole};
 use sim_core::params::{self, ApplyKind, ParamSpec};
 
 use crate::App;
-use crate::theme::{ACCENT, LINE, MUTED, RAISED, TEXT, WARN, strong};
+use crate::theme::{accent, line, muted, raised, soft, text, warn, strong};
 
 /// Group of the software settings, shown on the Paramètres page instead of the Configuration.
 pub(crate) const SIMULATION_GROUP: &str = "Simulation";
 /// Group of the duct network, split per cylinder.
 const DUCTS_GROUP: &str = "Conduits";
+
+/// Page of the software settings (Paramètres).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum PrefPage {
+    /// Numerical settings of the simulation.
+    #[default]
+    Simulation,
+    /// Lighting, exposure and display of the 3D view.
+    Render3d,
+    /// Instruments and sound.
+    General,
+    /// Keyboard and gamepad.
+    Controls,
+    /// Interface colours.
+    Colors,
+}
+
+impl PrefPage {
+    /// Menu order.
+    pub const ALL: [PrefPage; 5] = [PrefPage::Simulation, PrefPage::Render3d, PrefPage::General, PrefPage::Controls, PrefPage::Colors];
+
+    /// Menu label.
+    pub fn label(self) -> &'static str {
+        match self {
+            PrefPage::Simulation => "Simulation",
+            PrefPage::Render3d => "Rendu 3D",
+            PrefPage::General => "Général",
+            PrefPage::Controls => "Commandes",
+            PrefPage::Colors => "Couleurs",
+        }
+    }
+
+    /// Menu icon.
+    pub fn icon(self) -> &'static str {
+        use egui_phosphor::regular as ic;
+        match self {
+            PrefPage::Simulation => ic::CPU,
+            PrefPage::Render3d => ic::APERTURE,
+            PrefPage::General => ic::GEAR_SIX,
+            PrefPage::Controls => ic::GAME_CONTROLLER,
+            PrefPage::Colors => ic::PALETTE,
+        }
+    }
+}
 
 /// Sub-tab of the ducts category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -25,6 +68,8 @@ pub(crate) enum DuctTab {
     Cylinder(usize),
     /// Elements shared by several cylinders.
     Shared,
+    /// Silencers: settings, adding and removing.
+    Silencers,
 }
 
 /// A duct parameter with the element it belongs to.
@@ -52,35 +97,71 @@ impl App {
     /// Applies a parameter (SI value): updates the configuration copy and, for hot parameters,
     /// the running engine. Rebuild parameters mark the engine as needing a rebuild.
     pub(crate) fn apply_param(&mut self, id: &str, si: f64) {
-        let kind = params::registry(&self.cfg)
-            .into_iter()
-            .find(|s| s.id == id)
-            .map(|s| (s.apply, s.clamp(si)));
-        let Some((kind, v)) = kind else {
-            self.settings_error = Some(format!("paramètre inconnu : {id}"));
-            return;
-        };
-        let mut trial = self.cfg.clone();
-        match params::set(&mut trial, id, v) {
-            Ok(()) => {
-                self.cfg = trial;
-                self.settings_error = None;
-                match kind {
-                    ApplyKind::Hot => {
-                        self.send(ModelCommand::Param(id.to_string(), v));
-                        if id == "controls.throttle" {
-                            self.throttle = v;
-                            self.send(ModelCommand::Throttle(v));
-                        }
-                        if id == "ignition.advance" {
-                            self.send(ModelCommand::Advance(v));
-                        }
-                    }
-                    ApplyKind::Rebuild => self.rebuild_pending = true,
-                }
+        self.apply_params(vec![(id.to_string(), si)], None);
+    }
+
+    /// Applies several parameters together, all or none. With `base`, they apply to that
+    /// configuration instead of the current one (start of a drag); the throttle stays the live one.
+    pub(crate) fn apply_params(&mut self, values: Vec<(String, f64)>, base: Option<sim_core::engine::config::EngineConfig>) {
+        let specs = params::registry(&self.cfg);
+        let mut trial = base.unwrap_or_else(|| self.cfg.clone());
+        trial.throttle = self.throttle;
+        let mut done = Vec::new();
+        for (id, si) in values {
+            let Some(s) = specs.iter().find(|s| s.id == id) else {
+                self.settings_error = Some(format!("paramètre inconnu : {id}"));
+                return;
+            };
+            let v = s.clamp(si);
+            if let Err(e) = params::set(&mut trial, &id, v) {
+                self.settings_error = Some(format!("{} : {e}", s.label));
+                return;
             }
-            Err(e) => self.settings_error = Some(format!("{id} : {e}")),
+            if params::get(&self.cfg, &id) != Some(v) {
+                done.push((id, v, s.apply));
+            }
         }
+        self.cfg = trial;
+        self.settings_error = None;
+        for (id, v, kind) in done {
+            match kind {
+                ApplyKind::Hot => {
+                    if id == "controls.throttle" {
+                        self.throttle = v;
+                        self.send(ModelCommand::Throttle(v));
+                    }
+                    if id == "ignition.advance" {
+                        self.send(ModelCommand::Advance(v));
+                    }
+                    self.send(ModelCommand::Param(id, v));
+                }
+                ApplyKind::Rebuild => self.rebuild_pending = true,
+            }
+        }
+    }
+
+    /// Duct parameter `id` and its counterparts on the other cylinders when « Tous les cylindres » is
+    /// selected; `id` alone otherwise.
+    pub(crate) fn same_on_all_cylinders(&self, id: String) -> Vec<String> {
+        let all = || -> Option<Vec<String>> {
+            let d = self.cfg.ducts.as_ref().filter(|_| self.duct_tab == DuctTab::All)?;
+            let (kind, rest) = id.split_once('.')?;
+            let (name, field) = rest.rsplit_once('.')?;
+            let own = d.ownership(self.cfg.cylinders.len());
+            let names: Vec<&str> = if kind == "volume" { d.volumes.iter().map(|v| v.name.as_str()).collect() } else if matches!(kind, "pipe" | "orifice") { d.pipes.iter().map(|p| p.name.as_str()).collect() } else { return None };
+            let owners = if kind == "volume" { &own.volumes } else { &own.pipes };
+            let DuctOwner::Cylinder { role, .. } = owners[names.iter().position(|n| *n == name)?] else { return None };
+            Some(
+                names
+                    .iter()
+                    .zip(owners)
+                    .filter(|(_, o)| matches!(o, DuctOwner::Cylinder { role: r, .. } if *r == role))
+                    .map(|(n, _)| format!("{kind}.{n}.{field}"))
+                    .filter(|i| params::get(&self.cfg, i).is_some())
+                    .collect(),
+            )
+        };
+        all().unwrap_or_else(|| vec![id.clone()])
     }
 
     /// Makes sure the selected group exists; returns the configuration groups.
@@ -98,7 +179,7 @@ impl App {
         if ui
             .add_enabled(
                 self.rebuild_pending,
-                egui::Button::new(egui::RichText::new(format!("{}  Appliquer", ic::ARROWS_CLOCKWISE)).color(if self.rebuild_pending { WARN } else { MUTED })),
+                egui::Button::new(egui::RichText::new(format!("{}  Appliquer", ic::ARROWS_CLOCKWISE)).color(if self.rebuild_pending { warn() } else { muted() })),
             )
             .on_hover_text("Reconstruit le moteur (démarrage à froid) pour les réglages marqués ⟳.")
             .clicked()
@@ -120,45 +201,6 @@ impl App {
                  Pour des résultats, utilisez le banc ou l'étude de convergence ; pour observer, le ralenti ou la vitesse maximale.",
             );
         }
-    }
-
-    /// Settings in tabs, one per configuration group, laid out in columns across the pane. A search
-    /// across every group replaces the tab content while the query is not empty.
-    pub(crate) fn settings_panel(&mut self, ui: &mut egui::Ui) {
-        let all: Vec<ParamSpec> = params::registry(&self.cfg);
-        let groups = self.select_group(&all);
-        let query = self.settings_search.to_lowercase();
-        // Tab row with the search field and the apply button on the right.
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            let right = 330.0;
-            let tabs_w = (ui.available_width() - right).max(200.0);
-            egui::ScrollArea::horizontal().id_salt("settings_tabs").max_width(tabs_w).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for g in &groups {
-                        let sel = query.is_empty() && self.settings_filter == Some(*g);
-                        if group_tab(ui, group_icon(g), g, sel).clicked() {
-                            self.settings_filter = Some(g);
-                            self.settings_search.clear();
-                        }
-                    }
-                });
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.settings_tools(ui, 190.0));
-        });
-        rule(ui);
-        self.settings_notices(ui);
-        let cols = ((ui.available_width() / 340.0).floor() as usize).clamp(1, 4);
-        egui::ScrollArea::vertical().id_salt("settings_body").auto_shrink([false, false]).show(ui, |ui| {
-            if query.is_empty() {
-                let g = self.settings_filter.unwrap_or_default();
-                self.group_body(ui, &all, g, cols);
-            } else {
-                self.search_body(ui, &all, &query, cols);
-            }
-            ui.add_space(4.0);
-            ui.small(egui::RichText::new(format!("{} : demande « Appliquer » (reconstruction à froid).", egui_phosphor::regular::ARROWS_CLOCKWISE)).color(MUTED));
-        });
     }
 
     /// Settings as a vertical list of categories; the selected one opens in place with its
@@ -194,15 +236,15 @@ impl App {
         });
     }
 
-    /// Simulation settings (Paramètres page): the rows of the simulation group above its sheet.
+    /// Simulation settings (Paramètres page).
     pub(crate) fn pane_sim_settings(&mut self, ui: &mut egui::Ui) {
         let all: Vec<ParamSpec> = params::registry(&self.cfg);
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Calcul de la simulation").font(strong(14.0)).color(TEXT));
+            ui.label(egui::RichText::new("Calcul de la simulation").font(strong(14.0)).color(text()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 use egui_phosphor::regular as ic;
                 if ui
-                    .add_enabled(self.rebuild_pending, egui::Button::new(egui::RichText::new(format!("{}  Appliquer", ic::ARROWS_CLOCKWISE)).color(if self.rebuild_pending { WARN } else { MUTED })))
+                    .add_enabled(self.rebuild_pending, egui::Button::new(egui::RichText::new(format!("{}  Appliquer", ic::ARROWS_CLOCKWISE)).color(if self.rebuild_pending { warn() } else { muted() })))
                     .clicked()
                 {
                     self.rebuild();
@@ -213,9 +255,6 @@ impl App {
         self.settings_notices(ui);
         let specs: Vec<&ParamSpec> = all.iter().filter(|s| s.group == SIMULATION_GROUP).collect();
         self.rows(ui, &specs, 1, false);
-        ui.add_space(8.0);
-        let hl = self.highlight();
-        let _ = crate::blueprint::sheet(ui, &self.cfg, SIMULATION_GROUP, hl.as_ref().map(|(id, s)| crate::blueprint::Highlight { id, strength: *s }), self.started.elapsed().as_secs_f64());
     }
 
     /// Last touched parameter and its fading highlight strength.
@@ -228,7 +267,7 @@ impl App {
 
     /// Parameters of one group (the ducts with their per-cylinder sub-tabs).
     fn group_body(&mut self, ui: &mut egui::Ui, all: &[ParamSpec], group: &str, cols: usize) {
-        if group == DUCTS_GROUP && self.cfg.cylinders.len() > 1 && self.cfg.ducts.is_some() {
+        if group == DUCTS_GROUP && self.cfg.ducts.is_some() {
             self.ducts_body(ui, all, cols);
             return;
         }
@@ -244,7 +283,7 @@ impl App {
             .filter(|s| s.label.to_lowercase().contains(query) || s.tooltip.to_lowercase().contains(query) || s.group.to_lowercase().contains(query))
             .collect();
         if specs.is_empty() {
-            ui.label(egui::RichText::new("Aucun réglage ne correspond.").color(MUTED));
+            ui.label(egui::RichText::new("Aucun réglage ne correspond.").color(muted()));
             return;
         }
         self.rows(ui, &specs, cols, true);
@@ -287,7 +326,7 @@ impl App {
         let own = d.ownership(n_cyl);
         let items: Vec<DuctParam> = all
             .iter()
-            .filter(|s| s.group == DUCTS_GROUP)
+            .filter(|s| s.group == DUCTS_GROUP && !s.id.starts_with("silencer."))
             .filter_map(|s| {
                 let (kind, rest) = s.id.split_once('.')?;
                 let (name, field) = rest.rsplit_once('.')?;
@@ -310,20 +349,25 @@ impl App {
                     self.duct_tab = t;
                 }
             };
-            tab(ui, DuctTab::All, "Tous les cylindres".into());
-            for c in 0..n_cyl {
-                tab(ui, DuctTab::Cylinder(c), format!("Cyl. {}", c + 1));
+            if n_cyl == 1 {
+                tab(ui, DuctTab::All, "Conduits".into());
+            } else {
+                tab(ui, DuctTab::All, "Tous les cylindres".into());
+                for c in 0..n_cyl {
+                    tab(ui, DuctTab::Cylinder(c), format!("Cyl. {}", c + 1));
+                }
+                if has_shared {
+                    tab(ui, DuctTab::Shared, "Commun".into());
+                }
             }
-            if has_shared {
-                tab(ui, DuctTab::Shared, "Commun".into());
-            }
+            tab(ui, DuctTab::Silencers, format!("Silencieux ({})", d.perforates.len()));
         });
         ui.add_space(2.0);
         match self.duct_tab {
             DuctTab::Cylinder(c) => {
                 let specs: Vec<&ParamSpec> = items.iter().filter(|i| matches!(i.owner, DuctOwner::Cylinder { cylinder, .. } if cylinder == c)).map(|i| i.spec).collect();
                 if specs.is_empty() {
-                    ui.label(egui::RichText::new("Aucun conduit propre à ce cylindre.").color(MUTED));
+                    ui.label(egui::RichText::new("Aucun conduit propre à ce cylindre.").color(muted()));
                 }
                 self.rows(ui, &specs, cols, false);
             }
@@ -331,7 +375,102 @@ impl App {
                 let specs: Vec<&ParamSpec> = items.iter().filter(|i| i.owner == DuctOwner::Shared).map(|i| i.spec).collect();
                 self.rows(ui, &specs, cols, false);
             }
+            DuctTab::All if n_cyl == 1 => {
+                let specs: Vec<&ParamSpec> = items.iter().map(|i| i.spec).collect();
+                self.rows(ui, &specs, cols, false);
+            }
             DuctTab::All => self.ducts_all_rows(ui, &items, cols),
+            DuctTab::Silencers => self.silencers_body(ui, all),
+        }
+    }
+
+    /// Silencers of the exhaust: one block each with its settings, then the choice of a place for a
+    /// new one.
+    fn silencers_body(&mut self, ui: &mut egui::Ui, all: &[ParamSpec]) {
+        use egui_phosphor::regular as ic;
+        use sim_core::engine::ducts::PerforateTarget;
+        let Some(d) = self.cfg.ducts.as_ref() else { return };
+        // (core name, parameter ids)
+        let blocks: Vec<(String, Vec<String>)> = d
+            .perforates
+            .iter()
+            .map(|f| {
+                let n = &d.pipes[f.pipe].name;
+                let mut ids = vec![format!("pipe.{n}.length"), format!("pipe.{n}.diameter")];
+                if let PerforateTarget::Volume(v) = f.target {
+                    ids.push(format!("volume.{}.volume", d.volumes[v].name));
+                }
+                ids.extend(["porosity", "fibre", "resistivity", "thickness"].map(|k| format!("silencer.{n}.{k}")));
+                (n.clone(), ids)
+            })
+            .collect();
+        let sites: Vec<String> = d.silencer_sites().iter().map(|s| d.pipes[s.0].name.clone()).collect();
+        let names = |id: &str| match id.rsplit('.').next().unwrap_or_default() {
+            "length" => "Longueur",
+            "diameter" => "Diamètre du tube",
+            "volume" => "Volume de l'enveloppe",
+            "porosity" => "Perforation du tube",
+            "fibre" => "Laine absorbante",
+            "resistivity" => "Densité de la laine",
+            _ => "Épaisseur de laine",
+        };
+        if blocks.is_empty() {
+            ui.label(egui::RichText::new("Aucun silencieux : l'échappement est libre.").color(muted()));
+        }
+        for (k, (name, ids)) in blocks.iter().enumerate() {
+            egui::Frame::new().stroke(egui::Stroke::new(1.0_f32, line())).corner_radius(crate::theme::BUTTON_RADIUS).inner_margin(8).show(ui, |ui| {
+                ui.label(egui::RichText::new(format!("{}  {name}", ic::SPEAKER_LOW)).font(strong(13.5)).color(text()));
+                let specs: Vec<ParamSpec> = ids.iter().filter_map(|id| all.iter().find(|s| s.id == *id)).map(|s| ParamSpec { label: names(&s.id).into(), ..s.clone() }).collect();
+                self.rows(ui, &specs.iter().collect::<Vec<_>>(), 1, false);
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Remplacer par un tube").on_hover_text("Le silencieux devient un tube lisse de la même longueur : l'accord de l'échappement ne change pas.").clicked() {
+                        self.edit_ducts(|d, n| d.remove_silencer(k, false, n));
+                    }
+                    if ui.button(format!("{}  Supprimer", ic::TRASH)).on_hover_text("Enlève aussi le tube : l'échappement raccourcit d'autant.").clicked() {
+                        self.edit_ducts(|d, n| d.remove_silencer(k, true, n));
+                    }
+                });
+            });
+            ui.add_space(4.0);
+        }
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new("Ajouter un silencieux").font(strong(13.5)).color(text()));
+        let Some(last) = sites.last() else {
+            ui.label(egui::RichText::new("Aucun conduit d'échappement libre hors de la culasse.").color(muted()));
+            return;
+        };
+        let mut site = self.silencer_site.clone().filter(|s| sites.contains(s)).unwrap_or_else(|| last.clone());
+        egui::ComboBox::from_id_salt("silencer_site").selected_text(&site).width(190.0).show_ui(ui, |ui| {
+            for s in &sites {
+                ui.selectable_value(&mut site, s.clone(), s);
+            }
+        });
+        let pipe = |d: &sim_core::engine::ducts::DuctSystem| d.pipes.iter().position(|p| p.name == site).unwrap_or(usize::MAX);
+        let mut done = false;
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(format!("{}  Insérer après", ic::PLUS)).on_hover_text("Ajoute un silencieux de 420 mm et 6 L à la sortie de ce conduit.").clicked() {
+                self.edit_ducts(|d, n| d.insert_silencer(pipe(d), n).map(|_| ()));
+                done = true;
+            }
+            if ui.button("Transformer ce conduit").on_hover_text("Ce conduit est perforé et entouré d'une enveloppe : la longueur de l'échappement ne change pas.").clicked() {
+                self.edit_ducts(|d, n| d.silence_pipe(pipe(d), n));
+                done = true;
+            }
+        });
+        self.silencer_site = (!done).then_some(site);
+    }
+
+    /// Changes the duct network itself; needs a rebuild. An invalid change leaves it as it was.
+    fn edit_ducts(&mut self, f: impl FnOnce(&mut sim_core::engine::ducts::DuctSystem, usize) -> Result<(), sim_core::preset::PresetError>) {
+        let n = self.cfg.cylinders.len();
+        let Some(mut d) = self.cfg.ducts.clone() else { return };
+        match f(&mut d, n).and_then(|()| self.cfg.set_ducts(d)) {
+            Ok(()) => {
+                self.settings_error = None;
+                self.rebuild_pending = true;
+            }
+            Err(e) => self.settings_error = Some(e.to_string()),
         }
     }
 
@@ -348,7 +487,7 @@ impl App {
             }
         }
         if keys.is_empty() {
-            ui.label(egui::RichText::new("Aucun conduit propre aux cylindres : voir « Commun ».").color(MUTED));
+            ui.label(egui::RichText::new("Aucun conduit propre aux cylindres : voir « Commun ».").color(muted()));
             return;
         }
         let cols = cols.clamp(1, keys.len());
@@ -419,16 +558,15 @@ fn trim_cylinder_number(name: &str) -> &str {
 /// Horizontal rule across the pane.
 fn rule(ui: &mut egui::Ui) {
     let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
-    ui.painter().rect_filled(r, 0.0, LINE);
+    ui.painter().rect_filled(r, 0.0, line());
 }
 
 /// Icon of a parameter group.
 pub(crate) fn group_icon(group: &str) -> &'static str {
     use egui_phosphor::regular as ic;
     match group {
-        "Commande et mélange" => ic::STEERING_WHEEL,
+        "Carburant" => ic::GAS_PUMP,
         "Allumage" => ic::LIGHTNING,
-        "Alimentation" => ic::GAS_PUMP,
         "Démarreur" => ic::BATTERY_FULL,
         "Géométrie" => ic::CUBE,
         "Distribution" => ic::GEAR,
@@ -443,24 +581,6 @@ pub(crate) fn group_icon(group: &str) -> &'static str {
     }
 }
 
-/// One category tab: icon and name, accent underline when selected.
-fn group_tab(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool) -> egui::Response {
-    let text = format!("{icon}  {label}");
-    let galley = ui.painter().layout_no_wrap(text, egui::FontId::proportional(13.5), Color32::WHITE);
-    let size = egui::vec2(galley.size().x + 22.0, 32.0);
-    let (r, resp) = ui.allocate_exact_size(size, egui::Sense::click());
-    let p = ui.painter_at(r);
-    if resp.hovered() && !selected {
-        p.rect_filled(r, 4.0, RAISED);
-    }
-    let col = if selected { ACCENT } else if resp.hovered() { TEXT } else { MUTED };
-    p.galley_with_override_text_color(egui::pos2(r.min.x + 11.0, r.center().y - galley.size().y / 2.0), galley, col);
-    if selected {
-        p.rect_filled(egui::Rect::from_min_max(egui::pos2(r.min.x + 6.0, r.max.y - 3.0), egui::pos2(r.max.x - 6.0, r.max.y)), 1.0, ACCENT);
-    }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
 /// One category of the vertical list: icon, name, count and an open/closed chevron; accent bar
 /// on the left when open.
 fn category_row(ui: &mut egui::Ui, icon: &str, label: &str, count: usize, open: bool) -> egui::Response {
@@ -468,16 +588,16 @@ fn category_row(ui: &mut egui::Ui, icon: &str, label: &str, count: usize, open: 
     let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::click());
     let p = ui.painter_at(r);
     if open {
-        p.rect_filled(r, 4.0, ACCENT.gamma_multiply(0.10));
-        p.rect_filled(egui::Rect::from_min_max(r.min, egui::pos2(r.min.x + 3.0, r.max.y)), 1.0, ACCENT);
+        p.rect_filled(r, 4.0, accent().gamma_multiply(0.10));
+        p.rect_filled(egui::Rect::from_min_max(r.min, egui::pos2(r.min.x + 3.0, r.max.y)), 1.0, accent());
     } else if resp.hovered() {
-        p.rect_filled(r, 4.0, RAISED);
+        p.rect_filled(r, 4.0, raised());
     }
-    let col = if open { ACCENT } else if resp.hovered() { TEXT } else { Color32::from_rgb(196, 205, 220) };
+    let col = if open { accent() } else if resp.hovered() { text() } else { soft() };
     p.text(egui::pos2(r.min.x + 18.0, r.center().y), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(16.0), col);
     p.text(egui::pos2(r.min.x + 34.0, r.center().y), egui::Align2::LEFT_CENTER, label, strong(13.5), col);
-    p.text(egui::pos2(r.max.x - 28.0, r.center().y), egui::Align2::RIGHT_CENTER, count.to_string(), egui::FontId::proportional(12.0), MUTED);
-    p.text(egui::pos2(r.max.x - 12.0, r.center().y), egui::Align2::CENTER_CENTER, if open { ic::CARET_DOWN } else { ic::CARET_RIGHT }, egui::FontId::proportional(13.0), MUTED);
+    p.text(egui::pos2(r.max.x - 28.0, r.center().y), egui::Align2::RIGHT_CENTER, count.to_string(), egui::FontId::proportional(12.0), muted());
+    p.text(egui::pos2(r.max.x - 12.0, r.center().y), egui::Align2::CENTER_CENTER, if open { ic::CARET_DOWN } else { ic::CARET_RIGHT }, egui::FontId::proportional(13.0), muted());
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -493,6 +613,19 @@ fn param_row(ui: &mut egui::Ui, cfg: &sim_core::engine::config::EngineConfig, s:
 
 /// A row editing `si` with the bounds and unit of `s` under a given label.
 fn value_row(ui: &mut egui::Ui, s: &ParamSpec, si: f64, label: &str, tooltip: &str) -> (Option<f64>, bool) {
+    if crate::blueprint::is_switch(s) {
+        let mut on = si >= 0.5;
+        let mut out = None;
+        let label = label.replace(" (0/1)", "") + &if s.apply == ApplyKind::Rebuild { format!("  {}", egui_phosphor::regular::ARROWS_CLOCKWISE) } else { String::new() };
+        let row = crate::ui_kit::row_split(ui, None, &label, 0.82, |ui| {
+            if ui.checkbox(&mut on, "").changed() {
+                out = Some(if on { 1.0 } else { 0.0 });
+            }
+        });
+        let hovered = row.contains_pointer();
+        row.on_hover_text(tooltip);
+        return (out, hovered);
+    }
     let mut d = s.to_display(si);
     let (a, b) = (s.to_display(s.min), s.to_display(s.max));
     let (lo, hi) = (a.min(b), a.max(b));
@@ -500,7 +633,7 @@ fn value_row(ui: &mut egui::Ui, s: &ParamSpec, si: f64, label: &str, tooltip: &s
     let label = format!("{label}{mark}");
     let mut out = None;
     let mut active = false;
-    let row = crate::ui_kit::row_with(ui, None, &label, |ui| {
+    let row = crate::ui_kit::row_split(ui, None, &label, 0.6, |ui| {
         let w = ui.available_width().min(150.0);
         let drag = if s.integer {
             egui::DragValue::new(&mut d).range(lo..=hi).speed(0.1).fixed_decimals(0)

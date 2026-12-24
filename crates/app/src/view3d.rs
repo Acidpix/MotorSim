@@ -3,10 +3,11 @@
 use eframe::egui::{self, Color32, Sense};
 use eframe::egui_wgpu;
 use render3d::camera::{Camera, Orbit};
-use render3d::env::{EnvMap, EnvPreset, ev100_for_luminance};
+use render3d::env::{EnvMap, EnvPreset, ev100_for_illuminance};
 use render3d::gpu::{EnvTexture, Gpu, Output};
 use render3d::scene::{EngineScene, Palette, SceneOptions, Section};
-use render3d::{PathTracer, RasterRenderer, RenderSettings, TraceSettings};
+use render3d::parts::Detail;
+use render3d::{Background, MeshData, PathTracer, RasterRenderer, RenderSettings, TraceSettings, Visible};
 use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -29,8 +30,8 @@ pub struct View3dPrefs {
     pub env_yaw_deg: f32,
     /// Exposure metered on the environment.
     pub auto_exposure: bool,
-    /// Exposure compensation, EV (positive brightens).
-    pub ev_comp: f32,
+    /// Exposure compensation on top of the metered value, EV (positive brightens).
+    pub ev_bias: f32,
     /// Manual EV100.
     pub ev_manual: f32,
     /// Black-body emission of hot walls.
@@ -39,6 +40,8 @@ pub struct View3dPrefs {
     pub gas: bool,
     /// Flame fronts.
     pub flame: bool,
+    /// Bare metals: no data colour at all (gas, walls, flame), only the incandescence of hot walls.
+    pub metal: bool,
     /// Lens focal length, mm.
     pub focal_mm: f32,
     /// Photorealistic rendering (path tracing) instead of the real-time view.
@@ -51,6 +54,18 @@ pub struct View3dPrefs {
     pub f_number: f32,
     /// Keep the pose of the moment the freeze was turned on (the image refines while the engine runs).
     pub freeze: bool,
+    /// What the camera sees behind the engine.
+    pub background: Background,
+    /// Blur of a visible environment, 0..1.
+    pub background_blur: f32,
+    /// Multiplier of the environment light.
+    pub env_intensity: f32,
+    /// Fineness of the duct meshes (1: normal).
+    pub detail: f32,
+    /// Families of parts shown.
+    pub visible: Visible,
+    /// Last HDRI files opened, newest first.
+    pub recent_hdri: Vec<String>,
 }
 
 impl Default for View3dPrefs {
@@ -62,42 +77,74 @@ impl Default for View3dPrefs {
             hdri_scale: 1000.0,
             env_yaw_deg: 0.0,
             auto_exposure: true,
-            ev_comp: 2.0,
+            ev_bias: 0.0,
             ev_manual: 9.0,
             glow: true,
             gas: true,
             flame: true,
+            metal: false,
             focal_mm: 50.0,
             path_traced: false,
             max_spp: 1024,
             bounces: 6,
             f_number: 0.0,
             freeze: false,
+            background: Background::Environment,
+            background_blur: 0.25,
+            env_intensity: 1.0,
+            detail: 1.0,
+            visible: Visible::default(),
+            recent_hdri: Vec::new(),
         }
     }
 }
 
 impl View3dPrefs {
-    /// EV100 for an environment of mean luminance `env_mean`.
-    pub fn ev100(&self, env_mean: f32) -> f32 {
-        if self.auto_exposure { ev100_for_luminance(env_mean) - self.ev_comp } else { self.ev_manual }
+    /// EV100 for an environment of incident illuminance `env_lux`.
+    pub fn ev100(&self, env_lux: f32) -> f32 {
+        if !self.auto_exposure {
+            return self.ev_manual;
+        }
+        let preset = if self.hdri.is_none() { self.env.exposure_bias() } else { 0.0 };
+        ev100_for_illuminance(env_lux * self.env_intensity) - preset - self.ev_bias
+    }
+
+    /// Chooses a built-in environment, with the background that suits it.
+    pub fn choose_environment(&mut self, e: EnvPreset) {
+        let was_black = self.background == Background::Black;
+        self.env = e;
+        self.hdri = None;
+        if e.black_background() {
+            self.background = Background::Black;
+        } else if was_black {
+            self.background = Background::Environment;
+        }
+    }
+
+    /// Opens an HDRI file and remembers it.
+    pub fn choose_hdri(&mut self, path: String) {
+        self.recent_hdri.retain(|p| *p != path);
+        self.recent_hdri.insert(0, path.clone());
+        self.recent_hdri.truncate(6);
+        self.hdri = Some(path);
     }
 
     /// Lighting settings of the renderers.
-    pub fn render_settings(&self, env_mean: f32) -> RenderSettings {
-        RenderSettings { ev100: self.ev100(env_mean), env_intensity: 1.0, env_yaw: self.env_yaw_deg.to_radians() }
+    pub fn render_settings(&self, env_lux: f32) -> RenderSettings {
+        RenderSettings { ev100: self.ev100(env_lux), env_intensity: self.env_intensity, env_yaw: self.env_yaw_deg.to_radians(), background: self.background, background_blur: self.background_blur }
     }
 
     /// Scene options for a camera at `camera`.
-    pub fn scene_options(&self, camera: render3d::glam::Vec3, env_mean: f32, wall_colors: bool) -> SceneOptions {
+    pub fn scene_options(&self, camera: render3d::glam::Vec3, env_lux: f32, wall_colors: bool) -> SceneOptions {
         SceneOptions {
             section: self.section,
             camera,
-            gas: self.gas,
-            wall_colors,
+            gas: self.gas && !self.metal,
+            wall_colors: wall_colors && !self.metal,
             glow: self.glow,
-            flame: self.flame,
-            reference_luminance: 0.6 * 1.2 * 2f32.powf(self.ev100(env_mean)),
+            flame: self.flame && !self.metal,
+            visible: self.visible,
+            reference_luminance: 0.6 * 1.2 * 2f32.powf(self.ev100(env_lux)),
         }
     }
 
@@ -138,13 +185,22 @@ struct Traced {
     key: u64,
 }
 
+/// A scene with its path-tracing hierarchies.
+struct Built {
+    scene: EngineScene,
+    detail: f32,
+    data: MeshData,
+}
+
 /// GPU state of the 3D view.
 pub struct View3d {
     gpu: Gpu,
     egui: Arc<egui::mutex::RwLock<egui_wgpu::Renderer>>,
     raster: RasterRenderer,
     texture: Option<(egui::TextureId, [u32; 2], bool)>,
-    scene: Option<EngineScene>,
+    scene: Option<Built>,
+    /// Scene being built on another thread.
+    building: Option<std::sync::mpsc::Receiver<Built>>,
     scene_gen: u64,
     /// Interactive camera.
     pub orbit: Orbit,
@@ -154,7 +210,7 @@ pub struct View3d {
     env_gen: u64,
     /// Last environment loading error.
     pub env_error: Option<String>,
-    env_mean: f32,
+    env_lux: f32,
     traced: Option<Traced>,
     frozen: Option<EngineSnapshot>,
     /// Samples accumulated by the path tracer and its target, when it is in use.
@@ -176,6 +232,7 @@ impl View3d {
             raster,
             texture: None,
             scene: None,
+            building: None,
             scene_gen: 0,
             orbit: Orbit::default(),
             framed: false,
@@ -183,7 +240,7 @@ impl View3d {
             env_map: None,
             env_gen: 0,
             env_error: None,
-            env_mean: 100.0,
+            env_lux: 1000.0,
             traced: None,
             frozen: None,
             progress: None,
@@ -212,9 +269,9 @@ impl View3d {
         self.framed = false;
     }
 
-    /// Mean luminance of the environment, cd/m².
-    pub fn env_mean(&self) -> f32 {
-        self.env_mean
+    /// Incident illuminance of the environment, lux.
+    pub fn env_lux(&self) -> f32 {
+        self.env_lux
     }
 
     fn sync_environment(&mut self, prefs: &View3dPrefs) {
@@ -224,23 +281,48 @@ impl View3d {
         }
         let (map, err) = prefs.environment();
         self.env_error = err;
-        self.env_mean = map.mean_luminance();
+        self.env_lux = map.incident_illuminance();
         self.raster.set_environment(EnvTexture::new(&self.gpu, &map));
         self.env_map = Some(map);
         self.env_gen += 1;
         self.env_key = Some(key);
     }
 
-    fn sync_scene(&mut self, geom: &EngineGeometry) {
-        if self.scene.as_ref().is_some_and(|s| &s.geometry == geom) {
-            return;
+    /// Starts building the scene of `geom` on another thread when it is not the current one, and
+    /// takes a finished one. The previous engine stays on screen meanwhile.
+    fn sync_scene(&mut self, ctx: &egui::Context, geom: &EngineGeometry, detail: f32) {
+        if let Some(rx) = &self.building {
+            match rx.try_recv() {
+                Ok(b) => {
+                    self.raster.set_meshes(&self.gpu, &b.scene.meshes);
+                    let same_engine = self.scene.as_ref().is_some_and(|s| s.scene.geometry == b.scene.geometry);
+                    self.scene = Some(b);
+                    self.scene_gen += 1;
+                    self.building = None;
+                    if !same_engine {
+                        self.framed = false;
+                        self.frozen = None;
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.building = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
         }
-        let scene = EngineScene::new(geom);
-        self.raster.set_meshes(&self.gpu, &scene.meshes);
-        self.scene = Some(scene);
-        self.scene_gen += 1;
-        self.framed = false;
-        self.frozen = None;
+        let current = self.scene.as_ref().is_some_and(|s| &s.scene.geometry == geom && s.detail == detail);
+        // One build at a time; if the engine changed again meanwhile, the next one follows.
+        if !current && self.building.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (g, ctx) = (geom.clone(), ctx.clone());
+            let spawned = std::thread::Builder::new().name("scene 3D".into()).spawn(move || {
+                let scene = EngineScene::with_detail(&g, Detail(detail));
+                let data = MeshData::new(&scene.meshes);
+                let _ = tx.send(Built { scene, detail, data });
+                ctx.request_repaint();
+            });
+            if spawned.is_ok() {
+                self.building = Some(rx);
+            }
+        }
     }
 
     /// Saves the image on screen as a PNG.
@@ -258,9 +340,13 @@ impl View3d {
     pub fn show(&mut self, ui: &mut egui::Ui, prefs: &View3dPrefs, geom: &EngineGeometry, snap: &EngineSnapshot, color_by: ColorBy, wall_colors: bool) {
         let rect = ui.available_rect_before_wrap();
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
-        self.sync_scene(geom);
+        self.sync_scene(ui.ctx(), geom, prefs.detail);
         self.sync_environment(prefs);
-        let Some(scene) = &self.scene else { return };
+        let Some(built) = &self.scene else {
+            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "Construction du modèle 3D…", egui::FontId::proportional(14.0), Color32::from_gray(170));
+            return;
+        };
+        let scene = &built.scene;
         if !self.framed {
             // Frame the engine with some room around it for the ports and the first bends.
             let (lo, hi) = scene.core_bounds();
@@ -288,9 +374,9 @@ impl View3d {
             self.framed = false;
         }
         let cam = self.override_camera.take().unwrap_or(Camera { f_number: prefs.f_number, ..self.orbit.camera() });
-        let opts = prefs.scene_options(cam.position, self.env_mean, wall_colors);
+        let opts = prefs.scene_options(cam.position, self.env_lux, wall_colors);
         let palette = AppPalette(color_by);
-        let settings = prefs.render_settings(self.env_mean);
+        let settings = prefs.render_settings(self.env_lux);
         let ppp = ui.ctx().pixels_per_point();
         let size = [(rect.width() * ppp).round().max(1.0) as u32, (rect.height() * ppp).round().max(1.0) as u32];
 
@@ -304,7 +390,7 @@ impl View3d {
         let out: &Output = if prefs.path_traced {
             let t = self.traced.get_or_insert_with(|| Traced { tracer: PathTracer::new(&self.gpu), scene_gen: 0, env_gen: 0, key: 0 });
             if t.scene_gen != self.scene_gen {
-                t.tracer.set_meshes(&self.gpu, &scene.meshes);
+                t.tracer.set_mesh_data(&self.gpu, &built.data);
                 t.scene_gen = self.scene_gen;
                 t.key = 0;
             }
@@ -319,7 +405,8 @@ impl View3d {
             for v in [cam.position.x, cam.position.y, cam.position.z, cam.target.x, cam.target.y, cam.target.z, cam.focal_mm, cam.f_number, settings.ev100, settings.env_yaw] {
                 v.to_bits().hash(&mut h);
             }
-            (snap.time.to_bits(), snap.theta.to_bits(), size, prefs.bounces, prefs.section, prefs.glow, prefs.flame, wall_colors, color_by as u8).hash(&mut h);
+            (snap.time.to_bits(), snap.theta.to_bits(), size, prefs.bounces, prefs.section, prefs.glow, prefs.flame, wall_colors, color_by as u8, prefs.visible, prefs.gas, prefs.metal).hash(&mut h);
+            (prefs.background_blur.to_bits(), settings.env_intensity.to_bits(), format!("{:?}", prefs.background)).hash(&mut h);
             let key = h.finish() | 1;
             let changed = key != t.key;
             if changed {
@@ -374,5 +461,27 @@ impl Drop for View3d {
         if let Some((id, _, _)) = self.texture.take() {
             self.egui.write().free_texture(&id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preferences_round_trip_and_read_older_files() {
+        let mut p = View3dPrefs { detail: 1.6, background: Background::Gradient([0.1; 3], [0.0; 3]), ..Default::default() };
+        p.choose_environment(EnvPreset::BlackNeon);
+        assert_eq!(p.background, Background::Black);
+        p.choose_hdri("a.hdr".into());
+        p.choose_hdri("b.hdr".into());
+        p.choose_hdri("a.hdr".into());
+        assert_eq!(p.recent_hdri, ["a.hdr", "b.hdr"]);
+        let back: View3dPrefs = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(back, p);
+        // A file of the previous version: known fields kept, new ones at their defaults.
+        let old: View3dPrefs = serde_json::from_str(r#"{"section":"XRay","env":"DarkCell","ev_comp":2.0,"focal_mm":85.0,"gas":false}"#).unwrap();
+        assert_eq!((old.section, old.env, old.focal_mm, old.gas), (Section::XRay, EnvPreset::DarkCell, 85.0, false));
+        assert_eq!((old.ev_bias, old.detail, old.visible), (0.0, 1.0, Visible::default()));
     }
 }

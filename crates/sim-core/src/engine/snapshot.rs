@@ -1,17 +1,20 @@
 //! Engine state for display (architecture §2, "indépendance 2D"): `sim-core` exposes numbers and an
 //! abstract geometry; all drawing happens in the application.
 
-use super::ducts::DuctLink;
+use super::ducts::{DuctHeat, DuctLink};
 use super::sim::{CycleResult, Engine};
 use crate::cylinder::ZoneMode;
 use crate::flow::face::End;
 use crate::flow::valve::ValveKind;
 use crate::head::chamber::RoofShape;
+use crate::thermal::engine_walls::Cooling;
+use crate::thermal::materials::Material;
 
 /// Roof shape of the combustion chamber.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum RoofGeom {
     /// Flat head.
+    #[default]
     Flat,
     /// Pent roof; inclination of each face to the deck plane, rad.
     PentRoof(f64),
@@ -51,6 +54,49 @@ pub struct PipeGeom {
     pub n_cells: usize,
     /// Outer wall emissivity (the value used for the radiative loss of the wall nodes).
     pub emissivity: f64,
+    /// Port cast in the cylinder head (its wall belongs to the head).
+    pub head_port: bool,
+    /// Wall thickness, m (0 for a head port).
+    pub wall_thickness: f64,
+    /// Wall material.
+    pub wall: Material,
+    /// No wall heat transfer: a plastic or rubber duct in practice.
+    pub adiabatic: bool,
+}
+
+impl Default for PipeGeom {
+    fn default() -> Self {
+        PipeGeom {
+            name: String::new(),
+            exhaust: false,
+            length: 0.0,
+            d_left: 0.0,
+            d_right: 0.0,
+            n_cells: 0,
+            emissivity: 0.0,
+            head_port: false,
+            wall_thickness: 0.0015,
+            wall: Material::CarbonSteel,
+            adiabatic: false,
+        }
+    }
+}
+
+/// Wheels of a turbocharger, for drawing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TurboGeom {
+    /// Compressor wheel tip (exducer) diameter, m.
+    pub compressor_tip: f64,
+    /// Compressor inducer diameter, m.
+    pub compressor_inducer: f64,
+    /// Compressor blades at the exit, main and splitter.
+    pub compressor_blades: f64,
+    /// Exit blade angle from radial, rad.
+    pub backsweep: f64,
+    /// Compressor blade height at the exit, m.
+    pub exit_width: f64,
+    /// Turbine wheel tip diameter, m.
+    pub turbine_tip: f64,
 }
 
 /// A connection of the duct graph, for drawing.
@@ -122,7 +168,7 @@ pub enum LinkGeom {
 }
 
 /// Static geometry (constant until the engine is rebuilt).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct EngineGeometry {
     /// Bore, m.
     pub bore: f64,
@@ -150,6 +196,14 @@ pub struct EngineGeometry {
     pub volumes: Vec<(String, f64)>,
     /// Duct graph connections.
     pub links: Vec<LinkGeom>,
+    /// Volumes that cool their gas (intercoolers).
+    pub coolers: Vec<usize>,
+    /// Turbochargers, in the order of [`EngineSnapshot::turbos`].
+    pub turbos: Vec<TurboGeom>,
+    /// Air-cooled engine (finned barrels and heads).
+    pub air_cooled: bool,
+    /// Silencers: perforated sections of pipes.
+    pub silencers: Vec<SilencerGeom>,
     /// Cylinders: firing angle (rad), bank, position along the crankshaft (m).
     pub cylinders: Vec<CylinderGeom>,
     /// Angle between the banks, rad (0 for an inline engine, π for a flat engine).
@@ -159,6 +213,17 @@ pub struct EngineGeometry {
     /// Valve events in degrees relative to firing TDC: (intake opening, intake closing, exhaust
     /// opening, exhaust closing), as lift-off / seating angles.
     pub valve_events_deg: [f64; 4],
+}
+
+/// A perforated pipe section and what surrounds it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SilencerGeom {
+    /// Perforated pipe.
+    pub pipe: usize,
+    /// Shell volume (`None`: the outside is another pipe).
+    pub shell: Option<usize>,
+    /// Start and end of the section, m from the left end.
+    pub range: (f64, f64),
 }
 
 /// Place of one cylinder.
@@ -333,11 +398,30 @@ impl Engine {
                             d_right: s.d_right,
                             n_cells: p.n_cells(),
                             emissivity: s.emissivity,
+                            head_port: s.head_port.is_some(),
+                            wall_thickness: if s.head_port.is_some() { 0.0 } else { s.wall_thickness },
+                            wall: s.wall,
+                            adiabatic: s.heat == DuctHeat::Adiabatic,
                         })
                         .collect()
                 })
                 .unwrap_or_default(),
             volumes: self.ducts.as_ref().map(|d| d.sys.volumes.iter().map(|v| (v.name.clone(), v.volume)).collect()).unwrap_or_default(),
+            silencers: self
+                .ducts
+                .as_ref()
+                .map(|d| {
+                    d.sys
+                        .perforates
+                        .iter()
+                        .map(|f| SilencerGeom {
+                            pipe: f.pipe,
+                            shell: if let super::ducts::PerforateTarget::Volume(v) = f.target { Some(v) } else { None },
+                            range: f.range,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             links: self
                 .ducts
                 .as_ref()
@@ -363,6 +447,26 @@ impl Engine {
                         .collect()
                 })
                 .unwrap_or_default(),
+            coolers: self.ducts.as_ref().map(|d| (0..d.sys.volumes.len()).filter(|&i| d.sys.volumes[i].heat_conductance > 0.0).collect()).unwrap_or_default(),
+            turbos: self
+                .ducts
+                .as_ref()
+                .map(|d| {
+                    d.sys
+                        .turbos
+                        .iter()
+                        .map(|t| TurboGeom {
+                            compressor_tip: t.compressor.tip_diameter,
+                            compressor_inducer: t.compressor.inducer_diameter,
+                            compressor_blades: t.compressor.blades,
+                            backsweep: t.compressor.backsweep,
+                            exit_width: t.compressor.exit_width,
+                            turbine_tip: t.turbine.tip_diameter,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            air_cooled: matches!(cfg.cooling.cooling, Cooling::Air(_)),
             cylinders: cfg.cylinders.iter().map(|c| CylinderGeom { firing_angle: c.firing_angle, bank: c.bank, axial: c.axial }).collect(),
             bank_angle: match cfg.arrangement {
                 super::config::Arrangement::Inline => 0.0,

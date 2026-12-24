@@ -148,7 +148,7 @@ impl Default for Bindings {
 
 impl Bindings {
     fn path() -> Option<std::path::PathBuf> {
-        crate::dock::config_dir().map(|d| d.join("controls.toml"))
+        crate::layout::config_dir().map(|d| d.join("controls.toml"))
     }
 
     /// Loads the saved profile or the defaults.

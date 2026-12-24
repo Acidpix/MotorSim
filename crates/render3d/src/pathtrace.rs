@@ -31,7 +31,8 @@ struct PtInstance {
     clip_c: [f32; 4],
     root: u32,
     flags: u32,
-    pad: [u32; 2],
+    /// First pipe cell and cell count (0: uniform surface).
+    cells: [u32; 2],
 }
 
 #[repr(C)]
@@ -47,6 +48,7 @@ struct Params {
     opts: [u32; 4],
     envp: [f32; 4],
     slices: [[u32; 4]; MAX_SLICES],
+    background: [[f32; 4]; 2],
 }
 
 /// Path-tracing options.
@@ -84,6 +86,7 @@ pub struct PathTracer {
     meshes: Vec<(u32, Aabb)>,
     tlas: Option<(wgpu::Buffer, usize)>,
     insts: Option<(wgpu::Buffer, usize)>,
+    cells: Option<(wgpu::Buffer, usize)>,
     slices: [[u32; 4]; MAX_SLICES],
     n_slices: u32,
     plane: Option<[f32; 4]>,
@@ -94,7 +97,7 @@ pub struct PathTracer {
 
 /// Instance data of the path tracer for a scene instance, or `None` if it is not drawn (raster-only
 /// translucent data such as the gas in the cylinders).
-fn pt_instance(i: &Instance, root: u32) -> Option<PtInstance> {
+fn pt_instance(i: &Instance, root: u32, cell_offset: u32) -> Option<PtInstance> {
     let m = &i.material;
     let mut f = 0;
     let (mut base, mut metallic, mut rough, mut ior) = (m.base, m.metallic, m.roughness, m.ior);
@@ -136,7 +139,7 @@ fn pt_instance(i: &Instance, root: u32) -> Option<PtInstance> {
         clip_c: cc,
         root,
         flags: f,
-        pad: [0; 2],
+        cells: i.cells.map(|(a, n)| [a + cell_offset, n]).unwrap_or([0; 2]),
     })
 }
 
@@ -147,6 +150,60 @@ fn world_box(b: &Aabb, t: Mat4) -> Aabb {
         out = out.grow(t.transform_point3(p));
     }
     out
+}
+
+/// Triangles and bottom-level hierarchies of a set of meshes, ready for upload.
+#[derive(Debug, Clone, Default)]
+pub struct MeshData {
+    geo: Vec<[f32; 4]>,
+    tris: Vec<[u32; 4]>,
+    nodes: Vec<Node>,
+    /// Root node and object-space bounds of every mesh.
+    meshes: Vec<(u32, Aabb)>,
+}
+
+impl MeshData {
+    /// Builds the hierarchies.
+    pub fn new(meshes: &[Mesh]) -> MeshData {
+        let mut geo: Vec<[f32; 4]> = Vec::new();
+        let mut tris: Vec<[u32; 4]> = Vec::new();
+        let mut nodes: Vec<Node> = Vec::new();
+        let mut roots = Vec::new();
+        for m in meshes {
+            let base = (geo.len() / 2) as u32;
+            for (i, (p, n)) in m.positions.iter().zip(&m.normals).enumerate() {
+                geo.push([p.x, p.y, p.z, m.coords.get(i).copied().unwrap_or(0.0)]);
+                geo.push([n.x, n.y, n.z, 0.0]);
+            }
+            let boxes: Vec<Aabb> = m
+                .indices
+                .chunks(3)
+                .map(|t| {
+                    let [a, b, c] = [t[0], t[1], t[2]].map(|i| m.positions[i as usize]);
+                    Aabb { min: a.min(b).min(c), max: a.max(b).max(c) }
+                })
+                .collect();
+            let (local, order) = bvh::build(&boxes, 4);
+            let (node_off, tri_off) = (nodes.len() as u32, tris.len() as u32);
+            for &t in &order {
+                let k = t as usize * 3;
+                tris.push([m.indices[k] + base, m.indices[k + 1] + base, m.indices[k + 2] + base, 0]);
+            }
+            nodes.extend(local.iter().map(|n| Node { a: if n.count == 0 { n.a + node_off } else { n.a + tri_off }, ..*n }));
+            let (lo, hi) = m.bounds();
+            roots.push((node_off, Aabb { min: lo, max: hi }));
+        }
+        if geo.is_empty() {
+            geo.push([0.0; 4]);
+        }
+        if tris.is_empty() {
+            tris.push([0; 4]);
+        }
+        if nodes.is_empty() {
+            nodes.push(Node { min: [1.0; 3], a: 0, max: [-1.0; 3], count: 0 });
+        }
+        MeshData { geo, tris, nodes, meshes: roots }
+    }
 }
 
 impl PathTracer {
@@ -188,6 +245,7 @@ impl PathTracer {
                     ty: wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: wgpu::TextureFormat::Rgba16Float, view_dimension: wgpu::TextureViewDimension::D2 },
                     count: None,
                 },
+                storage(10, true),
             ],
         });
         let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("pathtrace"), bind_group_layouts: &[&layout], push_constant_ranges: &[] });
@@ -211,6 +269,7 @@ impl PathTracer {
             meshes: Vec::new(),
             tlas: None,
             insts: None,
+            cells: None,
             slices: [[0; 4]; MAX_SLICES],
             n_slices: 0,
             plane: None,
@@ -222,48 +281,17 @@ impl PathTracer {
 
     /// Builds the bottom-level hierarchies of the meshes and uploads them.
     pub fn set_meshes(&mut self, gpu: &Gpu, meshes: &[Mesh]) {
+        self.set_mesh_data(gpu, &MeshData::new(meshes));
+    }
+
+    /// Uploads hierarchies built beforehand (away from the interface thread).
+    pub fn set_mesh_data(&mut self, gpu: &Gpu, data: &MeshData) {
         use wgpu::util::DeviceExt;
-        let mut geo: Vec<[f32; 4]> = Vec::new();
-        let mut tris: Vec<[u32; 4]> = Vec::new();
-        let mut nodes: Vec<Node> = Vec::new();
-        self.meshes.clear();
-        for m in meshes {
-            let base = (geo.len() / 2) as u32;
-            for (p, n) in m.positions.iter().zip(&m.normals) {
-                geo.push([p.x, p.y, p.z, 0.0]);
-                geo.push([n.x, n.y, n.z, 0.0]);
-            }
-            let boxes: Vec<Aabb> = m
-                .indices
-                .chunks(3)
-                .map(|t| {
-                    let [a, b, c] = [t[0], t[1], t[2]].map(|i| m.positions[i as usize]);
-                    Aabb { min: a.min(b).min(c), max: a.max(b).max(c) }
-                })
-                .collect();
-            let (local, order) = bvh::build(&boxes, 4);
-            let (node_off, tri_off) = (nodes.len() as u32, tris.len() as u32);
-            for &t in &order {
-                let k = t as usize * 3;
-                tris.push([m.indices[k] + base, m.indices[k + 1] + base, m.indices[k + 2] + base, 0]);
-            }
-            nodes.extend(local.iter().map(|n| Node { a: if n.count == 0 { n.a + node_off } else { n.a + tri_off }, ..*n }));
-            let (lo, hi) = m.bounds();
-            self.meshes.push((node_off, Aabb { min: lo, max: hi }));
-        }
-        if geo.is_empty() {
-            geo.push([0.0; 4]);
-        }
-        if tris.is_empty() {
-            tris.push([0; 4]);
-        }
-        if nodes.is_empty() {
-            nodes.push(Node { min: [1.0; 3], a: 0, max: [-1.0; 3], count: 0 });
-        }
         let buf = |label: &str, bytes: &[u8]| gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: bytes, usage: wgpu::BufferUsages::STORAGE });
-        self.geo = Some(buf("pt geometry", bytemuck::cast_slice(&geo)));
-        self.tris = Some(buf("pt triangles", bytemuck::cast_slice(&tris)));
-        self.blas = Some(buf("pt blas", bytemuck::cast_slice(&nodes)));
+        self.geo = Some(buf("pt geometry", bytemuck::cast_slice(&data.geo)));
+        self.tris = Some(buf("pt triangles", bytemuck::cast_slice(&data.tris)));
+        self.blas = Some(buf("pt blas", bytemuck::cast_slice(&data.nodes)));
+        self.meshes = data.meshes.clone();
         self.samples = 0;
     }
 
@@ -305,11 +333,12 @@ impl PathTracer {
         let frames = &frames[..frames.len().min(MAX_SLICES)];
         let mut all_nodes: Vec<Node> = Vec::new();
         let mut all_insts: Vec<PtInstance> = Vec::new();
+        let mut cells: Vec<crate::scene::CellSurface> = Vec::new();
         for (k, f) in frames.iter().enumerate() {
             let mut items: Vec<(PtInstance, Aabb)> = Vec::new();
             for i in &f.instances {
                 let Some(&(root, ref mb)) = self.meshes.get(i.mesh as usize) else { continue };
-                if let Some(p) = pt_instance(i, root) {
+                if let Some(p) = pt_instance(i, root, cells.len() as u32) {
                     items.push((p, world_box(mb, i.transform)));
                 }
             }
@@ -319,6 +348,7 @@ impl PathTracer {
             all_insts.extend(order.iter().map(|&o| items[o as usize].0));
             all_nodes.extend(local.iter().map(|n| Node { a: if n.count == 0 { n.a + node_off } else { n.a + inst_off }, ..*n }));
             self.slices[k] = [node_off, 0, 0, 0];
+            cells.extend_from_slice(&f.cells);
         }
         if all_insts.is_empty() {
             all_insts.push(PtInstance::zeroed());
@@ -339,6 +369,7 @@ impl PathTracer {
                 }
             }
         };
+        crate::gpu::upload_cells(gpu, &mut self.cells, &cells);
         upload(&mut self.tlas, "pt tlas", bytemuck::cast_slice(&all_nodes));
         upload(&mut self.insts, "pt instances", bytemuck::cast_slice(&all_insts));
         self.samples = 0;
@@ -393,8 +424,8 @@ impl PathTracer {
         if self.env.is_none() {
             self.set_environment(gpu, &EnvMap::preset(crate::env::EnvPreset::Studio, 512));
         }
-        let (Some(geo), Some(tris), Some(blas), Some((tlas, _)), Some((insts, _)), Some((_, env_view, cdf, env_size, mean))) =
-            (&self.geo, &self.tris, &self.blas, &self.tlas, &self.insts, &self.env)
+        let (Some(geo), Some(tris), Some(blas), Some((tlas, _)), Some((insts, _)), Some((cells, _)), Some((_, env_view, cdf, env_size, mean))) =
+            (&self.geo, &self.tris, &self.blas, &self.tlas, &self.insts, &self.cells, &self.env)
         else {
             return &self.targets.as_ref().unwrap().output;
         };
@@ -416,6 +447,7 @@ impl PathTracer {
                 wgpu::BindGroupEntry { binding: 7, resource: t.accum.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(env_view) },
                 wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&t.radiance) },
+                wgpu::BindGroupEntry { binding: 10, resource: cells.as_entire_binding() },
             ],
         });
         for _ in 0..spp.max(1) {
@@ -430,6 +462,7 @@ impl PathTracer {
                 opts: [settings.max_bounces.clamp(1, 64), self.plane.is_some() as u32, env_size[0], env_size[1]],
                 envp: [settings.render.env_intensity, settings.render.env_yaw, *mean, 0.0],
                 slices: self.slices,
+                background: settings.render.background.uniform(settings.render.ev100, settings.render.background_blur),
             };
             gpu.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&p));
             let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("pathtrace") });

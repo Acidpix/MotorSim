@@ -2,27 +2,45 @@
 //! category, drawn from the engine configuration itself (bore, stroke, rod, valve layout, lift laws,
 //! duct network…). The part that the hovered or edited parameter changes is highlighted.
 //!
+//! The sheets are also editors. Every value printed with [`Sheet::val`] can be dragged sideways,
+//! clicked and typed; shapes that stand for a value carry a [`Handle`] to drag. Parameters that a
+//! drawing does not show are listed in the lower left corner, so that a sheet always gives access to
+//! its whole category.
+//!
 //! The drawings are explanatory: proportions come from the configuration where it defines them
 //! (cylinder, crank, valves, lift curves, ducts); the shapes of parts the simulation does not model
 //! in detail (head casting, carburettor body, starter motor) are schematic.
 
+use std::cell::RefCell;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::rc::Rc;
+use std::sync::Arc;
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Shape, Stroke, epaint::TextShape, pos2, vec2};
 use sim_core::engine::config::EngineConfig;
-use sim_core::engine::ducts::{DuctLink, DuctSystem, PortRef};
+use sim_core::engine::ducts::{DuctLink, DuctOwner, DuctSystem, PerforateTarget, PortRef};
 use sim_core::flow::face::End;
 use sim_core::flow::valve::ValveKind;
-use sim_core::params;
+use sim_core::params::{self, ParamSpec};
 
-/// Sheet background (deep blueprint blue).
-const BG: Color32 = Color32::from_rgb(9, 30, 62);
+use crate::theme::{Slot, bad, color, good, mix};
+
+/// Sheet background.
+fn paper() -> Color32 {
+    color(Slot::SheetBg)
+}
 /// Ordinary line work.
-const INK: Color32 = Color32::from_rgb(150, 208, 255);
+fn ink() -> Color32 {
+    color(Slot::SheetInk)
+}
 /// Dimension lines and secondary text.
-const DIM: Color32 = Color32::from_rgb(105, 165, 228);
+fn dim_ink() -> Color32 {
+    mix(color(Slot::SheetInk), color(Slot::SheetBg), 0.28)
+}
 /// Highlight of the zone changed by the active parameter.
-const HOT: Color32 = Color32::from_rgb(255, 196, 82);
+fn hot_ink() -> Color32 {
+    color(Slot::SheetHot)
+}
 
 /// The parameter whose zone is highlighted, with a strength in 0..1 (fades after the last touch).
 #[derive(Debug, Clone, Copy)]
@@ -33,6 +51,37 @@ pub struct Highlight<'a> {
     pub strength: f32,
 }
 
+/// A value printed on the sheet.
+struct Hit {
+    rect: Rect,
+    id: String,
+}
+
+/// Pointer position on the screen → parameter values (SI).
+type DragMap = Arc<dyn Fn(Pos2) -> Vec<(String, f64)> + Send + Sync>;
+
+/// A point of the drawing that can be dragged to change parameters.
+struct Handle {
+    pos: Pos2,
+    /// Grab radius, px.
+    r: f32,
+    /// Parameter highlighted while hovered.
+    id: String,
+    map: DragMap,
+}
+
+/// State of the edit in progress, kept while the mouse button is down. Values are computed from the
+/// configuration and the map of the moment the drag began: nothing the drag itself changes feeds back.
+#[derive(Clone)]
+struct Drag {
+    /// Which value or handle is dragged.
+    key: egui::Id,
+    map: DragMap,
+    base: Arc<EngineConfig>,
+    /// View of the sheet, frozen during the drag.
+    bounds: [f32; 4],
+}
+
 /// Drawing context: world coordinates in millimetres (y up) mapped to the screen.
 struct Sheet<'a> {
     p: egui::Painter,
@@ -41,9 +90,19 @@ struct Sheet<'a> {
     hl: Option<Highlight<'a>>,
     t: f32,
     cfg: &'a EngineConfig,
+    specs: Rc<Vec<ParamSpec>>,
+    /// Values formatted by `val` and not printed yet: (parameter, text).
+    pending: RefCell<Vec<(String, String)>>,
+    hits: Rc<RefCell<Vec<Hit>>>,
+    handles: Rc<RefCell<Vec<Handle>>>,
 }
 
 impl<'a> Sheet<'a> {
+    /// The same sheet with the world origin moved to (x, y).
+    fn shifted(&self, x: f32, y: f32) -> Sheet<'a> {
+        Sheet { p: self.p.clone(), origin: self.s(x, y), k: self.k, hl: self.hl, t: self.t, cfg: self.cfg, specs: self.specs.clone(), pending: RefCell::default(), hits: self.hits.clone(), handles: self.handles.clone() }
+    }
+
     fn s(&self, x: f32, y: f32) -> Pos2 {
         pos2(self.origin.x + x * self.k, self.origin.y - y * self.k)
     }
@@ -61,7 +120,7 @@ impl<'a> Sheet<'a> {
     fn hot(&self) -> (Color32, f32) {
         let s = self.hl.map(|h| h.strength).unwrap_or(0.0);
         let pulse = 0.75 + 0.25 * (self.t * 5.0).sin();
-        (HOT.gamma_multiply(s.max(0.35)), s * pulse)
+        (hot_ink().gamma_multiply(s.max(0.35)), s * pulse)
     }
 
     /// Line work of a zone: glow and bright stroke when highlighted, thin x-ray ink otherwise.
@@ -69,11 +128,11 @@ impl<'a> Sheet<'a> {
         let mk = |pts: Vec<Pos2>, st: Stroke| if closed { Shape::closed_line(pts, st) } else { Shape::line(pts, st) };
         if self.on(ids) {
             let (c, g) = self.hot();
-            self.p.add(mk(pts.clone(), Stroke::new(7.0_f32, HOT.gamma_multiply(0.22 * g))));
+            self.p.add(mk(pts.clone(), Stroke::new(7.0_f32, hot_ink().gamma_multiply(0.22 * g))));
             self.p.add(mk(pts, Stroke::new(2.2_f32, c)));
         } else {
-            self.p.add(mk(pts.clone(), Stroke::new(3.0_f32, INK.gamma_multiply(0.10))));
-            self.p.add(mk(pts, Stroke::new(1.2_f32, INK)));
+            self.p.add(mk(pts.clone(), Stroke::new(3.0_f32, ink().gamma_multiply(0.10))));
+            self.p.add(mk(pts, Stroke::new(1.2_f32, ink())));
         }
     }
 
@@ -84,7 +143,7 @@ impl<'a> Sheet<'a> {
     /// Translucent fill of a convex region (x-ray density), stronger when highlighted.
     fn fill(&self, pts: &[[f32; 2]], ids: &[&str], density: f32) {
         let pts: Vec<Pos2> = pts.iter().map(|v| self.sv(*v)).collect();
-        let col = if self.on(ids) { HOT.gamma_multiply(0.20 * self.hot().1.max(0.4)) } else { INK.gamma_multiply(density) };
+        let col = if self.on(ids) { hot_ink().gamma_multiply(0.20 * self.hot().1.max(0.4)) } else { ink().gamma_multiply(density) };
         self.p.add(Shape::convex_polygon(pts, col, Stroke::NONE));
     }
 
@@ -111,14 +170,45 @@ impl<'a> Sheet<'a> {
     }
 
     fn dashed(&self, a: [f32; 2], b: [f32; 2], ids: &[&str]) {
-        let col = if self.on(ids) { self.hot().0 } else { DIM.gamma_multiply(0.8) };
+        let col = if self.on(ids) { self.hot().0 } else { dim_ink().gamma_multiply(0.8) };
         self.p.extend(Shape::dashed_line(&[self.sv(a), self.sv(b)], Stroke::new(1.0_f32, col), 6.0, 4.0));
     }
 
     /// Text at a world point.
     fn text(&self, x: f32, y: f32, align: Align2, text: impl ToString, ids: &[&str], size: f32) {
-        let col = if self.on(ids) { self.hot().0 } else { DIM };
-        self.p.text(self.s(x, y), align, text.to_string(), FontId::monospace(size), col);
+        let col = if self.on(ids) { self.hot().0 } else { dim_ink() };
+        self.label(self.s(x, y), align, &text.to_string(), size, col);
+    }
+
+    /// Prints a text at a screen point and registers the values it contains.
+    fn label(&self, pos: Pos2, align: Align2, text: &str, size: f32, col: Color32) {
+        let r = self.p.text(pos, align, text, FontId::monospace(size), col);
+        let cw = r.width() / text.chars().count().max(1) as f32;
+        for (id, v) in self.pending.take() {
+            // Monospace: the value's rectangle follows from its position in the text.
+            let Some(at) = text.find(&v) else { continue };
+            let x0 = r.min.x + text[..at].chars().count() as f32 * cw;
+            let rect = Rect::from_min_max(pos2(x0, r.min.y), pos2(x0 + v.chars().count() as f32 * cw, r.max.y));
+            self.hits.borrow_mut().push(Hit { rect, id });
+        }
+    }
+
+    /// A handle at a world point; `f` maps a world point to the value (SI) of `id`.
+    fn handle(&self, x: f32, y: f32, id: &str, f: impl Fn(f32, f32) -> f64 + Send + Sync + 'static) {
+        let name = id.to_string();
+        self.handle_at(self.s(x, y), 6.0, id, self.world(move |x, y| vec![(name.clone(), f(x, y))]));
+    }
+
+    fn handle_at(&self, pos: Pos2, r: f32, id: &str, map: DragMap) {
+        if self.specs.iter().any(|s| s.id == id) {
+            self.handles.borrow_mut().push(Handle { pos, r, id: id.into(), map });
+        }
+    }
+
+    /// Turns a map of world points (mm) into a map of screen points for the current view.
+    fn world(&self, f: impl Fn(f32, f32) -> Vec<(String, f64)> + Send + Sync + 'static) -> DragMap {
+        let (o, k) = (self.origin, self.k);
+        Arc::new(move |p: Pos2| f((p.x - o.x) / k, (o.y - p.y) / k))
     }
 
     /// Dimension between two world points, offset perpendicular by `off` mm, with its value.
@@ -128,7 +218,7 @@ impl<'a> Sheet<'a> {
         let (nx, ny) = (-dy / len * off, dx / len * off);
         let (a2, b2) = ([a[0] + nx, a[1] + ny], [b[0] + nx, b[1] + ny]);
         let hot = self.on(ids);
-        let col = if hot { self.hot().0 } else { DIM };
+        let col = if hot { self.hot().0 } else { dim_ink() };
         let st = Stroke::new(if hot { 1.8 } else { 1.0_f32 }, col);
         let ext = |p: [f32; 2], q: [f32; 2]| {
             let e = off.signum() * 2.0;
@@ -161,31 +251,36 @@ impl<'a> Sheet<'a> {
         if hot {
             let bg = Rect::from_center_size(centre, galley.size() + vec2(8.0, 4.0));
             if ang.abs() < 0.01 {
-                self.p.rect_filled(bg, 3.0, BG.gamma_multiply(0.9));
+                self.p.rect_filled(bg, 3.0, paper().gamma_multiply(0.9));
             }
         }
+        // Box around the rotated text.
+        let box_ = vec2(half.x * c.abs() + half.y * s.abs(), half.x * s.abs() + half.y * c.abs()) * 2.0;
         self.p.add(TextShape::new(pos, galley, col).with_angle(ang));
+        for (id, _) in self.pending.take() {
+            self.hits.borrow_mut().push(Hit { rect: Rect::from_center_size(centre, box_), id });
+        }
     }
 
     /// Leader from a label to a point of the drawing.
     fn leader(&self, from: [f32; 2], to: [f32; 2], label: &str, ids: &[&str]) {
-        let col = if self.on(ids) { self.hot().0 } else { DIM };
+        let col = if self.on(ids) { self.hot().0 } else { dim_ink() };
         let (a, b) = (self.sv(from), self.sv(to));
         self.p.line_segment([a, b], Stroke::new(0.8_f32, col));
         self.p.circle_filled(b, 2.2, col);
         let align = if b.x >= a.x { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER };
         let off = if b.x >= a.x { vec2(-4.0, 0.0) } else { vec2(4.0, 0.0) };
-        self.p.text(a + off, align, label, FontId::monospace(if self.on(ids) { 13.0 } else { 11.5 }), col);
+        self.label(a + off, align, label, if self.on(ids) { 13.0 } else { 11.5 }, col);
     }
 
-    /// Current value of a parameter, formatted with its display unit.
+    /// Current value of a parameter, formatted with its display unit. The next text printed on the
+    /// sheet makes it editable.
     fn val(&self, id: &str) -> String {
-        let spec = params::registry(self.cfg).into_iter().find(|s| s.id == id);
-        match (spec, params::get(self.cfg, id)) {
+        match (self.specs.iter().find(|s| s.id == id), params::get(self.cfg, id)) {
             (Some(s), Some(v)) => {
-                let d = s.to_display(v);
-                let num = if s.integer || d.abs() >= 100.0 { format!("{d:.0}") } else if d.abs() >= 10.0 { format!("{d:.1}") } else { format!("{d:.2}") };
-                if s.unit.is_empty() { num } else { format!("{num} {}", s.unit) }
+                let t = format_value(s, v);
+                self.pending.borrow_mut().push((id.into(), t.clone()));
+                t
             }
             _ => "—".into(),
         }
@@ -196,106 +291,326 @@ impl<'a> Sheet<'a> {
     }
 }
 
+/// On/off parameter (0 or 1).
+pub(crate) fn is_switch(s: &ParamSpec) -> bool {
+    s.integer && s.min == 0.0 && s.max == 1.0
+}
+
+/// Decimals shown for a display value.
+fn decimals(s: &ParamSpec, d: f64) -> usize {
+    if s.integer || d.abs() >= 100.0 { 0 } else if d.abs() >= 10.0 { 1 } else { 2 }
+}
+
+fn format_value(s: &ParamSpec, si: f64) -> String {
+    if is_switch(s) {
+        return if si >= 0.5 { "oui" } else { "non" }.into();
+    }
+    let d = s.to_display(si);
+    let num = format!("{d:.*}", decimals(s, d));
+    if s.unit.is_empty() { num } else { format!("{num} {}", s.unit) }
+}
+
 /// Something the user did on a sheet.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum SheetAction {
     /// A parameter zone is hovered (highlight it like a hovered settings row).
     Touch(String),
-    /// Spark plug `index` (0-based) was dropped at head-plane position (x, y), m.
-    PlugMoved {
-        /// Plug index.
-        index: usize,
-        /// Position, m.
-        x: f64,
-        /// Position, m.
-        y: f64,
+    /// New parameter values (SI), already checked. A drag gives the configuration it started from:
+    /// the values apply to it, so that intermediate positions leave no trace.
+    Set {
+        /// Parameter ids and values.
+        values: Vec<(String, f64)>,
+        /// Configuration at the start of the drag.
+        base: Option<Arc<EngineConfig>>,
     },
 }
 
-/// Draws the sheet of a settings category into the remaining space of `ui`.
-pub fn sheet(ui: &mut egui::Ui, cfg: &EngineConfig, group: &str, hl: Option<Highlight>, time: f64) -> Option<SheetAction> {
+/// Draws the sheet of a settings category into the remaining space of `ui`. `cylinder` restricts the
+/// duct sheet to the path of one cylinder.
+pub fn sheet(ui: &mut egui::Ui, cfg: &EngineConfig, group: &str, hl: Option<Highlight>, time: f64, cylinder: Option<usize>) -> Option<SheetAction> {
     let rect = ui.available_rect_before_wrap();
     ui.allocate_rect(rect, egui::Sense::hover());
     let p = ui.painter_at(rect);
     background(&p, rect);
     let t = time as f32;
     // World extents of the drawing (mm), fitted into the sheet with a margin.
-    let (bounds, draw): ([f32; 4], fn(&Sheet)) = match group {
+    let (mut bounds, draw): ([f32; 4], fn(&Sheet)) = match group {
         "Géométrie" => (geometry_bounds(cfg), geometry),
         "Distribution" => (two_panel_bounds(cfg), distribution),
         "Allumage" => (ignition_bounds(cfg), ignition),
-        "Commande et mélange" => ([-200.0, 200.0, -100.0, 128.0], intake),
-        "Alimentation" | "Diesel" => ([-160.0, 160.0, -70.0, 110.0], if group == "Diesel" { diesel } else { fuel }),
+        "Carburant" if cfg.fuel_system.delivers() => ([-200.0, 200.0, -326.0, 128.0], fuel_sheet),
+        "Carburant" => ([-200.0, 200.0, -108.0, 128.0], intake),
+        "Diesel" => ([-160.0, 260.0, -70.0, 110.0], diesel),
         "Démarreur" => ([-150.0, 235.0, -95.0, 100.0], starter),
         "Inertie" => ([-140.0, 140.0, -90.0, 90.0], inertia),
         "Thermique" => ([-170.0, 170.0, -90.0, 110.0], thermal),
-        "Simulation" => ([-170.0, 170.0, -80.0, 90.0], simulation),
         "Deux temps" => (geometry_bounds(cfg), two_stroke),
         _ => ([-140.0, 140.0, -80.0, 90.0], generic),
     };
-    let title_h = 34.0;
-    let area = Rect::from_min_max(rect.min + vec2(18.0, 18.0), rect.max - vec2(18.0, 18.0 + title_h));
+    let drag_id = egui::Id::new("sheet_drag");
+    let mut drag: Option<Drag> = ui.data(|d| d.get_temp(drag_id));
+    if drag.is_some() && !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+        ui.data_mut(|d| d.remove::<Drag>(drag_id));
+        drag = None;
+    }
+    if let Some(d) = &drag {
+        bounds = d.bounds;
+    }
+    // Parameters the drawing does not show (found on the previous frame), listed bottom left.
+    let list_id = egui::Id::new(("sheet_list", group));
+    let listed: Vec<String> = ui.data(|d| d.get_temp(list_id)).unwrap_or_default();
+    let specs = Rc::new(params::registry(cfg));
+    let block_w = title_block(&p, rect, group, cylinder.map(|c| format!("cylindre {}", c + 1)));
+    let chips = chip_rows(&p, cfg, &specs, &listed, rect.width() - block_w - 60.0);
+    let foot = 34.0f32.max(chips.len() as f32 * CHIP_H + 6.0);
+    let area = Rect::from_min_max(rect.min + vec2(18.0, 18.0), rect.max - vec2(18.0, 18.0 + foot));
     let (w, h) = (bounds[1] - bounds[0], bounds[3] - bounds[2]);
     let k = (area.width() / w).min(area.height() / h).max(0.05);
     let cx = (bounds[0] + bounds[1]) * 0.5;
     let cy = (bounds[2] + bounds[3]) * 0.5;
     let origin = pos2(area.center().x - cx * k, area.center().y + cy * k);
-    let sh = Sheet { p: p.clone(), origin, k, hl, t, cfg };
+    let sh = Sheet { p: p.clone(), origin, k, hl, t, cfg, specs: specs.clone(), pending: RefCell::default(), hits: Rc::default(), handles: Rc::default() };
     if group == "Conduits" {
-        ducts(&sh, rect, cfg);
+        ducts(&sh, area, cfg, cylinder);
     } else {
         draw(&sh);
     }
-    let action = if group == "Allumage" { drag_plugs(ui, &sh) } else { None };
-    title_block(&p, rect, group, k);
+    let shown: Vec<String> = sh.hits.borrow().iter().map(|h| h.id.clone()).chain(sh.handles.borrow().iter().map(|h| h.id.clone())).collect();
+    let missing: Vec<String> = specs.iter().filter(|s| s.group == group && !shown.contains(&s.id) && !s.id.starts_with("plug.")).filter(|_| cylinder.is_none() || group != "Conduits").map(|s| s.id.clone()).collect();
+    if missing != listed {
+        ui.data_mut(|d| d.insert_temp(list_id, missing));
+        ui.ctx().request_repaint();
+    }
+    let mut y = rect.max.y - 12.0 - chips.len() as f32 * CHIP_H;
+    for row in &chips {
+        let mut x = rect.min.x + 16.0;
+        for (id, name, w) in row {
+            sh.pending.take();
+            let v = sh.val(id);
+            let col = if sh.on(&[id.as_str()]) { sh.hot().0 } else { dim_ink() };
+            sh.label(pos2(x, y), Align2::LEFT_TOP, &format!("{name} : {v}"), 10.5, col);
+            x += w;
+        }
+        y += CHIP_H;
+    }
+    #[cfg(test)]
+    ui.data_mut(|d| {
+        let v: Vec<(String, Pos2, bool)> = sh.hits.borrow().iter().map(|h| (h.id.clone(), h.rect.center(), true)).chain(sh.handles.borrow().iter().map(|h| (h.id.clone(), h.pos, false))).collect();
+        d.insert_temp(egui::Id::new("sheet_targets"), v);
+        let m: Vec<(String, Pos2, DragMap)> = sh.handles.borrow().iter().map(|h| (h.id.clone(), h.pos, h.map.clone())).collect();
+        d.insert_temp(egui::Id::new("sheet_maps"), m);
+    });
+    let action = edit(ui, &sh, rect, bounds, drag, drag_id);
+    crate::layout::round_corners(&p, rect, 8.0);
     action
 }
 
-/// Spark plugs of the ignition sheet can be dragged across the head: a ghost follows the pointer,
-/// green where the position keeps every bridge to the valves and the bore, red elsewhere; the move
-/// is returned when the plug is dropped.
-fn drag_plugs(ui: &mut egui::Ui, sh: &Sheet) -> Option<SheetAction> {
-    let cfg = sh.cfg;
-    let mut action = None;
-    let r_hole = (cfg.layout.plug_hole_diameter.si() as f32 * 0.5e3).max(3.0);
-    for (i, pl) in cfg.layout.plugs.iter().enumerate() {
-        let (x, y) = (pl.x.si() as f32 * 1e3, pl.y.si() as f32 * 1e3);
-        let c = sh.s(x, y);
-        let rad = (r_hole * sh.k).max(9.0);
-        let id = ui.id().with(("plug_drag", i));
-        let resp = ui.interact(Rect::from_center_size(c, vec2(2.0 * rad, 2.0 * rad)), id, egui::Sense::drag());
-        let resp = resp.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Glisser pour déplacer la bougie");
-        if resp.hovered() || resp.dragged() {
-            action = Some(SheetAction::Touch(format!("plug.{}.x", i + 1)));
+/// Row height of the list of parameters without a drawing.
+const CHIP_H: f32 = 17.0;
+
+/// Splits the listed parameters into rows of `width` px: (id, short name, advance).
+fn chip_rows(p: &egui::Painter, cfg: &EngineConfig, specs: &[ParamSpec], ids: &[String], width: f32) -> Vec<Vec<(String, String, f32)>> {
+    let cw = p.layout_no_wrap("0".into(), FontId::monospace(10.5), ink()).size().x;
+    let mut rows: Vec<Vec<(String, String, f32)>> = Vec::new();
+    let mut x = f32::INFINITY;
+    for id in ids {
+        let (Some(s), Some(v)) = (specs.iter().find(|s| s.id == *id), params::get(cfg, id)) else { continue };
+        let name = s.label.replace(" (0/1)", "");
+        let w = (name.chars().count() + format_value(s, v).chars().count() + 6) as f32 * cw;
+        if x + w > width {
+            rows.push(Vec::new());
+            x = 0.0;
         }
-        if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.drag_stopped()) {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-            // Pointer → head plane (mm, y up).
-            let wx = (pos.x - sh.origin.x) / sh.k;
-            let wy = (sh.origin.y - pos.y) / sh.k;
-            let (xs, ys) = (wx as f64 * 1e-3, wy as f64 * 1e-3);
-            let mut trial = cfg.clone();
-            let ok = params::set(&mut trial, &format!("plug.{}.x", i + 1), xs).and_then(|_| params::set(&mut trial, &format!("plug.{}.y", i + 1), ys)).is_ok();
-            let col = if ok { Color32::from_rgb(110, 230, 140) } else { Color32::from_rgb(255, 95, 80) };
-            sh.p.circle_stroke(sh.s(wx, wy), r_hole * sh.k, Stroke::new(2.0_f32, col));
-            sh.p.line_segment([c, sh.s(wx, wy)], Stroke::new(1.0_f32, col.gamma_multiply(0.6)));
-            sh.p.text(sh.s(wx, wy) + vec2(0.0, -r_hole * sh.k - 4.0), Align2::CENTER_BOTTOM, format!("x {wx:.1} · y {wy:.1} mm"), FontId::monospace(11.0), col);
-            if resp.drag_stopped() {
-                action = Some(SheetAction::PlugMoved { index: i, x: xs, y: ys });
+        x += w;
+        if let Some(r) = rows.last_mut() {
+            r.push((id.clone(), name, w));
+        }
+    }
+    rows
+}
+
+/// Bounds and rounds the values, then checks that the configuration accepts them together.
+fn check(cfg: &EngineConfig, specs: &[ParamSpec], values: Vec<(String, f64)>) -> Result<Vec<(String, f64)>, String> {
+    let mut trial = cfg.clone();
+    let mut out = Vec::new();
+    for (id, v) in values {
+        let s = specs.iter().find(|s| s.id == id).ok_or_else(|| format!("paramètre inconnu : {id}"))?;
+        if !v.is_finite() {
+            return Err("valeur illisible".into());
+        }
+        // Rounded to what the sheet prints.
+        let d = s.to_display(s.clamp(v));
+        let m = 10f64.powi(decimals(s, d) as i32);
+        let v = s.clamp(s.from_display((d * m).round() / m));
+        params::set(&mut trial, &id, v)?;
+        out.push((id, v));
+    }
+    Ok(out)
+}
+
+/// Typing in progress: parameter, text, and whether the field still has to take the focus.
+#[derive(Clone)]
+struct Typing {
+    id: String,
+    text: String,
+    fresh: bool,
+    at: Pos2,
+}
+
+/// Values and handles under the pointer: drag, click to type, click to switch.
+fn edit(ui: &mut egui::Ui, sh: &Sheet, rect: Rect, bounds: [f32; 4], drag: Option<Drag>, drag_id: egui::Id) -> Option<SheetAction> {
+    let mut action = None;
+    let typing_id = egui::Id::new("sheet_typing");
+    let mut typing: Option<Typing> = ui.data(|d| d.get_temp(typing_id));
+    let pointer = ui.input(|i| i.pointer.interact_pos());
+    let start = |key: egui::Id, map: DragMap| Drag { key, map, base: Arc::new(sh.cfg.clone()), bounds };
+    let mut drag = drag;
+    // Applies the drag `d` at the pointer: the checked values, or the refusal shown next to it.
+    let pull = |d: &Drag, action: &mut Option<SheetAction>| {
+        let Some(p) = pointer else { return };
+        match check(&d.base, &sh.specs, (d.map)(p)) {
+            Ok(values) => {
+                let txt: Vec<String> = values.iter().filter_map(|(id, v)| sh.specs.iter().find(|s| s.id == *id).map(|s| format_value(s, *v))).collect();
+                tag(&sh.p, rect, p, &txt.join(" · "), good());
+                *action = Some(SheetAction::Set { values, base: Some(d.base.clone()) });
+            }
+            Err(e) => {
+                sh.p.circle_stroke(p, 9.0, Stroke::new(2.0_f32, bad()));
+                tag(&sh.p, rect, p, &e, bad());
             }
         }
+    };
+    for (n, h) in sh.handles.borrow().iter().enumerate() {
+        let key = egui::Id::new(("sheet_handle", &h.id, n));
+        let resp = ui.interact(Rect::from_center_size(h.pos, vec2(2.0, 2.0) * (h.r + 4.0)).intersect(rect), key, egui::Sense::drag());
+        let active = drag.as_ref().is_some_and(|d| d.key == key);
+        if resp.hovered() || active {
+            ui.ctx().set_cursor_icon(if active { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+            action = Some(SheetAction::Touch(h.id.clone()));
+        }
+        let big = resp.hovered() || active;
+        if h.r < 10.0 {
+            sh.p.circle(h.pos, if big { 6.0 } else { 0.7 * h.r }, if big { hot_ink() } else { paper() }, Stroke::new(1.6_f32, hot_ink()));
+        } else if big {
+            sh.p.circle_stroke(h.pos, h.r + 2.0, Stroke::new(1.6_f32, hot_ink()));
+        }
+        if resp.drag_started() {
+            // Keep the distance between the pointer and the handle.
+            let off = h.pos - ui.input(|i| i.pointer.press_origin()).unwrap_or(h.pos);
+            let map = h.map.clone();
+            drag = Some(start(key, Arc::new(move |p| map(p + off))));
+        }
+        if resp.dragged() {
+            if let Some(d) = drag.as_ref().filter(|d| d.key == key) {
+                pull(d, &mut action);
+            }
+        }
+    }
+    for (i, h) in sh.hits.borrow().iter().enumerate() {
+        let Some(s) = sh.specs.iter().find(|s| s.id == h.id) else { continue };
+        let key = egui::Id::new(("sheet_value", &h.id, i));
+        let r = h.rect.expand2(vec2(3.0, 2.0)).intersect(rect);
+        let switch = is_switch(s);
+        let resp = ui.interact(r, key, if switch { egui::Sense::click() } else { egui::Sense::click_and_drag() });
+        let active = drag.as_ref().is_some_and(|d| d.key == key);
+        let faint = if resp.hovered() || active { hot_ink() } else { ink().gamma_multiply(0.35) };
+        sh.p.line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0_f32, faint));
+        if resp.hovered() || active {
+            sh.p.rect_filled(r, 3.0, hot_ink().gamma_multiply(0.16));
+            ui.ctx().set_cursor_icon(if switch { egui::CursorIcon::PointingHand } else { egui::CursorIcon::ResizeHorizontal });
+            action = Some(SheetAction::Touch(h.id.clone()));
+        }
+        let v0 = params::get(sh.cfg, &h.id).unwrap_or(0.0);
+        if resp.drag_started() {
+            let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(r.center());
+            let per_px = if s.integer { 1.0 / 14.0 } else { (s.max - s.min) / 500.0 };
+            let id = h.id.clone();
+            drag = Some(start(key, Arc::new(move |p: Pos2| vec![(id.clone(), v0 + (p.x - origin.x) as f64 * per_px)])));
+        }
+        if resp.dragged() {
+            if let Some(d) = drag.as_ref().filter(|d| d.key == key) {
+                pull(d, &mut action);
+            }
+        }
+        if resp.clicked() {
+            if switch {
+                action = Some(SheetAction::Set { values: vec![(h.id.clone(), 1.0 - v0.round())], base: None });
+            } else {
+                let d = s.to_display(v0);
+                typing = Some(Typing { id: h.id.clone(), text: format!("{d:.*}", decimals(s, d)), fresh: true, at: r.left_top() });
+            }
+        }
+        if !ui.ctx().dragged_id().is_some_and(|d| d == key) {
+            resp.on_hover_text(if switch { format!("{}\nCliquer pour changer.", s.label) } else { format!("{}\nGlisser à gauche ou à droite, ou cliquer pour taper une valeur.", s.label) });
+        }
+    }
+    match &drag {
+        Some(d) => ui.data_mut(|m| m.insert_temp(drag_id, d.clone())),
+        None => ui.data_mut(|m| m.remove::<Drag>(drag_id)),
+    }
+    // Field to type a value: Enter or a click elsewhere applies, Escape cancels.
+    if let Some(mut t) = typing.take() {
+        let spec = sh.specs.iter().find(|s| s.id == t.id);
+        let mut keep = spec.is_some();
+        if let Some(s) = spec {
+            let at = pos2(t.at.x.min(rect.max.x - 190.0), t.at.y - 6.0);
+            egui::Area::new(egui::Id::new("sheet_field")).order(egui::Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let resp = ui.add(egui::TextEdit::singleline(&mut t.text).desired_width(80.0));
+                        ui.label(s.unit);
+                        if t.fresh {
+                            resp.request_focus();
+                            t.fresh = false;
+                            // Whole number selected: typing replaces it.
+                            if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), resp.id) {
+                                let end = egui::text::CCursor::new(t.text.chars().count());
+                                st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), end)));
+                                st.store(ui.ctx(), resp.id);
+                            }
+                        } else if resp.lost_focus() {
+                            keep = false;
+                            if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                if let Ok(d) = t.text.trim().replace(',', ".").parse::<f64>() {
+                                    // Not checked here: the refusal is shown with the settings.
+                                    action = Some(SheetAction::Set { values: vec![(t.id.clone(), s.clamp(s.from_display(d)))], base: None });
+                                }
+                            }
+                        }
+                    });
+                });
+            });
+        }
+        if keep {
+            typing = Some(t);
+        }
+    }
+    match typing {
+        Some(t) => ui.data_mut(|m| m.insert_temp(typing_id, t)),
+        None => ui.data_mut(|m| m.remove::<Typing>(typing_id)),
     }
     action
 }
 
+/// Small text box beside the pointer, kept inside the sheet.
+fn tag(p: &egui::Painter, rect: Rect, at: Pos2, text: &str, col: Color32) {
+    let g = p.layout(text.to_string(), FontId::monospace(12.0), col, 320.0);
+    let size = g.size() + vec2(12.0, 8.0);
+    let x = (at.x + 14.0).min(rect.max.x - size.x - 4.0);
+    let y = (at.y - size.y - 10.0).max(rect.min.y + 4.0);
+    let r = Rect::from_min_size(pos2(x, y), size);
+    p.rect(r, 6.0, paper(), Stroke::new(1.0_f32, col), egui::StrokeKind::Inside);
+    p.galley(r.min + vec2(6.0, 4.0), g, col);
+}
+
 fn background(p: &egui::Painter, r: Rect) {
-    p.rect_filled(r, 4.0, BG);
+    p.rect_filled(r, 4.0, paper());
     let minor = 22.0;
     let mut x = r.min.x;
     let mut i = 0;
     while x < r.max.x {
         let a = if i % 5 == 0 { 0.13 } else { 0.05 };
-        p.line_segment([pos2(x, r.min.y), pos2(x, r.max.y)], Stroke::new(1.0_f32, INK.gamma_multiply(a)));
+        p.line_segment([pos2(x, r.min.y), pos2(x, r.max.y)], Stroke::new(1.0_f32, ink().gamma_multiply(a)));
         x += minor;
         i += 1;
     }
@@ -303,26 +618,27 @@ fn background(p: &egui::Painter, r: Rect) {
     i = 0;
     while y < r.max.y {
         let a = if i % 5 == 0 { 0.13 } else { 0.05 };
-        p.line_segment([pos2(r.min.x, y), pos2(r.max.x, y)], Stroke::new(1.0_f32, INK.gamma_multiply(a)));
+        p.line_segment([pos2(r.min.x, y), pos2(r.max.x, y)], Stroke::new(1.0_f32, ink().gamma_multiply(a)));
         y += minor;
         i += 1;
     }
-    p.rect_stroke(r.shrink(6.0), 2.0, Stroke::new(1.0_f32, INK.gamma_multiply(0.45)), egui::StrokeKind::Inside);
+    p.rect_stroke(r.shrink(6.0), 2.0, Stroke::new(1.0_f32, ink().gamma_multiply(0.45)), egui::StrokeKind::Inside);
 }
 
-fn title_block(p: &egui::Painter, r: Rect, group: &str, k: f32) {
+/// Draws the title block in the lower right corner and returns its width.
+fn title_block(p: &egui::Painter, r: Rect, group: &str, note: Option<String>) -> f32 {
     // Width from the title so that long category names stay inside their cell.
     let title = format!("MOTORSIM · {}", group.to_uppercase());
-    let tw = p.layout_no_wrap(title.clone(), FontId::monospace(12.0), INK).size().x;
-    let left_w = (tw + 16.0).max(190.0);
-    let b = Rect::from_min_max(pos2(r.max.x - left_w - 140.0, r.max.y - 44.0), pos2(r.max.x - 10.0, r.max.y - 10.0));
-    p.rect_filled(b, 0.0, BG);
-    p.rect_stroke(b, 0.0, Stroke::new(1.0_f32, INK.gamma_multiply(0.6)), egui::StrokeKind::Inside);
-    p.line_segment([pos2(b.min.x + left_w, b.min.y), pos2(b.min.x + left_w, b.max.y)], Stroke::new(1.0_f32, INK.gamma_multiply(0.6)));
-    p.text(b.min + vec2(8.0, 6.0), Align2::LEFT_TOP, title, FontId::monospace(12.0), INK);
-    p.text(b.min + vec2(8.0, 21.0), Align2::LEFT_TOP, "planche explicative", FontId::monospace(10.0), DIM);
-    p.text(pos2(b.min.x + left_w + 8.0, b.min.y + 6.0), Align2::LEFT_TOP, "cotes en mm", FontId::monospace(10.5), DIM);
-    p.text(pos2(b.min.x + left_w + 8.0, b.min.y + 21.0), Align2::LEFT_TOP, format!("{k:.2} px/mm"), FontId::monospace(10.0), DIM);
+    let tw = p.layout_no_wrap(title.clone(), FontId::monospace(12.0), ink()).size().x;
+    let note = note.unwrap_or_else(|| "valeurs soulignées : réglables".into());
+    let nw = p.layout_no_wrap(note.clone(), FontId::monospace(10.0), ink()).size().x;
+    let w = (tw.max(nw) + 16.0).max(190.0);
+    let b = Rect::from_min_max(pos2(r.max.x - w - 10.0, r.max.y - 44.0), pos2(r.max.x - 10.0, r.max.y - 10.0));
+    p.rect_filled(b, 0.0, paper());
+    p.rect_stroke(b, 0.0, Stroke::new(1.0_f32, ink().gamma_multiply(0.6)), egui::StrokeKind::Inside);
+    p.text(b.min + vec2(8.0, 6.0), Align2::LEFT_TOP, title, FontId::monospace(12.0), ink());
+    p.text(b.min + vec2(8.0, 21.0), Align2::LEFT_TOP, note, FontId::monospace(10.0), dim_ink());
+    w + 10.0
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -375,6 +691,20 @@ fn cylinder_section(sh: &Sheet, theta: f32, annotate: bool) -> f32 {
     }
     // Piston with rings and pin.
     let pw = b * 0.985;
+    // Domed crown: the roof line lowered by the space left above the dome.
+    let dome_ids: &[&str] = &["chamber.dome_height"];
+    let dome = sh.cfg.chamber.dome_top() as f32 * 1e3;
+    let gap_top = sh.cfg.chamber.max_roof_height() as f32 * 1e3 - dome;
+    if dome > 0.05 {
+        let mut pts: Vec<[f32; 2]> = (0..=40)
+            .map(|i| (i as f32 / 40.0 - 0.5) * pw)
+            .map(|x| [x, piston_top + (sh.cfg.chamber.roof_height((x * 1e-3) as f64, 0.0) as f32 * 1e3 - gap_top).max(0.0)])
+            .collect();
+        pts.push([pw / 2.0, piston_top]);
+        pts.insert(0, [-pw / 2.0, piston_top]);
+        sh.fill(&pts, dome_ids, 0.16);
+        sh.poly(&pts, false, dome_ids);
+    }
     sh.rect(-pw / 2.0, piston_top - skirt, pw / 2.0, piston_top, &[], 0.16);
     for k in 1..=3 {
         let y = piston_top - k as f32 * 0.055 * b;
@@ -412,7 +742,19 @@ fn cylinder_section(sh: &Sheet, theta: f32, annotate: bool) -> f32 {
         sh.text(x_dim + 10.0, top_tdc - s, Align2::LEFT_CENTER, "PMB", st_ids, 11.0);
         sh.dim([x_dim, top_tdc - s], [x_dim, top_tdc], 0.0, &format!("course {}", sh.val("geometry.stroke")), st_ids);
         sh.dim([-b / 2.0, liner_bottom - 6.0], [b / 2.0, liner_bottom - 6.0], -8.0, &format!("Ø {}", sh.val("geometry.bore")), bore_ids);
-        sh.dim([crank_pin[0], crank_pin[1]], [0.0, pin_y], -(0.2 * b + 10.0), &format!("bielle {}", sh.val("geometry.rod_length")), rod_ids);
+        // Rod length at a fixed place (crank pin to gudgeon pin at TDC), so that it can be grabbed
+        // while the crank turns.
+        let xr = -b / 2.0 - wall - 30.0;
+        sh.dashed([xr - 4.0, r], [0.0, r], rod_ids);
+        sh.dashed([xr - 4.0, r + l], [0.0, r + l], rod_ids);
+        sh.dim([xr, r], [xr, r + l], 0.0, &format!("bielle {}", sh.val("geometry.rod_length")), rod_ids);
+        sh.handle(xr, r + l, "geometry.rod_length", move |_, y| (y - r) as f64 * 1e-3);
+        // Both ends of the stroke, the bore edge and the deck (clearance → compression ratio).
+        sh.handle(x_dim, top_tdc, "geometry.stroke", move |_, y| 2.0 * (y - l - hc) as f64 * 1e-3);
+        sh.handle(x_dim, top_tdc - s, "geometry.stroke", move |_, y| 2.0 * (l + hc - y) as f64 * 1e-3);
+        sh.handle(b / 2.0, liner_bottom - 14.0, "geometry.bore", |x, _| 2.0 * x as f64 * 1e-3);
+        sh.handle(-b / 2.0, liner_bottom - 14.0, "geometry.bore", |x, _| -2.0 * x as f64 * 1e-3);
+        sh.handle(-b * 0.3, deck, "geometry.compression_ratio", move |_, y| 1.0 + s as f64 / (y - top_tdc).max(0.05) as f64);
         let vc = sh.cfg.kin.clearance_volume() * 1e6;
         sh.leader([-b / 2.0 - wall - 30.0, deck + 0.75 * b], [-b * 0.3, (top_tdc + deck) / 2.0], &format!("ε {} : 1 · Vc {vc:.1} cm³", sh.val("geometry.compression_ratio").trim_end_matches(" ")), cr_ids);
     }
@@ -464,15 +806,25 @@ fn distribution(sh: &Sheet) {
         return;
     }
     head_top(sh, 0.0, &[], &|k| match k {
-        ValveKind::Intake => vec!["valves.n_intake", "valves.intake_max_lift"],
-        ValveKind::Exhaust => vec!["valves.n_exhaust", "valves.exhaust_max_lift"],
+        ValveKind::Intake => vec!["valves.n_intake", "valves.intake_max_lift", "valves.intake_diameter"],
+        ValveKind::Exhaust => vec!["valves.n_exhaust", "valves.exhaust_max_lift", "valves.exhaust_diameter"],
     });
-    sh.text(0.0, b * 0.75, Align2::CENTER_BOTTOM, "culasse vue de dessus", &[], 11.0);
+    // Edge of every valve, away from the bore axis: drag it to change the diameter.
+    for v in &cfg.layout.valves {
+        let (x, y, r) = (v.x.si() as f32 * 1e3, v.y.si() as f32 * 1e3, v.head_diameter.si() as f32 * 0.5e3);
+        let n = (x * x + y * y).sqrt().max(1e-3);
+        let id = if v.kind == ValveKind::Intake { "valves.intake_diameter" } else { "valves.exhaust_diameter" };
+        sh.handle(x + r * x / n, y + r * y / n, id, move |wx, wy| 2e-3 * ((wx - x).powi(2) + (wy - y).powi(2)).sqrt() as f64);
+    }
+    sh.text(0.0, b * 0.76, Align2::CENTER_BOTTOM, "culasse vue de dessus", &[], 11.0);
+    sh.text(0.0, b * 0.69, Align2::CENTER_BOTTOM, format!("adm. {} × Ø {}", sh.val("valves.n_intake"), sh.val("valves.intake_diameter")), &["valves.n_intake", "valves.intake_diameter"], 11.0);
+    sh.text(0.0, b * 0.62, Align2::CENTER_BOTTOM, format!("éch. {} × Ø {}", sh.val("valves.n_exhaust"), sh.val("valves.exhaust_diameter")), &["valves.n_exhaust", "valves.exhaust_diameter"], 11.0);
     // Lift diagram.
     let (x0, x1) = (b * 0.95, b * 3.05);
     let (y0, y1) = (-b * 0.55, b * 0.6);
     let cycle = cfg.intake_law.cycle_angle.si() as f32;
-    let lmax = (cfg.intake_law.max_lift.si().max(cfg.exhaust_law.max_lift.si()) as f32 * 1e3).max(1.0) * 1.3;
+    // Fixed scale (largest lift allowed, 16 mm), so that a dragged curve follows the pointer.
+    let lmax = 17.0f32;
     let gx = |th: f32| x0 + (x1 - x0) * (th / cycle);
     let gy = |l: f32| y0 + (y1 - y0) * (l / lmax);
     sh.poly(&[[x0, y0], [x1, y0]], false, &[]);
@@ -511,6 +863,12 @@ fn distribution(sh: &Sheet) {
         if c > o {
             sh.dim([gx(o), gy(lmax * y_dur)], [gx(c), gy(lmax * y_dur)], 0.0, &format!("{kind} durée {}", sh.val(ids[1])), &[ids[1]]);
         }
+        // Start and end of the cam, top of the lift.
+        let (start, base) = (law.opening.si() as f32, y0);
+        let angle = move |x: f32| ((x - x0) / (x1 - x0)).clamp(0.0, 1.0) * cycle;
+        sh.handle(gx(wrap(start)), base, ids[0], move |x, _| angle(x) as f64);
+        sh.handle(gx(wrap(start + dur)), base, ids[1], move |x, _| (angle(x) - start).rem_euclid(cycle) as f64);
+        sh.handle(gx(mid), gy(peak), ids[2], move |_, y| ((y - y0) / (y1 - y0) * lmax) as f64 * 1e-3);
         sh.text(gx(o), gy(lmax * y_open), Align2::CENTER_BOTTOM, format!("{kind} ouv. {}", sh.val(ids[0])), &[ids[0]], 10.0);
     }
 }
@@ -558,7 +916,7 @@ fn ignition(sh: &Sheet) {
             }
         }
     }
-    sh.text(0.0, b * 0.75, Align2::CENTER_BOTTOM, format!("{} bougie(s) · fronts de flamme", cfg.layout.plugs.len()), &["ignition.n_plugs"], 11.0);
+    sh.text(0.0, b * 0.75, Align2::CENTER_BOTTOM, format!("{} bougie(s) · trou Ø {} · dispersion {}", sh.val("ignition.n_plugs"), sh.val("ignition.plug_hole_diameter"), sh.val("ignition.cyclic_variability")), &["ignition.n_plugs"], 11.0);
     sh.text(0.0, -b * 0.74, Align2::CENTER_TOP, "glisser une bougie pour la déplacer", &["plug."], 10.0);
     // Timing disc: crank angle θ drawn at (sin θ, cos θ), so θ grows clockwise from the top.
     let (cx, cy, r) = (2.05 * b, 0.12 * b, 0.58 * b);
@@ -596,8 +954,19 @@ fn ignition(sh: &Sheet) {
     sh.poly(&[at(-adv, r * 0.55), at(-adv, r * 1.02)], false, adv_ids);
     arc_on(r * 0.5, crank_adv, crank_ids);
     sh.poly(&[at(-crank_adv, r * 0.38), at(-crank_adv, r * 0.6)], false, crank_ids);
-    sh.leader([cx - r * 1.2, cy + r * 0.62], at(-adv * 0.5, r * 0.74), &format!("avance {:.0}°", adv.to_degrees()), adv_ids);
-    sh.leader([cx - r * 1.2, cy + r * 0.18], at(-crank_adv * 0.5, r * 0.5), &format!("démarrage {:.0}°", crank_adv.to_degrees()), crank_ids);
+    sh.leader([cx - r * 1.2, cy + r * 0.62], at(-adv * 0.5, r * 0.74), &format!("avance {}", sh.val("ignition.advance")), adv_ids);
+    sh.leader([cx - r * 1.2, cy + r * 0.18], at(-crank_adv * 0.5, r * 0.5), &format!("démarrage {}", sh.val("ignition.cranking_advance")), crank_ids);
+    let before_tdc = move |x: f32, y: f32| -((x - cx).atan2(y - cy)) as f64;
+    let (m1, m2) = (at(-adv, r * 1.02), at(-crank_adv, r * 0.6));
+    sh.handle(m1[0], m1[1], "ignition.advance", before_tdc);
+    sh.handle(m2[0], m2[1], "ignition.cranking_advance", before_tdc);
+    // Plugs: dragged across the head, kept where every bridge to the valves and the bore holds.
+    for (i, pl) in cfg.layout.plugs.iter().enumerate() {
+        let r_hole = (cfg.layout.plug_hole_diameter.si() as f32 * 0.5e3).max(3.0);
+        let c = sh.s(pl.x.si() as f32 * 1e3, pl.y.si() as f32 * 1e3);
+        let k = i + 1;
+        sh.handle_at(c, (r_hole * sh.k).max(10.0), &format!("plug.{k}.x"), sh.world(move |x, y| vec![(format!("plug.{k}.x"), x as f64 * 1e-3), (format!("plug.{k}.y"), y as f64 * 1e-3)]));
+    }
     // Crank arm and the spark at the advance mark.
     let arm = at(theta, r * 0.82);
     sh.poly(&[[cx, cy], arm], false, &[]);
@@ -613,16 +982,23 @@ fn ignition(sh: &Sheet) {
     // Rev limiter gauge, clear of the disc.
     let (tx, ty, tr) = (cx, -1.32 * b, 0.4 * b);
     let lim = if cfg.rev_limit.is_finite() { cfg.rev_limit as f32 * 60.0 / TAU } else { 8000.0 };
-    let max = (lim * 1.25 / 1000.0).ceil() * 1000.0;
+    let max = 20_000.0f32; // largest limiter setting: the mark follows the pointer
     let ang = |rpm: f32| PI * (1.0 - rpm / max);
     sh.arc(tx, ty, tr, ang(lim), ang(0.0), &[]);
     sh.arc(tx, ty, tr, ang(max), ang(lim), &["ignition.rev_limit"]);
     sh.arc(tx, ty, tr * 0.93, ang(max), ang(lim), &["ignition.rev_limit"]);
-    for k in 0..=(max / 1000.0) as i32 {
-        let a = ang(k as f32 * 1000.0);
+    for k in 0..=10 {
+        let a = ang(k as f32 * 2000.0);
         sh.poly(&[[tx + tr * 0.86 * a.cos(), ty + tr * 0.86 * a.sin()], [tx + tr * a.cos(), ty + tr * a.sin()]], false, &[]);
     }
     sh.poly(&[[tx - tr, ty], [tx + tr, ty]], false, &[]);
+    sh.text(tx - tr - 3.0, ty, Align2::RIGHT_CENTER, "0", &[], 9.5);
+    sh.text(tx + tr + 3.0, ty, Align2::LEFT_CENTER, "20 000", &[], 9.5);
+    let a = ang(lim.min(max));
+    sh.handle(tx + tr * a.cos(), ty + tr * a.sin(), "ignition.rev_limit", move |x, y| {
+        let f = 1.0 - ((y - ty).max(0.0).atan2(x - tx) / PI).clamp(0.0, 1.0);
+        (f * max / 60.0 * TAU) as f64
+    });
     sh.text(tx, ty - 3.0, Align2::CENTER_TOP, format!("limiteur {}", sh.val("ignition.rev_limit")), &["ignition.rev_limit"], 10.5);
 }
 
@@ -636,7 +1012,7 @@ fn star(sh: &Sheet, x: f32, y: f32, r: f32, ids: &[&str]) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Commande et mélange: the intake path from left to right. Throttle body with its idle stop, fuel
+// Carburant, upper part: the intake path from left to right. Throttle body with its idle stop, fuel
 // delivery (injector or carburettor jet), intake port and valve, cylinder with knock waves in the
 // end gas, exhaust with duct combustion; richness scale with the flammability band below.
 
@@ -701,17 +1077,18 @@ fn intake(sh: &Sheet) {
     let proj = (ti[0] - t0[0]) * u[0] + (ti[1] - t0[1]) * u[1] - 2.4;
     let on = |s: f32, w: f32| [t0[0] + u[0] * s - u[1] * w, t0[1] + u[1] * s + u[0] * w];
     let bracket = 16.0f32;
-    sh.fill(&[on(proj, -1.6), on(proj, 1.6), on(bracket + 6.0, 1.6), on(bracket + 6.0, -1.6)], idle_ids, 0.25);
-    sh.poly(&[on(proj, -1.6), on(proj, 1.6), on(bracket + 6.0, 1.6), on(bracket + 6.0, -1.6)], true, idle_ids);
+    sh.fill(&[on(proj, -1.6), on(proj, 1.6), on(proj + bracket + 7.0, 1.6), on(proj + bracket + 7.0, -1.6)], idle_ids, 0.25);
+    sh.poly(&[on(proj, -1.6), on(proj, 1.6), on(proj + bracket + 7.0, 1.6), on(proj + bracket + 7.0, -1.6)], true, idle_ids);
     let mut st = proj + 2.0;
-    while st < bracket + 5.0 {
+    while st < proj + bracket + 6.0 {
         sh.poly(&[on(st, -1.6), on(st + 1.2, 1.6)], false, idle_ids);
         st += 2.0;
     }
-    sh.poly(&[on(bracket + 6.0, -3.5), on(bracket + 6.0, 3.5), on(bracket + 10.0, 3.5), on(bracket + 10.0, -3.5)], true, idle_ids);
+    sh.poly(&[on(proj + bracket + 7.0, -3.5), on(proj + bracket + 7.0, 3.5), on(proj + bracket + 11.0, 3.5), on(proj + bracket + 11.0, -3.5)], true, idle_ids);
     // Bracket on the throttle body holding the screw.
-    sh.poly(&[on(bracket - 1.0, -5.0), on(bracket - 1.0, 5.0)], false, &[]);
-    sh.poly(&[on(bracket - 1.0, -5.0), [on(bracket - 1.0, -5.0)[0], yc + hh]], false, &[]);
+    let b0 = 9.0f32;
+    sh.poly(&[on(b0, -5.0), on(b0, 5.0)], false, &[]);
+    sh.poly(&[on(b0, -5.0), [on(b0, -5.0)[0], yc + hh]], false, &[]);
     // Return spring from the lever to an anchor on the body (pulls the lever closed).
     let mid = [sx + 0.6 * (tip[0] - sx), sy + 0.6 * (tip[1] - sy)];
     let anchor = [sx + 34.0, yc + hh + 1.0];
@@ -725,9 +1102,30 @@ fn intake(sh: &Sheet) {
         })
         .collect();
     sh.poly(&zig, false, &[]);
+    // Lever tip: angle → opening. Screw head: position along its axis → idle opening.
+    sh.handle(tip[0], tip[1], "controls.throttle", move |x, y| {
+        let f = ((x - sx).atan2(y - sy) - delta - closed) / (FRAC_PI_2 - closed);
+        // Against the stop screw, the pedal is released.
+        if f <= idle + 0.004 { 0.0 } else { f as f64 }
+    });
+    let head = on(proj + bracket + 12.0, 0.0);
+    sh.handle(head[0], head[1], "controls.idle_throttle", move |x, y| {
+        let want = (x - t0[0]) * u[0] + (y - t0[1]) * u[1] - bracket - 12.0;
+        // The tip position decreases with the idle opening: bisection over the whole range.
+        let tip_at = |f: f32| {
+            let a = closed + (FRAC_PI_2 - closed) * f + delta;
+            (sx + ll * a.sin() - t0[0]) * u[0] + (sy + ll * a.cos() - t0[1]) * u[1] - 2.4
+        };
+        let (mut lo, mut hi) = (0.0f32, 0.3f32);
+        for _ in 0..30 {
+            let m = 0.5 * (lo + hi);
+            if tip_at(m) > want { lo = m } else { hi = m }
+        }
+        (0.5 * (lo + hi)) as f64
+    });
     let rest = if throttle <= idle { "en appui sur la butée" } else { "décollé de la butée" };
-    sh.leader([-160.0, 120.0], on(bracket + 8.0, 0.0), &format!("butée de ralenti {}", sh.val("controls.idle_throttle")), idle_ids);
-    sh.text(-156.0, 110.0, Align2::LEFT_CENTER, format!("levier {rest}"), &[], 9.5);
+    sh.leader([-160.0, 120.0], on(proj + bracket + 9.0, 0.0), &format!("butée de ralenti {}", sh.val("controls.idle_throttle")), idle_ids);
+    sh.text(-150.0, -36.0, Align2::CENTER_TOP, format!("levier {rest}"), &[], 9.5);
     sh.text(sx + 22.0, yc - hh - 4.0, Align2::LEFT_TOP, format!("papillon {}", sh.val("controls.throttle")), thr, 11.0);
     // Face-on view of the plate under the body.
     let (fx, fy, fr) = (-150.0f32, -2.0f32, 17.0f32);
@@ -829,7 +1227,7 @@ fn intake(sh: &Sheet) {
         let fx = 110.0 + (sh.t * 30.0) % 70.0;
         sh.poly(&[[fx, 55.0], [fx + 6.0, 64.0], [fx + 2.0, 74.0], [fx + 13.0, 64.0], [fx + 9.0, 55.0]], false, dc);
     }
-    sh.text(150.0, 82.0, Align2::CENTER_BOTTOM, if cfg.duct_combustion { "combustion dans l'échappement" } else { "combustion dans l'échappement : coupée" }, dc, 10.5);
+    sh.text(150.0, 82.0, Align2::CENTER_BOTTOM, format!("combustion dans les conduits : {}", sh.val("mixture.duct_combustion")), dc, 10.5);
     sh.text(196.0, 47.0, Align2::RIGHT_TOP, "→ échappement", &[], 10.0);
     // --- Richness scale with the flammability band ---
     let (x0, x1, y) = (-190.0f32, 190.0f32, -84.0f32);
@@ -843,11 +1241,21 @@ fn intake(sh: &Sheet) {
     let phi = cfg.phi as f32;
     sh.poly(&[[gx(phi), y + 5.0], [gx(phi) - 5.0, y + 13.0], [gx(phi) + 5.0, y + 13.0]], true, phi_ids);
     sh.text(gx(phi) + 8.0, y + 10.0, Align2::LEFT_CENTER, format!("richesse φ = {}", sh.val("mixture.phi")), phi_ids, 11.0);
-    sh.text(gx(1.13), y - 17.0, Align2::CENTER_TOP, "zone inflammable", &["mixture.misfire"], 9.5);
+    sh.text(gx(1.13), y - 17.0, Align2::CENTER_TOP, format!("zone inflammable · ratés en dehors : {}", sh.val("mixture.misfire")), &["mixture.misfire"], 9.5);
+    sh.handle(gx(phi), y + 13.0, "mixture.phi", move |x, _| (0.4 + 1.6 * (x - x0) / (x1 - x0)) as f64);
 }
 
 // ---------------------------------------------------------------------------------------------
-// Alimentation: carburettor or injector with its wall film.
+// Carburant, lower part: carburettor, or injector with its wall film and its pulse.
+
+/// The intake path above the detail of the fuel system.
+fn fuel_sheet(sh: &Sheet) {
+    intake(sh);
+    if sh.cfg.fuel_system.kind == sim_core::fuel::FuelSystemKind::Premixed {
+        return;
+    }
+    fuel(&sh.shifted(0.0, -235.0));
+}
 
 fn fuel(sh: &Sheet) {
     let carb = matches!(sh.cfg.fuel_system.kind, sim_core::fuel::FuelSystemKind::Carburettor(_));
@@ -902,8 +1310,9 @@ fn fuel(sh: &Sheet) {
         let dead = 6.0 + sh.num("fuel_system.dead_time") as f32 * 1e3 * 8.0;
         sh.poly(&[[xs, y0], [xs, y0 + 4.0], [xs + dead, y0 + 4.0], [xs + dead, y0 + 22.0], [xs + dead + 40.0, y0 + 22.0], [xs + dead + 40.0, y0]], false, &["fuel_system.start_of_injection"]);
         sh.dim([xs, y0 + 30.0], [xs + dead, y0 + 30.0], 0.0, &format!("temps mort {}", sh.val("fuel_system.dead_time")), &["fuel_system.dead_time"]);
-        sh.text(xs, y0 - 3.0, Align2::CENTER_TOP, format!("début {}", sh.val("fuel_system.start_of_injection")), &["fuel_system.start_of_injection"], 10.0);
-        sh.text(150.0, y0 + 40.0, Align2::RIGHT_BOTTOM, format!("coupure en décélération sous {}", sh.val("fuel_system.fuel_cut_speed")), &["fuel_system.fuel_cut", "fuel_system.fuel_cut_speed"], 10.0);
+        sh.handle(xs, y0, "fuel_system.start_of_injection", move |x, _| ((((x - x0) / 300.0).clamp(0.0, 0.999) * 720.0 + 360.0).rem_euclid(720.0)).to_radians() as f64);
+        sh.text(xs, y0 - 5.0, Align2::CENTER_TOP, format!("début {}", sh.val("fuel_system.start_of_injection")), &["fuel_system.start_of_injection"], 10.0);
+        sh.text(0.0, y0 - 19.0, Align2::CENTER_TOP, format!("coupure en décélération : {} · au-dessus de {}", sh.val("fuel_system.fuel_cut"), sh.val("fuel_system.fuel_cut_speed")), &["fuel_system.fuel_cut", "fuel_system.fuel_cut_speed"], 10.0);
     }
 }
 
@@ -1078,38 +1487,6 @@ fn thermal(sh: &Sheet) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Simulation: discretised pipe and time steps.
-
-fn simulation(sh: &Sheet) {
-    let cells = (12.0 / sh.num("simulation.cell_scale").max(0.25) as f32).clamp(3.0, 48.0) as usize;
-    let (x0, x1) = (-160.0, 160.0);
-    sh.rect(x0, 30.0, x1, 60.0, &[], 0.04);
-    for k in 1..cells {
-        let x = x0 + (x1 - x0) * k as f32 / cells as f32;
-        sh.poly(&[[x, 30.0], [x, 60.0]], false, &["simulation.cell_scale"]);
-    }
-    // Travelling pressure wave across the cells.
-    let pts: Vec<[f32; 2]> = (0..=200).map(|i| i as f32 / 200.0).map(|f| [x0 + (x1 - x0) * f, 45.0 + 10.0 * ((f * 10.0 - sh.t * 2.0) * PI).sin()]).collect();
-    sh.poly(&pts, false, &[]);
-    sh.text(0.0, 66.0, Align2::CENTER_BOTTOM, format!("conduit maillé · taille des mailles × {}", sh.val("simulation.cell_scale")), &["simulation.cell_scale"], 10.5);
-    // Time axis: gas steps, valve sub-steps, wall thermal steps.
-    let y = -30.0;
-    sh.poly(&[[x0, y], [x1, y]], false, &[]);
-    let steps = (16.0 * sh.num("simulation.rate_multiplier").max(1.0) as f32).min(64.0) as usize;
-    for k in 0..=steps {
-        let x = x0 + (x1 - x0) * k as f32 / steps as f32;
-        sh.poly(&[[x, y - 4.0], [x, y + 4.0]], false, &["simulation.rate_multiplier", "simulation.precision"]);
-    }
-    sh.text(x0, y + 8.0, Align2::LEFT_BOTTOM, format!("pas de calcul : {}", sh.val("simulation.rate_multiplier")), &["simulation.rate_multiplier"], 10.0);
-    for k in 0..=4 {
-        let x = x0 + (x1 - x0) * k as f32 / 4.0;
-        sh.poly(&[[x, y - 18.0], [x, y - 8.0]], false, &["simulation.thermal_step"]);
-    }
-    sh.text(x0, y - 22.0, Align2::LEFT_TOP, format!("thermique des parois toutes les {}", sh.val("simulation.thermal_step")), &["simulation.thermal_step"], 10.0);
-    sh.text(x1, y - 22.0, Align2::RIGHT_TOP, "soupapes à chaque sous-pas", &["simulation.valve_substeps"], 10.0);
-}
-
-// ---------------------------------------------------------------------------------------------
 // Deux temps: cylinder with ports and the crankcase pump.
 
 fn two_stroke(sh: &Sheet) {
@@ -1142,90 +1519,150 @@ enum Node {
     Vol(usize),
 }
 
-fn ducts(sh: &Sheet, rect: Rect, cfg: &EngineConfig) {
+fn ducts(sh: &Sheet, area: Rect, cfg: &EngineConfig, cylinder: Option<usize>) {
     let Some(d) = &cfg.ducts else {
-        sh.p.text(rect.center(), Align2::CENTER_CENTER, "Pas de réseau de conduits : soupapes reliées à des réservoirs.", FontId::monospace(13.0), DIM);
+        sh.p.text(area.center(), Align2::CENTER_CENTER, "Pas de réseau de conduits : soupapes reliées à des réservoirs.", FontId::monospace(13.0), dim_ink());
         return;
     };
-    let layout = duct_layout(d);
+    let layout = duct_layout(d, cylinder);
     let max_rank = layout.iter().map(|(_, (_, r, _))| *r).max().unwrap_or(0) as f32 + 1.0;
-    let rows = |side: i32| layout.iter().filter(|(_, (s, _, _))| *s == side).map(|(_, (_, _, row))| *row).max().unwrap_or(0) + 1;
-    let max_rows = rows(-1).max(rows(1)) as f32;
-    let area = rect.shrink2(vec2(30.0, 50.0));
+    let rows = |side: i32, rank: usize| layout.iter().filter(|(_, (s, r, _))| *s == side && *r == rank).count().max(1) as f32;
+    let max_rows = layout.iter().map(|(_, (_, _, row))| *row).max().unwrap_or(0) as f32 + 1.0;
+    let area = area.shrink2(vec2(6.0, 16.0));
     let col_w = area.width() / (2.0 * max_rank + 1.0);
-    let row_h = (area.height() / max_rows).min(90.0);
+    let row_h = (area.height() / max_rows).min(110.0);
     let centre = area.center();
+    // Every column centred on the cylinder block.
     let place = |side: i32, rank: usize, row: usize| -> Pos2 {
         let x = centre.x + side as f32 * (rank as f32 + 1.0) * col_w;
-        let y = area.min.y + row_h * (row as f32 + 0.5) + (area.height() - row_h * max_rows) * 0.5;
-        pos2(x, y)
+        pos2(x, centre.y + row_h * (row as f32 + 0.5 - rows(side, rank) * 0.5))
     };
-    // Cylinder block in the middle.
     let cyl = Rect::from_center_size(centre, vec2(col_w * 0.5, (row_h * max_rows * 0.6).max(60.0)));
-    sh.p.rect_filled(cyl, 4.0, INK.gamma_multiply(0.06));
-    sh.p.rect_stroke(cyl, 4.0, Stroke::new(1.2_f32, INK), egui::StrokeKind::Inside);
-    sh.p.text(cyl.center(), Align2::CENTER_CENTER, format!("{} cyl.", cfg.cylinders.len()), FontId::monospace(12.0), INK);
-    let max_d = d.pipes.iter().map(|p| p.d_left.max(p.d_right)).fold(1e-3, f64::max) as f32;
-    let mut centres = std::collections::HashMap::new();
-    for (node, (side, rank, row)) in &layout {
-        let c = place(*side, *rank, *row);
-        centres.insert(*node, c);
+    let centres: std::collections::HashMap<Node, Pos2> = layout.iter().map(|(n, (s, r, row))| (*n, place(*s, *r, *row))).collect();
+    // Connections first, under the elements.
+    for (a, b, orifice) in duct_edges(d) {
+        if let (Some(pa), Some(pb)) = (centres.get(&a), centres.get(&b)) {
+            let id = orifice.as_ref().map(|n| format!("orifice.{n}.diameter"));
+            let hot = id.as_ref().is_some_and(|n| sh.on(&[n.as_str()]));
+            let col = if hot { sh.hot().0 } else { ink().gamma_multiply(0.7) };
+            sh.p.line_segment([*pa, *pb], Stroke::new(if hot { 2.0 } else { 1.0_f32 }, col));
+            if let Some(id) = &id {
+                let m = *pa + (*pb - *pa) * 0.5;
+                sh.p.line_segment([m + vec2(0.0, -7.0), m + vec2(0.0, 7.0)], Stroke::new(2.0_f32, col));
+                let v = sh.val(id);
+                sh.label(m + vec2(0.0, 9.0), Align2::CENTER_TOP, &format!("Ø {v}"), 10.0, col);
+            }
+        }
+    }
+    for (node, (_, rank, _)) in &layout {
+        if *rank == 0 {
+            if let Some(c) = centres.get(node) {
+                sh.p.line_segment([*c, pos2(cyl.center().x, c.y.clamp(cyl.min.y, cyl.max.y))], Stroke::new(1.0_f32, ink().gamma_multiply(0.7)));
+            }
+        }
+    }
+    sh.p.rect_filled(cyl, 6.0, paper());
+    sh.p.rect(cyl, 6.0, ink().gamma_multiply(0.06), Stroke::new(1.2_f32, ink()), egui::StrokeKind::Inside);
+    let n_cyl = cfg.cylinders.len();
+    sh.p.text(cyl.center(), Align2::CENTER_CENTER, cylinder.map_or(format!("{n_cyl} cyl."), |c| format!("cyl. {}", c + 1)), FontId::monospace(12.0), ink());
+    // Fixed scales (square root of the length against 3 m, diameter against 0.1 m), so that a
+    // dragged end follows the pointer.
+    let small = (row_h / 90.0).min(1.0);
+    let half = move |dia: f32| (2.0 + dia / 0.1 * 16.0) * small.max(0.35);
+    let half_w = move |len: f32| 0.5 * col_w * (0.2 + 0.7 * (len / 3.0).sqrt());
+    // Labels of odd columns stand further out, so that neighbours do not overlap.
+    let stagger = |rank: usize| if rank % 2 == 1 && row_h > 80.0 { (13.0f32, 24.0f32) } else { (0.0, 0.0) };
+    for (node, (_, rank, _)) in &layout {
+        let (up, down) = stagger(*rank);
+        let c = centres[node];
         match node {
             Node::Pipe(i) => {
                 let pp = &d.pipes[*i];
-                let ids_len = format!("pipe.{}.length", pp.name);
-                let ids_d = format!("pipe.{}.diameter", pp.name);
-                let hot_len = sh.on(&[ids_len.as_str()]);
-                let hot_d = sh.on(&[ids_d.as_str()]);
-                // Drawn length grows with the pipe length (square root), thickness with the diameter.
-                let max_len = d.pipes.iter().map(|p| p.length).fold(1e-3, f64::max) as f32;
-                let w = col_w * (0.3 + 0.55 * (pp.length as f32 / max_len).sqrt());
-                let (hl_, hr_) = (pp.d_left as f32 / max_d * 11.0 + 2.0, pp.d_right as f32 / max_d * 11.0 + 2.0);
-                let (hl, hr) = if *side < 0 { (hr_, hl_) } else { (hl_, hr_) };
-                let quad = vec![c + vec2(-w / 2.0, -hl), c + vec2(w / 2.0, -hr), c + vec2(w / 2.0, hr), c + vec2(-w / 2.0, hl)];
-                let hot = hot_len || hot_d;
-                let (fill, st) = if hot { (HOT.gamma_multiply(0.18 * sh.hot().1.max(0.4)), Stroke::new(2.0_f32, sh.hot().0)) } else { (INK.gamma_multiply(0.07), Stroke::new(1.2_f32, INK)) };
+                let (id_len, id_d) = (format!("pipe.{}.length", pp.name), format!("pipe.{}.diameter", pp.name));
+                let hot = sh.on(&[id_len.as_str(), id_d.as_str()]);
+                let w = half_w(pp.length as f32);
+                // Drawn from the cylinder outwards on both sides.
+                let (hl, hr) = (half(pp.d_left as f32), half(pp.d_right as f32));
+                let quad = vec![c + vec2(-w, -hl), c + vec2(w, -hr), c + vec2(w, hr), c + vec2(-w, hl)];
+                if let Some(f) = d.perforates.iter().find(|f| f.pipe == *i) {
+                    // Silencer: shell around the perforated part of the core.
+                    let ids: Vec<String> = ["porosity", "fibre", "resistivity", "thickness"].iter().map(|k| format!("silencer.{}.{k}", pp.name)).collect();
+                    let hot = ids.iter().any(|i| sh.on(&[i.as_str()]));
+                    let l = pp.length.max(1e-3);
+                    let shell = Rect::from_min_max(c + vec2(w * (2.0 * (f.range.0 / l) as f32 - 1.0), -hl - 12.0 * small), c + vec2(w * (2.0 * (f.range.1 / l) as f32 - 1.0), hl + 12.0 * small));
+                    let col = if hot { sh.hot().0 } else { ink() };
+                    sh.p.rect(shell, 5.0, col.gamma_multiply(if f.perforate.absorbent.is_some() { 0.22 } else { 0.06 }), Stroke::new(if hot { 2.0 } else { 1.2_f32 }, col), egui::StrokeKind::Inside);
+                    // Its settings, further below than any other label of the row.
+                    let mut y = c.y + hl + 60.0;
+                    let mut lines = vec![(ids[0].clone(), "perforé"), (ids[1].clone(), "laine")];
+                    if f.perforate.absorbent.is_some() {
+                        lines.extend([(ids[2].clone(), ""), (ids[3].clone(), "ép.")]);
+                    }
+                    if let PerforateTarget::Volume(v) = f.target {
+                        lines.insert(0, (format!("volume.{}.volume", d.volumes[v].name), "enveloppe"));
+                    }
+                    if row_h > 60.0 {
+                        sh.p.line_segment([shell.center_bottom(), pos2(c.x, y - 2.0)], Stroke::new(0.8_f32, dim_ink()));
+                        for (id, name) in lines {
+                            let v = sh.val(&id);
+                            let col = if sh.on(&[id.as_str()]) { sh.hot().0 } else { dim_ink() };
+                            sh.label(pos2(c.x, y), Align2::CENTER_TOP, format!("{name} {v}").trim(), 10.0, col);
+                            y += 13.0;
+                        }
+                    }
+                }
+                sh.p.add(Shape::convex_polygon(quad.clone(), paper(), Stroke::NONE));
+                let (fill, st) = if hot { (hot_ink().gamma_multiply(0.18 * sh.hot().1.max(0.4)), Stroke::new(2.0_f32, sh.hot().0)) } else { (ink().gamma_multiply(0.07), Stroke::new(1.2_f32, ink())) };
                 sh.p.add(Shape::convex_polygon(quad, fill, st));
-                let col = if hot { sh.hot().0 } else { DIM };
-                sh.p.text(c + vec2(0.0, -hl.max(hr) - 4.0), Align2::CENTER_BOTTOM, &pp.name, FontId::monospace(11.0), col);
-                sh.p.text(c + vec2(0.0, hl.max(hr) + 3.0), Align2::CENTER_TOP, format!("{:.0} × Ø{:.0}", pp.length * 1e3, pp.d_left.max(pp.d_right) * 1e3), FontId::monospace(10.0), col);
+                let col = if hot { sh.hot().0 } else { dim_ink() };
+                let shell = if d.perforates.iter().any(|f| f.pipe == *i) { 12.0 * small } else { 0.0 };
+                let top = hl.max(hr) + shell;
+                sh.p.text(c + vec2(0.0, -top - 4.0 - up), Align2::CENTER_BOTTOM, &pp.name, FontId::monospace(11.0), col);
+                let (vl, vd) = (sh.val(&id_len), sh.val(&id_d));
+                if col_w > 118.0 {
+                    sh.label(c + vec2(0.0, top + 3.0 + down), Align2::CENTER_TOP, &format!("{vl} × Ø {vd}"), 10.0, col);
+                } else {
+                    // Narrow column: length and diameter on two lines.
+                    let (a, b) = { let mut p = sh.pending.borrow_mut(); let b = p.pop(); (p.pop(), b) };
+                    sh.pending.borrow_mut().extend(a);
+                    sh.label(c + vec2(0.0, top + 3.0 + down), Align2::CENTER_TOP, &vl, 10.0, col);
+                    sh.pending.borrow_mut().extend(b);
+                    sh.label(c + vec2(0.0, top + 14.0 + down), Align2::CENTER_TOP, &format!("Ø {vd}"), 10.0, col);
+                }
+                if row_h > 34.0 {
+                    let (x0, name) = (c.x, id_len.clone());
+                    sh.handle_at(c + vec2(w, 0.0), 4.0, &id_len, Arc::new(move |p: Pos2| {
+                        let f = ((2.0 * (p.x - x0) / col_w - 0.2) / 0.7).max(0.0);
+                        vec![(name.clone(), (3.0 * f * f) as f64)]
+                    }));
+                    let (y0, name) = (c.y, id_d.clone());
+                    sh.handle_at(c - vec2(0.0, 0.5 * (hl + hr)), 4.0, &id_d, Arc::new(move |p: Pos2| vec![(name.clone(), (((y0 - p.y) / small.max(0.35) - 2.0) / 16.0 * 0.1) as f64)]));
+                }
             }
             Node::Vol(j) => {
                 let v = &d.volumes[*j];
                 let id = format!("volume.{}.volume", v.name);
                 let hot = sh.on(&[id.as_str()]);
-                let side = (v.volume as f32 * 1e3).cbrt().clamp(0.3, 3.0) * row_h * 0.3;
-                let r = Rect::from_center_size(c, vec2(side * 1.6, side));
-                let (fill, st) = if hot { (HOT.gamma_multiply(0.18 * sh.hot().1.max(0.4)), Stroke::new(2.0_f32, sh.hot().0)) } else { (INK.gamma_multiply(0.07), Stroke::new(1.2_f32, INK)) };
+                // Side grows with the cube root of the volume.
+                let k = 16.0 * small.max(0.35);
+                let side = ((v.volume as f32 * 1e3).cbrt() * k).max(6.0);
+                let r = Rect::from_center_size(c, vec2((side * 1.6).min(col_w * 0.8), side));
+                sh.p.rect_filled(r, 6.0, paper());
+                let (fill, st) = if hot { (hot_ink().gamma_multiply(0.18 * sh.hot().1.max(0.4)), Stroke::new(2.0_f32, sh.hot().0)) } else { (ink().gamma_multiply(0.07), Stroke::new(1.2_f32, ink())) };
                 sh.p.rect(r, 6.0, fill, st, egui::StrokeKind::Inside);
-                let col = if hot { sh.hot().0 } else { DIM };
-                sh.p.text(r.center_top() - vec2(0.0, 3.0), Align2::CENTER_BOTTOM, &v.name, FontId::monospace(11.0), col);
-                sh.p.text(r.center(), Align2::CENTER_CENTER, format!("{:.2} L", v.volume * 1e3), FontId::monospace(10.0), col);
+                let col = if hot { sh.hot().0 } else { dim_ink() };
+                sh.p.text(r.center_top() - vec2(0.0, 3.0 + up), Align2::CENTER_BOTTOM, &v.name, FontId::monospace(11.0), col);
+                let t = sh.val(&id);
+                sh.label(r.center_bottom() + vec2(0.0, 3.0 + down), Align2::CENTER_TOP, &t, 10.0, col);
+                if row_h > 34.0 {
+                    let (y0, name) = (c.y, id.clone());
+                    sh.handle_at(r.center_bottom(), 4.0, &id, Arc::new(move |p: Pos2| vec![(name.clone(), ((2.0 * (p.y - y0) / k).max(0.0).powi(3) * 1e-3) as f64)]));
+                }
             }
         }
     }
-    // Connections.
-    for (a, b, orifice) in duct_edges(d) {
-        if let (Some(pa), Some(pb)) = (centres.get(&a), centres.get(&b)) {
-            let hot = orifice.as_ref().is_some_and(|n| sh.on(&[format!("orifice.{n}.diameter").as_str()]));
-            let col = if hot { sh.hot().0 } else { INK.gamma_multiply(0.7) };
-            sh.p.line_segment([*pa, *pb], Stroke::new(if hot { 2.0 } else { 1.0_f32 }, col));
-            if orifice.is_some() {
-                let m = *pa + (*pb - *pa) * 0.5;
-                sh.p.line_segment([m + vec2(0.0, -7.0), m + vec2(0.0, 7.0)], Stroke::new(2.0_f32, col));
-            }
-        }
-    }
-    for (node, (side, rank, _)) in &layout {
-        if *rank == 0 {
-            if let Some(c) = centres.get(node) {
-                let edge = pos2(if *side < 0 { cyl.min.x } else { cyl.max.x }, cyl.center().y.clamp(cyl.min.y, cyl.max.y));
-                sh.p.line_segment([*c + vec2(-*side as f32 * col_w * 0.39, 0.0), edge], Stroke::new(1.0_f32, INK.gamma_multiply(0.7)));
-            }
-        }
-    }
-    sh.p.text(pos2(area.min.x, rect.min.y + 16.0), Align2::LEFT_TOP, "← admission", FontId::monospace(11.0), DIM);
-    sh.p.text(pos2(area.max.x, rect.min.y + 16.0), Align2::RIGHT_TOP, "échappement →", FontId::monospace(11.0), DIM);
+    sh.p.text(area.left_top() - vec2(0.0, 14.0), Align2::LEFT_TOP, "← admission", FontId::monospace(11.0), dim_ink());
+    sh.p.text(area.right_top() - vec2(0.0, 14.0), Align2::RIGHT_TOP, "échappement →", FontId::monospace(11.0), dim_ink());
 }
 
 /// Other ends reachable from a pipe end through one link, with the name of a fixed restriction on
@@ -1276,13 +1713,23 @@ fn duct_edges(d: &DuctSystem) -> Vec<(Node, Node, Option<String>)> {
 }
 
 /// Breadth-first layout from the head ports: side (−1 intake, +1 exhaust), rank (distance from
-/// the cylinder) and row within the column.
-fn duct_layout(d: &DuctSystem) -> Vec<(Node, (i32, usize, usize))> {
+/// the cylinder) and row within the column. With `only`, the path of one cylinder: elements that
+/// serve another cylinder alone are left out.
+fn duct_layout(d: &DuctSystem, only: Option<usize>) -> Vec<(Node, (i32, usize, usize))> {
     use std::collections::{HashMap, VecDeque};
     let mut seen: HashMap<Node, (i32, usize)> = HashMap::new();
     let mut q = VecDeque::new();
+    let n_cyl = d.links.iter().filter_map(|l| if let DuctLink::Valves { cylinder, .. } = l { Some(cylinder + 1) } else { None }).max().unwrap_or(1);
+    let own = d.ownership(n_cyl);
+    let keep = |n: Node| {
+        let o = match n {
+            Node::Pipe(i) => own.pipes[i],
+            Node::Vol(j) => own.volumes[j],
+        };
+        !matches!((only, o), (Some(c), DuctOwner::Cylinder { cylinder, .. }) if cylinder != c)
+    };
     for (i, p) in d.pipes.iter().enumerate() {
-        if let Some(kind) = p.head_port {
+        if let Some(kind) = p.head_port.filter(|_| keep(Node::Pipe(i))) {
             let side = if kind == ValveKind::Intake { -1 } else { 1 };
             seen.insert(Node::Pipe(i), (side, 0));
             q.push_back(Node::Pipe(i));
@@ -1301,7 +1748,7 @@ fn duct_layout(d: &DuctSystem) -> Vec<(Node, (i32, usize, usize))> {
                 })
                 .collect(),
         };
-        for m in next {
+        for m in next.into_iter().filter(|m| keep(*m)) {
             if let std::collections::hash_map::Entry::Vacant(e) = seen.entry(m) {
                 e.insert((side, rank + 1));
                 q.push_back(m);
@@ -1330,28 +1777,110 @@ fn duct_layout(d: &DuctSystem) -> Vec<(Node, (i32, usize, usize))> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn every_preset_sheet_draws() {
+    fn presets() -> Vec<EngineConfig> {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets");
+        let mut v: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "toml")).collect();
+        v.sort();
+        v.iter().map(|p| crate::host::load_config(&p.to_string_lossy()).unwrap()).collect()
+    }
+
+    fn groups(cfg: &EngineConfig) -> Vec<&'static str> {
+        crate::settings::config_groups(&params::registry(cfg))
+    }
+
+    fn input(events: Vec<egui::Event>) -> egui::RawInput {
+        egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1100.0, 760.0))), events, ..Default::default() }
+    }
+
+    fn run(ctx: &egui::Context, cfg: &EngineConfig, g: &str, events: Vec<egui::Event>) -> Option<SheetAction> {
+        let mut out = None;
+        let _ = ctx.run(input(events), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| out = sheet(ui, cfg, g, None, 0.4, None));
+        });
+        out
+    }
+
+    /// Draws a sheet and returns what can be edited on it: values and handles with their places.
+    fn targets(cfg: &EngineConfig, g: &'static str) -> Vec<(String, Pos2, bool)> {
         let ctx = egui::Context::default();
-        for e in std::fs::read_dir(dir).unwrap() {
-            let p = e.unwrap().path();
-            if p.extension().is_none_or(|x| x != "toml") {
-                continue;
+        for _ in 0..3 {
+            run(&ctx, cfg, g, vec![]);
+        }
+        ctx.data(|d| d.get_temp::<Vec<(String, Pos2, bool)>>(egui::Id::new("sheet_targets"))).unwrap_or_default()
+    }
+
+    #[test]
+    fn every_preset_sheet_draws_and_edits_its_whole_category() {
+        for cfg in presets() {
+            for g in groups(&cfg) {
+                let found = targets(&cfg, g);
+                for s in params::registry(&cfg).iter().filter(|s| s.group == g) {
+                    // The y of a plug moves with its x handle.
+                    let id = if s.id.starts_with("plug.") { s.id.replace(".y", ".x") } else { s.id.clone() };
+                    assert!(found.iter().any(|f| f.0 == id), "{}: '{}' cannot be edited on the sheet {g}", cfg.name, s.id);
+                }
             }
-            let cfg = crate::host::load_config(&p.to_string_lossy()).unwrap();
-            let groups: Vec<&str> = params::registry(&cfg).iter().map(|s| s.group).collect();
-            let ids: Vec<String> = params::registry(&cfg).iter().map(|s| s.id.clone()).collect();
-            let _ = ctx.run(egui::RawInput::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    for g in &groups {
-                        for id in ids.iter().take(3) {
-                            sheet(ui, &cfg, g, Some(Highlight { id, strength: 1.0 }), 1.3);
-                        }
-                        sheet(ui, &cfg, g, None, 0.0);
-                    }
-                });
-            });
+        }
+    }
+
+    /// Presses at `from`, moves to `to`, and returns the values set on the way.
+    fn drag(cfg: &EngineConfig, g: &str, from: Pos2, to: Pos2) -> Option<Vec<(String, f64)>> {
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            run(&ctx, cfg, g, vec![egui::Event::PointerMoved(from)]);
+        }
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        run(&ctx, cfg, g, vec![button(from, true)]);
+        let mut set = None;
+        for f in [0.5f32, 1.0, 1.0] {
+            if let Some(SheetAction::Set { values, .. }) = run(&ctx, cfg, g, vec![egui::Event::PointerMoved(from + (to - from) * f)]) {
+                set = Some(values);
+            }
+        }
+        run(&ctx, cfg, g, vec![button(to, false)]);
+        set
+    }
+
+    #[test]
+    fn dragging_handles_and_values_changes_the_parameter() {
+        let cfg = crate::host::load_config(concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/inline4_4t_si.toml")).unwrap();
+        for (g, id, by) in [
+            ("Géométrie", "geometry.bore", vec2(3.0, 0.0)),
+            ("Géométrie", "geometry.rod_length", vec2(0.0, -8.0)),
+            ("Distribution", "valves.intake_max_lift", vec2(0.0, 12.0)),
+            ("Distribution", "valves.exhaust_duration", vec2(9.0, 0.0)),
+            ("Allumage", "ignition.advance", vec2(-12.0, 4.0)),
+            ("Allumage", "ignition.rev_limit", vec2(20.0, -20.0)),
+            ("Carburant", "mixture.phi", vec2(15.0, 0.0)),
+            ("Carburant", "controls.idle_throttle", vec2(4.0, 4.0)),
+        ] {
+            for value in [false, true] {
+                let Some(t) = targets(&cfg, g).into_iter().find(|t| t.0 == id && t.2 == value) else { panic!("{id}: no target (value {value})") };
+                let by = if value { vec2(12.0, 0.0) } else { by };
+                let set = drag(&cfg, g, t.1, t.1 + by).unwrap_or_else(|| panic!("{id} (value {value}): the drag changed nothing"));
+                assert_eq!(set[0].0, id);
+                let v0 = params::get(&cfg, id).unwrap();
+                assert!((set[0].1 - v0).abs() > 1e-6 * v0.abs().max(1e-6), "{id}: still {v0}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_handle_that_has_not_moved_gives_the_current_value() {
+        // Grab exactly on the handle and move by a fraction of a pixel's worth of value.
+        let cfg = crate::host::load_config(concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/inline4_4t_si.toml")).unwrap();
+        for g in ["Géométrie", "Distribution", "Allumage", "Carburant", "Conduits"] {
+            for t in targets(&cfg, g).into_iter().filter(|t| !t.2 && !t.0.starts_with("plug.")) {
+                let (v0, s) = (params::get(&cfg, &t.0).unwrap(), params::registry(&cfg).into_iter().find(|s| s.id == t.0).unwrap());
+                let ctx = egui::Context::default();
+                for _ in 0..3 {
+                    run(&ctx, &cfg, g, vec![]);
+                }
+                let maps = ctx.data(|d| d.get_temp::<Vec<(String, Pos2, DragMap)>>(egui::Id::new("sheet_maps"))).unwrap();
+                let m = maps.iter().find(|m| m.0 == t.0 && m.1 == t.1).unwrap();
+                let v = (m.2)(m.1)[0].1;
+                assert!((v - v0).abs() < 0.02 * (s.max - s.min), "{}: handle gives {v}, value is {v0}", t.0);
+            }
         }
     }
 
@@ -1359,8 +1888,12 @@ mod tests {
     fn duct_layout_reaches_every_pipe_of_the_turbo_preset() {
         let cfg = crate::host::load_config(concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/inline4_4t_si_turbo.toml")).unwrap();
         let d = cfg.ducts.as_ref().unwrap();
-        let lay = duct_layout(d);
+        let lay = duct_layout(d, None);
         let pipes = lay.iter().filter(|(n, _)| matches!(n, Node::Pipe(_))).count();
         assert_eq!(pipes, d.pipes.len(), "every pipe is placed");
+        // One cylinder's path: its own runner, nobody else's.
+        let one = duct_layout(d, Some(1));
+        let names: Vec<&str> = one.iter().filter_map(|(n, _)| if let Node::Pipe(i) = n { Some(d.pipes[*i].name.as_str()) } else { None }).collect();
+        assert!(names.contains(&"runner2") && !names.contains(&"runner1"), "{names:?}");
     }
 }

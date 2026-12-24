@@ -554,6 +554,19 @@ impl EngineConfig {
         Self::from_toml(&text)
     }
 
+    /// Replaces the duct network by an edited one. Pipes are matched by name: the carburettor keeps
+    /// its pipes when others were removed before them.
+    pub fn set_ducts(&mut self, ducts: super::ducts::DuctSystem) -> Result<(), PresetError> {
+        if let (crate::fuel::FuelSystemKind::Carburettor(k), Some(old)) = (&mut self.fuel_system.kind, &self.ducts) {
+            for p in [&mut k.venturi, &mut k.inlet, &mut k.idle_port] {
+                let name = &old.pipes[p.pipe].name;
+                p.pipe = ducts.pipes.iter().position(|q| q.name == *name).ok_or_else(|| PresetError::Invalid { key: "pipe".into(), msg: format!("the carburettor needs '{name}'") })?;
+            }
+        }
+        self.ducts = Some(ducts);
+        Ok(())
+    }
+
     /// Rebuilds the head layout with new valve / plug counts (keeps diameters and masses).
     pub fn with_counts(&self, n_intake: usize, n_exhaust: usize, n_plugs: usize) -> Result<Self, PresetError> {
         let first = |exhaust: bool| {

@@ -18,18 +18,115 @@ pub enum EnvPreset {
     DarkCell,
     /// CIE standard overcast sky over a grey ground.
     Overcast,
+    /// Black room: two large side panels and one overhead.
+    BlackSoftboxes,
+    /// Black room: lights behind the subject, bright edges only.
+    BlackRim,
+    /// Black room: long neon tubes, line reflections along the pipes.
+    BlackNeon,
+    /// Black room: one hard spotlight.
+    BlackSpot,
+    /// Black room: warm light on one side, cold on the other.
+    BlackTwoTone,
+    /// No light at all: only hot walls and flames shine.
+    Dark,
+    /// Photograph: dark studio, umbrella and spot.
+    PhotoUmbrella,
+    /// Photograph: dark studio, lamp and silver reflector.
+    PhotoReflector,
+    /// Photograph: dark studio, single lamp.
+    PhotoSingleLamp,
+    /// Photograph: dark studio under a large diffuser.
+    PhotoCanopy,
+    /// Photograph: white studio, gridded softboxes.
+    PhotoWhiteStudio,
+    /// Photograph: grey studio, two strip lights.
+    PhotoStrips,
+    /// Photograph: machine shop.
+    PhotoMachineShop,
+    /// Photograph: car workshop.
+    PhotoGarage,
 }
 
 impl EnvPreset {
-    /// All presets.
-    pub const ALL: [EnvPreset; 3] = [EnvPreset::Studio, EnvPreset::DarkCell, EnvPreset::Overcast];
+    /// All presets, in menu order.
+    pub const ALL: [EnvPreset; 17] = [
+        EnvPreset::Studio,
+        EnvPreset::BlackSoftboxes,
+        EnvPreset::BlackRim,
+        EnvPreset::BlackNeon,
+        EnvPreset::BlackSpot,
+        EnvPreset::BlackTwoTone,
+        EnvPreset::Dark,
+        EnvPreset::PhotoUmbrella,
+        EnvPreset::PhotoReflector,
+        EnvPreset::PhotoSingleLamp,
+        EnvPreset::PhotoCanopy,
+        EnvPreset::PhotoWhiteStudio,
+        EnvPreset::PhotoStrips,
+        EnvPreset::PhotoMachineShop,
+        EnvPreset::PhotoGarage,
+        EnvPreset::DarkCell,
+        EnvPreset::Overcast,
+    ];
 
     /// French label.
     pub fn label(self) -> &'static str {
         match self {
-            EnvPreset::Studio => "Studio",
+            EnvPreset::Studio => "Studio gris",
             EnvPreset::DarkCell => "Cellule d'essai sombre",
             EnvPreset::Overcast => "Ciel couvert",
+            EnvPreset::BlackSoftboxes => "Noir – boîtes à lumière",
+            EnvPreset::BlackRim => "Noir – contre-jour",
+            EnvPreset::BlackNeon => "Noir – néons",
+            EnvPreset::BlackSpot => "Noir – projecteur",
+            EnvPreset::BlackTwoTone => "Noir – bicolore",
+            EnvPreset::Dark => "Noir total (incandescence seule)",
+            EnvPreset::PhotoUmbrella => "Photo – studio noir, parapluie",
+            EnvPreset::PhotoReflector => "Photo – studio noir, réflecteur",
+            EnvPreset::PhotoSingleLamp => "Photo – studio noir, une lampe",
+            EnvPreset::PhotoCanopy => "Photo – studio noir, grand diffuseur",
+            EnvPreset::PhotoWhiteStudio => "Photo – studio blanc",
+            EnvPreset::PhotoStrips => "Photo – studio gris, bandes",
+            EnvPreset::PhotoMachineShop => "Photo – atelier d'usinage",
+            EnvPreset::PhotoGarage => "Photo – garage",
+        }
+    }
+
+    /// Black rooms are meant to be seen on a pure black background: their faint fill light
+    /// only serves the shaded sides of the metals.
+    pub fn black_background(self) -> bool {
+        matches!(self, EnvPreset::BlackSoftboxes | EnvPreset::BlackRim | EnvPreset::BlackNeon | EnvPreset::BlackSpot | EnvPreset::BlackTwoTone | EnvPreset::Dark)
+    }
+
+    /// Exposure correction, EV (positive brightens): the incident meter assumes a matt subject,
+    /// polished metal in a black room mostly mirrors the dark **[S]**.
+    pub fn exposure_bias(self) -> f32 {
+        match self {
+            EnvPreset::Studio | EnvPreset::Overcast | EnvPreset::DarkCell | EnvPreset::Dark | EnvPreset::BlackSpot => 0.0,
+            EnvPreset::BlackRim | EnvPreset::PhotoUmbrella | EnvPreset::PhotoReflector | EnvPreset::PhotoSingleLamp => 1.5,
+            EnvPreset::BlackSoftboxes | EnvPreset::BlackTwoTone | EnvPreset::BlackNeon | EnvPreset::PhotoCanopy | EnvPreset::PhotoMachineShop => 1.0,
+            EnvPreset::PhotoWhiteStudio | EnvPreset::PhotoStrips | EnvPreset::PhotoGarage => 0.7,
+        }
+    }
+
+    /// Radiance file of a photographed environment (Poly Haven, CC0; see `assets/hdri`).
+    fn photograph(self) -> Option<&'static [u8]> {
+        macro_rules! hdr {
+            ($f:literal) => {
+                Some(include_bytes!(concat!("../assets/hdri/", $f, ".hdr")).as_slice())
+            };
+        }
+        match self {
+            EnvPreset::PhotoUmbrella => hdr!("studio_small_03"),
+            EnvPreset::PhotoReflector => hdr!("studio_small_05"),
+            EnvPreset::PhotoSingleLamp => hdr!("studio_small_07"),
+            EnvPreset::PhotoCanopy => hdr!("wooden_studio_15"),
+            EnvPreset::PhotoWhiteStudio => hdr!("studio_small_09"),
+            EnvPreset::PhotoStrips => hdr!("monochrome_studio_02"),
+            EnvPreset::PhotoMachineShop => hdr!("machine_shop_01"),
+            EnvPreset::PhotoGarage => hdr!("autoshop_01"),
+            _ => None,
         }
     }
 }
@@ -60,6 +157,11 @@ fn softbox(phi: f32, elev: f32, c_phi: f32, c_elev: f32, half_w: f32, half_h: f3
     edge(dp, half_w) * edge(de, half_h)
 }
 
+/// Fill of a black room: a soft band of luminance `l` around the horizon, fading up and down.
+fn fill(elev: f32, l: f32) -> f32 {
+    l * (0.25 + 0.75 * (-(elev / 0.45).powi(2)).exp())
+}
+
 impl EnvMap {
     /// Built-in environment, `width × width/2` texels.
     ///
@@ -69,7 +171,15 @@ impl EnvMap {
     /// follows the CIE standard overcast sky, L(γ) = L_z (1 + 2 sin γ)/3 (Moon and Spencer 1942;
     /// CIE S 011/E:2003, sky type 16), with a zenith luminance of 4·10³ cd/m² **[S]** (a mid-value
     /// for overcast daylight) and a ground of albedo 0.2 lit by E_h = 7π L_z / 9.
+    ///
+    /// The black rooms have a fill of a few percent of their lights. Photographs come at their own size, a
+    /// value of 1 standing for 10³ cd/m² **[S]** (they are not calibrated).
     pub fn preset(p: EnvPreset, width: u32) -> EnvMap {
+        if let Some(bytes) = p.photograph()
+            && let Ok(img) = image::load_from_memory_with_format(bytes, image::ImageFormat::Hdr)
+        {
+            return EnvMap::from_image(&img, 1000.0);
+        }
         let w = width.max(16);
         let h = w / 2;
         let mut texels = Vec::with_capacity((w * h) as usize);
@@ -101,6 +211,34 @@ impl EnvMap {
                         let v = if elev >= 0.0 { lz * (1.0 + 2.0 * elev.sin()) / 3.0 } else { 0.2 * 7.0 * lz / 9.0 };
                         [v, v, v]
                     }
+                    EnvPreset::BlackSoftboxes => {
+                        let v = 3000.0 * softbox(phi, elev, 0.25, 0.35, 0.50, 0.50) + 1500.0 * softbox(phi, elev, 2.6, 0.30, 0.40, 0.55) + 2200.0 * softbox(phi, elev, 1.4, 1.20, 1.2, 0.26) + 1100.0 * softbox(phi, elev, 4.6, 0.35, 0.30, 0.60) + fill(elev, 110.0);
+                        [v, v * 0.98, v * 0.95]
+                    }
+                    EnvPreset::BlackRim => {
+                        let v = 5000.0 * softbox(phi, elev, 3.3, 0.35, 0.26, 0.75) + 5000.0 * softbox(phi, elev, 4.9, 0.35, 0.26, 0.75) + 1800.0 * softbox(phi, elev, 4.1, 1.15, 0.9, 0.16) + 260.0 * softbox(phi, elev, 0.9, 0.5, 0.7, 0.4) + fill(elev, 60.0);
+                        [v * 0.96, v * 0.98, v]
+                    }
+                    EnvPreset::BlackNeon => {
+                        let mut v = fill(elev, 160.0);
+                        for k in 0..6 {
+                            v += 9000.0 * softbox(phi, elev, TAU * (k as f32 + 0.35) / 6.0, 0.25, 0.035, 0.75);
+                        }
+                        v += 5000.0 * (softbox(phi, elev, 0.8, 1.05, 3.0, 0.03) + softbox(phi, elev, 0.8, -0.35, 3.0, 0.018));
+                        [v * 0.93, v * 0.98, v]
+                    }
+                    EnvPreset::BlackSpot => {
+                        let v = 60_000.0 * softbox(phi, elev, 0.55, 0.85, 0.075, 0.075) + 500.0 * softbox(phi, elev, 3.6, 0.4, 0.6, 0.45) + fill(elev, 90.0);
+                        [v, v * 0.95, v * 0.88]
+                    }
+                    EnvPreset::BlackTwoTone => {
+                        let warm = 3200.0 * softbox(phi, elev, 0.1, 0.35, 0.45, 0.60);
+                        let cold = 2600.0 * softbox(phi, elev, 2.4, 0.35, 0.45, 0.60) + 1200.0 * softbox(phi, elev, 4.4, 0.6, 0.30, 0.60);
+                        let top = 700.0 * softbox(phi, elev, 1.2, 1.3, 1.0, 0.20) + fill(elev, 80.0);
+                        [warm + 0.10 * cold + top, 0.42 * warm + 0.45 * cold + top, 0.10 * warm + cold + top]
+                    }
+                    // Photographs are handled above; without their file they fall back to black.
+                    _ => [0.0; 3],
                 };
                 texels.push(c);
             }
@@ -112,13 +250,17 @@ impl EnvMap {
     /// cd/m²; an HDRI is calibrated only when its author says so).
     pub fn load(path: &Path, scale: f32) -> Result<EnvMap, String> {
         let img = image::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let rgb = img.to_rgb32f();
-        let (w, h) = rgb.dimensions();
-        if w < 2 || h < 1 {
+        if img.width() < 2 || img.height() < 1 {
             return Err(format!("{}: image vide", path.display()));
         }
+        Ok(EnvMap::from_image(&img, scale))
+    }
+
+    fn from_image(img: &image::DynamicImage, scale: f32) -> EnvMap {
+        let rgb = img.to_rgb32f();
+        let (w, h) = rgb.dimensions();
         let texels = rgb.pixels().map(|p| [p[0], p[1], p[2]].map(|v| if v.is_finite() { (v * scale).max(0.0) } else { 0.0 })).collect();
-        Ok(EnvMap { width: w, height: h, texels })
+        EnvMap { width: w, height: h, texels }
     }
 
     /// Bilinear lookup in direction `d` (unit), rotated by `yaw` about z.
@@ -168,6 +310,30 @@ impl EnvMap {
             }
         }
         e as f32
+    }
+
+    /// Illuminance on a surface facing the brightest side, lux: what an incident-light meter
+    /// turned towards the lights reads, whatever the darkness of the rest of the room.
+    pub fn incident_illuminance(&self) -> f32 {
+        // Light summed over 32 × 16 patches of the sphere.
+        const W: u32 = 32;
+        const H: u32 = 16;
+        let mut patch = vec![(glam::Vec3::ZERO, 0.0f32); (W * H) as usize];
+        let dw = (TAU / self.width as f32) * (PI / self.height as f32);
+        for j in 0..self.height {
+            let k = self.row_weight(j) * dw;
+            for i in 0..self.width {
+                let l = crate::blackbody::luminance(self.texels[(j * self.width + i) as usize]) * k;
+                let p = &mut patch[(j * H / self.height * W + i * W / self.width) as usize];
+                p.0 += texel_dir(i, j, self.width, self.height) * l;
+                p.1 += l;
+            }
+        }
+        let mut best = 0.0f32;
+        for n in patch.iter().enumerate().map(|(k, _)| texel_dir(k as u32 % W, k as u32 / W, W, H)) {
+            best = best.max(patch.iter().map(|(v, _)| v.dot(n).max(0.0)).sum());
+        }
+        best
     }
 
     /// Mip chain (box filter), finest first, as RGBA half floats ready for upload.
@@ -244,6 +410,13 @@ pub fn ev100_for_luminance(l: f32) -> f32 {
     (l.max(1e-4) * 100.0 / 12.5).log2()
 }
 
+/// Incident-light exposure value at ISO 100 for the illuminance `e` (lux): EV100 = log2(E·S/C)
+/// with S = 100 and the calibration constant C = 250 of a flat receptor (ISO 2720:1974). Never
+/// below EV 1, a dark room where the glow of an exhaust at 900 K shows.
+pub fn ev100_for_illuminance(e: f32) -> f32 {
+    (e.max(1e-4) * 100.0 / 250.0).log2().max(1.0)
+}
+
 /// Scale from luminance to the [0, 1] range before tone mapping: 1 / L_max with
 /// L_max = 1.2 · 2^EV100 (saturation-based sensitivity; S. Lagarde, C. de Rousiers, "Moving
 /// Frostbite to physically based rendering", SIGGRAPH 2014 course notes, §4.2).
@@ -280,6 +453,28 @@ mod tests {
         let m = e.mips();
         assert_eq!((m.last().unwrap().0, m.last().unwrap().1), (1, 1));
         assert_eq!(m.len(), 7);
+    }
+
+    #[test]
+    fn incident_meter_reads_the_lights_not_the_room() {
+        // Uniform sphere of luminance L: E = πL on any surface.
+        let u = EnvMap { width: 64, height: 32, texels: vec![[100.0; 3]; 64 * 32] };
+        assert!((u.incident_illuminance() / (PI * 100.0) - 1.0).abs() < 0.02, "{}", u.incident_illuminance());
+        // The same light in a black room or in a dim one reads the same.
+        let mut dark = EnvMap::preset(EnvPreset::BlackSoftboxes, 256);
+        let e = dark.incident_illuminance();
+        assert!(e > 100.0);
+        dark.texels.iter_mut().for_each(|t| t[1] += 1.0);
+        assert!((dark.incident_illuminance() / e - 1.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn every_preset_loads() {
+        for p in EnvPreset::ALL {
+            let m = EnvMap::preset(p, 128);
+            assert_eq!(m.texels.len(), (m.width * m.height) as usize);
+            assert_eq!(m.mean_luminance() > 0.0, p != EnvPreset::Dark, "{p:?}");
+        }
     }
 
     #[test]

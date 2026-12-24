@@ -159,8 +159,8 @@ fn run(inp: Inputs, progress: &Mutex<Progress>, cancel: &AtomicBool) -> Result<S
         g.frames = n;
     }
     let geom = model.geometry();
-    let scene = EngineScene::new(&geom);
-    let env_mean = env.mean_luminance();
+    let scene = EngineScene::with_detail(&geom, render3d::parts::Detail(prefs.detail));
+    let env_mean = env.incident_illuminance();
     let settings = prefs.render_settings(env_mean);
     let size = [job.width.clamp(16, 8192), job.height.clamp(16, 8192)];
     let traced = job.spp > 0;

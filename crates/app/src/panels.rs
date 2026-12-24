@@ -15,6 +15,11 @@ fn fmt_or(v: f64, prec: usize, unit: &str) -> String {
     if v.is_finite() { format!("{v:.prec$} {unit}") } else { format!("— {unit}") }
 }
 
+/// Reads back a number padded by [`crate::ui_kit::fig`].
+fn parse_padded(s: &str) -> Option<f64> {
+    s.replace('\u{2007}', "").trim().trim_end_matches("tr/min").trim_end_matches('%').trim().replace(',', ".").parse().ok()
+}
+
 impl App {
     fn slow_k(&self) -> f64 {
         10f64.powf(self.slow_exp).clamp(1e-5, 0.999)
@@ -30,8 +35,8 @@ impl App {
     /// starter, ignition, speed hold) and time control (real time, pause, maximum, slow motion,
     /// steps, rewind).
     pub(crate) fn control_strip(&mut self, ui: &mut egui::Ui) {
-        use crate::theme::{MUTED, strong};
-        use crate::ui_kit::command_button;
+        use crate::theme::{muted, strong};
+        use crate::ui_kit::{command_button, fig};
         use egui_phosphor::regular as ic;
         let snap = self.telemetry.as_ref().map(|t| &t.snapshot);
         let rpm = snap.map(|s| s.omega * RPM).unwrap_or(0.0);
@@ -40,15 +45,16 @@ impl App {
         let mode = stats.as_ref().map(|s| s.mode);
         let paused = mode == Some(ModeKind::Pause);
         let sep = |ui: &mut egui::Ui| {
-            ui.add_space(4.0);
+            ui.add_space(1.0);
             ui.separator();
-            ui.add_space(4.0);
+            ui.add_space(1.0);
         };
         let small = |ui: &mut egui::Ui, t: &str| {
-            ui.label(egui::RichText::new(t).size(12.0).color(MUTED));
+            ui.label(egui::RichText::new(t).size(12.0).color(muted()));
         };
         ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.spacing_mut().item_spacing.x = 5.0;
+            ui.spacing_mut().button_padding.x = 7.0;
             // Driver.
             if command_button(ui, ic::PLAY, "Démarrer : contact, démarreur jusqu'à 1000 tr/min, reprise du temps réel", true, false).clicked() {
                 self.slow_on = false;
@@ -66,19 +72,19 @@ impl App {
                 self.send(ModelCommand::Ignition(false));
             }
             sep(ui);
-            ui.label(egui::RichText::new(format!("{rpm:>5.0}")).font(strong(16.0)));
+            ui.label(egui::RichText::new(fig(rpm, 5, 0)).font(strong(16.0)));
             small(ui, "tr/min");
             sep(ui);
             small(ui, "Papillon");
             let mut thr = self.throttle * 100.0;
-            ui.spacing_mut().slider_width = 100.0;
-            if ui.add(egui::Slider::new(&mut thr, 0.0..=100.0).suffix(" %").fixed_decimals(0)).changed() {
+            ui.spacing_mut().slider_width = 70.0;
+            if ui.add(egui::Slider::new(&mut thr, 0.0..=100.0).suffix(" %").fixed_decimals(0).custom_formatter(|v, _| fig(v, 3, 0)).custom_parser(parse_padded)).changed() {
                 self.throttle = thr / 100.0;
                 self.cfg.throttle = self.throttle;
                 self.send(ModelCommand::Throttle(self.throttle));
             }
             let held = ui
-                .add(egui::Button::new(format!("{}  Démarreur", ic::BATTERY_FULL)))
+                .add(egui::Button::new("Démarreur"))
                 .on_hover_text("Maintenir pour lancer le moteur")
                 .is_pointer_button_down_on();
             if held != self.starter_held {
@@ -88,12 +94,12 @@ impl App {
                 }
             }
             let mut ign = ignition;
-            if ui.checkbox(&mut ign, format!("{}  Contact", ic::KEY)).changed() {
+            if ui.checkbox(&mut ign, "Contact").changed() {
                 self.send(ModelCommand::Ignition(ign));
             }
             let (mut on, mut target) = (self.hold_on, self.hold_rpm);
-            let mut hold_changed = ui.checkbox(&mut on, format!("{}  Régime", ic::LOCK_SIMPLE)).on_hover_text("Coché : régime imposé (banc). Décoché : vilebrequin libre.").changed();
-            hold_changed |= ui.add(egui::DragValue::new(&mut target).range(100.0..=20000.0).speed(10.0).suffix(" tr/min")).changed();
+            let mut hold_changed = ui.checkbox(&mut on, "Régime").on_hover_text("Coché : régime imposé (banc). Décoché : vilebrequin libre.").changed();
+            hold_changed |= ui.add(egui::DragValue::new(&mut target).range(100.0..=20000.0).speed(10.0).suffix(" tr/min").custom_formatter(|v, _| fig(v, 5, 0)).custom_parser(parse_padded)).changed();
             if hold_changed {
                 self.hold_on = on;
                 self.hold_rpm = target;
@@ -110,9 +116,9 @@ impl App {
                 self.set_mode(SpeedMode::Maximum);
             }
             let mut changed = ui.checkbox(&mut self.slow_on, "Ralenti").changed();
-            ui.spacing_mut().slider_width = 70.0;
+            ui.spacing_mut().slider_width = 50.0;
             changed |= ui
-                .add(egui::Slider::new(&mut self.slow_exp, -5.0..=-0.001).custom_formatter(|x, _| format!("k = {:.1e}", 10f64.powf(x))).custom_parser(|s| s.trim_start_matches("k =").trim().parse::<f64>().ok().map(|k| k.max(1e-5).log10())))
+                .add(egui::Slider::new(&mut self.slow_exp, -5.0..=-0.001).custom_formatter(|x, _| format!("× {:.1e}", 10f64.powf(x))).custom_parser(|s| s.trim_start_matches("k =").trim_start_matches('×').trim().parse::<f64>().ok().map(|k| k.max(1e-5).log10())))
                 .on_hover_text("Facteur de ralenti k (échelle logarithmique) : la simulation tourne à k × temps réel, le son est coupé.")
                 .changed();
             if changed {
@@ -146,8 +152,8 @@ impl App {
             }
             if let Some(s) = &stats {
                 if s.underruns > 0 {
-                    sep(ui);
-                    small(ui, &format!("sous-alimentations audio : {}", s.underruns));
+                    ui.label(egui::RichText::new(format!("{} {}", ic::WARNING, s.underruns)).size(12.0).color(crate::theme::warn()))
+                        .on_hover_text("Coupures du son : la simulation n'a pas fourni les échantillons à temps.");
                 }
             }
         });

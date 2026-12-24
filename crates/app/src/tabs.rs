@@ -42,13 +42,8 @@ impl App {
             view2d::timing_wheel(&mut cols[2], geom, snap);
         });
         ui.separator();
-        view2d::ducts(ui, geom, snap, opts);
-        if let Some(c) = focus {
-            self.send(sim_audio::model::ModelCommand::Param(
-                sim_audio::engine_model::FOCUS_CYLINDER.into(),
-                c as f64,
-            ));
-        }
+        focus = view2d::ducts(ui, geom, snap, opts).or(focus);
+        self.set_focus(focus);
     }
 
     #[allow(dead_code)]

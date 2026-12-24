@@ -1,0 +1,98 @@
+//! Stills of a preset for visual checks: runs the engine for a moment and writes PNG images.
+//!
+//! `cargo run --release -p render3d --example gallery -- <preset> <out prefix> [views] [env]`
+//! (`views`: comma-separated among `front,rear,exhaust,intake,top,cut,trans,traced`, default
+//! `exhaust,intake`; `env`: index in `EnvPreset::ALL`).
+
+use render3d::camera::Orbit;
+use render3d::env::{EnvMap, EnvPreset, ev100_for_illuminance};
+use render3d::gpu::EnvTexture;
+use render3d::{Background, EngineScene, Gpu, Palette, PathTracer, RasterRenderer, RenderSettings, SceneOptions, Section, TraceSettings};
+use sim_core::engine::{Engine, EngineConfig};
+
+struct Heat;
+impl Palette for Heat {
+    fn gas(&self, _: f64, t: f64, _: f64, _: f64) -> [f32; 3] {
+        let x = ((t - 280.0) / 1500.0).clamp(0.0, 1.0) as f32;
+        [x, 0.25 * (1.0 - (2.0 * x - 1.0).abs()), 0.6 * (1.0 - x)]
+    }
+    fn wall(&self, t: f64) -> [f32; 3] {
+        [((t - 280.0) / 900.0).clamp(0.0, 1.0) as f32, 0.2, 0.2]
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let preset = args.get(1).expect("usage: gallery <preset> <out prefix> [views] [env]");
+    let prefix = args.get(2).expect("out prefix");
+    let views = args.get(3).map(String::as_str).unwrap_or("exhaust,intake");
+    let env_i: usize = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let mut e = Engine::new(EngineConfig::load(preset).expect("preset"), 3000.0 * std::f64::consts::TAU / 60.0).expect("engine");
+    for _ in 0..1500 {
+        e.step().expect("step");
+    }
+    let (geom, snap) = (e.geometry(), e.snapshot());
+    let t = std::time::Instant::now();
+    let scene = EngineScene::new(&geom);
+    let err = scene.layout.pipes.iter().zip(&geom.pipes).filter_map(|(p, g)| p.as_ref().map(|p| (p.length_error, g.name.clone()))).filter(|x| x.0.abs() > 0.01).collect::<Vec<_>>();
+    println!("length errors: {err:?}");
+    println!("scene: {:?}, {} meshes, {} triangles", t.elapsed(), scene.meshes.len(), scene.meshes.iter().map(|m| m.triangle_count()).sum::<usize>());
+    let gpu = Gpu::headless().expect("gpu");
+    let preset = EnvPreset::ALL[env_i];
+    let map = EnvMap::preset(preset, 1024);
+    let settings = RenderSettings { ev100: ev100_for_illuminance(map.incident_illuminance()) - preset.exposure_bias(), background: if preset.black_background() { Background::Black } else { Background::Environment }, background_blur: 0.25, ..Default::default() };
+    let mut raster = RasterRenderer::new(&gpu);
+    raster.set_environment(EnvTexture::new(&gpu, &map));
+    raster.set_meshes(&gpu, &scene.meshes);
+    let size = [1280, 800];
+    for v in views.split(',') {
+        let (yaw, pitch, section) = match v {
+            "front" => (0.15, 0.25, Section::Closed),
+            "rear" => (3.0, 0.3, Section::Closed),
+            "intake" => (-0.9, 0.35, Section::Closed),
+            "top" => (0.9, 1.2, Section::Closed),
+            "near" => (0.75, 0.3, Section::Closed),
+            "side" => (-0.75, 0.3, Section::Closed),
+            "low" => (2.2, 0.05, Section::Closed),
+            "cut" => (1.1, 0.35, Section::Longitudinal),
+            "trans" => (0.35, 0.25, Section::Transverse),
+            _ => (0.9, 0.35, Section::Closed),
+        };
+        let mut orbit = Orbit { yaw, pitch, ..Orbit::default() };
+        let (lo, hi) = if matches!(v, "cut" | "trans" | "traced" | "near" | "side" | "low") { scene.core_bounds() } else { scene.bounds() };
+        orbit.frame(lo, hi);
+        if matches!(v, "near" | "side" | "low") {
+            orbit.distance *= 1.35;
+        }
+        if !matches!(v, "cut" | "trans" | "traced" | "near" | "side" | "low") {
+            orbit.distance *= 0.75;
+        }
+        let cam = orbit.camera();
+        let opt = SceneOptions { section, camera: cam.position, gas: section == Section::Transverse, ..SceneOptions::default() };
+        let frame = scene.frame(&snap, &opt, &Heat);
+        let path = std::path::PathBuf::from(format!("{prefix}_{v}.png"));
+        if v == "traced" {
+            let mut pt = PathTracer::new(&gpu);
+            pt.set_environment(&gpu, &map);
+            let t = std::time::Instant::now();
+            pt.set_meshes(&gpu, &scene.meshes);
+            println!("path tracer meshes: {:?}", t.elapsed());
+            pt.set_frames(&gpu, &[frame]);
+            let t = std::time::Instant::now();
+            pt.render(&gpu, size, &cam, &TraceSettings { render: settings, max_bounces: 6 }, 8);
+            pt.read_radiance(&gpu).expect("readback");
+            println!("path tracer: {:.1} ms per sample", t.elapsed().as_secs_f64() * 125.0);
+            pt.render(&gpu, size, &cam, &TraceSettings { render: settings, max_bounces: 6 }, 96).save_png(&gpu, &path).expect("png");
+        } else {
+            raster.render(&gpu, size, &cam, &frame, &settings).read(&gpu).expect("readback");
+            let t = std::time::Instant::now();
+            for _ in 0..20 {
+                let frame = scene.frame(&snap, &opt, &Heat);
+                raster.render(&gpu, size, &cam, &frame, &settings);
+            }
+            let cpu = t.elapsed().as_secs_f64() * 50.0;
+            raster.render(&gpu, size, &cam, &frame, &settings).save_png(&gpu, &path).expect("png");
+            println!("{v}: {:.2} ms per frame ({cpu:.2} CPU), {} instances", t.elapsed().as_secs_f64() * 1000.0 / 21.0, frame.instances.len());
+        }
+    }
+}

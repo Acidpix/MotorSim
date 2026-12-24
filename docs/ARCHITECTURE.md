@@ -1943,6 +1943,42 @@ ces conduits feraient des sous-pas avec des faces de jonction figées.
   (`MOTORSIM_SHOT_WS`, `MOTORSIM_SHOT_GROUP`, `MOTORSIM_SHOT_VIEW=3d`, `MOTORSIM_SHOT_SET=id=valeur;…`,
   `MOTORSIM_SHOT_FRAMES`). Dans ce mode, les dispositions ne sont pas enregistrées.
 
+### 33.1 quinquies Troisième passe (revue du 24/12/2026, remplace les points contraires ci-dessus)
+
+- **Disposition fixe** : `layout.rs` remplace `egui_dock`. Chaque espace est un arbre constant de lignes et
+  de colonnes de cartes arrondies ; une carte porte un volet ou plusieurs onglets. Plus de déplacement ni de
+  `layouts.ron`. La liste des volets et leur aiguillage restent, pour des volets mobiles plus tard.
+- **Chiffres stables** : les chiffres d'Inter ont des largeurs différentes et egui n'applique pas la variante
+  `tnum` ; `tools/tabular_digits.py` l'inscrit dans la table de caractères des deux fichiers (et donne à
+  l'espace U+2007 la largeur d'un chiffre). `ui_kit::fig` complète les nombres avec cet espace. Les axes
+  verticaux des graphiques ont une largeur réservée.
+- **Accueil** : culasse et distribution (carrées) empilées à droite de la vue ; en bas, conduits et ondes (en
+  long), « Banc » (puissance, couple et consommation sur un même axe de régime, avec les chiffres clés) et
+  données en temps réel. Instruments : **pression turbo** au-dessus de l'ambiante, lue dans la maille du
+  conduit à la sortie du compresseur, lissée à 0,15 s pour l'affichage.
+- **Configuration** : réglages à gauche, planche à droite. « Commande et mélange » et « Alimentation »
+  deviennent « Carburant ».
+- **Planches éditables** (`blueprint.rs`) : toute valeur imprimée avec `Sheet::val` se glisse, se tape ou se
+  bascule ; les formes qui portent une valeur ont une poignée (`Sheet::handle` : position → valeur). Une
+  poignée calcule toujours depuis la configuration du début du geste, vue figée, pour qu'un geste ne se
+  réinjecte pas dans lui-même. Les paramètres sans dessin sont listés en bas à gauche ; un test vérifie que
+  chaque paramètre de chaque catégorie de chaque préréglage est accessible. Conduits : réseau entier jusqu'à
+  4 cylindres, sinon le trajet d'un cylindre ; avec « Tous les cylindres », une modification vaut pour tous.
+- **Soupapes** : `valves.intake_diameter`, `valves.exhaust_diameter` et `ignition.plug_hole_diameter`. Tout
+  reste en place si les ponts minimaux tiennent, sinon la culasse est réagencée, sinon le réglage est refusé.
+  La masse des soupapes ne change pas (pas de loi sourcée).
+- **Silencieux** : `DuctSystem::{silencer_sites, insert_silencer, silence_pipe, remove_silencer}` et
+  paramètres `silencer.<conduit>.{porosity, fibre, resistivity, thickness}` (sous-onglet « Silencieux » des
+  conduits). Valeurs de départ : le silencieux du préréglage 4 cylindres. Le diamètre des trous n'est pas
+  proposé : le modèle quasi stationnaire ne dépend que de la surface ouverte. L'enveloppe est dessinée en 2D
+  et en 3D ; en 3D, sa forme (boîte ronde du volume simulé) est inventée **[S]**.
+- **Conduits et ondes** : colonnes selon la distance aux soupapes, une ligne par cylindre, éléments communs
+  centrés sur les lignes qu'ils servent ; « Tous » ou « Cylindre affiché » (par défaut au-delà de 8).
+- **Vue 3D « Métal »** : aucune couleur de données, métaux nus et incandescence des parois chaudes.
+- **Paramètres** : une page à menu latéral (Simulation, Rendu 3D, Général, Commandes, Couleurs). Les couleurs
+  de l'interface sont une palette modifiable (`theme::Colors`, `prefs.json`) avec cinq thèmes ; les échelles de
+  température, de pression et de composition gardent leurs couleurs, car elles portent des valeurs.
+
 ### 33.2 Commandes clavier et manette
 
 - Actions : papillon (monter, descendre, plein gaz), démarreur (maintenu), contact, pause, ralenti, pas de 1°,
@@ -1982,12 +2018,8 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
 - **Illustratif [S]** : ce que la simulation ne connaît pas (carters, tourillons, flasques et contrepoids,
   segments, ressorts, volant, bougie M14) a des proportions rapportées à l'alésage, les mêmes que la
   coupe 2D (axe de piston → couronne 0,30 B, hauteur 0,55 B).
-- **Conduits** : la simulation est 1D (longueur, diamètres, connexions, pas de forme). Le routage garde les
-  longueurs et diamètres vrais et invente les coudes [S] : sortie latérale de la culasse, rayon de cintrage
-  2,5 D, échappement vers le bas puis l'arrière, admission vers le haut puis l'avant. Les jonctions se
-  placent au barycentre des arrivées, les volumes sont des cylindres L = 1,8 D au volume simulé, le
-  compresseur et la turbine d'un même turbo partagent un axe. Un tronçon par cellule, coloré par l'état
-  de son gaz ou par la température de sa paroi.
+- **Conduits** : la simulation est 1D (longueur, diamètres, connexions, pas de forme). Le placement garde les
+  longueurs, diamètres et volumes vrais et invente les coudes [S] : voir §34.7.
 - **Températures** : l'instantané porte les parois du cylindre suivi ; les autres cylindres sont dessinés
   avec les mêmes valeurs [S].
 
@@ -2001,8 +2033,9 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
   émissivité propre à chaque conduit) : la paroi rayonne ce que le bilan thermique lui fait perdre.
 - Contrôle : un corps noir à 2045 K donne 6,0·10⁵ cd/m², la définition de la candela avant 1979, à 6 % près.
   Les composantes hors gamut (rouge profond) sont écrêtées [S].
-- Exposition : EV100 = log2(L·100/12,5) (ISO 2720), mesurée sur la luminance moyenne de l'environnement, avec
-  une correction réglable (+2 IL par défaut, car le fit ACES assombrit les tons moyens) ou en manuel ;
+- Exposition : EV100 = log2(E·100/250) (posemètre en lumière incidente, ISO 2720, C = 250), E étant
+  l'éclairement de la face la plus éclairée. La luminance moyenne, utilisée auparavant, surexposait les
+  studios à fond noir. Correction réglable, correction propre à chaque environnement [S], ou mode manuel ;
   L_max = 1,2·2^EV100 (Lagarde et de Rousiers, SIGGRAPH 2014).
 - Courbe : ACES RRT+ODT, fit de S. Hill (BakingLab, 2016).
 - Conséquence voulue : un collecteur à 900 K se voit à peine en studio et rougeoie dans la cellule
@@ -2015,8 +2048,17 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
   - **Cellule d'essai sombre** : une rampe de 300 cd/m² et des murs à environ 3 cd/m².
   - **Ciel couvert CIE** : L(γ) = L_z (1 + 2 sin γ)/3 (Moon et Spencer 1942 ; CIE S 011), L_z = 4·10³ cd/m² [S],
     sol d'albédo 0,2. Un test vérifie E_h = 7π L_z/9.
-- **HDRI** `.hdr` ou `.exr` (crate `image`) : une HDRI n'est en général pas calibrée, donc un facteur réglable
-  fixe la luminance d'un pixel de valeur 1.
+  - **Pièces noires** : boîtes à lumière, contre-jour, néons, projecteur, bicolore. Lumières de 10³ à
+    6·10⁴ cd/m² et débouchage de quelques pour cent [S]. **Noir total** : aucune lumière, seul le
+    rayonnement des parois chaudes éclaire.
+  - **Photographies** : huit HDRI de Poly Haven (CC0, `crates/render3d/assets/hdri`), dont quatre studios
+    sombres. Une valeur de 1 vaut 10³ cd/m² [S].
+- **Fond indépendant de la lumière** (`raster::Background`) : environnement (avec flou), noir, couleur ou
+  dégradé. Seuls les rayons venant directement de la caméra, ou à travers du verre, le voient ; reflets et
+  éclairage viennent toujours de l'environnement. Un test vérifie que le noir vaut exactement 0 et que le
+  moteur garde la même couleur, dans les deux moteurs de rendu.
+- **HDRI personnelle** `.hdr` ou `.exr` (crate `image`) : une HDRI n'est en général pas calibrée, donc un
+  facteur réglable fixe la luminance d'un pixel de valeur 1.
 
 ### 34.4 R1 — vue temps réel (réalisée)
 
@@ -2099,6 +2141,38 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
   - Annulation entre deux images ; barre de progression avec temps restant estimé.
 - **Validation** : un film de 0,1 s à 30 i/s donne 3 images et environ 4 800 échantillons de son. Un essai
   réel de 60 images en 640 × 360 à 128 éch./pixel et 8 poses a pris environ 35 s sur RTX 3080.
+
+### 34.7 F1 — conduits, collecteurs et turbo réalistes (réalisé)
+
+- **Données ajoutées à `EngineGeometry`**, sans effet sur le calcul : conduit pris dans la culasse, matériau et
+  épaisseur de paroi, silencieux perforés, échangeurs, roues de turbo, refroidissement par air.
+- **Placement** (`route.rs`) :
+  - Le graphe est réduit à des nœuds (brides, volumes, embranchements, turbos, bouches) reliés par des chaînes
+    de conduits. Papillon, filtre, orifices et silencieux sont sur les chaînes.
+  - Les nœuds sont placés depuis la culasse vers l'extérieur, échappement d'abord. Chacun prend la moins
+    coûteuse de nombreuses poses : pas de collision, compacité, longueur restante suffisante pour rejoindre ce
+    qui est déjà placé, puis affinage par recherche directe.
+  - Les chaînes sont ensuite relâchées ensemble comme des tiges élastiques inextensibles (dynamique par
+    positions, Müller et al. 2007) : énergie de flexion, contacts, extrémités encastrées.
+- **Formes** (`sdf.rs`, `parts.rs`) :
+  - Tubes creux à l'épaisseur simulée. Collecteurs, plénums et volutes sont des unions lissées de champs de
+    distance, maillées par *surface nets* (Gibson 1998) et projetées sur la surface exacte.
+  - Turbo : volutes à section croissante, roues à pales courbes (diamètres, nombre de pales, angle et largeur de
+    sortie simulés pour le compresseur ; diamètre seul connu pour la turbine), carter central.
+  - Brides, vis, soudures, colliers, durites, filtre plissé, ailettes d'échangeur : illustratifs [S].
+- **Aspect** : matériau de la simulation ; teinte d'oxyde de l'acier selon la température de paroi (couleurs de
+  revenu, nuances ajustées à l'œil [S]). Un maillage par conduit ; couleur et émission interpolées entre
+  mailles. Les couleurs du gaz n'apparaissent qu'à l'intérieur, en coupe transversale ou en rayons X.
+- **Validation**, sur les dix presets : longueur de chaque conduit à ±2 %, volumes à ±1 %, chevauchement entre
+  conduits inférieur à 15 % de la somme des rayons hors de leurs extrémités communes. Un collecteur d'échappement
+  très petit est dessiné plus grand que son volume : il est au moins aussi long que ses tubes sont larges.
+- **Coût** : scène construite hors du fil d'interface, l'ancien moteur restant affiché : 0,05 à 0,6 s, environ
+  1 s pour le V24. Vue temps réel en 1280 × 800 sur RTX 3080 : 0,8 à 2 ms par image. Path tracer : environ
+  35 ms par échantillon ; le parcours logiciel souffre du nombre de triangles (0,8 à 1,9 million), que les cœurs
+  RT traiteront.
+- **Réglages** : page Paramètres, « Rendu 3D » (`render3d_settings.rs`) : préréglages de qualité, galerie
+  d'environnements, fond, exposition, pièces visibles, finesse, caméra, path tracing ; retour à la valeur par
+  défaut sur chaque ligne.
 
 ## 35. Passe d'optimisation de la simulation
 

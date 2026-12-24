@@ -13,11 +13,20 @@ struct Globals {
     params: vec4<f32>,
     // x, y: viewport size in pixels
     viewport: vec4<f32>,
+    // bottom colour, 1: replaces the environment; top colour, blur of the environment
+    bg0: vec4<f32>,
+    bg1: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var env_tex: texture_2d<f32>;
 @group(0) @binding(2) var env_samp: sampler;
+
+struct Cell {
+    base: vec4<f32>,
+    emission: vec4<f32>,
+};
+@group(0) @binding(3) var<storage, read> cells: array<Cell>;
 
 struct VIn {
     @location(0) pos: vec3<f32>,
@@ -34,7 +43,9 @@ struct VIn {
     @location(11) mat: vec4<f32>,
     @location(12) clip_a: vec4<f32>,
     @location(13) clip_b: vec4<f32>,
+    // z range end, clip active, first pipe cell, cell count
     @location(14) clip_c: vec4<f32>,
+    @location(15) coord: f32,
 };
 
 struct VOut {
@@ -47,6 +58,7 @@ struct VOut {
     @location(5) @interpolate(flat) clip_a: vec4<f32>,
     @location(6) @interpolate(flat) clip_b: vec4<f32>,
     @location(7) @interpolate(flat) clip_c: vec4<f32>,
+    @location(8) coord: f32,
 };
 
 @vertex
@@ -64,6 +76,7 @@ fn vs_main(v: VIn) -> VOut {
     o.clip_a = v.clip_a;
     o.clip_b = v.clip_b;
     o.clip_c = v.clip_c;
+    o.coord = v.coord;
     return o;
 }
 
@@ -104,6 +117,14 @@ fn fs_main(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32
     var n = normalize(i.normal);
     let v = normalize(g.camera.xyz - i.world);
     var base = i.base.rgb;
+    var emission = i.emission.rgb;
+    if (i.clip_c.w > 0.5) {
+        let x = clamp(i.coord - 0.5, 0.0, i.clip_c.w - 1.0);
+        let a = u32(i.clip_c.z + 0.5) + u32(x);
+        let b = min(a + 1u, u32(i.clip_c.z + i.clip_c.w - 0.5));
+        base = mix(cells[a].base.rgb, cells[b].base.rgb, fract(x));
+        emission = mix(cells[a].emission.rgb, cells[b].emission.rgb, fract(x));
+    }
     var metallic = i.mat.x;
     var rough = i.mat.y;
     if (!front) {
@@ -117,6 +138,7 @@ fn fs_main(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32
             }
             metallic = 0.0;
             rough = 0.9;
+            emission = vec3<f32>(0.0);
         } else {
             n = -n;
         }
@@ -130,7 +152,7 @@ fn fs_main(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32
     // Diffuse light: the environment blurred to about 64 × 32 texels keeps the direction of the
     // main lights (an approximation of the cosine-weighted irradiance).
     let diff = base * (1.0 - metallic) * env(n, max(top - 4.0, 0.0));
-    let color = diff + spec + i.emission.rgb;
+    let color = diff + spec + emission;
     var alpha = i.base.a;
     if ((flags & 4u) != 0u) {
         // Ghost housing: rim-lit, nearly clear face-on.
@@ -156,7 +178,10 @@ fn vs_background(@builtin(vertex_index) k: u32) -> BgOut {
 
 @fragment
 fn fs_background(i: BgOut) -> @location(0) vec4<f32> {
+    if (g.bg0.w > 0.5) {
+        return vec4<f32>(mix(g.bg0.rgb, g.bg1.rgb, 0.5 * (i.ndc.y + 1.0)), 1.0);
+    }
     let p = g.inv_view_proj * vec4<f32>(i.ndc, 1.0, 1.0);
     let d = normalize(p.xyz / p.w - g.camera.xyz);
-    return vec4<f32>(env(d, 1.0), 1.0);
+    return vec4<f32>(env(d, g.bg1.w * max(g.params.w - 3.0, 0.0)), 1.0);
 }
