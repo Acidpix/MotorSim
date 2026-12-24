@@ -34,6 +34,7 @@ use crate::flow::orifice::{signed_mass_flow, GasState};
 use crate::flow::valve::ValveKind;
 use crate::friction::chen_flynn::ChenFlynn;
 use crate::fuel::{jet_flow_step, orifice_area, FuelSystemKind, Pulse};
+use crate::head::chamber::SurfaceAreas;
 use crate::heat::woschni::{WoschniPhase, WoschniReference};
 use crate::load::Load;
 use crate::network;
@@ -654,6 +655,8 @@ pub struct Engine {
     dt: f64,
     time: f64,
     deck_gap: f64,
+    /// Wall areas of the chamber at zero gap (the liner area grows linearly with the gap).
+    areas_at_deck: SurfaceAreas,
     y_intake: Composition,
     h_intake: f64,
     y_exhaust: Composition,
@@ -936,6 +939,7 @@ impl Engine {
             dt,
             time: 0.0,
             deck_gap,
+            areas_at_deck: cfg.chamber.surface_areas(0.0),
             y_intake,
             h_intake,
             y_exhaust,
@@ -1216,13 +1220,28 @@ impl Engine {
         let gas = &self.gas;
         let local = theta - cy.phase;
         let mut mark = Mark::start();
-        let v = kin.volume(local);
-        let dvdt = kin.dvolume_dtheta(local) * omega;
+        let motion = kin.motion(local);
+        let v = motion.volume;
+        let dvdt = motion.dvolume * omega;
         let th = x.st.thermo(gas, cy.mode, v, guess)?;
         mark.lap(Slot::CylThermo);
         let mut d = CylX::zero();
         let mut aux = Aux::zero();
         let sp = kin.mean_piston_speed(omega.abs());
+
+        // Valve lifts, once for the flow areas and the heat transfer regime.
+        const MAX_VALVES: usize = 8;
+        let valves = &self.cfg.layout.valves;
+        let mut lifts = [0.0; MAX_VALVES];
+        let any_open = if self.cfg.two_stroke.is_some() || valves.len() > MAX_VALVES {
+            self.any_valve_open(local, omega)
+        } else {
+            for (i, l) in lifts.iter_mut().enumerate().take(valves.len()) {
+                *l = self.lift_local(i, local, omega);
+            }
+            lifts.iter().any(|l| *l > 0.0)
+        };
+        let lift = |i: usize| if i < MAX_VALVES { lifts[i] } else { self.lift_local(i, local, omega) };
 
         // --- Gas exchange (single-zone only; two zones are collapsed before any valve opens) ---
         let mut cc_work = 0.0;
@@ -1230,7 +1249,7 @@ impl Engine {
         let mut h_tr = 0.0; // enthalpy rate from the crankcase into the cylinder (two-stroke)
         if let Some(ts) = &self.cfg.two_stroke {
             use crate::twostroke::PortKind;
-            let xp = kin.distance_from_tdc(local);
+            let xp = motion.distance;
             // Crankcase state.
             let vcc = ts.crankcase.volume(kin, local);
             let ycc = fractions(&x.cc);
@@ -1350,7 +1369,7 @@ impl Engine {
             let vs = VolumeState { p: th.p, t: th.t_u, y, r: gas.r(&y), gamma: gas.gamma(&y, th.t_u), h: gas.h(&y, th.t_u) };
             for (s, kind) in [ValveKind::Intake, ValveKind::Exhaust].into_iter().enumerate() {
                 let end = ducts.valve_end(c, kind);
-                let area: f64 = if cy.mode == ZoneMode::Single {
+                let area: f64 = if cy.mode == ZoneMode::Single && any_open {
                     let cd = if s == 0 { &self.cfg.cd_intake } else { &self.cfg.cd_exhaust };
                     self.cfg
                         .layout
@@ -1359,7 +1378,7 @@ impl Engine {
                         .enumerate()
                         .filter(|(_, v)| v.kind == kind)
                         .map(|(i, v)| {
-                            let l = self.lift_local(i, local, omega);
+                            let l = lift(i);
                             if l > 0.0 { v.effective_area(l, cd) } else { 0.0 }
                         })
                         .sum()
@@ -1396,7 +1415,7 @@ impl Engine {
             let cylg = GasState { p: th.p, t: th.t_u, r: gas.r(&y), gamma: gas.gamma(&y, th.t_u) };
             let h_cyl = gas.h(&y, th.t_u);
             for (i, valve) in self.cfg.layout.valves.iter().enumerate() {
-                let lift = self.lift_local(i, local, omega);
+                let lift = lift(i);
                 if lift <= 0.0 {
                     continue;
                 }
@@ -1423,7 +1442,7 @@ impl Engine {
         mark.lap(Slot::CylGasExchange);
 
         // --- Combustion ---
-        let gap = self.gap(local);
+        let gap = self.deck_gap + motion.distance;
         let mut r_f = 0.0;
         if cy.mode == ZoneMode::Two {
             let mu = total(&x.st.mu);
@@ -1511,7 +1530,7 @@ impl Engine {
         mark.lap(Slot::CylCombustion);
 
         // --- Wall heat (Woschni) ---
-        let phase = if cy.mode == ZoneMode::Single && self.any_valve_open(local, omega) {
+        let phase = if cy.mode == ZoneMode::Single && any_open {
             WoschniPhase::GasExchange
         } else if cy.after_spark {
             WoschniPhase::CombustionExpansion
@@ -1520,7 +1539,7 @@ impl Engine {
         };
         let bore = kin.bore.si();
         let h = self.cfg.woschni.h(bore, th.p, th.t_mean, sp, phase, kin.displacement(), v, cy.ivc_ref.as_ref());
-        let sa = self.cfg.chamber.surface_areas(gap);
+        let sa = SurfaceAreas { liner: self.areas_at_deck.liner + PI * bore * gap, ..self.areas_at_deck };
         let wet = match (cy.mode, &self.flame) {
             (ZoneMode::Two, Some(f)) => {
                 let w = f.wetted(r_f, gap);
@@ -1581,7 +1600,7 @@ impl Engine {
         }
 
         // --- Torque on the crank ---
-        aux.torque_gas = (th.p - aux.p_cc) * kin.piston_area() * (-kin.ds_dtheta(local));
+        aux.torque_gas = (th.p - aux.p_cc) * kin.piston_area() * (-motion.ds);
         Ok((d, aux, th))
     }
 
@@ -1755,13 +1774,12 @@ impl Engine {
         {
             let (err, d2, a2) = (SharedMut::new(&mut s.err), SharedMut::new(&mut s.d2), SharedMut::new(&mut s.a2));
             let (x1, th1) = (&s.x1, &s.th1);
-            let a1h: Vec<[FaceHint; 2]> = s.a1.iter().map(|a| a.hints).collect();
-            let a1h = &a1h;
+            let a1 = &s.a1;
             let this = &*self;
             this.par_items(n, &|c| {
                 // SAFETY: as in stage 1.
                 unsafe {
-                    match this.cyl_deriv(c, &x1[c], theta1, omega1, &th1[c], &a1h[c]) {
+                    match this.cyl_deriv(c, &x1[c], theta1, omega1, &th1[c], &a1[c].hints) {
                         Ok((d, a, _)) => {
                             *d2.get(c) = d;
                             *a2.get(c) = a;

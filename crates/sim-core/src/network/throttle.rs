@@ -3,7 +3,7 @@
 //! Angles are radians. The plate opening `ψ` is measured from the flow axis: `ψ = π/2` is fully open
 //! (the plate parallel to the flow) and `ψ = ψ₀` the closed position.
 
-use super::valve::valve_flux;
+use super::valve::{valve_flux_hinted, FaceHint};
 use crate::flow::face::{EndState, FaceFlux, VolumeState};
 use crate::thermo::mixture::GasModel;
 use std::f64::consts::{FRAC_PI_2, PI};
@@ -74,15 +74,20 @@ impl Throttle {
 /// Returns `(flux into pipe a, flux into pipe b)`; the two are exactly opposite in mass, energy and
 /// species. The flow goes from the higher to the lower pressure.
 ///
-/// Coupling: side `a` is characteristic-coupled through [`valve_flux`]. Side `b` enters through its
+/// Coupling: side `a` is characteristic-coupled through [`valve_flux_hinted`]. Side `b` enters through its
 /// stagnation state (the gas it can supply), not through its own outgoing characteristic. Full two-sided
 /// coupling is not implemented **[S]**; its momentum uses the static pressure of end `b` and a velocity
 /// limited to the speed of sound of `b`.
 pub fn orifice_between(gas: &GasModel, cd_area: f64, a: &EndState, b: &EndState) -> (FaceFlux, FaceFlux) {
+    orifice_between_hinted(gas, cd_area, a, b, &mut FaceHint::default())
+}
+
+/// [`orifice_between`] with the face solve warm-started from `hint` (see [`FaceHint`]).
+pub fn orifice_between_hinted(gas: &GasModel, cd_area: f64, a: &EndState, b: &EndState, hint: &mut FaceHint) -> (FaceFlux, FaceFlux) {
     let stag_b = b.stagnation_gas();
     let h0_b = b.h + 0.5 * b.u_in * b.u_in;
     let vol_b = VolumeState { p: stag_b.p, t: stag_b.t, y: b.y, r: b.r, gamma: b.gamma, h: h0_b };
-    let into_a = valve_flux(gas, cd_area, &vol_b, a);
+    let into_a = valve_flux_hinted(gas, cd_area, &vol_b, a, hint);
     let mass_b = -into_a.mass;
     // Velocity carried into `b`: the mass flux over the end density, at most sonic (a jet entering
     // a pipe from a choked restriction is at most sonic there; the rest of its momentum is lost in

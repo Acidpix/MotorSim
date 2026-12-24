@@ -16,6 +16,7 @@
 
 use wide::{f64x4, CmpEq, CmpGe, CmpGt, CmpLe, CmpLt};
 
+use super::filter::AirFilter;
 use super::perforate::{cell_exchange, limit_lateral, perforate_cell_to_volume, Perforate};
 use super::valve::FaceHint;
 use crate::flow::face::{EndState, FaceFlux, VolumeState};
@@ -215,6 +216,51 @@ pub fn junctions(gas: &GasModel, a: &[&EndState; LANES], b: &[&EndState; LANES],
     });
     warm.store(root);
     out
+}
+
+/// Air filter between the pipe ends `a` and `b` (see [`super::air_filter_between`]): fluxes into the two
+/// ends and the mass flow from `a` to `b`. `None` when the solve does not converge or the flow reaches
+/// the limit of the scalar model, which then has to be used.
+///
+/// Newton iteration on the two face pressures (`ṁ_a + ṁ_b = 0`, `p_a − p_b = Δp(ṁ_b)`), both ends being
+/// evaluated together, instead of a solve in the mass flow with two inner solves.
+pub fn filter(filter: &AirFilter, a: &EndState, b: &EndState, warm: &mut Warm) -> Option<(FaceFlux, FaceFlux, f64)> {
+    if !filter.enabled {
+        return None;
+    }
+    let ends = Ends::new(&[a, b, a, b]);
+    let law = filter.law(a, b);
+    let mut p = warm.start(ends.p);
+    for _ in 0..MAX_ITER {
+        let br = ends.branch(p, true);
+        let ([pa, pb, ..], [ma, mb, ..], [da, db, ..]) = (p.to_array(), br.m.to_array(), br.dm.to_array());
+        let (drop, slope) = law.at(mb);
+        let (r1, r2) = (ma + mb, pa - pb - drop);
+        // [ da  db ; 1  −(1 + Δp'·db) ] · (dpa, dpb) = −(r1, r2)
+        let c = 1.0 + slope * db;
+        let det = da * c + db;
+        let dpa = -(r1 * c + r2 * db) / det;
+        let dpb = (r2 * da - r1) / det;
+        if dpa.abs() <= LAST_STEP * pa && dpb.abs() <= LAST_STEP * pb {
+            let m = mb + db * dpb;
+            if m.abs() >= law.cap {
+                break;
+            }
+            let ([ua, ub, ..], [dua, dub, ..]) = (br.u.to_array(), br.du.to_array());
+            let (pa, pb) = (pa + dpa, pb + dpb);
+            warm.store([pa, pb, pa, pb]);
+            let src = if m >= 0.0 { a } else { b };
+            let h0 = total_h(src);
+            return Some((face(-m, ua + dua * dpa, pa, a.area, h0, &src.y), face(m, ub + dub * dpb, pb, b.area, h0, &src.y), m));
+        }
+        let (na, nb) = (pa + dpa, pb + dpb);
+        if !(na > 0.5 * pa && na < 2.0 * pa && nb > 0.5 * pb && nb < 2.0 * pb) {
+            break;
+        }
+        p = f64x4::new([na, nb, na, nb]);
+    }
+    *warm = Warm::default();
+    None
 }
 
 /// Orifice law (Heywood App. C, unchoked) of four upstream stagnation states.
@@ -519,6 +565,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn filter_matches_the_scalar_model() {
+        let gas = GasModel::new(FuelSpec::isooctane());
+        let mut g = Lcg(17);
+        let el = AirFilter { area: 0.03, rated_flow: 0.1, rated_dp: 2500.0, linear_share: 0.5, enabled: true };
+        let mut solved = 0;
+        for spread in [0.001, 0.05, 0.3] {
+            for _ in 0..500 {
+                let (a, b) = (end(&mut g, &gas, 1e5, spread), end(&mut g, &gas, 1e5, spread));
+                let mut warm = Warm::default();
+                for _ in 0..3 {
+                    if let Some((fa, fb, m)) = filter(&el, &a, &b, &mut warm) {
+                        let (sa, sb) = crate::network::air_filter_between(&gas, &el, &a, &b);
+                        close(&fa, &sa, &a, 1e-8, "filter a");
+                        close(&fb, &sb, &b, 1e-8, "filter b");
+                        assert_eq!((fa.mass, fa.energy), (-m, -fb.energy));
+                        solved += 1;
+                    }
+                }
+            }
+        }
+        assert!(solved > 4000, "{solved} of 4500");
     }
 
     /// The invariant used by the lanes is the one of the scalar helpers.

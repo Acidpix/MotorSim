@@ -100,7 +100,8 @@ impl Woschni {
         };
         let w = w.max(0.0);
         let p_kpa = p * 1e-3;
-        self.scale * 3.26 * bore.powf(-0.2) * p_kpa.powf(0.8) * t.powf(-0.55) * w.powf(0.8)
+        // h = 3.26 B^−0.2 p^0.8 T^−0.55 w^0.8, the powers merged into one exponential (w = 0 gives h = 0).
+        self.scale * 3.26 * (0.8 * (p_kpa * w).ln() - 0.55 * t.ln() - 0.2 * bore.ln()).exp()
     }
 }
 

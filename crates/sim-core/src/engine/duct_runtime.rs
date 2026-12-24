@@ -582,17 +582,18 @@ impl DuctRuntime {
 
     /// Flux of link `li` from the frozen states, written into `flux` (raw, one pipe end per entry
     /// owned by this link); returns the link's contributions to the volumes and the boundary.
-    fn link_flux(&self, gas: &GasModel, li: usize, flux: FluxPtr, prev: &LinkOut, dt: f64) -> LinkOut {
+    fn link_flux(&self, gas: &GasModel, li: usize, flux: FluxPtr, prev: &LinkOut, warm: &mut Warm, dt: f64) -> LinkOut {
         let ends = &self.ends;
         let end = |p: &PortRef| &ends[p.pipe][idx(p.end)];
         // SAFETY: each pipe end is used by exactly one link (validated), so links write disjoint
         // entries; see `step`.
         let put = |p: &PortRef, f: FaceFlux| unsafe { *flux.get().add(2 * p.pipe + idx(p.end)) = f };
-        let mut out = LinkOut::default();
+        let mut out = LinkOut { hint: prev.hint, ..LinkOut::default() };
         match &self.sys.links[li] {
-            DuctLink::Valves { .. } => {} // filled in by `finish_step`
+            // Filled in by `finish_step`; solved in batches.
+            DuctLink::Valves { .. } | DuctLink::Volume { .. } => {}
             DuctLink::Open { port, .. } => {
-                let f = self.open[li].as_ref().expect("open link has an OpenEnd").flux(gas, end(port));
+                let f = self.open[li].as_ref().expect("open link has an OpenEnd").flux_hinted(gas, end(port), &mut out.hint);
                 out.boundary = f;
                 put(port, f);
             }
@@ -620,21 +621,15 @@ impl DuctRuntime {
                     }
                 }
             }
-            DuctLink::Volume { volume, port, loss } => {
-                let mut hint = prev.hint;
-                let f = network::volume::volume_pipe_flux_hinted(gas, &self.vol_state[*volume], end(port), *loss, &mut hint);
-                out.hint = hint;
-                out.volume = FaceFlux::zero().axpy(-1.0, &f);
-                put(port, f);
-            }
             DuctLink::Orifice { a, b, diameter, cd } => {
                 let cd_area = recovered_area(cd * std::f64::consts::PI * diameter * diameter / 4.0, end(a).area.min(end(b).area));
-                let (fa, fb) = network::orifice_between(gas, cd_area, end(a), end(b));
+                let (fa, fb) = network::orifice_between_hinted(gas, cd_area, end(a), end(b), &mut out.hint);
                 put(a, fa);
                 put(b, fb);
             }
             DuctLink::Filter { a, b, filter } => {
-                let (fa, fb, m) = network::air_filter_between_from(gas, filter, end(a), end(b), prev.state);
+                let (fa, fb, m) = batch::filter(filter, end(a), end(b), warm)
+                    .unwrap_or_else(|| network::air_filter_between_from(gas, filter, end(a), end(b), prev.state));
                 out.state = m;
                 put(a, fa);
                 put(b, fb);
@@ -667,7 +662,7 @@ impl DuctRuntime {
                 let open = ((read(sense) - p_ref - threshold) / span).clamp(0.0, 1.0);
                 out.state = open;
                 let cd_area = recovered_area(open * cd * std::f64::consts::PI * diameter * diameter / 4.0, end(a).area.min(end(b).area));
-                let (fa, fb) = if cd_area > 0.0 { network::orifice_between(gas, cd_area, end(a), end(b)) } else { (network::closed_end(end(a)), network::closed_end(end(b))) };
+                let (fa, fb) = if cd_area > 0.0 { network::orifice_between_hinted(gas, cd_area, end(a), end(b), &mut out.hint) } else { (network::closed_end(end(a)), network::closed_end(end(b))) };
                 put(a, fa);
                 put(b, fb);
             }
@@ -676,7 +671,7 @@ impl DuctRuntime {
                 let x = self.idle + (1.0 - self.idle) * self.throttle.clamp(0.0, 1.0);
                 let opening = th.closed_angle + x * (std::f64::consts::FRAC_PI_2 - th.closed_angle);
                 let cd_area = recovered_area(th.cd(opening) * th.area(opening), end(a).area.min(end(b).area));
-                let (fa, fb) = network::orifice_between(gas, cd_area, end(a), end(b));
+                let (fa, fb) = network::orifice_between_hinted(gas, cd_area, end(a), end(b), &mut out.hint);
                 put(a, fa);
                 put(b, fb);
             }
@@ -761,7 +756,7 @@ impl DuctRuntime {
             LinkJob::Single(k) => time(Slot::LinkOther, || {
                 // SAFETY: as above.
                 let slot = unsafe { &mut *st.link_ptr.get().add(*k) };
-                *slot = self.link_flux(gas, *k, st.flux_ptr, slot, dt);
+                *slot = self.link_flux(gas, *k, st.flux_ptr, slot, warm, dt);
             }),
             LinkJob::Junctions(ports) => time(Slot::LinkJunction, || {
                 let a: [&EndState; LANES] = std::array::from_fn(|i| self.end(ports[i][0]));
