@@ -112,6 +112,9 @@ impl App {
                 self.set_focus(focus);
             }
             Pane::Preferences => self.pane_preferences(ui),
+            Pane::EcuMaps => self.pane_ecu_maps(ui),
+            Pane::EcuHistory => self.pane_ecu_history(ui),
+            Pane::EcuControl => self.pane_ecu_control(ui),
         }
     }
 
@@ -751,6 +754,9 @@ impl App {
             (ic::THERMOMETER, if s.coolant.is_some() { t!("Temp. liquide", "Coolant temp.") } else { t!("Temp. culasse", "Head temp.") }, format!("{tc:.0}"), "°C".into(), Some((tc / 120.0) as f32)),
             (ic::GAS_PUMP, t!("Conso. inst.", "Inst. fuel use"), fmt(lph, 1), "L/h".into(), None),
         ];
+        if let Some(b) = s.ecu.as_ref().filter(|_| sim_core::ecu::has_injection(&self.cfg)).and_then(|e| e.banks.first()) {
+            items.push((ic::WAVEFORM, "Lambda", if b.lambda > 3.0 { "—".into() } else { format!("{:.2}", b.lambda) }, tf!("cible {:.2}", "target {:.2}", b.target), None));
+        }
         // Boost above ambient at the compressor outlet; the bar is full at 1.3 × the pressure that
         // opens the wastegate fully when the engine has one.
         let target = self.wastegate_open();

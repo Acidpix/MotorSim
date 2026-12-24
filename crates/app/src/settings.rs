@@ -578,6 +578,7 @@ pub(crate) fn group_icon(group: &str) -> &'static str {
         "Turbo" => ic::FAN,
         "Diesel" => ic::FLAME,
         "Deux temps" => ic::WAVES,
+        "Calculateur" => ic::CIRCUITRY,
         _ => ic::SLIDERS_HORIZONTAL,
     }
 }

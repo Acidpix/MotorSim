@@ -2689,3 +2689,18 @@ Demande du 24/12/2026 : cartes d'injection et d'allumage, avec une correction pa
 | Avance changée toutes les 14 ms | aucun cycle perdu |
 
 Coût : 0,033 µs par pas, moins de 0,3 % d'un pas du 4 cylindres.
+
+### 36.2 C2 — espace Calculateur (réalisé)
+
+- **Éditeur** (`ecu_pane.rs`), onglets Remplissage, λ cible, Avance et Appris (lecture seule) : point de
+  fonctionnement en direct et sa trace, placés entre les centres des cases.
+  - Sélection à la souris ou aux flèches (Maj pour étendre), nombre tapé puis Entrée, + et −, interpolation depuis
+    les coins, lissage, annuler et rétablir. Double clic sur un en-tête : changer l'axe ; clic droit : ajouter ou
+    retirer. Les cartes sont alors rééchantillonnées. Vue en relief.
+  - Tant que la carte a le clavier, les touches ne pilotent pas le moteur (testé).
+- **Sonde lambda** : λ, cible, correction et appris sur 30 s. **Calculateur** : interrupteurs, type de sonde, état de
+  la boucle avec la raison d'une attente, temps d'injection et part du cycle, « Intégrer à la carte ». Alertes :
+  correction en butée, injecteurs trop petits.
+- Une modification part au moteur sans le reconstruire (`ModelCommand::Ecu`). La carte apprise vit dans le moteur ;
+  elle est reprise lors d'une reconstruction.
+- Changer d'axe de charge repart d'une carte estimée : pression et papillon ne se déduisent pas l'un de l'autre.

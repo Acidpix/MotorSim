@@ -76,12 +76,18 @@ pub enum Pane {
     DuctsWaves,
     /// Settings of the software: side menu and page.
     Preferences,
+    /// Maps of the control unit.
+    EcuMaps,
+    /// Lambda and corrections over time.
+    EcuHistory,
+    /// State and switches of the control unit.
+    EcuControl,
 }
 
 impl Pane {
     /// Every pane (checks).
     #[cfg(test)]
-    pub const ALL: [Pane; 26] = [
+    pub const ALL: [Pane; 29] = [
         Pane::EngineSheet,
         Pane::ConfigMenu,
         Pane::View,
@@ -108,6 +114,9 @@ impl Pane {
         Pane::Timing,
         Pane::DuctsWaves,
         Pane::Preferences,
+        Pane::EcuMaps,
+        Pane::EcuHistory,
+        Pane::EcuControl,
     ];
 
     /// Line icon of the pane (Phosphor).
@@ -140,6 +149,9 @@ impl Pane {
             Pane::Timing => ic::CLOCK_CLOCKWISE,
             Pane::DuctsWaves => ic::PIPE,
             Pane::Preferences => ic::GEAR_SIX,
+            Pane::EcuMaps => ic::TABLE,
+            Pane::EcuHistory => ic::WAVEFORM,
+            Pane::EcuControl => ic::CIRCUITRY,
         }
     }
 
@@ -172,6 +184,9 @@ impl Pane {
             Pane::Timing => t!("Distribution", "Valve timing"),
             Pane::DuctsWaves => t!("Conduits et ondes", "Ducts and waves"),
             Pane::Preferences => t!("Paramètres", "Settings"),
+            Pane::EcuMaps => t!("Cartes du calculateur", "Control unit maps"),
+            Pane::EcuHistory => t!("Sonde lambda", "Lambda sensor"),
+            Pane::EcuControl => t!("Calculateur", "Control unit"),
         }
     }
 }
@@ -183,6 +198,8 @@ pub enum Workspace {
     Home,
     /// Engine configuration.
     Config,
+    /// Control unit: maps and lambda loop.
+    Ecu,
     /// Observing the running engine.
     Simulation,
     /// Cycle analysis and bench.
@@ -199,9 +216,10 @@ pub enum Workspace {
 
 impl Workspace {
     /// In top-bar order.
-    pub const ALL: [Workspace; 8] = [
+    pub const ALL: [Workspace; 9] = [
         Workspace::Home,
         Workspace::Config,
+        Workspace::Ecu,
         Workspace::Simulation,
         Workspace::Analysis,
         Workspace::Sound,
@@ -215,6 +233,7 @@ impl Workspace {
         match self {
             Workspace::Home => t!("Accueil", "Home"),
             Workspace::Config => "Configuration",
+            Workspace::Ecu => t!("Calculateur", "Control unit"),
             Workspace::Simulation => "Simulation",
             Workspace::Analysis => t!("Analyse", "Analysis"),
             Workspace::Sound => t!("Son", "Sound"),
@@ -230,6 +249,7 @@ impl Workspace {
         match self {
             Workspace::Home => ic::HOUSE,
             Workspace::Config => ic::WRENCH,
+            Workspace::Ecu => ic::CIRCUITRY,
             Workspace::Simulation => ic::CLOCK,
             Workspace::Analysis => ic::CHART_LINE_UP,
             Workspace::Sound => ic::SPEAKER_HIGH,
@@ -258,6 +278,10 @@ impl Workspace {
                 (0.29, Row(&[(0.42, Card(&[Pane::DuctsWaves])), (0.32, Card(&[Pane::BenchSummary])), (0.26, Card(&[Pane::RealTime]))])),
             ]),
             Workspace::Config => Row(&[(0.27, Card(&[Pane::ConfigMenu])), (0.73, Card(&[Pane::Blueprint]))]),
+            Workspace::Ecu => Row(&[
+                (0.72, Col(&[(0.66, Card(&[Pane::EcuMaps])), (0.34, Card(&[Pane::EcuHistory]))])),
+                (0.28, Col(&[(0.62, Card(&[Pane::EcuControl])), (0.38, Card(&[Pane::Load]))])),
+            ]),
             // The history is long: it runs under the view and the load.
             Workspace::Simulation => Row(&[
                 (0.72, Col(&[(0.68, Row(&[(0.74, Card(&[Pane::View])), (0.26, Card(&[Pane::Load]))])), (0.32, Card(&[Pane::RealTime]))])),
@@ -312,6 +336,8 @@ fn body(p: Pane) -> Body {
         Pane::BenchSummary | Pane::RealTime => Body::Fill(vec2(240.0, 110.0)),
         Pane::Dials | Pane::PV | Pane::PTheta | Pane::Flows => Body::Fill(vec2(220.0, 180.0)),
         Pane::Spectrum => Body::Fill(vec2(300.0, 270.0)),
+        Pane::EcuMaps => Body::Fill(vec2(420.0, 260.0)),
+        Pane::EcuHistory => Body::Fill(vec2(260.0, 170.0)),
         Pane::ConfigMenu | Pane::Preferences => Body::Fill(vec2(220.0, 160.0)),
         _ => Body::Scroll,
     }

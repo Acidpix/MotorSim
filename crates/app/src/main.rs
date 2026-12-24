@@ -13,6 +13,7 @@ use sim_core::lang::{self, Lang};
 mod bench;
 mod blueprint;
 mod cinema;
+mod ecu_pane;
 mod host;
 mod input;
 mod layout;
@@ -161,6 +162,8 @@ struct App {
     /// Interface colours changed and not saved yet.
     colors_dirty: bool,
     input: input::InputState,
+    /// Control unit workspace.
+    ecu_ui: ecu_pane::EcuUi,
     settings_filter: Option<&'static str>,
     settings_search: String,
     /// Sub-tab of the ducts settings.
@@ -241,6 +244,7 @@ impl App {
             boost: Vec::new(),
             colors_dirty: false,
             input: input::InputState::new(),
+            ecu_ui: ecu_pane::EcuUi::default(),
             settings_filter: None,
             settings_search: String::new(),
             duct_tab: settings::DuctTab::default(),
@@ -317,6 +321,10 @@ impl App {
 
     /// Rebuilds the engine (cold) from the configuration copy and swaps it into the runtime.
     fn rebuild(&mut self) {
+        // What the control unit has learned goes on in the new engine.
+        if let Some(s) = self.telemetry.as_ref().and_then(|t| t.snapshot.ecu.as_ref()) {
+            self.cfg.ecu.learned = s.learned.resampled(self.cfg.ecu.ve.speeds(), self.cfg.ecu.ve.loads());
+        }
         let model = match host::build_model(&self.cfg) {
             Ok(m) => m,
             Err(e) => {
@@ -382,6 +390,7 @@ impl App {
                 self.settings_error = None;
                 self.rebuild_pending = false;
                 self.history.clear();
+                self.ecu_ui.forget();
                 self.bench_points.clear();
                 self.bench = None;
                 self.start_host();
@@ -467,6 +476,7 @@ impl App {
     fn sample_history(&mut self) {
         let Some(t) = &self.telemetry else { return };
         let s = &t.snapshot;
+        self.ecu_ui.sample(s.time, s.omega, s.ecu.as_ref());
         if self.history.back().is_some_and(|h| s.time <= h.t) {
             if self.history.back().is_some_and(|h| s.time < h.t - 1.0) {
                 self.history.clear(); // rewound or rebuilt
@@ -698,11 +708,19 @@ impl App {
                 ui.painter().line_segment([egui::pos2(x, full.min.y + 10.0), egui::pos2(x, full.max.y - 10.0)], egui::Stroke::new(1.0_f32, theme::line()));
             };
             line(ui);
-            for w in Workspace::ALL {
+            // The tabs share the room left of the sound button and the menu: less padding in a narrow window, then
+            // icons alone.
+            let room = full.max.x - ui.cursor().min.x - 140.0;
+            let galleys = |ui: &egui::Ui, names: bool| Workspace::ALL.map(|w| ui.painter().layout_no_wrap(if names || self.workspace == w { format!("{}   {}", w.icon(), w.label()) } else { w.icon().to_string() }, egui::FontId::proportional(14.0), egui::Color32::WHITE));
+            let pad = |g: &[std::sync::Arc<egui::Galley>]| (room - g.iter().map(|g| g.size().x).sum::<f32>()) / g.len() as f32;
+            let mut tabs = galleys(ui, true);
+            if pad(&tabs) < 14.0 {
+                tabs = galleys(ui, false);
+            }
+            let pad = pad(&tabs).clamp(10.0, 44.0);
+            for (w, galley) in Workspace::ALL.into_iter().zip(tabs) {
                 let sel = self.workspace == w;
-                let text = format!("{}   {}", w.icon(), w.label());
-                let galley = ui.painter().layout_no_wrap(text, egui::FontId::proportional(14.0), egui::Color32::WHITE);
-                let width = galley.size().x + 44.0;
+                let width = galley.size().x + pad;
                 let (r, resp) = ui.allocate_exact_size(egui::vec2(width, full.height()), egui::Sense::click());
                 let p = ui.painter();
                 if sel {
@@ -713,7 +731,7 @@ impl App {
                 }
                 let col = if sel { theme::accent() } else if resp.hovered() { theme::text() } else { crate::theme::soft() };
                 p.galley_with_override_text_color(egui::pos2(r.center().x - galley.size().x / 2.0, r.center().y - galley.size().y / 2.0), galley, col);
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                if resp.on_hover_text(w.label()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     self.workspace = w;
                 }
                 line(ui);
@@ -920,6 +938,53 @@ pub(crate) mod tests {
     /// CPU cost of one interface frame (layout + tessellation, no GPU) for each workspace and each
     /// pane on the four-cylinder preset, with the simulation running in real time. Measurement,
     /// not a check: `cargo test --release -p app ui_frame_cost -- --ignored --nocapture`.
+    /// A number typed in the map lands in the selected cells and nowhere else: the keys do not drive the engine.
+    #[test]
+    fn typing_in_a_map_changes_it_and_not_the_engine() {
+        let cfg = host::load_config(concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/inline4_4t_si.toml")).unwrap();
+        let mut app = App::new(cfg, false);
+        app.workspace = Workspace::Ecu;
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1500.0, 900.0);
+        let mut time = 0.0;
+        let mut frame = |app: &mut App, events: Vec<egui::Event>| {
+            time += 0.05;
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), time: Some(time), events, ..Default::default() };
+            let _ = ctx.run_ui(input, |ui| app.draw(ui));
+        };
+        let at = |x: f32, y: f32| egui::pos2(x, y);
+        let press = |p, pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let key = |key, pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+        for _ in 0..3 {
+            frame(&mut app, vec![]);
+        }
+        // Drag over a block of cells.
+        let (a, b) = (at(500.0, 250.0), at(700.0, 330.0));
+        frame(&mut app, vec![egui::Event::PointerMoved(a), press(a, true)]);
+        frame(&mut app, vec![egui::Event::PointerMoved(b)]);
+        frame(&mut app, vec![press(b, false)]);
+        let (before, throttle, contact) = (app.cfg.ecu.clone(), app.throttle, app.input.capture);
+        for k in ["7", "3"] {
+            frame(&mut app, vec![egui::Event::Text(k.into())]);
+        }
+        assert_eq!(app.cfg.ecu, before, "nothing before Enter");
+        frame(&mut app, vec![key(egui::Key::Enter, true)]);
+        frame(&mut app, vec![key(egui::Key::Enter, false)]);
+        let n = app.cfg.ecu.ve.values().iter().filter(|v| (**v - 0.73).abs() < 1e-9).count();
+        assert!(n >= 4 && n < before.ve.values().len() / 2, "{n} cells changed");
+        assert_eq!(app.cfg.ecu.lambda, before.lambda);
+        // Engine keys do nothing while the map has the keyboard.
+        for k in [egui::Key::ArrowUp, egui::Key::Space, egui::Key::ArrowDown] {
+            frame(&mut app, vec![key(k, true)]);
+            frame(&mut app, vec![key(k, false)]);
+        }
+        assert_eq!((app.throttle, app.input.capture), (throttle, contact));
+        // Ctrl+Z.
+        let z = egui::Event::Key { key: egui::Key::Z, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
+        frame(&mut app, vec![z]);
+        assert_eq!(app.cfg.ecu, before);
+    }
+
     /// Held by the tests that change the language or depend on it: it is one for the process.
     pub(crate) static LANGUAGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
