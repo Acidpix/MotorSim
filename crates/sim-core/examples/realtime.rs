@@ -48,4 +48,17 @@ fn main() {
     let names = ["snapshot", "stage 1", "stage 2", "pipes", "book", "events", "tail"];
     let parts: Vec<String> = names.iter().zip(e.profile().micros_per_step()).map(|(n, t)| format!("{n} {t:.1}")).collect();
     println!("  µs/step by phase: {}", parts.join(", "));
+    // Work the real-time runtime does on the simulation thread besides the steps: a checkpoint
+    // clone at every cycle start, a telemetry snapshot at 60 Hz.
+    let t = std::time::Instant::now();
+    for _ in 0..20 {
+        std::hint::black_box(e.clone());
+    }
+    let clone = t.elapsed().as_secs_f64() / 20.0;
+    let t = std::time::Instant::now();
+    for _ in 0..20 {
+        std::hint::black_box(e.snapshot());
+    }
+    let snap = t.elapsed().as_secs_f64() / 20.0;
+    println!("  checkpoint clone {:.0} µs, telemetry snapshot {:.0} µs", clone * 1e6, snap * 1e6);
 }

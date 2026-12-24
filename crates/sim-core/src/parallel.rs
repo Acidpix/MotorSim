@@ -2,8 +2,9 @@
 //!
 //! A step lasts about 20 µs in real time, far too short for task-spawning pools: the workers are
 //! started once and wait for work by spinning on an atomic epoch counter (with a CPU pause hint),
-//! falling back to `park` after a while without work (pause, slow motion) so that an idle engine does
-//! not keep cores busy. [`StepPool::run`] executes a closure on every worker and on the calling thread
+//! falling back to `park` after [`SPIN_BEFORE_PARK`] without work (rests of the real-time loop, pause,
+//! slow motion) so that an idle engine does not keep cores busy. [`StepPool::run`] executes a closure
+//! on every worker and on the calling thread
 //! and returns when all have finished: the job may therefore borrow from the caller's stack.
 //!
 //! The work split is fixed (each participant has its own share), so results are bit-for-bit
@@ -14,8 +15,17 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::{JoinHandle, Thread};
 
-/// Spin iterations before a worker parks (a few hundred microseconds).
-const SPIN_BEFORE_PARK: u32 = 200_000;
+/// Time a worker spins without work before it parks. It covers the gaps inside a step and between
+/// steps (microseconds) and a checkpoint clone of the four-cylinder engine (about 210 µs, Ryzen 5
+/// 5600X), but not the rests of the real-time loop (several ms once the audio ring is full), so
+/// that idle workers give their cores back to the interface. It used to be 200 000 iterations of the
+/// pause hint, 2.8 ms on that CPU: longer than the 1 ms naps of the real-time loop of the time, so
+/// the workers never parked.
+const SPIN_BEFORE_PARK: std::time::Duration = std::time::Duration::from_micros(300);
+
+/// Spin iterations between two clock reads (a clock read costs about 57 ns, 256 pause hints about
+/// 3.6 µs).
+const SPINS_PER_CLOCK_READ: u32 = 256;
 
 type Job = *const (dyn Fn(usize) + Sync);
 
@@ -106,6 +116,7 @@ fn worker(sh: Arc<Shared>, w: usize) {
     loop {
         // Wait for a new epoch.
         let mut spins = 0u32;
+        let mut since = std::time::Instant::now();
         loop {
             if sh.quit.load(Ordering::Relaxed) {
                 return;
@@ -116,7 +127,7 @@ fn worker(sh: Arc<Shared>, w: usize) {
                 break;
             }
             spins += 1;
-            if spins < SPIN_BEFORE_PARK {
+            if spins % SPINS_PER_CLOCK_READ != 0 || since.elapsed() < SPIN_BEFORE_PARK {
                 std::hint::spin_loop();
             } else {
                 sh.sleeping[w].store(true, Ordering::SeqCst);
@@ -125,6 +136,7 @@ fn worker(sh: Arc<Shared>, w: usize) {
                 }
                 sh.sleeping[w].store(false, Ordering::SeqCst);
                 spins = 0;
+                since = std::time::Instant::now();
             }
         }
         // SAFETY: published before the epoch increment we just observed with Acquire.

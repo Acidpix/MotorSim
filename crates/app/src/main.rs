@@ -91,6 +91,8 @@ struct App {
     history: VecDeque<HistorySample>,
     prefs: Prefs,
     last_frame: Instant,
+    /// CPU time of one interface frame, ms (smoothed).
+    frame_ms: f64,
     muted_all: bool,
     themed: bool,
     /// Series shown in the real-time plot.
@@ -158,6 +160,7 @@ impl App {
             history: VecDeque::new(),
             prefs: Prefs::load(),
             last_frame: Instant::now(),
+            frame_ms: 0.0,
             muted_all: std::env::args().any(|a| a == "--mute"), // `--mute`: start silent (tests, screenshots)
             themed: false,
             rt_series: [true; 5],
@@ -231,10 +234,26 @@ impl App {
                 return;
             }
         };
+        // The renderer is rebuilt with the model: it depends on the internal rate (a renderer
+        // left at the old rate plays the engine too slow or too fast) and on the source layout.
+        let renderer = match host::renderer(&model, &self.cfg, self.listener) {
+            Ok(r) => r,
+            Err(e) => {
+                self.settings_error = Some(e);
+                return;
+            }
+        };
+        let same_tracks = self.host.as_ref().is_some_and(|h| sim_audio::model::FrameRenderer::track_names(&renderer) == h.track_names);
         match &mut self.host {
-            Some(h) => {
-                h.geometry = model.geometry();
-                let _ = h.runtime.reset(model);
+            Some(h) if same_tracks => {
+                let (geometry, layout, dt) = (model.geometry(), sim_audio::model::SimModel::layout(&model), sim_audio::model::SimModel::dt(&model));
+                if let Err(e) = h.runtime.reset_with(model, Box::new(renderer)) {
+                    self.settings_error = Some(e.to_string());
+                    return;
+                }
+                h.geometry = geometry;
+                h.layout = layout;
+                h.dt = dt;
                 self.settings_error = None;
                 self.rebuild_pending = false;
                 self.throttle = self.cfg.throttle;
@@ -242,7 +261,12 @@ impl App {
                 self.starter_held = false;
                 self.auto_start = None;
             }
-            None => self.start_host(),
+            // Other tracks (mouths or turbos added or removed): new runtime and mixer.
+            _ => {
+                self.rebuild_pending = false;
+                self.settings_error = None;
+                self.start_host();
+            }
         }
     }
 
@@ -400,6 +424,7 @@ impl App {
             ctx.request_repaint();
             return;
         }
+        let frame_start = Instant::now();
         self.poll();
         self.handle_input(ctx);
         self.tick_auto_start();
@@ -435,7 +460,12 @@ impl App {
                 }
                 self.dock(ui);
             });
-        ctx.request_repaint();
+        let ms = frame_start.elapsed().as_secs_f64() * 1e3;
+        self.frame_ms += 0.1 * (ms - self.frame_ms);
+        // Telemetry arrives at about 60 Hz: drawing faster (high-refresh screens) only takes CPU
+        // from the simulation. Input and animations still repaint at once (egui does it), and the
+        // path tracer asks for its own repaints while it refines.
+        ctx.request_repaint_after(std::time::Duration::from_millis(16));
     }
 
     fn nav_bar(&mut self, ui: &mut egui::Ui) {
@@ -542,6 +572,21 @@ impl App {
                     sep(ui);
                     ui.label(format!("{}  × {:.2} temps réel", ic::GAUGE, s.rtf_achieved));
                     sep(ui);
+                    // Load of the simulation thread: near 100 % in real time, it barely keeps up and
+                    // the sound breaks up.
+                    let busy = s.mode == sim_audio::runtime::ModeKind::RealTime && s.sim_load > 0.97;
+                    let load_col = if busy { theme::WARN } else { theme::TEXT };
+                    ui.label(egui::RichText::new(format!("{}  Charge {:.0} %", ic::CPU, 100.0 * s.sim_load)).color(load_col))
+                        .on_hover_text(format!(
+                            "{}\n\nUne image de l'interface : {:.1} ms de calcul (hors carte graphique).",
+                            if busy {
+                                "La simulation n'arrive plus à suivre le temps réel : le son se hache. Baisser la fréquence interne, agrandir les mailles des conduits ou régler les fils de calcul (réglages Simulation), ou fermer des programmes."
+                            } else {
+                                "Part du temps où le fil de simulation calcule (le reste du temps, il attend la carte son)."
+                            },
+                            self.frame_ms
+                        ));
+                    sep(ui);
                 }
                 ui.label(format!("{}  {:.0} hPa", ic::CLOUD, self.cfg.ambient_pressure / 100.0));
                 sep(ui);
@@ -639,5 +684,59 @@ mod tests {
         app.apply_param("geometry.bore", 0.085);
         app.rebuild();
         assert!(app.settings_error.is_none(), "{:?}", app.settings_error);
+        // Changing the internal rate rebuilds the renderer at the new rate (it used to stay at the
+        // old one: the engine then played an octave off).
+        for mult in [2.0, 0.5, 1.0] {
+            app.apply_param("simulation.rate_multiplier", mult);
+            app.rebuild();
+            assert!(app.settings_error.is_none(), "{:?}", app.settings_error);
+            let h = app.host.as_ref().unwrap();
+            assert!((h.dt * mult * 48.0e3 - 1.0).abs() < 1e-9, "model dt {} for x{mult}", h.dt);
+            let fs = h.runtime.renderer_rate_hz().expect("rate");
+            assert!((fs * h.dt - 1.0).abs() < 1e-9, "renderer {fs} Hz, model dt {}", h.dt);
+        }
+    }
+    /// CPU cost of one interface frame (layout + tessellation, no GPU) for each workspace and each
+    /// pane on the four-cylinder preset, with the simulation running in real time. Measurement,
+    /// not a check: `cargo test --release -p app ui_frame_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn ui_frame_cost() {
+        let preset = concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/inline4_4t_si.toml");
+        let cfg = host::load_config(preset).expect("preset");
+        let mut app = App::new(cfg, false);
+        let ctx = egui::Context::default();
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1500.0, 900.0))),
+            ..Default::default()
+        };
+        let frame = |app: &mut App| {
+            let t = Instant::now();
+            let out = ctx.run(input(), |ctx| app.draw(ctx));
+            let _ = ctx.tessellate(out.shapes, out.pixels_per_point);
+            t.elapsed().as_secs_f64() * 1e3
+        };
+        let measure = |app: &mut App| {
+            for _ in 0..5 {
+                frame(app);
+            }
+            let v: Vec<f64> = (0..30).map(|_| { std::thread::sleep(std::time::Duration::from_millis(5)); frame(app) }).collect();
+            (v.iter().sum::<f64>() / v.len() as f64, v.iter().cloned().fold(0.0, f64::max))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        app.workspaces = Workspaces::default();
+        for w in Workspace::ALL {
+            app.workspaces.current = w;
+            let (mean, max) = measure(&mut app);
+            println!("workspace {:<16} {mean:6.2} ms mean, {max:6.2} ms max", format!("{w:?}"));
+        }
+        for p in dock::Pane::ALL {
+            app.workspaces.layouts[0] = egui_dock::DockState::new(vec![p]);
+            app.workspaces.current = Workspace::Home;
+            let (mean, max) = measure(&mut app);
+            println!("pane {:<20} {mean:6.2} ms mean, {max:6.2} ms max", format!("{p:?}"));
+        }
+        let s = app.host.as_ref().unwrap().runtime.stats();
+        println!("simulation: x{:.2} real time, {} underruns", s.rtf_achieved, s.underruns);
     }
 }

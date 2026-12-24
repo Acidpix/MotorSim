@@ -1,7 +1,7 @@
 //! Simulation host: engine model, renderer and real-time runtime (architecture §8).
 
 use sim_audio::engine_model::EngineModel;
-use sim_audio::model::SimModel;
+use sim_audio::model::{SimModel, SourceLayout};
 use sim_audio::physical::{AcousticOptions, PhysicalRenderer};
 use sim_audio::runtime::{NullOutput, Runtime, RuntimeConfig};
 use sim_core::engine::snapshot::EngineGeometry;
@@ -82,15 +82,23 @@ pub struct Host {
     pub runtime: Runtime<EngineModel>,
     /// Static geometry for drawing.
     pub geometry: EngineGeometry,
+    /// Acoustic sources of the running model (to rebuild the renderer for another listener).
+    pub layout: SourceLayout,
+    /// Internal time step of the running model, s (the renderer must be built for 1/dt).
+    pub dt: f64,
     /// Output track names.
     pub track_names: Vec<String>,
     /// Why the audio device is not used, if so.
     pub audio_error: Option<String>,
 }
 
-/// Physical renderer for the microphone at `listener`.
+/// Physical renderer for the microphone at `listener`, at the internal rate of `model`.
 pub fn renderer(model: &EngineModel, cfg: &EngineConfig, listener: Listener) -> Result<PhysicalRenderer, String> {
-    let layout = model.layout();
+    renderer_for(&model.layout(), model.dt(), cfg, listener)
+}
+
+/// Physical renderer for sources `layout` simulated with step `dt` (s), microphone at `listener`.
+pub fn renderer_for(layout: &SourceLayout, dt: f64, cfg: &EngineConfig, listener: Listener) -> Result<PhysicalRenderer, String> {
     let options = AcousticOptions {
         mic: listener.position(&layout.mouths),
         ambient_t: cfg.ambient_temperature,
@@ -98,7 +106,7 @@ pub fn renderer(model: &EngineModel, cfg: &EngineConfig, listener: Listener) -> 
         ground_z: -0.6,
         ..AcousticOptions::default()
     };
-    PhysicalRenderer::new(&layout, 1.0 / model.dt(), options).map_err(|e| e.to_string())
+    PhysicalRenderer::new(layout, 1.0 / dt, options).map_err(|e| e.to_string())
 }
 
 impl Host {
@@ -107,6 +115,8 @@ impl Host {
     pub fn start(cfg: &EngineConfig, audio: bool, listener: Listener) -> Result<Host, String> {
         let model = build_model(cfg)?;
         let geometry = model.geometry();
+        let layout = model.layout();
+        let dt = model.dt();
         let mut audio_error = None;
         let rc = RuntimeConfig { pa_per_full_scale: PA_FULL_SCALE, ..RuntimeConfig::default() };
         let mut runtime = None;
@@ -123,6 +133,6 @@ impl Host {
         };
         runtime.set_pa_per_full_scale(PA_FULL_SCALE);
         let track_names = runtime.track_names().to_vec();
-        Ok(Host { runtime, geometry, track_names, audio_error })
+        Ok(Host { runtime, geometry, layout, dt, track_names, audio_error })
     }
 }

@@ -134,6 +134,7 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
         ParamSpec { display_offset: 0.0, ..p("simulation.thermal_step", "Simulation", "Pas de la thermique des parois", "ms", 1e3, 1e-5, 1e-2, Rebuild, "Intervalle de calcul du réseau thermique (culasse, chemise, piston, soupapes, liquide, huile, parois des conduits). 1 ms en temps réel, 0,1 ms en mode précision.") },
         p("simulation.cell_scale", "Simulation", "Taille des mailles des conduits", "×", 1.0, crate::engine::config::MIN_CELL_SCALE, crate::engine::config::MAX_CELL_SCALE, Rebuild, "Facteur sur la longueur des mailles de tous les conduits. Le coût des conduits varie comme 1/facteur² : × 1,5 le divise par environ 2,2 (gros moteurs en temps réel), mais les ondes ne sont bien résolues que jusqu'à une fréquence divisée par le facteur (environ 1,2 kHz à l'admission et 1,6 kHz à l'échappement pour les presets à × 1)."),
         p("simulation.rate_multiplier", "Simulation", "Fréquence interne", "kHz", 48.0, crate::engine::config::MIN_RATE_MULTIPLIER, crate::engine::config::MAX_RATE_MULTIPLIER, Rebuild, "Fréquence du calcul physique, de 20 à 192 kHz. Plus basse : calcul moins coûteux (gros moteurs en temps réel), son limité à 0,45 × la fréquence, précision moindre (PMI à 20 kHz : -0,3 % sur le monocylindre, -3 % sur le 4 cylindres, par rapport à 48 kHz ; 48 kHz lui-même est à environ -1,7 % de la valeur extrapolée sur le 4 cylindres, voir l'étude de convergence). 48 kHz : défaut. Plus haute : plus fin, plus lent (hors ligne). 24, 48, 96 et 192 kHz utilisent des filtres exacts."),
+        ParamSpec { apply: Hot, ..count("simulation.threads", "Simulation", "Fils de calcul (0 = automatique)", 0.0, 16.0, "Nombre de fils qui calculent les conduits et les cylindres en parallèle. Résultats identiques au bit près quel que soit ce nombre ; seule la vitesse change. Automatique : un fil pour 30 cellules, de 3 à 8, en laissant deux fils logiques à l'audio et à l'interface (4 cylindres : 6). Moins de fils libère des cœurs pour l'interface et les autres programmes, mais chaque pas est plus long : surveiller la charge et le facteur temps réel dans la barre d'état.") },
     ];
     // Piston dome: offered when the roof leaves room for one and the crown has no bowl.
     let roof_h = cfg.chamber.max_roof_height();
@@ -251,6 +252,7 @@ pub fn get(cfg: &EngineConfig, id: &str) -> Option<f64> {
         "simulation.precision" => f64::from(u8::from(cfg.precision)),
         "heat.surface_split" => f64::from(u8::from(cfg.surface_split.is_some())),
         "simulation.valve_substeps" => f64::from(u8::from(cfg.valve_substeps)),
+        "simulation.threads" => cfg.threads as f64,
         "simulation.thermal_step" => cfg.thermal_step,
         "mixture.misfire" => f64::from(u8::from(cfg.misfire)),
         "diesel.cetane" => cfg.diesel.cetane,
@@ -490,6 +492,7 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
         "simulation.precision" => cfg.apply_precision(v >= 0.5),
         "heat.surface_split" => cfg.surface_split = (v >= 0.5).then_some(crate::engine::config::SURFACE_SPLIT_LITERATURE),
         "simulation.valve_substeps" => cfg.valve_substeps = v >= 0.5,
+        "simulation.threads" => cfg.threads = v.round().clamp(0.0, 16.0) as usize,
         "simulation.thermal_step" => cfg.thermal_step = v.clamp(1e-5, 1e-2),
         _ => {
             let (kind, name, field) = pipe_name(id).ok_or_else(|| format!("unknown parameter '{id}'"))?;
@@ -557,6 +560,7 @@ pub fn apply_hot(e: &mut Engine, id: &str, v: f64) -> bool {
         "starter.free_speed" => e.starter.free_speed = e.cfg.starter.free_speed,
         "starter.stall_torque" => e.starter.stall_torque = e.cfg.starter.stall_torque,
         "starter.battery_voltage" => e.starter.battery_voltage = e.cfg.starter.battery_voltage,
+        "simulation.threads" => e.set_threads(e.cfg.threads),
         "thermal.acceleration" => {
             e.walls.net.set_capacity_scale(e.cfg.thermal_acceleration);
             if let Some(d) = &mut e.ducts {
@@ -668,5 +672,20 @@ mod tests {
         set(&mut c, "chamber.dome_height", 0.0).unwrap();
         assert_eq!(c.chamber.crown, crate::head::chamber::PistonCrown::Flat);
         assert!(registry(&c).iter().any(|p| p.id == "chamber.dome_height"));
+    }
+
+    /// The thread count changes live (no rebuild): results do not depend on it.
+    #[test]
+    fn thread_count_is_hot() {
+        let mut e = Engine::new(cfg(), 2000.0 * std::f64::consts::TAU / 60.0).unwrap();
+        assert!(apply_hot(&mut e, "simulation.threads", 2.0));
+        assert_eq!(e.ducts.as_ref().unwrap().threads(), 2);
+        assert_eq!(get(&e.cfg, "simulation.threads").unwrap(), 2.0);
+        for _ in 0..50 {
+            e.step().unwrap();
+        }
+        assert!(apply_hot(&mut e, "simulation.threads", 1.0));
+        assert_eq!(e.ducts.as_ref().unwrap().threads(), 1);
+        e.step().unwrap();
     }
 }
