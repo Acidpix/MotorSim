@@ -26,6 +26,9 @@ pub enum CombustionKind {
     Wiebe,
     /// No combustion (motored engine).
     Motoring,
+    /// Compression ignition of the injected fuel (architecture §12): Hardenberg & Hase delay,
+    /// premixed Wiebe and mixing-controlled burning.
+    Diesel,
 }
 
 /// Thermal initial condition.
@@ -210,6 +213,8 @@ pub struct EngineConfig {
     pub phi: f64,
     /// Fuel delivery (architecture §23.3).
     pub fuel_system: FuelSystem,
+    /// Compression-ignition combustion parameters (used with [`CombustionKind::Diesel`]).
+    pub diesel: crate::combustion::diesel::DieselModel,
     /// A charge outside the flammability limits at the spark is not lit (misfire) [SE].
     pub misfire: bool,
     /// Combustion of fuel–air mixture in the ducts (backfire, afterfire, architecture §23.4) [SE].
@@ -310,15 +315,16 @@ impl EngineConfig {
             });
         }
 
-        let combustion = match t.choice_or("ignition.model", &["flame", "wiebe", "motoring"], "flame")?.as_str() {
+        let combustion = match t.choice_or("ignition.model", &["flame", "wiebe", "motoring", "diesel"], "flame")?.as_str() {
             "wiebe" => CombustionKind::Wiebe,
             "motoring" => CombustionKind::Motoring,
+            "diesel" => CombustionKind::Diesel,
             _ => CombustionKind::Flame,
         };
         let two_stroke_cycle = t.choice_or("engine.cycle", &["four_stroke", "two_stroke"], "four_stroke")? == "two_stroke";
         let min_bridge = Length::new(t.quantity_or("valves.min_bridge", Dim::Length, 3e-3)?);
         let n_plugs = t.count("ignition.n_plugs", 0, 4)?;
-        if combustion != CombustionKind::Motoring && n_plugs == 0 {
+        if !matches!(combustion, CombustionKind::Motoring | CombustionKind::Diesel) && n_plugs == 0 {
             return Err(PresetError::Invalid { key: "ignition.n_plugs".into(), msg: "a spark-ignition engine needs at least one plug".into() });
         }
         let (layout, intake_law, exhaust_law, two_stroke) = if two_stroke_cycle {
@@ -377,9 +383,13 @@ impl EngineConfig {
             (layout, law("intake")?, law("exhaust")?, None)
         };
 
-        // Only iso-octane in milestone 1 (n-dodecane arrives with the diesel, milestone 7).
-        t.choice_or("mixture.fuel", &["isooctane"], "isooctane")?;
-        let fuel = FuelSpec::isooctane();
+        let fuel = match t.choice_or("mixture.fuel", &["isooctane", "ndodecane"], "isooctane")?.as_str() {
+            "ndodecane" => FuelSpec::ndodecane(),
+            _ => FuelSpec::isooctane(),
+        };
+        if combustion == CombustionKind::Diesel && fuel.name != "n-dodecane" {
+            return Err(PresetError::Invalid { key: "mixture.fuel".into(), msg: "the diesel combustion model needs mixture.fuel = \"ndodecane\"".into() });
+        }
         let thermal_start = match t.choice_or("thermal.start", &["warm", "cold"], "warm")?.as_str() {
             "cold" => ThermalStart::Cold,
             _ => ThermalStart::Warm,
@@ -389,6 +399,9 @@ impl EngineConfig {
         let cycle_angle = if two_stroke.is_some() { std::f64::consts::TAU } else { 4.0 * std::f64::consts::PI };
         let (cylinders, arrangement) = parse_cylinders(&t, kin.bore.si(), cycle_angle)?;
         let n_cyl = cylinders.len();
+        if combustion != CombustionKind::Diesel && !t.has("ignition.advance") {
+            return Err(PresetError::Missing("ignition.advance".into()));
+        }
         let precision = bool_or(&t, "simulation.precision", false);
         let ducts = DuctSystem::from_table(&t, ambient, n_cyl)?;
         let fuel_system = FuelSystem::from_table(&t, ducts.as_ref(), ambient, fuel.rho_liquid)?;
@@ -406,7 +419,7 @@ impl EngineConfig {
             cd_intake: CdTable::default_intake(),
             cd_exhaust: CdTable::default_exhaust(),
             combustion,
-            advance: t.quantity("ignition.advance", Dim::Angle)?,
+            advance: t.quantity_or("ignition.advance", Dim::Angle, if combustion == CombustionKind::Diesel { 0.0 } else { f64::NAN })?,
             // Ignition systems retard the spark at cranking so that early combustion does not kick
             // the engine backwards (typical 5–10° BTDC; manufacturer advance curves, to verify).
             rev_limit: t.quantity_or("ignition.rev_limit", Dim::AngularVelocity, f64::INFINITY)?,
@@ -418,6 +431,14 @@ impl EngineConfig {
             octane: t.number_or("mixture.octane", 95.0)?,
             phi: t.number_or("mixture.phi", 1.0)?,
             fuel_system,
+            diesel: {
+                let d = crate::combustion::diesel::DieselModel::default();
+                crate::combustion::diesel::DieselModel {
+                    cetane: t.number_or("diesel.cetane", d.cetane)?,
+                    premixed_duration: t.quantity_or("diesel.premixed_duration", Dim::Angle, d.premixed_duration)?,
+                    ebu_constant: t.number_or("diesel.mixing_constant", d.ebu_constant)?,
+                }
+            },
             misfire: bool_or(&t, "mixture.misfire", true),
             duct_combustion: bool_or(&t, "mixture.duct_combustion", true),
             fuel,

@@ -1664,3 +1664,93 @@ Source principale : G.P. Blair, *The Basic Design of Two-Stroke Engines*, SAE, 1
   compresseur Roots (repris avec le diesel).
 - Flamme qui survit jusqu'à l'ouverture des transferts (retour de flamme dans le carter).
 - Lumières sur la vue 2D : le cycle et les phases s'affichent, mais pas les lumières.
+
+## 31. Notes d'implémentation — jalon 8 (diesel)
+
+### 31.1 Carburant n-dodécane
+
+- `mixture.fuel = "ndodecane"`, substitut du gazole. Données NIST WebBook :
+  - PCI du liquide 44,11 MJ/kg : ΔcH°(liquide) = −8086,0 kJ/mol (Prosen et Rossini 1945), moins la
+    condensation de 13 mol d'eau ;
+  - chaleur de vaporisation 61 kJ/mol, soit 358 kJ/kg ;
+  - c_p du liquide 375,3 J/(mol·K).
+  - Autres sources : densité 0,749 à 20 °C et limite inférieure d'inflammabilité 0,6 % en volume
+    (fiches de données de sécurité) ; limite supérieure non vérifiée, donc pas de limite riche.
+- c_p de la vapeur : ajustement par moindres carrés de la forme de Heywood sur les polynômes NASA de
+  la base Goos-Burcat-Ruscic (Burcat et Ruscic, ANL-05/20 ; entrée « N-C12H26 », données TRC) entre
+  300 et 1500 K. Écart maximal 1,3 %.
+- Les limites d'inflammabilité dépendent maintenant du carburant (iso-octane : ICSC 0496).
+
+### 31.2 Combustion par compression (`ignition.model = "diesel"`) [SE]
+
+- **Délai** — Hardenberg et Hase (1979, SAE 790493), recopié du guide théorique ANSYS CFX
+  (version 2025 R2, §7.16.3, éq. 7-108) :
+
+  τ = (0,36 + 0,22 S̄p)/(6 N) · exp[E_A (1/(R̃T) − 1/17 190) + (21,2/(p − 12,4))^0,63] s,
+  avec E_A = 618 840/(IC + 25) J/mol.
+
+  Les deux termes de l'exposant **s'additionnent** : la §12 de ce document les multipliait, ce qui
+  divisait le délai par environ deux. Le délai court depuis le début d'injection (intégrale ∫ dt/τ = 1
+  **[S]**). Pas d'allumage sous 12,4 bar. Indice de cétane 51 par défaut, minimum de la norme EN 590.
+  Au point de la §31.4 : délai de 9,5° vilebrequin (0,8 ms) à 2000 tr/min.
+- **Combustion prémélangée** : le carburant injecté pendant le délai brûle en prémélange. C'est la
+  borne physique de la fraction de prémélange. Elle remplace la corrélation de Watson, Pilley et
+  Marzouk, dont les constantes n'ont pas pu être vérifiées (article payant, jamais reproduit dans une
+  source lisible). Loi de Wiebe (a = 5, m = 2) depuis le début de combustion ; sa durée (10° par
+  défaut) n'a pas de source vérifiée.
+- **Combustion de diffusion** : modèle de dissipation des tourbillons de Magnussen et Hjertager
+  (1977), ṁ_f = A (u′/l_T) min(m_carburant, m_air/AFR_st), avec A = 4 et la turbulence du modèle
+  existant. La turbulence créée par le jet de carburant n'est pas représentée **[S]**.
+- **Cylindre** : une seule zone pendant la combustion **[S]**, comme l'analyse diesel classique
+  (Heywood §14.4). Le modèle à deux zones suppose une zone imbrûlée comprimée de façon isentropique,
+  ce que l'injection pendant la combustion fausserait. Le carburant brûle avec son air
+  stœchiométrique, en conversion de lots à énergie constante. Raté si le délai n'est pas atteint
+  avant la fin du cycle.
+
+### 31.3 Injection et régulation
+
+- Injection directe à rampe commune (loi d'orifice et temps mort du jalon 6). Injection pilote
+  optionnelle (masse, avance sur la principale).
+- **Commande par quantité** (`fuel_system.control = "quantity"`) :
+  - la pédale fixe la fraction de la quantité de pleine charge ;
+  - le régulateur coupe linéairement entre le régime nominal et le ralenti haut ;
+  - un régulateur de ralenti proportionnel **[S]** remonte la quantité sous le régime de ralenti ;
+  - la limite de fumée (λ ≥ 1,4 par défaut, illustratif) s'applique sur l'air du cycle précédent.
+
+### 31.4 Preset et résultats
+
+- `single_cylinder_4t_diesel.toml` : monocylindre générique atmosphérique de 0,5 L à injection
+  directe, taux de compression 18, piston à bol (45 × 15 mm), rampe à 800 bar.
+  - Valeurs illustratives : soupapes, injecteur, inerties, démarreur.
+  - Début d'injection 3° avant le PMH, au maximum de PMI à 2000 tr/min en pleine charge [calé] :
+    mi-combustion à 10° après le PMH, pression maximale 98 bar.
+- **Résultats** (pleine charge à la limite de fumée, richesse 0,71) :
+
+  | Régime | PME | CSE | Rendement volumétrique | Mi-combustion | p_max |
+  |---|---|---|---|---|---|
+  | 1200 tr/min | 7,64 bar | 225 g/kWh | 0,86 | 6,5° | 112 bar |
+  | 2000 tr/min | 7,75 bar | 211 g/kWh | 0,81 | 10° | 98 bar |
+  | 3000 tr/min | 7,16 bar | 224 g/kWh | 0,79 | 15° | 71 bar |
+  | 3600 tr/min | 5,99 bar | 250 g/kWh | 0,74 | 18° | 60 bar |
+
+  À 2000 tr/min la PME et la CSE tombent dans les plages de la §15 pour un diesel atmosphérique à
+  injection directe (7 à 9 bar, 200 à 240 g/kWh). À haut régime la combustion devient tardive : le
+  début d'injection est fixe, sans courbe d'avance **[S]**.
+- **Autres essais** :
+  - un indice de cétane plus faible retarde la combustion (à 3° avant le PMH, la pression maximale
+    baisse alors) ;
+  - pédale relâchée, le régulateur tient le moteur vers 980 tr/min pour une consigne de 850 (écart
+    d'un régulateur proportionnel) ;
+  - le moteur démarre au démarreur avec un couple de calage de 300 N·m (illustratif) ; avec 150 N·m,
+    le démarreur calait sur la première compression, partie du PMB sans élan ;
+  - masse et énergie conservées à 10⁻¹² près.
+- **Coût** : 0,45 fois le temps réel à 96 kHz sur une machine chargée, comme les autres
+  monocylindres.
+
+### 31.5 Non représenté
+
+- Spray : pénétration, évaporation, mur du bol.
+- Combustion à deux zones ; NOx et suies.
+- Courbe d'avance à l'injection.
+- Régulateur avec intégrale.
+- Deux temps diesel uniflux et compresseur Roots, reportés au jalon turbo.

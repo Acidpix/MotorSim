@@ -198,6 +198,41 @@ pub struct Carburettor {
     pub pump_volume: f64,
 }
 
+/// Diesel quantity control (architecture §12): the pedal sets the injected quantity, limited by the
+/// smoke limit and cut by the governor above rated speed; an idle governor holds the idle speed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct QuantityControl {
+    /// Full-load quantity per cylinder and cycle, kg.
+    pub full_load: f64,
+    /// Smallest excess-air ratio allowed (smoke limit), on the air of the cylinder's previous cycle.
+    pub smoke_lambda: f64,
+    /// Idle speed held by the idle governor, rad/s.
+    pub idle_speed: f64,
+    /// Rated speed, from which the governor cuts the quantity, rad/s.
+    pub rated_speed: f64,
+    /// High idle speed (zero quantity), rad/s.
+    pub high_idle_speed: f64,
+    /// Idle governor gain: quantity (fraction of full load) per relative speed deficit.
+    pub idle_gain: f64,
+}
+
+impl QuantityControl {
+    /// Quantity (kg) for the pedal position `pedal` (0..1) at speed `omega` (rad/s), with the air of
+    /// the previous cycle `air` (kg) and the stoichiometric air/fuel ratio `afr`.
+    pub fn quantity(&self, pedal: f64, omega: f64, air: f64, afr: f64) -> f64 {
+        let w = omega.abs();
+        let droop = ((self.high_idle_speed - w) / (self.high_idle_speed - self.rated_speed).max(1e-9)).clamp(0.0, 1.0);
+        let mut q = pedal.clamp(0.0, 1.0) * self.full_load * droop;
+        // Proportional idle governor **[S]** (no integral action).
+        let deficit = ((self.idle_speed - w) / self.idle_speed).max(0.0);
+        q = q.max((self.idle_gain * deficit).min(1.0) * self.full_load);
+        if air > 0.0 {
+            q = q.min(air / (afr * self.smoke_lambda));
+        }
+        q
+    }
+}
+
 /// Fuel system of an engine.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FuelSystem {
@@ -216,6 +251,10 @@ pub struct FuelSystem {
     /// Open-loop pulse width, s; `None`: the control unit aims at the preset equivalence ratio
     /// from the air of the cylinder's previous cycle (ideal air estimate **[S]**).
     pub pulse_width: Option<f64>,
+    /// Diesel quantity control (replaces the richness target).
+    pub quantity: Option<QuantityControl>,
+    /// Pilot injection: crank angle before the main start (rad) and mass (kg).
+    pub pilot: Option<(f64, f64)>,
     /// Deceleration fuel cut: no injection with the throttle released above `fuel_cut_speed`.
     pub fuel_cut: bool,
     /// Speed above which the deceleration fuel cut applies, rad/s.
@@ -253,6 +292,8 @@ impl FuelSystem {
             rail_pressure: 3e5,
             start_of_injection: 0.0,
             pulse_width: None,
+            quantity: None,
+            pilot: None,
             fuel_cut: false,
             fuel_cut_speed: f64::INFINITY,
             film: WallFilm { x: 0.0, tau: 0.1 },
@@ -324,6 +365,24 @@ impl FuelSystem {
                     t.quantity_or("fuel_system.start_of_injection", Dim::Angle, if direct { 60f64.to_radians() + std::f64::consts::PI * 2.0 } else { 0.5 * std::f64::consts::PI })?
                         .rem_euclid(4.0 * std::f64::consts::PI);
                 fs.pulse_width = if t.has("fuel_system.pulse_width") { Some(t.quantity("fuel_system.pulse_width", Dim::Time)?) } else { None };
+                if t.choice_or("fuel_system.control", &["richness", "quantity"], "richness")? == "quantity" {
+                    let rpm = std::f64::consts::TAU / 60.0;
+                    fs.quantity = Some(QuantityControl {
+                        full_load: t.quantity("fuel_system.full_load_quantity", Dim::Mass)?,
+                        // Smoke limit: no checked source for a value; illustrative 1.4 [SE].
+                        smoke_lambda: t.number_or("fuel_system.smoke_lambda", 1.4)?,
+                        idle_speed: t.quantity_or("fuel_system.idle_speed", Dim::AngularVelocity, 800.0 * rpm)?,
+                        rated_speed: t.quantity_or("fuel_system.rated_speed", Dim::AngularVelocity, 3600.0 * rpm)?,
+                        high_idle_speed: t.quantity_or("fuel_system.high_idle_speed", Dim::AngularVelocity, 4000.0 * rpm)?,
+                        idle_gain: t.number_or("fuel_system.idle_gain", 3.0)?,
+                    });
+                }
+                if t.has("fuel_system.pilot_mass") {
+                    fs.pilot = Some((
+                        t.quantity_or("fuel_system.pilot_separation", Dim::Angle, 15f64.to_radians())?,
+                        t.quantity("fuel_system.pilot_mass", Dim::Mass)?,
+                    ));
+                }
             }
         }
         Ok(fs)

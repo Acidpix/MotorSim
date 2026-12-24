@@ -194,6 +194,16 @@ pub const ISOOCTANE_CP: FuelCpFit = FuelCpFit {
     t_max: 1500.0,
 };
 
+/// n-Dodecane (C₁₂H₂₆) vapour, diesel surrogate: least-squares fit of the Heywood form to the NASA
+/// polynomials of the Goos–Burcat–Ruscic thermochemical database (Burcat & Ruscic, ANL-05/20; entry
+/// "N-C12H26 DODECANE", TRC data to 1000 K, Wilhoit extrapolation) over 300–1500 K; largest deviation
+/// 1.3 % (fit script in the architecture notes, §31).
+pub const NDODECANE_CP: FuelCpFit = FuelCpFit {
+    a: [-23.89593, 351.38159, -236.26967, 59.48105, 0.36951],
+    t_min: 300.0,
+    t_max: 1500.0,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,6 +236,17 @@ mod tests {
             assert!((a - b).abs() < 2e-3 * a);
             let (a, b) = (p.h_r(999.999_999), p.h_r(1000.0));
             assert!((a - b).abs() < 2e-3 * a.abs().max(1000.0));
+        }
+    }
+
+    #[test]
+    fn ndodecane_fit_matches_burcat() {
+        // Burcat NASA low-range polynomial at 298.15 K and 500 K (cp/R) → 278.3 and 424.7 J/(mol·K).
+        let lo = [2.13264480E+01, -3.86394002E-02, 3.99476113E-04, -5.06681097E-07, 2.00697878E-10];
+        let cp = |t: f64| R_UNIVERSAL / 1000.0 * (lo[0] + t * (lo[1] + t * (lo[2] + t * (lo[3] + t * lo[4]))));
+        for t in [300.0, 500.0, 800.0] {
+            let fit = NDODECANE_CP.cp_molar(t) / 1000.0;
+            assert!((fit / cp(t) - 1.0).abs() < 0.0135, "{t}: {fit} vs {}", cp(t));
         }
     }
 

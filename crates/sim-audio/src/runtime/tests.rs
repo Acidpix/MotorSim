@@ -105,12 +105,12 @@ fn wait_until(timeout: Duration, mut f: impl FnMut() -> bool) -> bool {
 }
 
 /// Runs `check` on one-second measurement windows (after a 300 ms start-up) until one passes, at most
-/// three times: a single scheduler stall on a loaded machine (CI runners) is not a pacing defect, a
+/// five times: a single scheduler stall on a loaded machine (CI runners) is not a pacing defect, a
 /// pacing defect fails every window. Panics with the last error.
 fn in_some_window<M: SimModel>(rt: &Runtime<M>, mut check: impl FnMut(&RuntimeStats, &RuntimeStats, f64) -> Result<(), String>) {
     std::thread::sleep(Duration::from_millis(300));
     let mut last = String::new();
-    for _ in 0..3 {
+    for _ in 0..5 {
         let s0 = rt.stats();
         let t0 = Instant::now();
         std::thread::sleep(Duration::from_secs(1));

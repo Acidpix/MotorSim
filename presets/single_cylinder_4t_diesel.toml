@@ -1,0 +1,217 @@
+# Diesel reference preset (milestone 8): generic naturally aspirated direct-injection single
+# cylinder, 0.5 L, common-rail injection, bowl-in-piston chamber. Values without a source are marked
+# "illustrative"; ranges from Heywood 1988 where quoted (architecture §15).
+
+name = "Single-cylinder 4T diesel 500 cc DI, naturally aspirated (generic)"
+
+[geometry]
+bore = "86 mm"
+stroke = "86 mm"
+rod_length = "143 mm"
+pin_offset = "0 mm"
+compression_ratio = 18.0        # DI diesels 15-22 (Heywood 1988 §1.8, architecture §12)
+
+[chamber]
+roof = "flat"
+crown = "bowl"                  # bowl in the piston: clearance 29.4 cc, bowl 23.9 cc, squish gap 0.95 mm
+bowl_diameter = "45 mm"         # illustrative
+bowl_depth = "15 mm"
+
+[valves]
+n_intake = 1
+n_exhaust = 1
+intake_diameter = "38 mm"       # illustrative two-valve head
+exhaust_diameter = "33 mm"
+intake_valve_mass = "70 g"
+exhaust_valve_mass = "60 g"
+min_bridge = "3 mm"
+intake_opening = "345 deg"      # small overlap (diesel), illustrative
+intake_duration = "250 deg"
+intake_max_lift = "10 mm"
+exhaust_opening = "125 deg"
+exhaust_duration = "250 deg"
+exhaust_max_lift = "9.5 mm"
+lash = "0.20 mm"
+ramp_height = "0.30 mm"
+ramp_duration = "20 deg"
+
+[ignition]
+model = "diesel"
+n_plugs = 0
+knock = false
+cyclic_variability = 0.05       # illustrative
+
+[mixture]
+fuel = "ndodecane"
+octane = 95                     # unused
+misfire = true
+duct_combustion = true
+
+[diesel]
+cetane = 51                     # EN 590 minimum
+premixed_duration = "10 deg"    # illustrative (no checked source) [SE]
+mixing_constant = 4.0           # Magnussen & Hjertager 1977
+
+[fuel_system]
+type = "direct_injection"
+injector_flow = "600 cc/min"    # static flow at the rated pressure difference (illustrative)
+injector_rated_pressure = "100 bar"
+rail_pressure = "800 bar"       # common rail (illustrative)
+dead_time = "0.3 ms"            # illustrative
+start_of_injection = "717 deg"  # 3° BTDC: highest IMEP at 2000 rpm full load (MBT) [calibrated]
+control = "quantity"
+full_load_quantity = "0.024 g"  # per cycle: air ≈ 0.50 g at λ 1.4
+smoke_lambda = 1.4              # illustrative [SE]
+idle_speed = "850 rpm"
+rated_speed = "3600 rpm"
+high_idle_speed = "3900 rpm"
+
+[inertia]
+flywheel = "0.15 kg*m2"         # illustrative (heavy flywheel of a single-cylinder diesel)
+reciprocating_mass = "750 g"
+
+[boundaries]
+ambient_pressure = "1.0 atm"
+
+[controls]
+throttle = 1.0                  # pedal: 1 = full-load quantity
+idle_throttle = 0.0
+
+[starter]
+free_speed = "300 rpm"
+stall_torque = "300 N*m"        # illustrative: must pass a CR-18 compression from rest
+nominal_voltage = "12.7 V"
+battery_voltage = "12.7 V"
+decompressor = false
+
+[[pipe]]
+name = "snorkel"
+length = "150 mm"
+diameter = "38 mm"
+dx = "16 mm"
+heat = "adiabatic"              # plastic duct: negligible heat exchange [S]
+friction = "blasius"
+
+[[volume]]
+name = "airbox"
+volume = "6 L"                  # ~12 x displacement, usual for single-cylinder airboxes
+
+[[pipe]]
+name = "inlet_duct"
+length = "80 mm"
+diameter = "42 mm"
+dx = "16 mm"
+wall = "aluminium"
+wall_thickness = "3 mm"
+
+[[pipe]]
+name = "runner"
+length = "180 mm"
+diameter_left = "42 mm"
+diameter_right = "40 mm"
+dx = "16 mm"
+wall = "aluminium"
+wall_thickness = "3 mm"
+
+[[pipe]]
+name = "intake_port"
+length = "90 mm"
+# Siamese port feeding both valves: area ~1.0-1.2 x the two valve throats (0.87 d_v each),
+# usual port sizing rule (Heywood 1988 §6.3; Blair 1999 ch. 6).
+diameter_left = "40 mm"
+diameter_right = "38 mm"
+dx = "16 mm"
+heat = "caton_heywood"
+head_port = "intake"            # wall = head intake-port node of the engine thermal model
+
+[[link]]
+type = "open"
+port = "snorkel:left"
+track = "intake"
+end_correction = true
+x = "0.25 m"
+y = "0.45 m"
+z = "0.20 m"
+
+[[link]]
+type = "volume"
+volume = "airbox"
+port = "snorkel:right"
+
+[[link]]
+type = "volume"
+volume = "airbox"
+port = "inlet_duct:left"
+loss = 0.05                     # bell-mouthed entry, K ~ 0.03-0.05 (Idelchik, Handbook of Hydraulic Resistance, §3)
+
+[[link]]
+type = "junction"               # no throttle: the diesel is governed by the injected quantity
+ports = ["inlet_duct:right", "runner:left"]
+
+[[link]]
+type = "junction"
+ports = ["runner:right", "intake_port:left"]
+
+[[link]]
+type = "valves"
+kind = "intake"
+port = "intake_port:right"
+
+# ---------------------------------------------------------------- exhaust -------------
+# 2 valves -> head port -> header -> tailpipe -> open end (no silencer before milestone 5).
+[[pipe]]
+name = "exhaust_port"
+length = "80 mm"
+diameter_left = "34 mm"
+diameter_right = "36 mm"
+dx = "30 mm"
+heat = "caton_heywood"
+head_port = "exhaust"
+initial_temperature = "700 K"
+
+[[pipe]]
+name = "header"
+length = "650 mm"
+diameter = "40 mm"
+dx = "30 mm"
+wall = "steel"
+wall_thickness = "1.2 mm"
+initial_temperature = "650 K"
+
+[[pipe]]
+name = "tailpipe"
+length = "450 mm"
+diameter = "45 mm"
+dx = "30 mm"
+wall = "stainless"
+wall_thickness = "1.0 mm"
+initial_temperature = "550 K"
+
+[[link]]
+type = "valves"
+kind = "exhaust"
+port = "exhaust_port:left"
+
+[[link]]
+type = "junction"
+ports = ["exhaust_port:right", "header:left"]
+
+[[link]]
+type = "junction"
+ports = ["header:right", "tailpipe:left"]
+
+[[link]]
+type = "open"
+port = "tailpipe:right"
+track = "exhaust"
+end_correction = true
+x = "-0.70 m"
+y = "-0.30 m"
+z = "0.15 m"
+
+[thermal]
+start = "warm"
+ambient_temperature = "25 degC"
+
+[simulation]
+rate_multiplier = 2             # 96 kHz

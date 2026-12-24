@@ -227,6 +227,8 @@ struct Aux {
     p_cc: f64,
     /// Two-stroke: work rate of the piston on the crankcase gas, `p_cc dV/dt`, W.
     cc_work: f64,
+    /// Compression ignition: fuel burning rate, kg/s.
+    diesel_burn: f64,
     /// Effective intake / exhaust valve area, m² (ducted engines).
     port_area: [f64; 2],
     /// Burn-rate limiter active (count).
@@ -257,6 +259,7 @@ impl Aux {
             sr_rate: 0.0,
             p_cc: CRANKCASE_PRESSURE,
             cc_work: 0.0,
+            diesel_burn: 0.0,
             port_area: [0.0; 2],
             burn_limited: 0,
             outflow_limited: 0,
@@ -290,6 +293,7 @@ impl Aux {
         r.sr_rate = 0.5 * (a.sr_rate + b.sr_rate);
         r.p_cc = 0.5 * (a.p_cc + b.p_cc);
         r.cc_work = 0.5 * (a.cc_work + b.cc_work);
+        r.diesel_burn = 0.5 * (a.diesel_burn + b.diesel_burn);
         r.fuel_h = 0.5 * (a.fuel_h + b.fuel_h);
         r
     }
@@ -564,6 +568,9 @@ struct Cyl {
     scav_sr: f64,
     scav_net: f64,
     scav_res: Composition,
+    /// Second injection pulse (diesel pilot) and the compression-ignition state.
+    pulse2: Pulse,
+    dsl: crate::combustion::diesel::DieselState,
 }
 
 /// Fuel delivery state of the engine.
@@ -883,6 +890,8 @@ impl Engine {
                 scav_sr: 0.0,
                 scav_net: 0.0,
                 scav_res: [0.0, 0.0, 1.0],
+                pulse2: Pulse::default(),
+                dsl: Default::default(),
             });
         }
         let phases: Vec<f64> = cyl.iter().map(|c| c.phase).collect();
@@ -1408,7 +1417,7 @@ impl Engine {
                     dmb = cy.comb.wiebe.rate(local) * omega * cy.comb.m_charge;
                     dme = dmb;
                 }
-                CombustionKind::Motoring => dmb = 0.0,
+                CombustionKind::Motoring | CombustionKind::Diesel => dmb = 0.0,
             }
             if cy.comb.knocking {
                 dmb += mu / KNOCK_BURN_TIME;
@@ -1430,6 +1439,39 @@ impl Engine {
                 d.st.mb[k] += prod[k] * dmb;
             }
             d.m_e = dme;
+        }
+
+        // --- Compression ignition: premixed and mixing-controlled burning (single zone) ---
+        if self.cfg.combustion == CombustionKind::Diesel && cy.dsl.ignited {
+            let dm = &self.cfg.diesel;
+            let mu = &x.st.mu;
+            let afr = gas.afr_st;
+            // Premixed charge along its Wiebe law from the start of combustion.
+            let wiebe = Wiebe { start: Angle::new(cy.dsl.soc), duration: Angle::new(dm.premixed_duration), ..Wiebe::default() };
+            let pre_left = (cy.dsl.premixed - x.m_e).max(0.0);
+            let mut r_pre = (cy.dsl.premixed * wiebe.rate(local) * omega).max(0.0);
+            if pre_left <= 0.0 {
+                r_pre = 0.0;
+            }
+            // Mixing-controlled: eddy dissipation of the fuel outside the premixed pool.
+            let rho = x.st.mass() / v;
+            let turb: &TurbulenceModel = &self.cfg.turbulence;
+            let u_p = turb.u_prime(sp, rho, cy.rho_ivc) * cy.comb.u_factor;
+            let l_t = turb.integral_scale(v / kin.piston_area(), rho, cy.rho_ivc);
+            let avail = (mu[FUEL] - pre_left).max(0.0).min(mu[AIR] / afr);
+            let r_mix = dm.ebu_constant * u_p / l_t.max(1e-6) * avail;
+            let mut r = r_pre + r_mix;
+            // Never more than the burnable fuel, and at most half of it per step (as the SI limiter).
+            let burnable = mu[FUEL].min(mu[AIR] / afr).max(0.0);
+            if r > 0.5 * burnable / self.dt {
+                r = 0.5 * burnable / self.dt;
+                aux.burn_limited += 1;
+            }
+            d.st.mu[AIR] -= r * afr;
+            d.st.mu[FUEL] -= r;
+            d.st.mu[BURNED] += r * (1.0 + afr);
+            d.m_e = r_pre.min(r);
+            aux.diesel_burn = r;
         }
 
         // --- Wall heat (Woschni) ---
@@ -1520,7 +1562,7 @@ impl Engine {
             FuelSystemKind::PortInjection | FuelSystemKind::DirectInjection => {
                 let direct = matches!(fs.kind, FuelSystemKind::DirectInjection);
                 for (c, cy) in self.cyl.iter_mut().enumerate() {
-                    let open = cy.pulse.advance(dt);
+                    let open = cy.pulse.advance(dt) + cy.pulse2.advance(dt);
                     let dp = if direct { fs.rail_pressure - cy.th.p } else { fs.rail_pressure };
                     let m = fs.injector.mass_rate(dp) * open;
                     self.fuel.delivered += m;
@@ -1898,6 +1940,8 @@ impl Engine {
         self.totals.enthalpy_in += (a.h_in[0] + a.h_in[1] + a.fuel_h) * dt;
         self.totals.mass_in[FUEL] += a.fuel_in * dt;
         cy.acc.fuel_direct += a.fuel_in * dt;
+        cy.dsl.injected += a.fuel_in * dt;
+        cy.dsl.burned += a.diesel_burn * dt;
         self.totals.work += a.work * dt;
         self.totals.wall_heat += a.q_total * dt;
         cy.acc.work += a.work * dt;
@@ -2074,8 +2118,41 @@ impl Engine {
                     0.8 * self.cfg.intake.p / (self.gas.r(&[1.0, 0.0, 0.0]) * self.cfg.intake.t) * self.cfg.kin.displacement()
                 });
                 let dp = if direct { fs.rail_pressure - cy.th.p } else { fs.rail_pressure };
-                let width = fs.pulse_width.unwrap_or_else(|| fs.injector.pulse_width(air * self.cfg.phi / self.gas.afr_st, dp));
+                let mass = match &fs.quantity {
+                    Some(q) => {
+                        let pedal = self.ducts.as_ref().map(|d| d.throttle).unwrap_or(self.cfg.throttle);
+                        let total = q.quantity(pedal, omega, cy.last.map(|l| l.air_mass).unwrap_or(0.0), self.gas.afr_st);
+                        (total - fs.pilot.map(|p| p.1).unwrap_or(0.0)).max(0.0)
+                    }
+                    None => air * self.cfg.phi / self.gas.afr_st,
+                };
+                let width = fs.pulse_width.unwrap_or_else(|| fs.injector.pulse_width(mass, dp));
                 cy.pulse = Pulse::start(width, fs.injector.dead_time);
+                if width > 0.0 && !cy.dsl.delay_active {
+                    cy.dsl.delay_active = true;
+                }
+            }
+        }
+        // Pilot injection (direct injection), ahead of the main start.
+        if let (FuelSystemKind::DirectInjection, Some((sep, m_pilot))) = (&fs.kind, fs.pilot) {
+            if self.crossed(t0, t1, fs.start_of_injection - sep) && m_pilot > 0.0 {
+                let width = fs.injector.pulse_width(m_pilot, fs.rail_pressure - cy.th.p);
+                cy.pulse2 = Pulse::start(width, fs.injector.dead_time);
+                cy.dsl.delay_active = true;
+            }
+        }
+        // Compression ignition: Hardenberg & Hase delay integral from the start of injection.
+        if self.cfg.combustion == CombustionKind::Diesel && cy.dsl.delay_active && !cy.dsl.ignited && cy.dsl.injected > 0.0 {
+            let rpm = omega.abs() * 60.0 / TAU;
+            let sp = self.cfg.kin.mean_piston_speed(omega.abs());
+            cy.dsl.delay += self.dt / crate::combustion::diesel::hardenberg_hase_delay(cy.th.p, cy.th.t_u, sp, rpm, self.cfg.diesel.cetane);
+            if cy.dsl.delay >= 1.0 && self.ignition {
+                cy.dsl.ignited = true;
+                cy.dsl.soc = t1; // same (unwrapped) local frame as the derivative's angle
+                cy.dsl.premixed = cy.dsl.injected;
+                cy.x.m_e = 0.0;
+                cy.after_spark = true;
+                cy.comb.u_factor = (self.cfg.cyclic_variability * normal(&mut cy.rng)).exp();
             }
         }
 
@@ -2112,11 +2189,12 @@ impl Engine {
             cy.knock.reset();
             cy.after_spark = false;
             cy.flame_alive = false;
+            cy.dsl = Default::default();
             cy.acc.residual = y[BURNED];
         }
 
         // Spark.
-        if self.cfg.combustion != CombustionKind::Motoring
+        if !matches!(self.cfg.combustion, CombustionKind::Motoring | CombustionKind::Diesel)
             && self.ignition
             && omega < self.cfg.rev_limit
             && self.crossed(t0, t1, self.cycle - self.cfg.effective_advance(omega))
@@ -2162,7 +2240,18 @@ impl Engine {
 
         // Cylinder cycle boundary at its gas-exchange TDC (360° after its firing TDC); the trace of
         // the step crossing it starts the new cycle trace (see `trace_point`).
+        if self.cfg.combustion == CombustionKind::Diesel && cy.dsl.ignited && cy.dsl.injected > 0.0 && t1 - cy.dsl.soc < PI {
+            let xb = cy.dsl.burned / cy.dsl.injected;
+            for (i, lim) in [0.1, 0.5, 0.9].iter().enumerate() {
+                if cy.acc.burn_angles[i].is_none() && xb >= *lim {
+                    cy.acc.burn_angles[i] = Some(self.angle_deg(t1));
+                }
+            }
+        }
         if self.crossed(t0, t1, self.cycle_boundary) {
+            if self.cfg.combustion == CombustionKind::Diesel && cy.dsl.injected > 0.0 && !cy.dsl.ignited {
+                cy.acc.misfire = true;
+            }
             self.finish_cylinder_cycle(cy);
             cy.cycle_closed = true;
         }

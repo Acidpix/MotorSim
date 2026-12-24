@@ -146,6 +146,16 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
             }
         }
     }
+    if cfg.combustion == crate::engine::config::CombustionKind::Diesel {
+        r.retain(|p| !matches!(p.id.as_str(), "ignition.advance" | "ignition.cranking_advance" | "ignition.rev_limit" | "ignition.n_plugs" | "mixture.octane"));
+        r.push(p("diesel.cetane", "Diesel", "Indice de cétane", "", 1.0, 30.0, 80.0, Hot, "Délai d'auto-inflammation de Hardenberg et Hase : un indice plus élevé raccourcit le délai (EN 590 : au moins 51)."));
+        r.push(p("diesel.premixed_duration", "Diesel", "Durée de la combustion prémélangée", "°", DEG, 2f64.to_radians(), 40f64.to_radians(), Hot, "Durée de la loi de Wiebe du carburant injecté pendant le délai [SE] (valeur illustrative, sans source vérifiée)."));
+        r.push(p("diesel.mixing_constant", "Diesel", "Constante de mélange", "", 1.0, 0.5, 20.0, Hot, "Constante A du modèle de dissipation des tourbillons (Magnussen et Hjertager 1977 : 4) [SE]."));
+        if cfg.fuel_system.quantity.is_some() {
+            r.push(p("fuel_system.full_load_quantity", "Diesel", "Débit de pleine charge", "mg/cycle", 1e6, 1e-6, 200e-6, Hot, "Quantité injectée par cylindre et par cycle pédale à fond, avant la limite de fumée."));
+            r.push(p("fuel_system.smoke_lambda", "Diesel", "Limite de fumée (λ)", "", 1.0, 1.0, 3.0, Hot, "Excès d'air minimal, sur l'air du cycle précédent [SE]."));
+        }
+    }
     use crate::fuel::FuelSystemKind as K;
     let fs = &cfg.fuel_system;
     if let K::Carburettor(_) = fs.kind {
@@ -232,6 +242,9 @@ pub fn get(cfg: &EngineConfig, id: &str) -> Option<f64> {
         "simulation.valve_substeps" => f64::from(u8::from(cfg.valve_substeps)),
         "simulation.thermal_step" => cfg.thermal_step,
         "mixture.misfire" => f64::from(u8::from(cfg.misfire)),
+        "diesel.cetane" => cfg.diesel.cetane,
+        "diesel.premixed_duration" => cfg.diesel.premixed_duration,
+        "diesel.mixing_constant" => cfg.diesel.ebu_constant,
         "mixture.duct_combustion" => f64::from(u8::from(cfg.duct_combustion)),
         id if id.starts_with("fuel_system.") => fuel_get(cfg, id)?,
         "two_stroke.crankcase_compression_ratio" => {
@@ -297,6 +310,8 @@ fn fuel_get(cfg: &EngineConfig, id: &str) -> Option<f64> {
         "fuel_system.film_time_constant" => fs.film.tau,
         "fuel_system.fuel_cut" => f64::from(u8::from(fs.fuel_cut)),
         "fuel_system.fuel_cut_speed" => fs.fuel_cut_speed,
+        "fuel_system.full_load_quantity" => fs.quantity.as_ref()?.full_load,
+        "fuel_system.smoke_lambda" => fs.quantity.as_ref()?.smoke_lambda,
         _ => return None,
     })
 }
@@ -325,6 +340,8 @@ fn fuel_set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
         "fuel_system.film_time_constant" => fs.film.tau = v.max(1e-4),
         "fuel_system.fuel_cut" => fs.fuel_cut = v >= 0.5,
         "fuel_system.fuel_cut_speed" => fs.fuel_cut_speed = v.max(0.0),
+        "fuel_system.full_load_quantity" => fs.quantity.as_mut().ok_or("no quantity control")?.full_load = v.max(0.0),
+        "fuel_system.smoke_lambda" => fs.quantity.as_mut().ok_or("no quantity control")?.smoke_lambda = v.max(1.0),
         _ => return Err(format!("unknown parameter '{id}'")),
     }
     Ok(())
@@ -339,6 +356,9 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
         "controls.throttle" => cfg.throttle = v.clamp(0.0, 1.0),
         "controls.idle_throttle" => cfg.idle_throttle = v.clamp(0.0, 1.0),
         "mixture.misfire" => cfg.misfire = v >= 0.5,
+        "diesel.cetane" => cfg.diesel.cetane = v,
+        "diesel.premixed_duration" => cfg.diesel.premixed_duration = v.max(1e-3),
+        "diesel.mixing_constant" => cfg.diesel.ebu_constant = v.max(0.0),
         "mixture.duct_combustion" => cfg.duct_combustion = v >= 0.5,
         id if id.starts_with("fuel_system.") => fuel_set(cfg, id, v)?,
         "two_stroke.crankcase_compression_ratio" => {
@@ -531,6 +551,13 @@ mod tests {
         assert!(set(&mut c.clone(), "fuel_system.main_jet", 1e-3).is_err());
         let pfi = EngineConfig::from_toml(include_str!("../../../presets/inline4_4t_si.toml")).unwrap();
         assert!(registry(&pfi).iter().any(|p| p.id == "fuel_system.start_of_injection"));
+        // Diesel: no spark parameters, combustion and quantity parameters instead.
+        let dsl = EngineConfig::from_toml(include_str!("../../../presets/single_cylinder_4t_diesel.toml")).unwrap();
+        let rd = registry(&dsl);
+        assert!(!rd.iter().any(|p| p.id == "ignition.advance"));
+        for p in &rd {
+            assert!(get(&dsl, &p.id).unwrap_or_else(|| panic!("get {}", p.id)).is_finite(), "{}", p.id);
+        }
         // Two-stroke: no valve parameters, port timings instead.
         let ts = EngineConfig::from_toml(include_str!("../../../presets/single_cylinder_2t_125_gp.toml")).unwrap();
         let rt = registry(&ts);

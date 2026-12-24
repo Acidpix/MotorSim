@@ -1,6 +1,7 @@
 //! Spark-ignition combustion models (architecture §5).
 
 pub mod autoignition;
+pub mod diesel;
 pub mod duct_flame;
 pub mod entrainment;
 pub mod flammability;

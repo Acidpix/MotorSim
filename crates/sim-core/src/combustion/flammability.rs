@@ -26,9 +26,11 @@ pub fn phi_of_mole_fraction(gas: &GasModel, x_fuel: f64) -> f64 {
     x_fuel / (1.0 - x_fuel) / n_st
 }
 
-/// Flammable range of equivalence ratio `(lean, rich)` of the fuel of `gas` in air.
+/// Flammable range of equivalence ratio `(lean, rich)` of the fuel of `gas` in air (rich limit
+/// infinite when the fuel has no checked upper limit).
 pub fn phi_limits(gas: &GasModel) -> (f64, f64) {
-    (phi_of_mole_fraction(gas, ISOOCTANE_LFL), phi_of_mole_fraction(gas, ISOOCTANE_UFL))
+    let (lfl, ufl) = gas.fuel.flammability;
+    (phi_of_mole_fraction(gas, lfl), ufl.map(|u| phi_of_mole_fraction(gas, u)).unwrap_or(f64::INFINITY))
 }
 
 /// Whether the unburned fuel–air part of composition `y` is within `limits` (equivalence ratios).

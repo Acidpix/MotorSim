@@ -51,6 +51,8 @@ pub struct FuelSpec {
     pub cp_liquid: f64,
     /// Vapour specific-heat fit.
     pub cp: FuelCpFit,
+    /// Flammability limits in air, fuel mole fraction (lower, upper; upper `None` if unknown).
+    pub flammability: (f64, Option<f64>),
 }
 
 impl FuelSpec {
@@ -73,6 +75,32 @@ impl FuelSpec {
             rho_liquid: 690.0,
             cp_liquid: 238.6e3 / 114.23,
             cp: species::ISOOCTANE_CP,
+            // ICSC 0496: 1.1 to 6.0 % by volume.
+            flammability: (0.011, Some(0.060)),
+        }
+    }
+
+    /// n-Dodecane C₁₂H₂₆ as diesel surrogate (NIST Chemistry WebBook,
+    /// <https://webbook.nist.gov/cgi/cbook.cgi?ID=C112403>):
+    /// * LHV of the liquid: ΔcH°(liquid) = −8086.0 kJ/mol (Prosen & Rossini 1945) minus the condensation
+    ///   of 13 mol of water at 43.99 kJ/mol, over M = 170.34 kg/kmol: 44.11 MJ/kg;
+    /// * heat of vaporization 61 kJ/mol (NIST average of 12 values) = 358 kJ/kg;
+    /// * liquid c_p 375.3 J/(mol·K) at 298 K (Kumaran, Benson et al. 1984, via NIST) = 2203 J/(kg·K);
+    /// * relative density 0.749 at 20 °C (safety data sheets, e.g. ChemicalBook n-dodecane SDS);
+    /// * lower flammability limit 0.6 % by volume (same SDS); no checked upper limit.
+    pub fn ndodecane() -> Self {
+        let m = 170.34;
+        Self {
+            name: "n-dodecane",
+            c: 12.0,
+            h: 26.0,
+            o: 0.0,
+            lhv: (8086.0e3 - 13.0 * 43.99e3) / (m * 1e-3),
+            h_fg: 61.0e6 / m,
+            rho_liquid: 749.0,
+            cp_liquid: 375.3e3 / m,
+            cp: species::NDODECANE_CP,
+            flammability: (0.006, None),
         }
     }
 
@@ -463,6 +491,16 @@ mod tests {
         assert!((g.r(&y) - 287.0).abs() < 2.0);
         assert!((g.gamma(&y, 300.0) - 1.400).abs() < 0.003);
         assert!((g.cp(&y, 300.0) - 1005.0).abs() < 10.0);
+    }
+
+    #[test]
+    fn ndodecane_properties() {
+        let f = FuelSpec::ndodecane();
+        assert!((f.lhv - 44.11e6).abs() < 0.01e6, "{}", f.lhv);
+        assert!((f.molar_mass() - 170.34).abs() < 0.05);
+        let g = GasModel::new(f);
+        // Stoichiometric air/fuel ratio of C12H26: 18.5 mol O2 → 14.9.
+        assert!((g.afr_st - 14.94).abs() < 0.05, "{}", g.afr_st);
     }
 
     #[test]
