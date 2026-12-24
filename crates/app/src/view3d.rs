@@ -161,6 +161,8 @@ pub struct View3d {
     pub progress: Option<(u32, u32)>,
     /// Last export message.
     pub export_msg: Option<String>,
+    /// Camera imposed for the next image (shot preview) instead of the orbit.
+    pub override_camera: Option<Camera>,
 }
 
 impl View3d {
@@ -186,7 +188,23 @@ impl View3d {
             frozen: None,
             progress: None,
             export_msg: None,
+            override_camera: None,
         }
+    }
+
+    /// Device handles.
+    pub fn gpu(&self) -> &Gpu {
+        &self.gpu
+    }
+
+    /// Current environment map.
+    pub fn environment(&self) -> Option<&EnvMap> {
+        self.env_map.as_ref()
+    }
+
+    /// The camera of the interactive orbit.
+    pub fn orbit_camera(&self, prefs: &View3dPrefs) -> Camera {
+        Camera { f_number: prefs.f_number, ..self.orbit.camera() }
     }
 
     /// Asks for the camera to frame the engine again.
@@ -269,7 +287,7 @@ impl View3d {
         if resp.double_clicked() {
             self.framed = false;
         }
-        let cam = Camera { f_number: prefs.f_number, ..self.orbit.camera() };
+        let cam = self.override_camera.take().unwrap_or(Camera { f_number: prefs.f_number, ..self.orbit.camera() });
         let opts = prefs.scene_options(cam.position, self.env_mean, wall_colors);
         let palette = AppPalette(color_by);
         let settings = prefs.render_settings(self.env_mean);

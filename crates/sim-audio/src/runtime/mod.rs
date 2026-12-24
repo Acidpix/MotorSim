@@ -288,6 +288,15 @@ impl<M: SimModel> Runtime<M> {
         self.post(Msg::Rewind(n_back))
     }
 
+    /// Asks the simulation thread for a copy of the model in its current state (between two
+    /// steps). The copy arrives on the returned channel, normally within a millisecond; it then
+    /// evolves independently (offline rendering from the live state).
+    pub fn clone_model(&mut self) -> Result<std::sync::mpsc::Receiver<M>, RuntimeError> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.post(Msg::Clone(tx))?;
+        Ok(rx)
+    }
+
     /// Replaces the model with `model` without a click (fade out, swap, fade in) and clears the
     /// checkpoints.
     pub fn reset(&mut self, model: M) -> Result<(), RuntimeError> {

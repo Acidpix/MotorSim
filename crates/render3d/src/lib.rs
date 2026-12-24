@@ -9,6 +9,7 @@
 pub mod blackbody;
 pub mod bvh;
 pub mod camera;
+pub mod cinema;
 pub mod env;
 pub mod gpu;
 pub mod mesh;

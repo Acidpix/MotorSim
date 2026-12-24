@@ -371,3 +371,13 @@ fn automatic_level_raises_quiet_and_limits_loud() {
     assert!(loud <= 1.0 && loud > 0.3, "loud peak {loud}");
     assert!(shared.auto_gain() < 1.0);
 }
+
+#[test]
+fn clone_model_returns_the_live_state() {
+    let (mut rt, _rec, _) = start(SpeedMode::Pause, false);
+    rt.step(StepAmount::Steps(1234)).unwrap();
+    assert!(wait_until(Duration::from_secs(5), || rt.stats().steps == 1234 && rt.stats().mode == ModeKind::Pause));
+    let rx = rt.clone_model().unwrap();
+    let copy = rx.recv_timeout(Duration::from_secs(2)).expect("clone");
+    assert_eq!(copy.n, 1234);
+}

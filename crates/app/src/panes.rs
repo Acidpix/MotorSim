@@ -94,6 +94,7 @@ impl App {
             Pane::Controls => self.pane_controls(ui),
             Pane::Blueprint => self.pane_blueprint(ui),
             Pane::Render3d => self.pane_render3d(ui),
+            Pane::Cinema => self.pane_cinema(ui),
         }
     }
 
@@ -274,7 +275,20 @@ impl App {
             let (geom, snap, opts) = (&h.geometry, &t.snapshot, &self.view);
             match self.view_kind {
                 ViewKind::Scene3d => match (&mut self.view3d, &self.gpu) {
-                    (Some(v), _) => v.show(ui, &self.prefs.view3d, geom, snap, opts.color_by, opts.wall_temperatures),
+                    (Some(v), _) => {
+                        // Shot preview: the camera follows the keys while playing.
+                        if let Some((at, t0)) = self.cinema_play {
+                            let t = t0 + at.elapsed().as_secs_f32();
+                            let end = self.prefs.shot.duration();
+                            self.cinema_t = t.min(end);
+                            v.override_camera = self.prefs.shot.camera_at(self.cinema_t);
+                            if t >= end {
+                                self.cinema_play = None;
+                            }
+                            ui.ctx().request_repaint();
+                        }
+                        v.show(ui, &self.prefs.view3d, geom, snap, opts.color_by, opts.wall_temperatures)
+                    }
                     (None, Some(rs)) => {
                         let mut v = crate::view3d::View3d::new(rs);
                         v.show(ui, &self.prefs.view3d, geom, snap, opts.color_by, opts.wall_temperatures);
@@ -499,6 +513,212 @@ impl App {
         if self.prefs.view3d != before {
             let _ = self.prefs.save();
         }
+    }
+
+    /// Camera shots (keyframes), preview and offline rendering.
+    fn pane_cinema(&mut self, ui: &mut egui::Ui) {
+        use render3d::camera::Orbit;
+        use render3d::cinema::Key;
+        let before = self.prefs.shot.clone();
+        let view_cam = self.view3d.as_ref().map(|v| v.orbit_camera(&self.prefs.view3d));
+        let mut goto: Option<render3d::Camera> = None;
+        section(ui, "Plan");
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(view_cam.is_some(), egui::Button::new(format!("{} Ajouter la vue actuelle", ic::CAMERA_PLUS)))
+                .on_hover_text("Ajoute une image clé avec la caméra de la vue 3D, deux secondes après la dernière")
+                .clicked()
+                && let Some(cam) = view_cam
+            {
+                let shot = &mut self.prefs.shot;
+                let t = shot.keys.last().map(|k| k.t + 2.0).unwrap_or(0.0);
+                shot.keys.push(Key { t, camera: cam, throttle: self.throttle as f32 });
+            }
+            let playing = self.cinema_play.is_some();
+            let label = if playing { format!("{} Pause", ic::PAUSE) } else { format!("{} Aperçu", ic::PLAY) };
+            if ui.add_enabled(self.prefs.shot.keys.len() >= 2, egui::Button::new(label)).on_hover_text("La caméra de la vue 3D suit le plan (passer en vue 3D)").clicked() {
+                if playing {
+                    self.cinema_play = None;
+                } else {
+                    let t0 = if self.cinema_t >= self.prefs.shot.duration() { 0.0 } else { self.cinema_t };
+                    self.cinema_play = Some((std::time::Instant::now(), t0));
+                    self.view_kind = ViewKind::Scene3d;
+                }
+            }
+            if ui.button(format!("{} Ouvrir…", ic::FOLDER_OPEN)).clicked()
+                && let Some(f) = rfd::FileDialog::new().add_filter("Plan MotorSim", &["json"]).pick_file()
+            {
+                match std::fs::read_to_string(&f).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string())) {
+                    Ok(shot) => self.prefs.shot = shot,
+                    Err(e) => self.cinema_msg = Some(format!("{}: {e}", f.display())),
+                }
+            }
+            if ui.button(format!("{} Enregistrer…", ic::FLOPPY_DISK)).clicked()
+                && let Some(f) = rfd::FileDialog::new().add_filter("Plan MotorSim", &["json"]).set_file_name("plan.json").save_file()
+                && let Err(e) = serde_json::to_string_pretty(&self.prefs.shot).map_err(|e| e.to_string()).and_then(|t| std::fs::write(&f, t).map_err(|e| e.to_string()))
+            {
+                self.cinema_msg = Some(e);
+            }
+        });
+        let dur = self.prefs.shot.duration();
+        if dur > 0.0 {
+            let mut t = self.cinema_t.min(dur);
+            if ui.add(egui::Slider::new(&mut t, 0.0..=dur).suffix(" s").text("temps du film")).changed() {
+                self.cinema_t = t;
+                self.cinema_play = None;
+                goto = self.prefs.shot.camera_at(t);
+            }
+        }
+        let mut remove = None;
+        let mut replace = None;
+        egui::Grid::new("shot_keys").striped(true).num_columns(6).spacing([8.0, 4.0]).show(ui, |ui| {
+            for h in ["Temps", "Focale", "Ouverture", "Papillon", ""] {
+                ui.colored_label(MUTED, h);
+            }
+            ui.end_row();
+            for (i, k) in self.prefs.shot.keys.iter_mut().enumerate() {
+                ui.add(egui::DragValue::new(&mut k.t).range(0.0..=3600.0).speed(0.05).suffix(" s"));
+                ui.add(egui::DragValue::new(&mut k.camera.focal_mm).range(10.0..=300.0).speed(0.5).suffix(" mm"));
+                ui.add(egui::DragValue::new(&mut k.camera.f_number).range(0.0..=32.0).speed(0.1).prefix("f/")).on_hover_text("0 : pas de flou de profondeur");
+                let mut pct = k.throttle * 100.0;
+                if ui.add(egui::DragValue::new(&mut pct).range(0.0..=100.0).speed(0.5).suffix(" %")).changed() {
+                    k.throttle = pct / 100.0;
+                }
+                ui.horizontal(|ui| {
+                    if icon_button(ui, ic::EYE, "Voir cette image clé dans la vue 3D", false).clicked() {
+                        goto = Some(k.camera);
+                    }
+                    if icon_button(ui, ic::CAMERA_ROTATE, "Remplacer par la caméra actuelle", false).clicked() {
+                        replace = Some(i);
+                    }
+                    if icon_button(ui, ic::TRASH, "Supprimer", false).clicked() {
+                        remove = Some(i);
+                    }
+                });
+                ui.end_row();
+            }
+        });
+        if let (Some(i), Some(cam)) = (replace, view_cam) {
+            self.prefs.shot.keys[i].camera = cam;
+        }
+        if let Some(i) = remove {
+            self.prefs.shot.keys.remove(i);
+        }
+        if let (Some(cam), Some(v)) = (goto, &mut self.view3d) {
+            v.orbit = Orbit::from_camera(&cam);
+            self.prefs.view3d.focal_mm = cam.focal_mm;
+            self.prefs.view3d.f_number = cam.f_number;
+        }
+
+        section(ui, "Rendu du film");
+        {
+            let job = &mut self.prefs.shot.job;
+            row_with(ui, Some(ic::FRAME_CORNERS), "Format", |ui| {
+                egui::ComboBox::from_id_salt("film_res").selected_text(format!("{} × {}", job.width, job.height)).show_ui(ui, |ui| {
+                    for (w, h) in [(640, 360), (1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)] {
+                        if ui.selectable_label(job.width == w && job.height == h, format!("{w} × {h}")).clicked() {
+                            job.width = w;
+                            job.height = h;
+                        }
+                    }
+                });
+                egui::ComboBox::from_id_salt("film_fps").selected_text(format!("{} i/s", job.fps)).show_ui(ui, |ui| {
+                    for f in [24, 25, 30, 50, 60] {
+                        ui.selectable_value(&mut job.fps, f, format!("{f} i/s"));
+                    }
+                });
+            });
+            row_with(ui, Some(ic::CLOCK), "Vitesse", |ui| {
+                ui.add(egui::Slider::new(&mut job.speed, 0.001..=1.0).logarithmic(true).custom_formatter(|v, _| if (v - 1.0).abs() < 1e-6 { "temps réel".into() } else { format!("ralenti ×{:.3}", v) }))
+                    .on_hover_text("Secondes simulées par seconde de film. Un ralenti est muet : ralentir le son serait du pitch-shifting.");
+            });
+            row_with(ui, Some(ic::APERTURE), "Obturateur", |ui| {
+                ui.add(egui::Slider::new(&mut job.shutter_deg, 0.0..=360.0).suffix("°")).on_hover_text("180° : exposition d'une demi-période d'image");
+                ui.add(egui::DragValue::new(&mut job.motion_samples).range(1..=16).suffix(" poses")).on_hover_text("Poses de la simulation dans l'obturateur (flou de mouvement)");
+            });
+            row_with(ui, Some(ic::SPARKLE), "Qualité", |ui| {
+                ui.add(egui::Slider::new(&mut job.spp, 0..=4096).logarithmic(true).custom_formatter(|v, _| if v < 0.5 { "temps réel (rapide)".into() } else { format!("{v:.0} éch./pixel") }));
+                ui.add(egui::DragValue::new(&mut job.bounces).range(1..=16).suffix(" rebonds"));
+            });
+            row_with(ui, Some(ic::FOLDER_OPEN), "Dossier", |ui| {
+                let shown = if job.folder.is_empty() { "(dossier temporaire)".to_string() } else { job.folder.clone() };
+                ui.label(egui::RichText::new(shown).small());
+                if ui.button("Choisir…").clicked()
+                    && let Some(d) = rfd::FileDialog::new().pick_folder()
+                {
+                    job.folder = d.to_string_lossy().into_owned();
+                }
+            });
+        }
+        let job = self.prefs.shot.job.clone();
+        let frames = job.frames(dur);
+        ui.colored_label(
+            MUTED,
+            format!(
+                "{frames} images, {dur:.1} s de film, {:.2} s simulées. Son : {}.",
+                dur * job.speed,
+                if job.has_sound() { "oui, de la même simulation" } else { "aucun (ralenti)" }
+            ),
+        );
+        if let Some(m) = &self.cinema_msg {
+            ui.colored_label(TEXT, m);
+        }
+        if let Some(task) = &self.cinema_task {
+            let p = task.progress();
+            if let Some(done) = &p.done {
+                self.cinema_msg = Some(match done {
+                    Ok(m) => m.clone(),
+                    Err(e) => e.clone(),
+                });
+                self.cinema_task = None;
+            } else {
+                let frac = if p.frames > 0 { p.frame as f32 / p.frames as f32 } else { 0.0 };
+                let eta = p.started.filter(|_| frac > 0.0).map(|s| s.elapsed().as_secs_f32() * (1.0 - frac) / frac);
+                ui.add(egui::ProgressBar::new(frac).text(format!("{} / {} · {}{}", p.frame, p.frames, p.stage, eta.map(|e| format!(" · reste {e:.0} s")).unwrap_or_default())));
+                if ui.button(format!("{} Annuler", ic::STOP)).clicked() {
+                    task.cancel();
+                }
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+            }
+        } else {
+            let can = self.prefs.shot.keys.len() >= 2 && self.view3d.is_some() && self.host.is_some();
+            if ui
+                .add_enabled(can, egui::Button::new(format!("{} Lancer le rendu", ic::FILM_STRIP)).fill(ACCENT.gamma_multiply(0.35)))
+                .on_hover_text("Rend le plan image par image à partir d'une copie du moteur dans son état actuel ; MP4 si ffmpeg est installé")
+                .clicked()
+            {
+                self.start_film();
+            }
+        }
+        if self.prefs.shot != before {
+            self.prefs.shot.sort();
+            let _ = self.prefs.save();
+        }
+    }
+
+    /// Starts the offline render of the shot from a copy of the live engine.
+    fn start_film(&mut self) {
+        let (Some(h), Some(v)) = (&mut self.host, &self.view3d) else { return };
+        let model = match h.runtime.clone_model().map_err(|e| e.to_string()).and_then(|rx| rx.recv_timeout(std::time::Duration::from_secs(3)).map_err(|e| e.to_string())) {
+            Ok(m) => m,
+            Err(e) => {
+                self.cinema_msg = Some(format!("Copie du moteur impossible : {e}"));
+                return;
+            }
+        };
+        let env = v.environment().cloned().unwrap_or_else(|| render3d::env::EnvMap::preset(self.prefs.view3d.env, 1024));
+        self.cinema_msg = None;
+        self.cinema_task = Some(crate::cinema::start(crate::cinema::Inputs {
+            shot: self.prefs.shot.clone(),
+            prefs: self.prefs.view3d.clone(),
+            color_by: self.view.color_by,
+            wall_colors: self.view.wall_temperatures,
+            cfg: self.cfg.clone(),
+            listener: self.listener,
+            model,
+            gpu: v.gpu().clone(),
+            env,
+        }));
     }
 
     fn pane_instruments(&mut self, ui: &mut egui::Ui) {

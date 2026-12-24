@@ -18,6 +18,7 @@ pub(crate) enum Msg<M> {
     Rewind(usize),
     Reset(Box<M>),
     Renderer(Box<dyn FrameRenderer>),
+    Clone(std::sync::mpsc::Sender<M>),
 }
 
 /// Statistics published by the simulation thread (atomics, f64 stored as bits).
@@ -233,6 +234,9 @@ impl<M: SimModel> State<M> {
                 Msg::Rewind(n) => self.rewind(n),
                 Msg::Reset(model) => self.reset(*model),
                 Msg::Renderer(r) => self.silently(|st| st.s.renderer = r),
+                Msg::Clone(tx) => {
+                    let _ = tx.send(self.s.model.clone());
+                }
             }
         }
     }

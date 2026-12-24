@@ -2021,11 +2021,34 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
   - plafond d'échantillons, rebonds, profondeur de champ ;
   - export PNG de l'image affichée.
 
-### 34.6 R3 — cinématique et rendu hors ligne (prévu)
+### 34.6 R3 — cinématique et rendu hors ligne (réalisé)
 
-- Plans à images clés (position, cible, focale, ouverture, mise au point, papillon), interpolation
-  Catmull-Rom centripète.
-- Rendu image par image, en vitesse de simulation déterministe, à partir d'une copie du modèle en cours,
-  avec une piste WAV issue de la même simulation.
-- Sortie : séquence PNG, puis MP4 si `ffmpeg` est présent. Les plans ralentis sont muets (pas de
-  pitch-shifting).
+- **Plans** (`render3d::cinema`) : images clés (temps, position, cible, focale, ouverture, mise au point,
+  papillon).
+  - Positions et cibles sur des splines de Catmull-Rom centripètes (Barry et Goldman 1988 ; Yuksel et al.
+    2011 : ni rebroussement ni boucle dans un segment).
+  - Focale interpolée géométriquement, papillon linéairement.
+- **Volet « Cinématique »** et espace **Cinéma** :
+  - ajout de la vue courante comme image clé ;
+  - tableau éditable (temps, focale, ouverture, papillon), voir ou remplacer une clé ;
+  - aperçu (la caméra de la vue 3D suit le plan) et curseur du temps du film ;
+  - plans enregistrés en JSON et conservés dans les préférences.
+- **Rendu hors ligne** (`app/src/cinema.rs`, fil dédié) :
+  - Le runtime fournit une **copie du modèle en cours** (`Runtime::clone_model`, message traité entre deux
+    pas) : le film part de l'état réel du moteur (régime, températures).
+  - Pour chaque image, la copie avance jusqu'aux K instants de l'obturateur (angle réglable, 180° par défaut).
+    Une pose est prise à chaque instant et le path tracer rend ces poses en flou de mouvement.
+  - La caméra est prise au milieu de l'obturateur ; son propre flou n'est pas rendu [S].
+  - La simulation avance ensuite jusqu'à l'image suivante, au pas de temps habituel : le film est
+    déterministe.
+  - Papillon commandé selon le plan à chaque image.
+  - **Son** : à vitesse temps réel, les mêmes pas alimentent le rendu du micro. La piste est le son exact
+    de la course filmée, normalisée par un gain unique à −1 dBFS crête (WAV 32 bits flottant, 48 kHz).
+  - **Ralenti** (vitesse < 1) : film muet. Ralentir le son serait du pitch-shifting, interdit par le
+    cahier des charges.
+  - Sortie en séquence PNG, puis MP4 H.264 et AAC si `ffmpeg` est trouvé. Sinon, PNG et WAV avec un
+    message.
+  - Qualité « temps réel » possible : vue pixellisée au lieu du path tracer, pour un brouillon rapide.
+  - Annulation entre deux images ; barre de progression avec temps restant estimé.
+- **Validation** : un film de 0,1 s à 30 i/s donne 3 images et environ 4 800 échantillons de son. Un essai
+  réel de 60 images en 640 × 360 à 128 éch./pixel et 8 poses a pris environ 35 s sur RTX 3080.

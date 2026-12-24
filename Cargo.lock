@@ -218,6 +218,7 @@ dependencies = [
  "egui_dock",
  "egui_plot",
  "gilrs",
+ "hound",
  "realfft",
  "render3d",
  "rfd",

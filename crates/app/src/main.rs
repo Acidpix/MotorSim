@@ -10,6 +10,7 @@ use sim_core::engine::EngineConfig;
 
 mod bench;
 mod blueprint;
+mod cinema;
 mod dock;
 mod host;
 mod input;
@@ -42,6 +43,9 @@ struct Prefs {
     /// 3D view display choices.
     #[serde(default)]
     view3d: view3d::View3dPrefs,
+    /// Camera shot of the cinematic mode.
+    #[serde(default)]
+    shot: render3d::cinema::Shot,
 }
 
 impl Prefs {
@@ -129,6 +133,11 @@ struct App {
     /// eframe's wgpu device (None in headless tests).
     gpu: Option<eframe::egui_wgpu::RenderState>,
     view3d: Option<view3d::View3d>,
+    /// Shot preview: film time and the instant it was at, while playing.
+    cinema_t: f32,
+    cinema_play: Option<(Instant, f32)>,
+    cinema_task: Option<cinema::RenderTask>,
+    cinema_msg: Option<String>,
 }
 
 impl App {
@@ -180,6 +189,10 @@ impl App {
             monitor_buf: Vec::with_capacity(16_384),
             gpu: None,
             view3d: None,
+            cinema_t: 0.0,
+            cinema_play: None,
+            cinema_task: None,
+            cinema_msg: None,
         };
         app.start_host();
         app

@@ -65,11 +65,13 @@ pub enum Pane {
     Blueprint,
     /// Lighting, exposure and display of the 3D view.
     Render3d,
+    /// Camera shots and offline rendering.
+    Cinema,
 }
 
 impl Pane {
     /// Every pane, for the "add a pane" menu.
-    pub const ALL: [Pane; 26] = [
+    pub const ALL: [Pane; 27] = [
         Pane::EngineSheet,
         Pane::ConfigMenu,
         Pane::Settings,
@@ -96,6 +98,7 @@ impl Pane {
         Pane::Controls,
         Pane::Blueprint,
         Pane::Render3d,
+        Pane::Cinema,
     ];
 
     /// Line icon of the pane (Phosphor).
@@ -128,6 +131,7 @@ impl Pane {
             Pane::Controls => ic::GAME_CONTROLLER,
             Pane::Blueprint => ic::BLUEPRINT,
             Pane::Render3d => ic::APERTURE,
+            Pane::Cinema => ic::FILM_SLATE,
         }
     }
 
@@ -160,6 +164,7 @@ impl Pane {
             Pane::Controls => "Commandes",
             Pane::Blueprint => "Planche technique",
             Pane::Render3d => "Rendu 3D",
+            Pane::Cinema => "Cinématique",
         }
     }
 }
@@ -179,16 +184,19 @@ pub enum Workspace {
     Sound,
     /// Preset library.
     Library,
+    /// 3D view, camera shots and films.
+    Cinema,
 }
 
 impl Workspace {
     /// In top-bar order.
-    pub const ALL: [Workspace; 6] = [
+    pub const ALL: [Workspace; 7] = [
         Workspace::Home,
         Workspace::Config,
         Workspace::Simulation,
         Workspace::Analysis,
         Workspace::Sound,
+        Workspace::Cinema,
         Workspace::Library,
     ];
 
@@ -201,6 +209,7 @@ impl Workspace {
             Workspace::Analysis => "Analyse",
             Workspace::Sound => "Son",
             Workspace::Library => "Bibliothèque",
+            Workspace::Cinema => "Cinéma",
         }
     }
 
@@ -214,6 +223,7 @@ impl Workspace {
             Workspace::Analysis => ic::CHART_LINE_UP,
             Workspace::Sound => ic::SPEAKER_HIGH,
             Workspace::Library => ic::BOOKS,
+            Workspace::Cinema => ic::FILM_STRIP,
         }
     }
 
@@ -277,6 +287,15 @@ impl Workspace {
                 );
                 s
             }
+            Workspace::Cinema => {
+                // Large 3D view, shot editor and lighting on the right, driving below.
+                let mut s = DockState::new(vec![Pane::View]);
+                let t = s.main_surface_mut();
+                let [left, right] = t.split_right(NodeIndex::root(), 0.70, vec![Pane::Cinema]);
+                t.split_below(right, 0.58, vec![Pane::Render3d]);
+                t.split_below(left, 0.80, vec![Pane::SimControl, Pane::Instruments]);
+                s
+            }
             Workspace::Library => {
                 let mut s = DockState::new(vec![Pane::Library]);
                 s.main_surface_mut()
@@ -288,7 +307,7 @@ impl Workspace {
 }
 
 /// Version of the default layouts: saved layouts of another version are replaced by the defaults.
-const LAYOUT_VERSION: u32 = 5;
+const LAYOUT_VERSION: u32 = 6;
 
 /// All workspaces with their layouts.
 #[derive(Serialize, Deserialize)]

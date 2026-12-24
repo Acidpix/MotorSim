@@ -87,6 +87,13 @@ impl Orbit {
         self.distance = (radius / half.sin()).max(0.05) * 0.95;
     }
 
+    /// The orbit that sees what `cam` sees (same position, target and lens).
+    pub fn from_camera(cam: &Camera) -> Orbit {
+        let d = cam.position - cam.target;
+        let distance = d.length().max(0.02);
+        Orbit { target: cam.target, yaw: d.y.atan2(d.x), pitch: (d.z / distance).clamp(-1.0, 1.0).asin(), distance, focal_mm: cam.focal_mm }
+    }
+
     /// The camera for this orbit.
     pub fn camera(&self) -> Camera {
         let dir = Vec3::new(self.pitch.cos() * self.yaw.cos(), self.pitch.cos() * self.yaw.sin(), self.pitch.sin());
@@ -124,6 +131,13 @@ mod tests {
         let c = Camera { focal_mm: 50.0, ..Camera::default() };
         assert!((c.vfov().to_degrees() - 26.99).abs() < 0.05);
         assert!((Camera { f_number: 2.0, ..c }.aperture_radius() - 0.0125).abs() < 1e-7);
+    }
+
+    #[test]
+    fn orbit_round_trips_through_a_camera() {
+        let o = Orbit { target: Vec3::new(0.1, -0.2, 0.3), yaw: 2.0, pitch: -0.4, distance: 1.7, focal_mm: 85.0 };
+        let back = Orbit::from_camera(&o.camera());
+        assert!((back.yaw - o.yaw).abs() < 1e-5 && (back.pitch - o.pitch).abs() < 1e-5 && (back.distance - o.distance).abs() < 1e-5);
     }
 
     #[test]
