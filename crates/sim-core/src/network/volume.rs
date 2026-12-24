@@ -115,9 +115,15 @@ impl Volume0D {
 /// Both branches are characteristic-coupled: the earlier nozzle-only inflow ignored what the pipe
 /// end could accept and made small, stiff volumes oscillate from step to step.
 pub fn volume_pipe_flux(gas: &GasModel, vol: &VolumeState, end: &EndState, loss: f64) -> FaceFlux {
+    volume_pipe_flux_hinted(gas, vol, end, loss, &mut super::valve::FaceHint::default())
+}
+
+/// [`volume_pipe_flux`] with the inflow face solve warm-started from `hint` (see
+/// [`super::valve::FaceHint`]).
+pub fn volume_pipe_flux_hinted(gas: &GasModel, vol: &VolumeState, end: &EndState, loss: f64, hint: &mut super::valve::FaceHint) -> FaceFlux {
     let ap = end.area;
     if vol.p > end.p {
-        let f = super::valve_flux(gas, ap / (1.0 + loss.max(0.0)).sqrt(), vol, end);
+        let f = super::valve::valve_flux_hinted(gas, ap / (1.0 + loss.max(0.0)).sqrt(), vol, end, hint);
         if f.mass > 0.0 {
             return f;
         }

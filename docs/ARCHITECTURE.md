@@ -2052,3 +2052,68 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
   - Annulation entre deux images ; barre de progression avec temps restant estimé.
 - **Validation** : un film de 0,1 s à 30 i/s donne 3 images et environ 4 800 échantillons de son. Un essai
   réel de 60 images en 640 × 360 à 128 éch./pixel et 8 poses a pris environ 35 s sur RTX 3080.
+
+## 35. Passe d'optimisation de la simulation
+
+Mesures sur Ryzen 5 5600X (6 cœurs, 12 fils) : µs par pas interne, meilleur de trois, exemple `realtime`.
+Le facteur temps réel vaut 20,8 µs (48 kHz) ou 10,4 µs (96 kHz) divisé par le coût d'un pas.
+
+| Preset (cadence) | Avant, série* | Après, 1 fil | Après, fils automatiques | Temps réel après |
+|---|---|---|---|---|
+| Monocylindre à conduits (48 kHz) | 16,5 | 11,6 | 6,8 | ×3,1 |
+| 2T 125 GP (96 kHz) | 17,9 | 13,0 | 8,0 | ×1,3 |
+| Diesel monocylindre (96 kHz) | 14,7 | 10,0 | 6,4 | ×1,6 |
+| 4 cylindres en ligne (48 kHz) | 57,7 | 42,7 | 17,4 | ×1,2 |
+| 4 cylindres turbo (96 kHz) | 74,7 | 54,9 | 21,1 | ×0,49 |
+| V8 (48 kHz) | 110,8 | 82,7 | 27,7 | ×0,75 |
+| V12 (48 kHz) | 148,2 | 110,6 | 35,1 | ×0,59 |
+
+\* L'application faisait tourner une **copie** du moteur (runtime, points de reprise), et une copie repartait
+en série : avant cette passe, la simulation de l'interface était donc toujours monofil, quel que soit le
+réglage. La colonne « avant » est le coût réel dans l'application.
+
+### 35.1 Ce qui a été fait
+
+1. **Les copies gardent leurs fils.**
+   - Le nombre de participants est conservé par le clonage, et la réserve de fils démarre à la première
+     utilisation : un point de reprise jamais restauré ne coûte aucun fil.
+   - Le rendu de film limite sa copie à 2 fils pour laisser les autres cœurs à la simulation en direct.
+   - Test : une copie à 3 fils et une copie à 1 fil restent identiques au bit près à l'original.
+2. **Nombre de fils automatique revu** : un pour 30 cellules, au moins 3 et au plus 8, jamais plus que de
+   tâches (conduits + cylindres), et deux fils logiques laissés à l'audio et à l'interface. L'ancienne règle
+   (un pour 50 cellules, souvent 1) datait de noyaux plus lents ; mesures dans la doc de `pipe_threads`.
+3. **Noyaux de cellules vectorisés sur 4 cellules** (`pipe/simd.rs`, crate `wide`, AVX2) : primitives et
+   polynômes NASA, prédicteur MUSCL-Hancock, flux HLLC, mise à jour conservative et inversion de la
+   température.
+   - Chaque voie fait exactement les opérations du code scalaire, dans le même ordre : les résultats sont
+     **identiques au bit près**. Deux tests le vérifient : HLLC sur 20 000 états aléatoires, et le solveur
+     complet sur 400 pas contre le chemin scalaire forcé (cellules à cheval sur la limite des polynômes à
+     1000 K, avec et sans carburant, conduit conique, frottement, transfert thermique).
+   - Les groupes de quatre cellules qui ne partagent pas la même plage de polynôme, et les rares voies
+     demandant le Newton complet, repassent par le code scalaire.
+   - Les pentes de van Leer sont écrites sans branche (vectorisées par le compilateur).
+   - Résultat : 96 → 44 ns par cellule et par pas.
+4. **Démarrage à chaud des résolutions de faces.** Une face est résolue à chaque pas, environ 20 µs plus
+   tard, et sa pression a peu bougé.
+   - `valve_flux` repart de la pression et de la pente précédentes par un pas quasi-Newton puis des
+     sécantes : environ 3,9 évaluations au lieu de 8,7.
+   - Sans indication, en cas de non-convergence, ou si la racine tombe sous la pression sonique d'une
+     sortie bloquée, retour à la résolution encadrée : c'est la même racine (résidu monotone).
+   - Les jonctions démarrent leur Newton de la pression précédente.
+   - Les indications voyagent dans l'état des cylindres, dans le couplage des sous-pas et dans les sorties
+     des liaisons : déterministes, et copiées avec les points de reprise.
+5. **Fausse position d'Anderson-Björck** à la place d'Illinois pour toutes les résolutions encadrées (un peu
+   moins d'itérations).
+6. **Cible x86-64-v3** (AVX2, FMA) dans `.cargo/config.toml`, pour tous les processeurs x86 depuis 2013-2015.
+   Rust ne forme jamais de FMA de lui-même, donc les résultats sont inchangés.
+
+### 35.2 Ce qui reste
+
+- **Gros moteurs** : environ 7 cellules par conduit en moyenne. Le reste qui ne remplit pas un groupe de
+  quatre passe en scalaire.
+- **Étage 1** : faces des liaisons (volumes environ 300 ns, jonctions environ 340 ns, perforés) et dérivées
+  des cylindres (environ 0,8 µs).
+- **Synchronisation** : quatre barrières par pas.
+- **Passage à l'échelle** : il plafonne vers 8 fils sur 6 cœurs physiques.
+- **Noyaux scalaires** : les corrélations de frottement et d'échange thermique restent scalaires
+  (environ 8 ns par cellule).

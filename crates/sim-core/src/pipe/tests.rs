@@ -573,3 +573,39 @@ fn contact_interfaces_keep_pressure() {
         assert!(ep < max_p && eu < max_u, "{name}: {ep:.2e}, {eu:.3} m/s");
     }
 }
+
+/// The four-cell kernels give bit-for-bit the scalar result, including cells whose temperatures
+/// straddle the polynomial range boundary (1000 K), fuel-free and fuelled cells, a tapered pipe,
+/// friction and wall heat transfer.
+#[test]
+fn four_cell_kernels_match_the_scalar_path_bit_for_bit() {
+    use std::sync::atomic::Ordering;
+    let g = gas();
+    let run = |scalar: bool| {
+        super::FORCE_SCALAR.store(scalar, Ordering::Relaxed);
+        let mut p = Pipe::new(&spec(0.6, 0.01, 0.035, 0.05, FrictionModel::Blasius, WallHeatModel::Colburn), &g, 1.5e5, 900.0, AIR);
+        let n = p.n_cells();
+        for i in 0..n {
+            let f = i as f64 / (n - 1) as f64;
+            let y = if i % 3 == 0 { [0.95, 0.0, 0.05] } else { [0.6, 0.03, 0.37] };
+            let t = 700.0 + 600.0 * f;
+            let rho = (1.5e5 + 4.0e4 * (6.0 * f).sin()) / (g.r(&y) * t);
+            set_cell(&mut p, &g, i, rho, 30.0 * (f - 0.5), t, y);
+        }
+        // Reflecting closed ends; the initial gradients drive the waves.
+        for _ in 0..400 {
+            let l = crate::network::closed_end(&p.end_state(End::Left));
+            let r = crate::network::closed_end(&p.end_state(End::Right));
+            p.step(&g, 8.0e-6, &l, &r);
+        }
+        let v: Vec<u64> = (0..n).flat_map(|i| {
+            let c = p.cell(i);
+            [c.p.to_bits(), c.t.to_bits(), c.u.to_bits()]
+        }).collect();
+        super::FORCE_SCALAR.store(false, Ordering::Relaxed);
+        v
+    };
+    let scalar = run(true);
+    let simd = run(false);
+    assert_eq!(simd, scalar);
+}

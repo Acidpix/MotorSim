@@ -67,6 +67,36 @@ fn parallel_step_is_bit_identical_to_serial() {
     assert_eq!(a.2, b.2);
 }
 
+/// A clone (as the real-time runtime and its checkpoints hold) keeps the thread count and continues
+/// bit-for-bit like the original.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn clone_keeps_threads_and_results() {
+    let mut c = cfg();
+    c.threads = 3;
+    let mut e = Engine::new(c, rpm(4000.0)).unwrap();
+    for _ in 0..500 {
+        e.step().unwrap();
+    }
+    let mut copy = e.clone();
+    assert_eq!(copy.ducts.as_ref().unwrap().threads(), 3);
+    let mut serial = e.clone();
+    serial.set_threads(1);
+    assert_eq!(serial.ducts.as_ref().unwrap().threads(), 1);
+    for _ in 0..1000 {
+        e.step().unwrap();
+        copy.step().unwrap();
+        serial.step().unwrap();
+    }
+    for other in [&copy, &serial] {
+        assert_eq!(e.omega(), other.omega());
+        assert_eq!(e.theta(), other.theta());
+        for k in 0..e.n_cylinders() {
+            assert_eq!(e.cylinder_thermo(k).p, other.cylinder_thermo(k).p);
+        }
+    }
+}
+
 /// The inline-4 runs with all four cylinders contributing evenly at full load.
 #[test]
 #[cfg_attr(debug_assertions, ignore)]

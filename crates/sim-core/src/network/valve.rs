@@ -36,7 +36,66 @@ const REGULARISATION_DP_REL: f64 = 0.01;
 ///
 /// The root bracket starts between the pipe-end and the volume pressure (the face pressure lies
 /// between them for all but strongly wave-dominated faces) and is widened geometrically if needed.
-pub fn valve_flux(_gas: &GasModel, cd_area: f64, vol: &VolumeState, end: &EndState) -> FaceFlux {
+pub fn valve_flux(gas: &GasModel, cd_area: f64, vol: &VolumeState, end: &EndState) -> FaceFlux {
+    valve_flux_hinted(gas, cd_area, vol, end, &mut FaceHint::default())
+}
+
+/// Warm start of a face solve: the face pressure found at the previous solve of the same face and
+/// the slope of the residual there. A face is solved at every internal step (about 20 µs apart) and
+/// its pressure moves little in between, so starting from it converges in two or three residual
+/// evaluations instead of eight or nine from the bracket.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FaceHint {
+    /// Last face pressure, Pa (0: none).
+    pub p: f64,
+    /// Residual slope `∂R/∂p` at that pressure, kg/(s·Pa) (negative; 0: unknown).
+    pub slope: f64,
+}
+
+/// Most secant iterations of a warm start before falling back to the bracketed solve.
+const WARM_ITERATIONS: usize = 8;
+
+/// Root of the face residual from the hint by quasi-Newton then secant steps. Returns `None` (the
+/// caller then runs the bracketed solve, so the answer is the same root) when the hint is missing,
+/// when a step finds a non-decreasing residual, when it does not converge quickly, or when the root
+/// lies below the sonic pressure `p_sonic` of a choking pipe outflow.
+fn warm_root(face: &mut ValveFace, hint: &mut FaceHint, p_sonic: Option<f64>) -> Option<f64> {
+    if !(hint.p > 0.0 && hint.p.is_finite()) {
+        return None;
+    }
+    let mut x0 = hint.p;
+    let mut f0 = face.eval(x0).residual;
+    let mut slope = hint.slope;
+    if !(slope < 0.0 && slope.is_finite()) {
+        let x1 = x0 * (1.0 + 1e-4);
+        let f1 = face.eval(x1).residual;
+        slope = (f1 - f0) / (x1 - x0);
+        x0 = x1;
+        f0 = f1;
+    }
+    for _ in 0..WARM_ITERATIONS {
+        if !(slope < 0.0 && slope.is_finite() && f0.is_finite()) {
+            return None;
+        }
+        let x1 = (x0 - f0 / slope).clamp(0.5 * x0, 2.0 * x0);
+        if (x1 - x0).abs() <= ROOT_TOL * x0 || f0 == 0.0 {
+            // `x0` is within the tolerance of the root and already evaluated.
+            if p_sonic.is_some_and(|ps| x0 < ps) {
+                return None;
+            }
+            *hint = FaceHint { p: x0, slope };
+            return Some(x0);
+        }
+        let f1 = face.eval(x1).residual;
+        slope = (f1 - f0) / (x1 - x0);
+        x0 = x1;
+        f0 = f1;
+    }
+    None
+}
+
+/// [`valve_flux`] warm-started from `hint`, which is updated with the new root.
+pub fn valve_flux_hinted(_gas: &GasModel, cd_area: f64, vol: &VolumeState, end: &EndState, hint: &mut FaceHint) -> FaceFlux {
     let a_eff = if cd_area.is_nan() { 0.0 } else { cd_area.clamp(0.0, end.area) };
     if a_eff <= 0.0 {
         return closed_end(end);
@@ -46,6 +105,17 @@ pub fn valve_flux(_gas: &GasModel, cd_area: f64, vol: &VolumeState, end: &EndSta
     let mut hi = vol.p.max(end.p);
     if lo.is_nan() || lo <= 0.0 || !hi.is_finite() {
         return closed_end(end);
+    }
+    let p_sonic = if vol.p < end.p {
+        let g = end.gamma;
+        let a_e = end.sound_speed();
+        let a_s = outgoing_invariant(end) * (g - 1.0) / (g + 1.0);
+        (a_s > 0.0 && a_s < a_e).then(|| end.p * (a_s / a_e).powf(2.0 * g / (g - 1.0)))
+    } else {
+        None
+    };
+    if let Some(p) = warm_root(&mut face, hint, p_sonic) {
+        return face_flux(&mut face, p);
     }
     // Outflow from the pipe: the face cannot leave faster than sound. The sonic face on the outgoing
     // characteristic has `a_s = (γ−1)/(γ+1)·R_out` (Benson 1982, choked pipe exit). If the orifice
@@ -90,7 +160,13 @@ pub fn valve_flux(_gas: &GasModel, cd_area: f64, vol: &VolumeState, end: &EndSta
         f_hi = face.eval(hi).residual;
     }
     let p = illinois(|p| face.eval(p).residual, lo, hi, f_lo, f_hi, ROOT_TOL);
+    *hint = FaceHint { p, slope: 0.0 };
+    face_flux(&mut face, p)
+}
 
+/// Flux of the face at the converged pressure `p`.
+fn face_flux(face: &mut ValveFace, p: f64) -> FaceFlux {
+    let (vol, end) = (face.vol, face.end);
     let ev = face.eval(p);
     let (y, h_total) = if ev.from_volume { (vol.y, vol.h) } else { (end.y, end.h + 0.5 * end.u_in * end.u_in) };
     // Inflow: the jet from the valve enters the pipe at most at the face sound speed; the rest of its

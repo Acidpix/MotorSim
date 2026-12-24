@@ -37,6 +37,7 @@ use crate::fuel::{jet_flow_step, orifice_area, FuelSystemKind, Pulse};
 use crate::heat::woschni::{WoschniPhase, WoschniReference};
 use crate::load::Load;
 use crate::network;
+use crate::network::valve::FaceHint;
 use crate::parallel::SharedMut;
 use crate::pipe::CellSource;
 use crate::thermal::engine_walls::{EngineWalls, EngineWallsSpec, WallValveSpec};
@@ -239,6 +240,8 @@ struct Aux {
     fuel_in: f64,
     /// Enthalpy of that fuel (liquid), W.
     fuel_h: f64,
+    /// Warm starts of the intake / exhaust face solves after this evaluation.
+    hints: [FaceHint; 2],
 }
 
 impl Aux {
@@ -265,6 +268,7 @@ impl Aux {
             outflow_limited: 0,
             fuel_in: 0.0,
             fuel_h: 0.0,
+            hints: [FaceHint::default(); 2],
         }
     }
 
@@ -295,6 +299,7 @@ impl Aux {
         r.cc_work = 0.5 * (a.cc_work + b.cc_work);
         r.diesel_burn = 0.5 * (a.diesel_burn + b.diesel_burn);
         r.fuel_h = 0.5 * (a.fuel_h + b.fuel_h);
+        r.hints = b.hints;
         r
     }
 }
@@ -529,6 +534,8 @@ struct Cyl {
     x: CylX,
     mode: ZoneMode,
     th: Thermo,
+    /// Warm starts of the intake / exhaust face solves (pressure and slope of the last solve).
+    hints: [FaceHint; 2],
     surfaces: Vec<(Surface, NodeId)>,
     valve_seated: Vec<bool>,
     ivc_ref: Option<WoschniReference>,
@@ -777,7 +784,7 @@ impl Engine {
             d.set_capacity_scale(cfg.thermal_acceleration);
             d.throttle = cfg.throttle;
             d.idle = cfg.idle_throttle;
-            d.set_threads(Self::pipe_threads(cfg.threads, d.pipes.iter().map(|p| p.n_cells()).sum()));
+            d.set_threads(Self::pipe_threads(cfg.threads, d.pipes.iter().map(|p| p.n_cells()).sum(), d.pipes.len() + cfg.cylinders.len()));
             if cfg.duct_combustion {
                 d.flame_limits = Some(phi_limits(&gas));
             }
@@ -854,6 +861,7 @@ impl Engine {
             let th = st.thermo(&gas, ZoneMode::Single, v0, &guess)?;
             cyl.push(Cyl {
                 index: c,
+                hints: [FaceHint::default(); 2],
                 phase: place.firing_angle,
                 x: CylX {
                     st,
@@ -977,18 +985,28 @@ impl Engine {
         Ok(e)
     }
 
-    /// Threads for the duct and cylinder work: `requested`, or automatically about one per 50 cells
-    /// (one core handles ≈ 140 cells in the 20.8 µs budget of a 48 kHz step, and the links and
-    /// cylinders share the same workers), at most 8 and leaving two logical cores to the audio and UI
-    /// threads. Measured on 6 cores / 12 threads at 24 kHz: V8 x1.08 real time on 4 threads, x1.24 to
-    /// x1.37 on 6 to 7; V24 best on 8 (10 is no better, 12 collapses: the spinning workers then compete
-    /// with the other threads).
-    fn pipe_threads(requested: usize, cells: usize) -> usize {
+    /// Threads for the duct and cylinder work: `requested`, or automatically one per 30 cells, at least
+    /// 3 and at most 8, no more than there are pipes and cylinders to share out, and leaving two
+    /// logical cores to the audio and UI threads. Measured on 6 cores / 12 threads (best of three,
+    /// µs per step): ducted single cylinder 14.6 on 1 thread, 10.0 on 2, 8.0 on 3, 7.8 on 4; inline
+    /// four 20.6 on 4, 18.6 on 6; V8 30.2 on 7, 29.6 on 8, 32.4 on 10; V12 39.0 on 8, 45.0 on 10
+    /// (beyond 8 the spinning workers compete with the other threads).
+    fn pipe_threads(requested: usize, cells: usize, items: usize) -> usize {
         if requested > 0 {
             return requested;
         }
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-        (cells / 50).clamp(1, 8).min(cores.saturating_sub(2).max(1))
+        (cells / 30).clamp(3, 8).min(items.max(1)).min(cores.saturating_sub(2).max(1))
+    }
+
+    /// Runs the duct and cylinder work on `threads` participants (0: the automatic choice of the
+    /// configuration). Results do not depend on it.
+    pub fn set_threads(&mut self, threads: usize) {
+        let cells = self.ducts.as_ref().map(|d| d.pipes.iter().map(|p| p.n_cells()).sum()).unwrap_or(0);
+        let items = self.ducts.as_ref().map(|d| d.pipes.len()).unwrap_or(0) + self.cyl.len();
+        if let Some(d) = &mut self.ducts {
+            d.set_threads(Self::pipe_threads(threads, cells, items));
+        }
     }
 
     /// Internal time step, s.
@@ -1184,7 +1202,7 @@ impl Engine {
     }
 
     /// Time derivative of the state of cylinder `c` at crank angle `theta` and speed `omega`.
-    fn cyl_deriv(&self, c: usize, x: &CylX, theta: f64, omega: f64, guess: &Thermo) -> Result<(CylX, Aux, Thermo), SimError> {
+    fn cyl_deriv(&self, c: usize, x: &CylX, theta: f64, omega: f64, guess: &Thermo, hints: &[FaceHint; 2]) -> Result<(CylX, Aux, Thermo), SimError> {
         let cy = &self.cyl[c];
         let kin = &self.cfg.kin;
         let gas = &self.gas;
@@ -1258,7 +1276,9 @@ impl Engine {
                 for (s, kind, area, vs) in [(0, ValveKind::Intake, a_in, cc_vs), (1, ValveKind::Exhaust, a_ex, ex_vs)] {
                     let end = ducts.valve_end(c, kind);
                     let f = if area > 0.0 {
-                        let raw = network::valve_flux(gas, area, &vs, end);
+                        let mut h = hints[s];
+                        let raw = network::valve_flux_hinted(gas, area, &vs, end, &mut h);
+                        aux.hints[s] = h;
                         let lim = network::limit_outflow(raw, end, self.dt);
                         if lim.mass != raw.mass {
                             aux.outflow_limited += 1;
@@ -1337,7 +1357,9 @@ impl Engine {
                     0.0
                 };
                 let f = if area > 0.0 {
-                    let raw = network::valve_flux(gas, area, &vs, end);
+                    let mut h = hints[s];
+                    let raw = network::valve_flux_hinted(gas, area, &vs, end, &mut h);
+                    aux.hints[s] = h;
                     let lim = network::limit_outflow(raw, end, self.dt);
                     if lim.mass != raw.mass {
                         aux.outflow_limited += 1;
@@ -1689,7 +1711,7 @@ impl Engine {
                 }
                 // SAFETY: element `c` of each buffer is written by this item only.
                 unsafe {
-                    match this.cyl_deriv(c, &this.cyl[c].x, theta0, omega0, &this.cyl[c].th) {
+                    match this.cyl_deriv(c, &this.cyl[c].x, theta0, omega0, &this.cyl[c].th, &this.cyl[c].hints) {
                         Ok((d, a, th)) => {
                             *d1.get(c) = d;
                             *a1.get(c) = a;
@@ -1717,11 +1739,13 @@ impl Engine {
         {
             let (err, d2, a2) = (SharedMut::new(&mut s.err), SharedMut::new(&mut s.d2), SharedMut::new(&mut s.a2));
             let (x1, th1) = (&s.x1, &s.th1);
+            let a1h: Vec<[FaceHint; 2]> = s.a1.iter().map(|a| a.hints).collect();
+            let a1h = &a1h;
             let this = &*self;
             this.par_items(n, &|c| {
                 // SAFETY: as in stage 1.
                 unsafe {
-                    match this.cyl_deriv(c, &x1[c], theta1, omega1, &th1[c]) {
+                    match this.cyl_deriv(c, &x1[c], theta1, omega1, &th1[c], &a1h[c]) {
                         Ok((d, a, _)) => {
                             *d2.get(c) = d;
                             *a2.get(c) = a;
@@ -1750,6 +1774,7 @@ impl Engine {
             s.couple[c] = ValveCoupling {
                 gas: [[a1.port_gas[0], a2.port_gas[0]], [a1.port_gas[1], a2.port_gas[1]]],
                 area: [[a1.port_area[0], a2.port_area[0]], [a1.port_area[1], a2.port_area[1]]],
+                hints: a2.hints,
             };
             let a = Aux::avg(&s.a1[c], &s.a2[c]);
             s.a1[c] = a;
@@ -1847,6 +1872,7 @@ impl Engine {
         clock.lap(&mut self.profile, Phase::Pipes);
         for c in 0..n {
             self.cyl[c].th = s.th2[c];
+            self.cyl[c].hints = s.a1[c].hints;
         }
         self.time += dt;
         if self.load.imposed_speed().is_none() {

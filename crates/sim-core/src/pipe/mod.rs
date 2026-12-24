@@ -33,6 +33,21 @@
 
 pub(crate) mod closure;
 mod hllc;
+mod simd;
+
+/// Tests only: run the scalar kernels everywhere (reference for the four-cell paths).
+#[cfg(test)]
+pub(crate) static FORCE_SCALAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Number of leading cells handled four at a time (`n` rounded down to a multiple of 4).
+#[inline(always)]
+fn quads(n: usize) -> usize {
+    #[cfg(test)]
+    if FORCE_SCALAR.load(std::sync::atomic::Ordering::Relaxed) {
+        return 0;
+    }
+    n / 4 * 4
+}
 mod walls;
 #[cfg(test)]
 mod tests;
@@ -744,7 +759,74 @@ impl Pipe {
             let rl = gas.lump_r();
             let (mass, mom, mf, mb) = (&self.mass[..n], &self.mom[..n], &self.mass_fuel[..n], &self.mass_burned[..n]);
             let (inv_vol, temp) = (&self.inv_vol[..n], &self.temp[..n]);
-            for i in 0..n {
+            // Four cells at a time when their temperatures share a polynomial range (operation for
+            // operation the scalar body below); the other cells take the scalar path.
+            let mut scalar_from = quads(n);
+            let mut smax4 = wide::f64x4::splat(0.0);
+            let mut mixed: [usize; 64] = [0; 64];
+            let mut n_mixed = 0usize;
+            for i in (0..scalar_from).step_by(4) {
+                use simd::{load, store};
+                use wide::{f64x4, CmpGt, CmpLt};
+                let k = f64x4::splat;
+                let t = load(temp, i);
+                let Some(([cpa, cpb], [ha, hb])) = gas.lump_cp_h_x4(t) else {
+                    if n_mixed < mixed.len() {
+                        mixed[n_mixed] = i;
+                        n_mixed += 1;
+                    } else {
+                        scalar_from = scalar_from.min(i);
+                    }
+                    continue;
+                };
+                let m = load(mass, i);
+                let inv_m = k(1.0) / m;
+                let rho = m * load(inv_vol, i);
+                let u = load(mom, i) * inv_m;
+                let clamp = |x: f64x4, lo: f64x4, hi: f64x4| {
+                    let a = x.cmp_lt(lo).blend(lo, x);
+                    a.cmp_gt(hi).blend(hi, a)
+                };
+                let yf = clamp(load(mf, i) * inv_m, k(0.0), k(1.0));
+                let yb = clamp(load(mb, i) * inv_m, k(0.0), k(1.0) - yf);
+                let y0 = k(1.0) - yf - yb;
+                let r = y0 * k(rl[0]) + yf * k(rl[1]) + yb * k(rl[2]);
+                let (cpf, hf) = gas.fuel_cp_h_x4(t);
+                let cp = y0 * cpa + yb * cpb + yf * cpf;
+                let h_abs = y0 * ha + yb * hb + yf * hf;
+                store(hf_s, i, hf);
+                let a_air = ha - cpa * t;
+                store(la, i, a_air);
+                store(lb, i, hb - cpb * t - a_air);
+                let ca4 = cpa - k(rl[0]);
+                store(ca, i, ca4);
+                store(cb, i, (cpb - k(rl[2])) - ca4);
+                store(lf, i, hf - cpf * t - a_air);
+                store(cf, i, (cpf - k(rl[1])) - ca4);
+                store(ha_s, i, ha);
+                store(hb_s, i, hb);
+                let cv = cp - r;
+                let d = k(1.0) / (cv * r);
+                let inv_cv = r * d;
+                let gam = k(1.0) + r * inv_cv;
+                let rt = r * t;
+                store(w0, i, rho);
+                store(w1, i, u);
+                store(w2, i, rho * rt);
+                store(w3, i, yf);
+                store(w4, i, yb);
+                store(gam_s, i, gam);
+                store(off_s, i, h_abs - rt - cv * t);
+                store(icv_s, i, inv_cv);
+                store(igm_s, i, cv * (cv * d));
+                store(cp_s, i, cp);
+                smax4 = smax4.max(u.abs() + (gam * rt).sqrt());
+            }
+            for v in smax4.to_array() {
+                smax = smax.max(v);
+            }
+            let scalar_cells = mixed[..n_mixed].iter().flat_map(|&q| q..q + 4).chain(scalar_from..n);
+            for i in scalar_cells {
                 let m = mass[i];
                 let inv_m = 1.0 / m;
                 let rho = m * inv_vol[i];
@@ -755,24 +837,21 @@ impl Pipe {
                 let t = temp[i];
                 let r = gas.r(&y);
                 let ([cpa, cpb], [ha, hb]) = gas.lump_cp_h(t);
-                let mut cp = y[0] * cpa + y[2] * cpb;
-                let mut h_abs = y[0] * ha + y[2] * hb;
-                hf_s[i] = f64::NAN;
+                // The fuel lump is always evaluated and weighted by Y_F (no branch: the loop
+                // vectorises). With Y_F = 0 the products vanish exactly and the fuel EOS terms are
+                // only ever multiplied by a zero fraction, so the results are those of the former
+                // branch, bit for bit.
+                let (cpf, hf) = (gas.fuel_cp(t), gas.fuel_h(t));
+                let cp = y[0] * cpa + y[2] * cpb + yf * cpf;
+                let h_abs = y[0] * ha + y[2] * hb + yf * hf;
+                hf_s[i] = hf;
                 let a_air = ha - cpa * t;
                 la[i] = a_air;
                 lb[i] = hb - cpb * t - a_air;
                 ca[i] = cpa - rl[0];
                 cb[i] = (cpb - rl[2]) - ca[i];
-                lf[i] = 0.0;
-                cf[i] = 0.0;
-                if yf != 0.0 {
-                    let (cpf, hf) = (gas.fuel_cp(t), gas.fuel_h(t));
-                    cp += yf * cpf;
-                    h_abs += yf * hf;
-                    hf_s[i] = hf;
-                    lf[i] = hf - cpf * t - a_air;
-                    cf[i] = (cpf - rl[1]) - ca[i];
-                }
+                lf[i] = hf - cpf * t - a_air;
+                cf[i] = (cpf - rl[1]) - ca[i];
                 ha_s[i] = ha;
                 hb_s[i] = hb;
                 let cv = cp - r;
@@ -937,7 +1016,84 @@ impl Pipe {
         let cell_node = &self.walls.cell_node[..n];
         let pending = &mut self.walls.pending;
         let (lateral, lateral_active) = (&self.lateral[..], self.lateral_active);
-        for i in 0..n {
+        // Four cells at a time (no lateral sources: those steps take the scalar path), operation for
+        // operation the scalar body below. The wall heat is booked afterwards in cell order, as the
+        // scalar loop does, and a lane that needs the full Newton iteration is redone with it.
+        let quads = if lateral_active { 0 } else { quads(n) };
+        for i in (0..quads).step_by(4) {
+            use simd::{load, store};
+            use wide::{f64x4, CmpGt, CmpLt};
+            let k = f64x4::splat;
+            let ld = |c: &[f64]| load(c, i);
+            let (rho, u, p) = (ld(w0), ld(w1), ld(w2));
+            let v = ld(vol);
+            let fric_force = k(2.0) * ld(fric) * ld(inv_d) * rho * u * u.abs() * v;
+            let q_w = ld(qs) * v;
+            let ld1 = |c: &[f64]| load(c, i + 1);
+            let dt4 = k(dt);
+            let dm = dt4 * (ld(f0) - ld1(f0));
+            let dmom = dt4 * (ld(f1) - ld1(f1) + p * (ld1(area_face) - ld(area_face)) - fric_force);
+            let de = dt4 * (ld(f2) - ld1(f2) + q_w);
+            let dmf = dt4 * (ld(f3) - ld1(f3));
+            let dmb = dt4 * (ld(f4) - ld1(f4));
+            let m = ld(mass) + dm;
+            let mo = ld(mom) + dmom;
+            let en = ld(energy) + de;
+            let mfu = ld(mass_fuel) + dmf;
+            let mbu = ld(mass_burned) + dmb;
+            store(mass, i, m);
+            store(mom, i, mo);
+            store(energy, i, en);
+            store(mass_fuel, i, mfu);
+            store(mass_burned, i, mbu);
+            let inv_m = k(1.0) / m;
+            let uu = mo * inv_m;
+            let clamp = |x: f64x4, lo: f64x4, hi: f64x4| {
+                let a = x.cmp_lt(lo).blend(lo, x);
+                a.cmp_gt(hi).blend(hi, a)
+            };
+            let yf = clamp(mfu * inv_m, k(0.0), k(1.0));
+            let yb = clamp(mbu * inv_m, k(0.0), k(1.0) - yf);
+            let y0 = k(1.0) - yf - yb;
+            let e = en * inv_m - k(0.5) * uu * uu;
+            let t = ld(temp);
+            let rl = gas.lump_r();
+            let r = y0 * k(rl[0]) + yf * k(rl[1]) + yb * k(rl[2]);
+            // Y_F = 0 adds an exact zero: the scalar branch, without the branch.
+            let h_abs = y0 * ld(hla) + yb * ld(hlb) + yf * ld(hlf);
+            let du = h_abs - r * t - e;
+            let t1 = t - du * ld(icv);
+            let t1c = t1.cmp_gt(k(20.0)).blend(t1, k(20.0));
+            store(temp, i, t1c);
+            let big = (t1 - t).abs().cmp_gt(k(5.0)).move_mask();
+            if big != 0 {
+                let (t1a, ya, ea) = (t1.to_array(), [y0.to_array(), yf.to_array(), yb.to_array()], e.to_array());
+                for lane in 0..4 {
+                    if big & (1 << lane) != 0 {
+                        let y = [ya[0][lane], ya[1][lane], ya[2][lane]];
+                        let mut t1 = t1a[lane];
+                        for _ in 0..8 {
+                            let tt = t1.max(20.0);
+                            let f = gas.u(&y, tt) - ea[lane];
+                            let step = f / gas.cv(&y, tt);
+                            t1 = tt - step;
+                            if step.abs() < 1e-9 * tt {
+                                break;
+                            }
+                        }
+                        temp[i + lane] = t1.max(20.0);
+                    }
+                }
+            }
+        }
+        for i in 0..quads {
+            // Exact transfer: the energy the gas loses is the energy the wall gains (cell order).
+            let q_w = qs[i] * vol[i];
+            if q_w != 0.0 {
+                pending[cell_node[i]] -= dt * q_w;
+            }
+        }
+        for i in quads..n {
             let (rho, u, p) = (w0[i], w1[i], w2[i]);
             let v = vol[i];
             let fric_force = 2.0 * fric[i] * inv_d[i] * rho * u * u.abs() * v;
@@ -980,7 +1136,7 @@ impl Pipe {
             // Mixture enthalpy from the lump enthalpies evaluated at this temperature by `primitives`.
             let mut h_abs = y[0] * hla[i] + y[2] * hlb[i];
             if yf != 0.0 {
-                h_abs += yf * if hlf[i].is_nan() { gas.fuel_h(t) } else { hlf[i] };
+                h_abs += yf * hlf[i];
             }
             let du = h_abs - r * t - e;
             let mut t1 = t - du * icv[i];
@@ -1022,17 +1178,27 @@ struct PredictIn<'a> {
 #[inline(never)]
 fn slopes_kernel(w: &[Vec<f64>; 5], sig: [&mut [f64]; 5]) {
     for (w, sig) in w.iter().zip(sig) {
-        let n = sig.len();
-        sig[0] = 0.0;
-        sig[n - 1] = 0.0;
-        if n < 3 {
-            continue;
-        }
-        let m = n - 2;
-        let (wm, wc, wp) = (&w[..m], &w[1..=m], &w[2..=m + 1]);
-        for (((o, &a), &b), &c) in sig[1..=m].iter_mut().zip(wm).zip(wc).zip(wp) {
-            *o = van_leer(a, b, c);
-        }
+        slopes_column(w, sig);
+    }
+}
+
+/// Van Leer slopes of one column. The input and the output are separate slice parameters, which
+/// the compiler knows do not overlap (`noalias`): the loop vectorises.
+#[inline(never)]
+fn slopes_column(w: &[f64], sig: &mut [f64]) {
+    let n = sig.len();
+    if n == 0 {
+        return;
+    }
+    sig[0] = 0.0;
+    sig[n - 1] = 0.0;
+    if n < 3 || w.len() < n {
+        return;
+    }
+    let m = n - 2;
+    let (wm, wc, wp) = (&w[..m], &w[1..=m], &w[2..=m + 1]);
+    for (((o, &a), &b), &c) in sig[1..=m].iter_mut().zip(wm).zip(wc).zip(wp) {
+        *o = van_leer(a, b, c);
     }
 }
 
@@ -1052,7 +1218,49 @@ fn predict_kernel(inp: &PredictIn, fac: f64, hdt: f64, el: [&mut [f64]; 6], er: 
     let (area_ratio, inv_d) = (&inp.area_ratio[..n], &inp.inv_d[..n]);
     let [l0, l1, l2, l3, l4, l5] = el;
     let [r0, r1, r2, r3, r4, r5] = er;
-    for i in 0..n {
+    // Every slice re-cut to exactly `n`: the compiler then drops the bounds checks and vectorises.
+    let (l0, l1, l2, l3, l4, l5) = (&mut l0[..n], &mut l1[..n], &mut l2[..n], &mut l3[..n], &mut l4[..n], &mut l5[..n]);
+    let (r0, r1, r2, r3, r4, r5) = (&mut r0[..n], &mut r1[..n], &mut r2[..n], &mut r3[..n], &mut r4[..n], &mut r5[..n]);
+    // Four cells at a time (operation for operation the scalar body below), then the remainder.
+    let quads = quads(n);
+    for i in (0..quads).step_by(4) {
+        use simd::{cons_flux_x4, load, store, to_prim_x4, EosX4};
+        use wide::f64x4;
+        let ld = |c: &[f64]| load(c, i);
+        let base = [ld(b0), ld(b1), ld(b2), ld(b3), ld(b4)];
+        let slope = [ld(g0), ld(g1), ld(g2), ld(g3), ld(g4)];
+        let a = ld(off);
+        let inv_gm1 = ld(igm);
+        let eos = EosX4 { a: ld(la), da_f: ld(lf), da_b: ld(lb), cv: ld(ca), dcv_f: ld(cf), dcv_b: ld(cb), r: rl };
+        let (mh, ph) = (f64x4::splat(-0.5), f64x4::splat(0.5));
+        let vl: [f64x4; 5] = std::array::from_fn(|k| base[k] + mh * slope[k]);
+        let vr: [f64x4; 5] = std::array::from_fn(|k| base[k] + ph * slope[k]);
+        let (al, il, _) = eos.at(vl[3], vl[4]);
+        let (ar, ir, _) = eos.at(vr[3], vr[4]);
+        let (mut cl, fl) = cons_flux_x4(&vl, al, il);
+        let (mut cr, fr) = cons_flux_x4(&vr, ar, ir);
+        let (rho, u, p, yf, yb) = (base[0], base[1], base[2], base[3], base[4]);
+        let frc = f64x4::splat(2.0) * ld(fric) * ld(inv_d) * rho * u * u.abs();
+        let etot = rho * (a + ph * u * u) + p * inv_gm1;
+        let arat = ld(area_ratio);
+        let ru = rho * u * arat;
+        let src = [-ru, -ru * u - frc, -u * (etot + p) * arat, -ru * yf, -ru * yb];
+        let (fac4, hdt4) = (f64x4::splat(fac), f64x4::splat(hdt));
+        for k in 0..5 {
+            let du = fac4 * (fl[k] - fr[k]) + hdt4 * src[k];
+            cl[k] += du;
+            cr[k] += du;
+        }
+        let e = to_prim_x4(&cl, &vl, &eos);
+        let f = to_prim_x4(&cr, &vr, &eos);
+        for (col, v) in [&mut *l0, &mut *l1, &mut *l2, &mut *l3, &mut *l4, &mut *l5].into_iter().zip(e) {
+            store(col, i, v);
+        }
+        for (col, v) in [&mut *r0, &mut *r1, &mut *r2, &mut *r3, &mut *r4, &mut *r5].into_iter().zip(f) {
+            store(col, i, v);
+        }
+    }
+    for i in quads..n {
         let base = [b0[i], b1[i], b2[i], b3[i], b4[i]];
         let slope = [g0[i], g1[i], g2[i], g3[i], g4[i]];
         let a = off[i];
@@ -1089,15 +1297,63 @@ fn hllc_faces(er: &[Vec<f64>; 6], el: &[Vec<f64>; 6], lin: &[Vec<f64>; 6], r_lin
     let m = out[0].len();
     let [a0, a1, a2, a3, a4, a5] = er;
     let [c0, c1, c2, c3, c4, c5] = el;
-    let (a0, a1, a2, a3, a4, a5) = (&a0[..m], &a1[..m], &a2[..m], &a3[..m], &a4[..m], &a5[..m]);
-    let (c0, c1, c2, c3, c4, c5) = (&c0[1..=m], &c1[1..=m], &c2[1..=m], &c3[1..=m], &c4[1..=m], &c5[1..=m]);
     let [la, lf, lb, ca, cf, cb] = lin;
-    // Left edge states belong to cells 0..m, right edge states to cells 1..=m.
-    let (la0, lf0, lb0, ca0, cf0, cb0) = (&la[..m], &lf[..m], &lb[..m], &ca[..m], &cf[..m], &cb[..m]);
-    let (la1, lf1, lb1, ca1, cf1, cb1) = (&la[1..=m], &lf[1..=m], &lb[1..=m], &ca[1..=m], &cf[1..=m], &cb[1..=m]);
-    let af = &area_face[1..=m];
     let [f0, f1, f2, f3, f4] = out;
-    for j in 0..m {
+    // Left edge states belong to cells 0..m, right edge states to cells 1..=m.
+    hllc_loop(
+        [&a0[..m], &a1[..m], &a2[..m], &a3[..m], &a4[..m], &a5[..m]].into(),
+        [&c0[1..=m], &c1[1..=m], &c2[1..=m], &c3[1..=m], &c4[1..=m], &c5[1..=m]].into(),
+        [&la[..m], &lf[..m], &lb[..m], &ca[..m], &cf[..m], &cb[..m]].into(),
+        [&la[1..=m], &lf[1..=m], &lb[1..=m], &ca[1..=m], &cf[1..=m], &cb[1..=m]].into(),
+        r_lin,
+        &area_face[1..=m],
+        f0,
+        f1,
+        f2,
+        f3,
+        f4,
+    );
+}
+
+/// Six read-only columns of equal length.
+struct Cols6<'a>([&'a [f64]; 6]);
+
+impl<'a> From<[&'a [f64]; 6]> for Cols6<'a> {
+    fn from(c: [&'a [f64]; 6]) -> Self {
+        Cols6(c)
+    }
+}
+
+/// Face loop of [`hllc_faces`]. Every output is its own `&mut` parameter, which the compiler knows
+/// overlaps nothing else (`noalias`), so the branch-free body vectorises.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn hllc_loop(l: Cols6, r: Cols6, el: Cols6, er: Cols6, r_lin: [f64; 3], af: &[f64], f0: &mut [f64], f1: &mut [f64], f2: &mut [f64], f3: &mut [f64], f4: &mut [f64]) {
+    let m = af.len();
+    let [a0, a1, a2, a3, a4, a5] = l.0.map(|c| &c[..m]);
+    let [c0, c1, c2, c3, c4, c5] = r.0.map(|c| &c[..m]);
+    let [la0, lf0, lb0, ca0, cf0, cb0] = el.0.map(|c| &c[..m]);
+    let [la1, lf1, lb1, ca1, cf1, cb1] = er.0.map(|c| &c[..m]);
+    let (f0, f1, f2, f3, f4) = (&mut f0[..m], &mut f1[..m], &mut f2[..m], &mut f3[..m], &mut f4[..m]);
+    // Four faces at a time, then the remainder with the scalar code (identical results).
+    let quads = quads(m);
+    for j in (0..quads).step_by(4) {
+        use simd::{lin_eos_at, load, store, PrimX4};
+        let ld = |c: &[f64]| load(c, j);
+        let (ol, il, gl) = lin_eos_at(ld(la0), ld(lf0), ld(lb0), ld(ca0), ld(cf0), ld(cb0), r_lin, ld(a3), ld(a4));
+        let (or, ir, gr) = lin_eos_at(ld(la1), ld(lf1), ld(lb1), ld(ca1), ld(cf1), ld(cb1), r_lin, ld(c3), ld(c4));
+        let one = wide::f64x4::splat(1.0);
+        let l = PrimX4 { rho: ld(a0), u: ld(a1), p: ld(a2), yf: ld(a3), yb: ld(a4), gamma: one + gl, a: ol, inv_rho: ld(a5), inv_gm1: il };
+        let r = PrimX4 { rho: ld(c0), u: ld(c1), p: ld(c2), yf: ld(c3), yb: ld(c4), gamma: one + gr, a: or, inv_rho: ld(c5), inv_gm1: ir };
+        let f = simd::hllc_x4(&l, &r);
+        let a = ld(af);
+        store(f0, j, f[0] * a);
+        store(f1, j, f[1] * a);
+        store(f2, j, f[2] * a);
+        store(f3, j, f[3] * a);
+        store(f4, j, f[4] * a);
+    }
+    for j in quads..m {
         // Each edge state with the lump-linear EOS of its own cell and its own composition.
         let el = LinEos { a: la0[j], da_f: lf0[j], da_b: lb0[j], cv: ca0[j], dcv_f: cf0[j], dcv_b: cb0[j], r: r_lin };
         let er = LinEos { a: la1[j], da_f: lf1[j], da_b: lb1[j], cv: ca1[j], dcv_f: cf1[j], dcv_b: cb1[j], r: r_lin };
@@ -1170,11 +1426,10 @@ fn to_prim(c: &[f64; 5], fallback: &[f64; 5], eos: &LinEos) -> [f64; 6] {
 fn van_leer(wm: f64, w: f64, wp: f64) -> f64 {
     let dl = w - wm;
     let dr = wp - w;
-    if dl * dr <= 0.0 {
-        0.0
-    } else {
-        (dl * dr.abs() + dl.abs() * dr) / (dl.abs() + dr.abs())
-    }
+    // Branch-free (the division is always done, then selected): the slope loop vectorises. Where the
+    // slope is kept, `dl·dr > 0` so the denominator is positive and the guard changes nothing.
+    let q = (dl * dr.abs() + dl.abs() * dr) / (dl.abs() + dr.abs()).max(f64::MIN_POSITIVE);
+    if dl * dr > 0.0 { q } else { 0.0 }
 }
 
 /// Face rates in the +x direction (the flux term of the cell update) from a boundary flux given in the
@@ -1191,3 +1446,4 @@ fn boundary_rates(ff: &FaceFlux, normal: f64) -> [f64; 5] {
         normal * ff.species[BURNED],
     ]
 }
+

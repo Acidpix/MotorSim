@@ -37,19 +37,23 @@ pub(crate) fn illinois(
             return c;
         }
         c_prev = c;
+        // Anderson-Björck: when the same end is replaced twice in a row, the retained end's value is
+        // scaled by m = 1 − f_c/f_old (0.5 if that is not positive).
         if fc.signum() == fb.signum() {
+            if last_replaced_b {
+                let m = 1.0 - fc / fb;
+                fa *= if m > 0.0 { m } else { 0.5 };
+            }
             b = c;
             fb = fc;
-            if last_replaced_b {
-                fa *= 0.5;
-            }
             last_replaced_b = true;
         } else {
+            if !last_replaced_b {
+                let m = 1.0 - fc / fa;
+                fb *= if m > 0.0 { m } else { 0.5 };
+            }
             a = c;
             fa = fc;
-            if !last_replaced_b {
-                fb *= 0.5;
-            }
             last_replaced_b = false;
         }
     }

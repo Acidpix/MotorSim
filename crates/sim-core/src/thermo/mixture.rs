@@ -340,6 +340,49 @@ impl GasModel {
         ([cp(&tab[0].cp), cp(&tab[1].cp)], [h(&tab[0].h), h(&tab[1].h)])
     }
 
+    /// [`GasModel::lump_cp_h`] of four temperatures, operation for operation (bit-identical), or
+    /// `None` when they do not all lie in the same polynomial range.
+    #[inline]
+    pub fn lump_cp_h_x4(&self, t: wide::f64x4) -> Option<([wide::f64x4; 2], [wide::f64x4; 2])> {
+        use wide::{f64x4, CmpLt};
+        let f = &self.fast;
+        let low = t.cmp_lt(f64x4::splat(f.t_mid)).move_mask();
+        let tab = match low {
+            0b1111 => &f.tab[0],
+            0 => &f.tab[1],
+            _ => return None,
+        };
+        let t2 = t * t;
+        let t4 = t2 * t2;
+        let t3 = t2 * t;
+        let t5 = t4 * t;
+        let k = f64x4::splat;
+        let cp = |c: &[f64; 5]| k(c[0]) + t * k(c[1]) + t2 * (k(c[2]) + t * k(c[3])) + t4 * k(c[4]);
+        let h = |c: &[f64; 6]| k(c[0]) + t * k(c[1]) + t2 * k(c[2]) + t3 * k(c[3]) + t4 * k(c[4]) + t5 * k(c[5]);
+        Some(([cp(&tab[0].cp), cp(&tab[1].cp)], [h(&tab[0].h), h(&tab[1].h)]))
+    }
+
+    /// `(fuel_cp, fuel_h)` of four temperatures, operation for operation (bit-identical).
+    #[inline]
+    pub fn fuel_cp_h_x4(&self, t: wide::f64x4) -> (wide::f64x4, wide::f64x4) {
+        use wide::{f64x4, CmpGt, CmpLt};
+        let fu = &self.fast.fuel;
+        let k = f64x4::splat;
+        // f64::clamp: below the minimum → minimum, then above the maximum → maximum.
+        let lo = t.cmp_lt(k(fu.t_min)).blend(k(fu.t_min), t);
+        let tc = lo.cmp_gt(k(fu.t_max)).blend(k(fu.t_max), lo);
+        let x = tc * k(1e-3);
+        let a = &fu.a;
+        let cp = (k(a[0]) + x * (k(a[1]) + x * (k(a[2]) + x * k(a[3]))) + k(a[4]) / (x * x)) * k(fu.cp_k);
+        let ha = &fu.ha;
+        let hp = k(fu.h_k) * (x * (k(ha[0]) + x * (k(ha[1]) + x * (k(ha[2]) + x * k(ha[3])))) - k(a[4]) / x);
+        let tmin = t.cmp_lt(k(fu.t_min)).blend(t, k(fu.t_min));
+        let h = k(fu.h_c) + hp + k(fu.cp_lo) * tmin;
+        let above = t.cmp_gt(k(fu.t_max));
+        let h = above.blend(h + k(fu.cp_hi) * (t - k(fu.t_max)), h);
+        (cp, h)
+    }
+
     /// Specific heat of the fuel vapour lump at `t`, J/(kg·K).
     #[inline]
     pub fn fuel_cp(&self, t: f64) -> f64 {

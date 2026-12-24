@@ -87,16 +87,26 @@ fn newton_root(ends: &[EndState], p0: f64) -> Option<f64> {
 /// `ends` are the states of the adjacent pipe ends and `out[k]` receives the flux into end `k`. The
 /// fluxes satisfy `Σ mass = 0` and `Σ energy = 0` to round-off. With fewer than two branches, or when
 /// the balance has no root (no flow possible), all fluxes are the closed-end pressure force only.
-pub fn junction_fluxes(_gas: &GasModel, ends: &[EndState], out: &mut [FaceFlux]) {
+pub fn junction_fluxes(gas: &GasModel, ends: &[EndState], out: &mut [FaceFlux]) {
+    junction_fluxes_hinted(gas, ends, out, &mut 0.0);
+}
+
+/// [`junction_fluxes`] with the Newton iteration started from `hint` (the junction pressure of the
+/// previous solve, Pa; 0 for none), which is updated. The root is the same; only the number of
+/// iterations changes (two or three instead of four or five from the mean end pressure).
+pub fn junction_fluxes_hinted(_gas: &GasModel, ends: &[EndState], out: &mut [FaceFlux], hint: &mut f64) {
     let n = ends.len().min(out.len());
     if n == 0 {
         return;
     }
     let p_ref = ends[..n].iter().map(|e| e.p).sum::<f64>() / n as f64;
     let sum_mass = |p: f64| ends[..n].iter().map(|e| branch(e, p).0).sum::<f64>();
-    if let Some(p_j) = newton_root(&ends[..n], p_ref) {
+    let p0 = if *hint > 0.0 && hint.is_finite() { *hint } else { p_ref };
+    if let Some(p_j) = newton_root(&ends[..n], p0) {
+        *hint = p_j;
         return assemble(&ends[..n], &mut out[..n], p_j);
     }
+    *hint = 0.0;
 
     let mut lo = 1e-3 * p_ref;
     let mut f_lo = sum_mass(lo);

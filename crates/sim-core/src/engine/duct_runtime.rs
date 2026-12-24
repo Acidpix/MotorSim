@@ -14,6 +14,7 @@
 use super::ducts::{DuctFriction, DuctHeat, DuctLink, DuctSystem, PerforateTarget, PortRef, Sense};
 use crate::flow::face::{End, EndState, FaceFlux, VolumeState};
 use crate::flow::valve::ValveKind;
+use crate::network::valve::FaceHint;
 use crate::network::{self, OpenEnd, Throttle, Volume0D};
 use crate::parallel::{SharedMut, StepPool};
 use crate::pipe::{Boundary, CellSource, ExternalConvection, FrictionModel, Pipe, PipeSpec, PipeWallSpec, WallHeatModel};
@@ -134,11 +135,26 @@ pub struct DuctRuntime {
     pool: PoolSlot,
 }
 
-/// Worker pool of the pipe steps with the pipes assigned to each participant. Not shared between
-/// clones (a clone — checkpoint, dynamometer copy — starts serial and may call
-/// [`DuctRuntime::set_threads`] again).
+/// Worker pool of the duct and cylinder work: the participant count, and the pool itself, started on
+/// first use. A clone (checkpoint, copy handed to the real-time runtime, offline render) keeps the
+/// count and starts its own pool when it first steps: a checkpoint that is never restored costs no
+/// thread. (Clones used to restart serial, so the copy running in the application was serial.)
 #[derive(Default)]
-struct PoolSlot(Option<StepPool>);
+struct PoolSlot {
+    threads: usize,
+    pool: std::sync::OnceLock<StepPool>,
+}
+
+impl PoolSlot {
+    fn new(threads: usize) -> Self {
+        PoolSlot { threads, pool: std::sync::OnceLock::new() }
+    }
+
+    /// The pool, started if needed; `None` when serial.
+    fn get(&self) -> Option<&StepPool> {
+        (self.threads > 1).then(|| self.pool.get_or_init(|| StepPool::new(self.threads - 1)))
+    }
+}
 
 /// Work buffers of one duct step, out of the runtime between [`DuctRuntime::begin_step`] and
 /// [`DuctRuntime::finish_step`]; jobs reach them through raw pointers (each its own entries).
@@ -163,6 +179,8 @@ impl DuctStep {
 /// Per-link results of phase A that are summed serially afterwards.
 #[derive(Debug, Clone, Copy)]
 struct LinkOut {
+    /// Warm start of the face solve of a volume link.
+    hint: FaceHint,
     /// Flux into the volume of a volume link.
     volume: FaceFlux,
     /// Flux into the pipe through an open end.
@@ -180,7 +198,7 @@ struct LinkOut {
 
 impl Default for LinkOut {
     fn default() -> Self {
-        LinkOut { volume: FaceFlux::zero(), boundary: FaceFlux::zero(), state: 0.0, power: 0.0, torque: 0.0, ratio: 1.0 }
+        LinkOut { hint: FaceHint::default(), volume: FaceFlux::zero(), boundary: FaceFlux::zero(), state: 0.0, power: 0.0, torque: 0.0, ratio: 1.0 }
     }
 }
 
@@ -243,7 +261,7 @@ unsafe impl Sync for EndsPtr {}
 
 impl Clone for PoolSlot {
     fn clone(&self) -> Self {
-        PoolSlot(None)
+        PoolSlot::new(self.threads)
     }
 }
 
@@ -395,7 +413,7 @@ impl DuctRuntime {
             ends_fresh: false,
             pipe_order: Vec::new(),
             link_order: Vec::new(),
-            pool: PoolSlot(None),
+            pool: PoolSlot::new(1),
         };
         for (k, pf) in rt.sys.perforates.iter().enumerate() {
             if matches!(pf.target, PerforateTarget::Volume(_)) {
@@ -536,7 +554,9 @@ impl DuctRuntime {
                         *b = *end(p);
                     }
                     let mut res = [FaceFlux::zero(); N];
-                    network::junction_fluxes(gas, &buf[..ports.len()], &mut res[..ports.len()]);
+                    let mut hint = prev.hint.p;
+                    network::junction::junction_fluxes_hinted(gas, &buf[..ports.len()], &mut res[..ports.len()], &mut hint);
+                    out.hint.p = hint;
                     for (p, f) in ports.iter().zip(res) {
                         put(p, f);
                     }
@@ -550,7 +570,9 @@ impl DuctRuntime {
                 }
             }
             DuctLink::Volume { volume, port, loss } => {
-                let f = network::volume_pipe_flux(gas, &self.vol_state[*volume], end(port), *loss);
+                let mut hint = prev.hint;
+                let f = network::volume::volume_pipe_flux_hinted(gas, &self.vol_state[*volume], end(port), *loss, &mut hint);
+                out.hint = hint;
                 out.volume = FaceFlux::zero().axpy(-1.0, &f);
                 put(port, f);
             }
@@ -942,15 +964,12 @@ impl DuctRuntime {
     /// Runs the ducts on `threads` participants (the calling thread included); 1 = serial.
     /// The result is identical whatever the thread count.
     pub fn set_threads(&mut self, threads: usize) {
-        self.pool.0 = None;
-        if threads > 1 {
-            self.pool.0 = Some(StepPool::new(threads - 1));
-        }
+        self.pool = PoolSlot::new(threads.max(1));
     }
 
     /// Number of participants stepping the ducts (1 = serial).
     pub fn threads(&self) -> usize {
-        self.pool.0.as_ref().map(StepPool::participants).unwrap_or(1)
+        self.pool.threads.max(1)
     }
 
     /// Runs `f(i)` for every `i` in `0..n` on the worker pool (serially without one): each
@@ -958,7 +977,7 @@ impl DuctRuntime {
     /// Items must be independent; each writes only its own outputs, so the result does not depend
     /// on which thread ran it.
     pub fn run_items(&self, n: usize, f: &(dyn Fn(usize) + Sync)) {
-        match &self.pool.0 {
+        match self.pool.get() {
             Some(pool) if n > 1 => {
                 let next = std::sync::atomic::AtomicUsize::new(0);
                 pool.run(&|_| loop {
@@ -1045,18 +1064,21 @@ pub struct ValveCoupling {
     pub gas: [[VolumeState; 2]; 2],
     /// Effective valve area (`C_D A`), per side (intake, exhaust), at the start and at the end, m².
     pub area: [[f64; 2]; 2],
+    /// Warm starts of the face solves (intake, exhaust).
+    pub hints: [FaceHint; 2],
 }
 
 impl Default for ValveCoupling {
     fn default() -> Self {
         let v = VolumeState { p: 1e5, t: 300.0, y: [1.0, 0.0, 0.0], r: 287.0, gamma: 1.4, h: 0.0 };
-        Self { gas: [[v; 2]; 2], area: [[0.0; 2]; 2] }
+        Self { gas: [[v; 2]; 2], area: [[0.0; 2]; 2], hints: [FaceHint::default(); 2] }
     }
 }
 
 /// Face solve of one valve side at a sub-step: interpolated cylinder state and area, positivity limit
 /// over the sub-step, flux accumulated (times the sub-step length) into `acc`.
 fn valve_rule<'a>(cp: &'a ValveCoupling, side: usize, gas: &'a GasModel, acc: &'a mut (FaceFlux, bool)) -> impl FnMut(&EndState, f64, f64) -> FaceFlux + 'a {
+    let mut hint = cp.hints[side];
     move |e: &EndState, tau: f64, h: f64| {
         let [a, b] = &cp.gas[side];
         let lerp = |x: f64, y: f64| x + (y - x) * tau;
@@ -1069,7 +1091,7 @@ fn valve_rule<'a>(cp: &'a ValveCoupling, side: usize, gas: &'a GasModel, acc: &'
             h: lerp(a.h, b.h),
         };
         let area = lerp(cp.area[side][0], cp.area[side][1]);
-        let f = if area > 0.0 { network::limit_outflow(network::valve_flux(gas, area, &vs, e), e, h) } else { network::closed_end(e) };
+        let f = if area > 0.0 { network::limit_outflow(network::valve::valve_flux_hinted(gas, area, &vs, e, &mut hint), e, h) } else { network::closed_end(e) };
         acc.0 = acc.0.axpy(h, &f);
         acc.1 = true;
         f

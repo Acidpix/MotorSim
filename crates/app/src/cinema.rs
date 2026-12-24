@@ -180,6 +180,9 @@ fn run(inp: Inputs, progress: &Mutex<Progress>, cancel: &AtomicBool) -> Result<S
     let mic: Option<Box<dyn FrameRenderer>> = if job.has_sound() { Some(Box::new(host::renderer(&model, &cfg, listener)?)) } else { None };
     let tracks = mic.as_ref().map(|m| m.track_names().len()).unwrap_or(0);
     let dt = model.dt();
+    let mut model = model;
+    // Two threads: the live simulation keeps the other cores.
+    model.engine.set_threads(2);
     let mut st = Stepper { model, frame: AcousticFrame::default(), t: 0.0, dt, mic, out: vec![0.0; tracks.max(1)], sound: Vec::new() };
     let palette = AppPalette(color_by);
     let speed = job.speed.clamp(1e-5, 1.0) as f64;
