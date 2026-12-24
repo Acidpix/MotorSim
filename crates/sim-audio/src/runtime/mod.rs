@@ -41,7 +41,7 @@ mod tests;
 pub use mixer::{CallbackMixer, FADE_SECONDS, MixerShared};
 pub use output::{CpalOutput, NullOutput, OutputBackend, OutputConfig};
 
-use crate::model::{FrameRenderer, ModelCommand, SimModel};
+use crate::model::{FrameRenderer, ModelCommand, SimModel, rates_match};
 use rtrb::{Consumer, Producer, RingBuffer};
 use sim::{Msg, RtShared, Sim, Sink};
 use std::sync::Arc;
@@ -66,6 +66,26 @@ pub enum RuntimeError {
     /// The simulation thread could not be spawned.
     #[error("cannot spawn the simulation thread: {0}")]
     Spawn(String),
+    /// The renderer was built for another internal rate than the model's step (the sound would
+    /// play too slow or too fast).
+    #[error("renderer built for {renderer_hz} Hz, model steps at {model_hz} Hz")]
+    RateMismatch {
+        /// Internal rate of the renderer, Hz.
+        renderer_hz: f64,
+        /// 1 / dt of the model, Hz.
+        model_hz: f64,
+    },
+    /// The new renderer does not produce the same tracks as the running one.
+    #[error("the renderer does not produce the same tracks")]
+    TrackMismatch,
+}
+
+fn check_rate(renderer_rate: Option<f64>, dt: f64) -> Result<(), RuntimeError> {
+    if rates_match(renderer_rate, dt) {
+        Ok(())
+    } else {
+        Err(RuntimeError::RateMismatch { renderer_hz: renderer_rate.unwrap_or(f64::NAN), model_hz: 1.0 / dt })
+    }
 }
 
 /// How much to advance in [`SpeedMode::Step`].
@@ -132,7 +152,7 @@ pub struct RuntimeStats {
     pub mode: ModeKind,
     /// Internal steps executed since the start (rewinds do not decrease it).
     pub steps: u64,
-    /// `steps * dt`, s.
+    /// Simulated time, s (sum of the steps, each at the dt of the model that made it).
     pub sim_time: f64,
     /// Achieved real-time factor (simulated seconds per wall second), over the last ~250 ms.
     pub rtf_achieved: f64,
@@ -146,6 +166,9 @@ pub struct RuntimeStats {
     pub frames_played: u64,
     /// Frames dropped because the ring was full.
     pub ring_overflows: u64,
+    /// Fraction of wall time the simulation thread spent working rather than sleeping, over the
+    /// last ~250 ms. In real time, close to 1 means the model barely keeps up (underruns follow).
+    pub sim_load: f64,
 }
 
 /// Runtime configuration.
@@ -189,6 +212,10 @@ pub struct Runtime<M: SimModel> {
     output: Option<Box<dyn Send>>,
     track_names: Vec<String>,
     output_config: OutputConfig,
+    /// Internal rate of the current renderer (see [`FrameRenderer::internal_rate_hz`]).
+    renderer_rate: Option<f64>,
+    /// Time step of the current model, s.
+    model_dt: f64,
 }
 
 impl<M: SimModel> Runtime<M> {
@@ -209,6 +236,9 @@ impl<M: SimModel> Runtime<M> {
         if tracks == 0 {
             return Err(RuntimeError::NoTracks);
         }
+        let renderer_rate = renderer.internal_rate_hz();
+        let model_dt = model.dt();
+        check_rate(renderer_rate, model_dt)?;
         let out_cfg = backend.config()?;
         let capacity_frames = ((config.ring_ms * 1e-3 * out_cfg.sample_rate as f64) as usize).max(256);
         let (prod, cons) = RingBuffer::<f32>::new(capacity_frames * tracks);
@@ -256,6 +286,8 @@ impl<M: SimModel> Runtime<M> {
             output: Some(output),
             track_names,
             output_config: out_cfg,
+            renderer_rate,
+            model_dt,
         })
     }
 
@@ -298,20 +330,60 @@ impl<M: SimModel> Runtime<M> {
     }
 
     /// Replaces the model with `model` without a click (fade out, swap, fade in) and clears the
-    /// checkpoints.
+    /// checkpoints. The model must step at the rate of the current renderer; use
+    /// [`Runtime::reset_with`] when the internal rate changes.
+    ///
+    /// # Errors
+    /// [`RuntimeError::RateMismatch`] if the model's step does not match the renderer.
     pub fn reset(&mut self, model: M) -> Result<(), RuntimeError> {
+        check_rate(self.renderer_rate, model.dt())?;
+        let dt = model.dt();
         self.mixer.gate.store(false, Ordering::Release);
-        self.post(Msg::Reset(Box::new(model)))
+        self.post(Msg::Reset(Box::new(model)))?;
+        self.model_dt = dt;
+        Ok(())
+    }
+
+    /// Replaces the model and the renderer together (one fade out, swap, fade in): no frame of the
+    /// new model is rendered at the old rate. The renderer must produce the same tracks.
+    ///
+    /// # Errors
+    /// [`RuntimeError::TrackMismatch`] for other tracks, [`RuntimeError::RateMismatch`] if the
+    /// renderer was not built for the model's rate.
+    pub fn reset_with(&mut self, model: M, renderer: Box<dyn FrameRenderer>) -> Result<(), RuntimeError> {
+        if renderer.track_names() != self.track_names {
+            return Err(RuntimeError::TrackMismatch);
+        }
+        let rate = renderer.internal_rate_hz();
+        let dt = model.dt();
+        check_rate(rate, dt)?;
+        self.mixer.gate.store(false, Ordering::Release);
+        self.post(Msg::ResetWith(Box::new(model), renderer))?;
+        self.renderer_rate = rate;
+        self.model_dt = dt;
+        Ok(())
     }
 
     /// Replaces the renderer (e.g. another microphone position) without a click (fade out, swap,
-    /// fade in). It must produce the same tracks as the current one.
+    /// fade in). It must produce the same tracks as the current one, at the model's rate.
+    ///
+    /// # Errors
+    /// [`RuntimeError::TrackMismatch`] or [`RuntimeError::RateMismatch`].
     pub fn set_renderer(&mut self, renderer: Box<dyn FrameRenderer>) -> Result<(), RuntimeError> {
         if renderer.track_names() != self.track_names {
-            return Err(RuntimeError::NoTracks);
+            return Err(RuntimeError::TrackMismatch);
         }
+        let rate = renderer.internal_rate_hz();
+        check_rate(rate, self.model_dt)?;
         self.mixer.gate.store(false, Ordering::Release);
-        self.post(Msg::Renderer(renderer))
+        self.post(Msg::Renderer(renderer))?;
+        self.renderer_rate = rate;
+        Ok(())
+    }
+
+    /// Internal rate of the current renderer, Hz (`None` if it does not declare one).
+    pub fn renderer_rate_hz(&self) -> Option<f64> {
+        self.renderer_rate
     }
 
     /// Names of the output tracks.
@@ -372,6 +444,7 @@ impl<M: SimModel> Runtime<M> {
             underruns: self.mixer.underruns(),
             frames_played: self.mixer.frames_out(),
             ring_overflows: self.rt.overflows.load(Ordering::Relaxed),
+            sim_load: f(&self.rt.load),
         }
     }
 

@@ -17,6 +17,7 @@ pub(crate) enum Msg<M> {
     Mode(SpeedMode),
     Rewind(usize),
     Reset(Box<M>),
+    ResetWith(Box<M>, Box<dyn FrameRenderer>),
     Renderer(Box<dyn FrameRenderer>),
     Clone(std::sync::mpsc::Sender<M>),
 }
@@ -32,6 +33,8 @@ pub(crate) struct RtShared {
     pub fill_ms: AtomicU64,
     pub overflows: AtomicU64,
     pub mode: AtomicU8,
+    /// Fraction of wall time the simulation thread spent working (not sleeping), f64 bits.
+    pub load: AtomicU64,
 }
 
 /// Producer side of the audio ring, with optional resampling to the device rate.
@@ -129,6 +132,12 @@ impl Sink {
     }
 }
 
+/// Longest run of steps between two looks at the message queue and the telemetry clock.
+const MAX_BURST: Duration = Duration::from_millis(4);
+
+/// Longest rest once the real-time ring is full.
+const MAX_REST: Duration = Duration::from_millis(8);
+
 enum Job {
     Steps(u64),
     Angle(f64),
@@ -172,6 +181,11 @@ struct State<M: SimModel> {
     last_tel: Instant,
     win_t: Instant,
     win_steps: u64,
+    /// Simulated time up to `time_steps` steps, s (accumulated, so a reset to another dt stays right).
+    time_acc: f64,
+    time_steps: u64,
+    /// Time slept in the current statistics window.
+    slept: Duration,
 }
 
 fn cycle_index(angle: f64, cycle: f64) -> i64 {
@@ -201,6 +215,9 @@ pub(crate) fn run<M: SimModel>(s: Sim<M>) {
         last_tel: now,
         win_t: now,
         win_steps: 0,
+        time_acc: 0.0,
+        time_steps: 0,
+        slept: Duration::ZERO,
         s,
     };
     st.enter(initial);
@@ -212,7 +229,7 @@ impl<M: SimModel> State<M> {
         while !self.s.rt.shutdown.load(Ordering::Acquire) {
             self.drain_msgs();
             match &mut self.mode {
-                Mode::Pause => std::thread::sleep(Duration::from_millis(2)),
+                Mode::Pause => self.nap(Duration::from_millis(2)),
                 Mode::RealTime => self.run_real_time(),
                 Mode::Slow { .. } => self.run_slow(),
                 Mode::Step(_) => self.run_step_job(),
@@ -232,7 +249,8 @@ impl<M: SimModel> State<M> {
                 Msg::Command(c) => self.s.model.command(&c),
                 Msg::Mode(mode) => self.enter(mode),
                 Msg::Rewind(n) => self.rewind(n),
-                Msg::Reset(model) => self.reset(*model),
+                Msg::Reset(model) => self.reset(*model, None),
+                Msg::ResetWith(model, r) => self.reset(*model, Some(r)),
                 Msg::Renderer(r) => self.silently(|st| st.s.renderer = r),
                 Msg::Clone(tx) => {
                     let _ = tx.send(self.s.model.clone());
@@ -269,27 +287,55 @@ impl<M: SimModel> State<M> {
         produced
     }
 
+    /// Real time: steps until the ring holds `target_fill_ms`, then rests while it drains.
+    ///
+    /// A burst hands back to the main loop after [`MAX_BURST`] of wall time, so that messages are
+    /// read and telemetry is published even when the model is slower than real time (the ring then
+    /// never reaches its target; an unbounded burst used to hold the interface for seconds). Once
+    /// the ring is full the thread sleeps until it has drained by about a third of the target (at
+    /// most [`MAX_REST`]): long rests let the gas worker threads park instead of spinning through
+    /// one-millisecond naps.
     fn run_real_time(&mut self) {
-        let mut budget = 200_000u32;
-        while self.s.sink.fill_items() < self.target_items && budget > 0 {
+        let t0 = Instant::now();
+        let mut n = 0u32;
+        while self.s.sink.fill_items() < self.target_items {
             self.step_once(true);
-            budget -= 1;
+            n += 1;
+            if n % 16 == 0 && t0.elapsed() >= MAX_BURST {
+                return;
+            }
         }
-        if self.s.sink.fill_items() >= self.target_items {
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        let target_ms = self.target_items as f64 / self.s.tracks as f64 / self.s.device_rate as f64 * 1e3;
+        let rest = Duration::from_secs_f64((target_ms / 3.0 * 1e-3).min(MAX_REST.as_secs_f64()));
+        self.nap(rest);
+    }
+
+    /// Sleeps, counting the time for the load statistic.
+    fn nap(&mut self, d: Duration) {
+        let t = Instant::now();
+        std::thread::sleep(d);
+        self.slept += t.elapsed();
     }
 
     fn run_slow(&mut self) {
         let Mode::Slow { k, t0, done } = &mut self.mode else { return };
         let due = (*k * t0.elapsed().as_secs_f64() / self.dt) as u64;
-        let n = due.saturating_sub(*done).min(20_000);
-        *done += n;
+        let n = due.saturating_sub(*done);
         if n == 0 {
-            std::thread::sleep(Duration::from_micros(500));
+            self.nap(Duration::from_micros(500));
+            return;
         }
-        for _ in 0..n {
+        let t = Instant::now();
+        let mut ran = 0u64;
+        while ran < n {
             self.step_once(false);
+            ran += 1;
+            if ran % 16 == 0 && t.elapsed() >= MAX_BURST {
+                break;
+            }
+        }
+        if let Mode::Slow { done, .. } = &mut self.mode {
+            *done += ran;
         }
     }
 
@@ -414,9 +460,16 @@ impl<M: SimModel> State<M> {
         });
     }
 
-    fn reset(&mut self, model: M) {
+    fn reset(&mut self, model: M, renderer: Option<Box<dyn FrameRenderer>>) {
         self.silently(|st| {
             st.s.model = model;
+            if let Some(r) = renderer {
+                st.s.renderer = r;
+            }
+            st.time_acc += (st.steps - st.time_steps) as f64 * st.dt;
+            st.time_steps = st.steps;
+            st.dt = st.s.model.dt();
+            st.cycle = st.s.model.cycle_angle();
             st.checkpoints.clear();
             st.checkpoints.push_back(st.s.model.clone());
             st.last_cycle = cycle_index(st.s.model.crank_angle(), st.cycle);
@@ -445,12 +498,16 @@ impl<M: SimModel> State<M> {
             let fill = self.s.sink.fill_items() as f64 / self.s.tracks as f64 / self.s.device_rate as f64;
             rt.fill_ms.store((fill * 1e3).to_bits(), Ordering::Relaxed);
             rt.overflows.store(self.s.sink.overflows, Ordering::Relaxed);
+            let load = (1.0 - self.slept.as_secs_f64() / wall).clamp(0.0, 1.0);
+            rt.load.store(load.to_bits(), Ordering::Relaxed);
+            self.slept = Duration::ZERO;
             self.win_t = now;
             self.win_steps = self.steps;
         }
         let rt = &self.s.rt;
         rt.steps.store(self.steps, Ordering::Relaxed);
-        rt.sim_time.store((self.steps as f64 * self.dt).to_bits(), Ordering::Relaxed);
+        let sim_time = self.time_acc + (self.steps - self.time_steps) as f64 * self.dt;
+        rt.sim_time.store(sim_time.to_bits(), Ordering::Relaxed);
         if matches!(self.mode, Mode::Pause) {
             self.publish_mode();
         }

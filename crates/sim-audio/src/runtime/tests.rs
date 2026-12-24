@@ -13,11 +13,17 @@ const STEPS_PER_CYCLE: f64 = 1000.0;
 struct Dummy {
     n: u64,
     amp: f64,
+    dt: f64,
+    /// Busy time per step (a model slower than real time when `busy > dt`).
+    busy: Option<Duration>,
 }
 
 impl Dummy {
     fn new() -> Self {
-        Self { n: 0, amp: 1.0 }
+        Self::at(DT)
+    }
+    fn at(dt: f64) -> Self {
+        Self { n: 0, amp: 1.0, dt, busy: None }
     }
 }
 
@@ -27,14 +33,20 @@ impl SimModel for Dummy {
         (self.n, self.crank_angle())
     }
     fn dt(&self) -> f64 {
-        DT
+        self.dt
     }
     fn layout(&self) -> SourceLayout {
         SourceLayout { mouths: vec![("out".into(), [0.0; 3])], cylinders: vec![], bores: vec![], turbos: vec![] }
     }
     fn step(&mut self, frame: &mut AcousticFrame) {
+        if let Some(b) = self.busy {
+            let t = Instant::now();
+            while t.elapsed() < b {
+                std::hint::spin_loop();
+            }
+        }
         self.n += 1;
-        let t = self.n as f64 * DT;
+        let t = self.n as f64 * self.dt;
         frame.mouths.clear();
         frame.mouths.push(MouthSample {
             mdot_out: self.amp * (2.0 * std::f64::consts::PI * 200.0 * t).sin() * 5.0,
@@ -55,21 +67,39 @@ impl SimModel for Dummy {
     }
 }
 
-/// Decimates by 2 (no filter) and records every output sample.
+/// Decimates by `factor` (no filter) and records every output sample; optionally declares the
+/// internal rate it was built for.
 struct Decim {
-    odd: bool,
+    factor: u32,
+    count: u32,
+    rate: Option<f64>,
     rec: Arc<Mutex<Vec<f32>>>,
+}
+
+impl Decim {
+    /// Decimate-by-2 renderer that declares no rate.
+    fn new(rec: Rec) -> Self {
+        Self { factor: 2, count: 0, rate: None, rec }
+    }
+    /// Renderer for a model stepping at `rate` Hz (decimates to 48 kHz; `rate` = k × 48 kHz).
+    fn for_rate(rate: f64, rec: Rec) -> Self {
+        Self { factor: (rate / 48_000.0).round() as u32, count: 0, rate: Some(rate), rec }
+    }
 }
 
 impl FrameRenderer for Decim {
     fn track_names(&self) -> Vec<String> {
         vec!["out".into()]
     }
+    fn internal_rate_hz(&self) -> Option<f64> {
+        self.rate
+    }
     fn push(&mut self, frame: &AcousticFrame, out: &mut [f32]) -> bool {
-        self.odd = !self.odd;
-        if self.odd {
+        self.count += 1;
+        if self.count < self.factor {
             return false;
         }
+        self.count = 0;
         out[0] = frame.mouths[0].mdot_out as f32;
         self.rec.lock().unwrap().push(out[0]);
         true
@@ -85,7 +115,7 @@ fn start(mode: SpeedMode, capture: bool) -> (Runtime<Dummy>, Rec, Option<Rec>) {
     let cfg = RuntimeConfig { initial_mode: mode, pa_per_full_scale: 10.0, ..Default::default() };
     let rt = Runtime::start(
         Dummy::new(),
-        Box::new(Decim { odd: false, rec: Arc::clone(&rec) }),
+        Box::new(Decim::new(Arc::clone(&rec))),
         Box::new(out),
         cfg,
     )
@@ -136,6 +166,10 @@ fn real_time_pacing_is_48khz() {
         }
         if (s1.rtf_achieved - 1.0).abs() >= 0.05 || !(s1.ring_fill_ms > 10.0 && s1.ring_fill_ms < 130.0) {
             return Err(format!("rtf {}, fill {}", s1.rtf_achieved, s1.ring_fill_ms));
+        }
+        // A cheap model leaves the simulation thread mostly asleep.
+        if s1.sim_load >= 0.5 {
+            return Err(format!("load {}", s1.sim_load));
         }
         Ok(())
     });
@@ -258,7 +292,7 @@ fn resamples_for_44100_device() {
     let rec: Rec = Arc::default();
     let rt = Runtime::start(
         Dummy::new(),
-        Box::new(Decim { odd: false, rec }),
+        Box::new(Decim::new(rec)),
         Box::new(out),
         RuntimeConfig::default(),
     )
@@ -380,4 +414,82 @@ fn clone_model_returns_the_live_state() {
     let rx = rt.clone_model().unwrap();
     let copy = rx.recv_timeout(Duration::from_secs(2)).expect("clone");
     assert_eq!(copy.n, 1234);
+}
+
+/// Changing the internal rate needs a renderer built for it: `reset` with a model at another rate
+/// is refused (the sound would play an octave off), `reset_with` swaps both and keeps 48 kHz out.
+#[test]
+fn rate_change_needs_a_matching_renderer() {
+    let out = NullOutput::default();
+    let rec: Rec = Arc::default();
+    let mut rt = Runtime::start(
+        Dummy::at(1.0 / 96_000.0),
+        Box::new(Decim::for_rate(96_000.0, Arc::clone(&rec))),
+        Box::new(out),
+        RuntimeConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(rt.renderer_rate_hz(), Some(96_000.0));
+    // Mismatched pairs are refused, at start and on every swap.
+    assert!(matches!(rt.reset(Dummy::at(1.0 / 48_000.0)), Err(RuntimeError::RateMismatch { .. })));
+    assert!(matches!(
+        rt.set_renderer(Box::new(Decim::for_rate(48_000.0, Arc::clone(&rec)))),
+        Err(RuntimeError::RateMismatch { .. })
+    ));
+    assert!(matches!(
+        rt.reset_with(Dummy::at(1.0 / 48_000.0), Box::new(Decim::for_rate(96_000.0, Arc::clone(&rec)))),
+        Err(RuntimeError::RateMismatch { .. })
+    ));
+    assert!(matches!(
+        Runtime::start(
+            Dummy::at(1.0 / 48_000.0),
+            Box::new(Decim::for_rate(96_000.0, Arc::clone(&rec))),
+            Box::new(NullOutput::default()),
+            RuntimeConfig::default(),
+        ),
+        Err(RuntimeError::RateMismatch { .. })
+    ));
+    // A matching pair at 48 kHz: one step per output frame, still 48 kHz out and real time.
+    rt.reset_with(Dummy::at(1.0 / 48_000.0), Box::new(Decim::for_rate(48_000.0, Arc::clone(&rec)))).unwrap();
+    assert_eq!(rt.renderer_rate_hz(), Some(48_000.0));
+    in_some_window(&rt, |s0, s1, dt| {
+        let out_rate = (s1.frames_played - s0.frames_played) as f64 / dt;
+        let step_rate = (s1.steps - s0.steps) as f64 / dt;
+        let sim_rate = (s1.sim_time - s0.sim_time) / dt;
+        if (out_rate - 48_000.0).abs() >= 480.0 || (step_rate - 48_000.0).abs() >= 480.0 || (sim_rate - 1.0).abs() >= 0.02 {
+            return Err(format!("output {out_rate} Hz, steps {step_rate} /s, sim time rate {sim_rate}"));
+        }
+        if (s1.rtf_achieved - 1.0).abs() >= 0.05 {
+            return Err(format!("rtf {}", s1.rtf_achieved));
+        }
+        Ok(())
+    });
+}
+
+/// A model slower than real time (the ring never reaches its target fill) must not starve the
+/// interface: telemetry keeps coming at about 60 Hz and commands are applied within milliseconds,
+/// not after a multi-second burst of steps.
+#[test]
+fn slower_than_real_time_stays_responsive() {
+    let rec: Rec = Arc::default();
+    let mut model = Dummy::new();
+    model.busy = Some(Duration::from_secs_f64(1.5 * DT)); // x0.67 real time at best
+    let mut rt = Runtime::start(model, Box::new(Decim::new(rec)), Box::new(NullOutput::default()), RuntimeConfig::default()).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = rt.try_telemetry();
+    let t0 = Instant::now();
+    let mut n = 0;
+    while t0.elapsed() < Duration::from_secs(1) {
+        if rt.try_telemetry().is_some() {
+            n += 1;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(n >= 30, "only {n} telemetry updates in one second");
+    let s = rt.stats();
+    assert!(s.rtf_achieved > 0.3 && s.rtf_achieved < 0.95, "rtf {}", s.rtf_achieved);
+    assert!(s.sim_load > 0.9, "load {}", s.sim_load);
+    // A command reaches the model quickly: pause takes effect within 50 ms.
+    rt.set_mode(SpeedMode::Pause).unwrap();
+    assert!(wait_until(Duration::from_millis(50), || rt.stats().mode == ModeKind::Pause), "pause not applied");
 }

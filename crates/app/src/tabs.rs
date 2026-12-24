@@ -220,13 +220,12 @@ impl App {
         if let Some(l) = new_listener {
             self.listener = l;
             if let Some(h) = &mut self.host {
-                let made = crate::host::build_model(&self.cfg)
-                    .and_then(|m| crate::host::renderer(&m, &self.cfg, l));
-                match made {
-                    Ok(r) => {
-                        let _ = h.runtime.set_renderer(Box::new(r));
-                    }
-                    Err(e) => self.banner = Some(e),
+                // Built for the running model (its sources and rate), not for settings still
+                // waiting to be applied.
+                let made = crate::host::renderer_for(&h.layout, h.dt, &self.cfg, l)
+                    .and_then(|r| h.runtime.set_renderer(Box::new(r)).map_err(|e| e.to_string()));
+                if let Err(e) = made {
+                    self.banner = Some(e);
                 }
             }
         }

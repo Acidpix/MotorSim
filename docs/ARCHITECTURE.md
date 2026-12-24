@@ -2164,3 +2164,74 @@ réglage. La colonne « avant » est le coût réel dans l'application.
 - **Passage à l'échelle** : il plafonne vers 8 fils sur 6 cœurs physiques.
 - **Noyaux scalaires** : les corrélations de frottement et d'échange thermique restent scalaires
   (environ 8 ns par cellule).
+
+### 35.3 Changement de fréquence et réactivité en temps réel (24/12/2026)
+
+Deux défauts signalés sur le 4 cylindres : le son devenait plus grave ou plus aigu après un changement de
+fréquence interne, et toute l'interface ramait.
+
+**Hauteur du son faussée par un changement de fréquence (bug).**
+- Cause : la reconstruction du moteur remplaçait le modèle sans remplacer le rendu acoustique, resté
+  construit pour l'ancienne fréquence.
+  - À 96 kHz avec un rendu prévu pour 48 kHz, chaque pas donnait une trame de sortie. La cadence suit le
+    remplissage du tampon audio : la simulation tournait donc à 0,5 × et le moteur sonnait une octave plus
+    bas. À 24 kHz il sonnait plus haut. Les retards de propagation et les filtres étaient faux aussi.
+  - Même effet avec la case « mode précision » (192 kHz).
+- Correction :
+  - le rendu déclare sa fréquence (`FrameRenderer::internal_rate_hz`) ;
+  - `Runtime::reset_with` remplace le modèle et le rendu ensemble, dans un seul fondu ;
+  - `reset`, `set_renderer` et le démarrage refusent un couple incohérent (`RuntimeError::RateMismatch`) ;
+  - l'application reconstruit le rendu avec le modèle. Si les pistes changent (bouches ou turbo ajoutés ou
+    retirés), elle recrée le runtime : c'est l'écart noté au §25 et au §26, désormais traité.
+  - Le changement de point d'écoute construit son rendu pour le modèle en cours, et non pour des réglages
+    en attente.
+  - Le fil de simulation prend aussi le pas du nouveau modèle pour le facteur temps réel et le temps
+    simulé, qu'il gardait de l'ancien.
+- Tests :
+  - après `reset_with` à une autre fréquence, la sortie reste à 48 000 trames/s et le temps simulé avance à
+    1 s par seconde ;
+  - le test de l'application change la fréquence (×2, ×0,5, ×1) et vérifie que le rendu suit.
+
+**Interface figée quand la simulation passe sous le temps réel (cause principale du « tout rame »).**
+- Mesures sur ce poste (Ryzen 5 5600X) :
+  - une image de l'interface coûte au plus environ 1 ms de calcul, dans tous les espaces et tous les volets.
+    Le dessin n'était donc pas en cause ;
+  - le 4 cylindres à 48 kHz tourne à ×0,99 dans l'application, avec 93 % de charge du fil de simulation
+    (×0,88 quand un autre programme charge la machine) : il est à la limite du temps réel.
+- Cause : en temps réel, le fil de simulation enchaînait les pas tant que le tampon audio n'avait pas
+  atteint sa cible, jusqu'à 200 000 pas (environ 4 s) avant de relire les commandes et de publier la
+  télémétrie. Sous le temps réel, la cible n'est jamais atteinte : l'interface voyait le moteur figé et
+  appliquait le papillon ou le démarreur avec plusieurs secondes de retard. Un test le reproduit : modèle
+  à ×0,67, aucune télémétrie en une seconde.
+- Correction :
+  - rafales bornées à 4 ms de temps réel (`MAX_BURST`), y compris au ralenti ;
+  - le tampon plein, repos d'un tiers de la cible (au plus 8 ms) au lieu de siestes de 1 ms. Les repos sont
+    plus longs et plus rares, et les fils de calcul peuvent s'y mettre en veille ;
+  - même modèle à ×0,67 : plus de 30 télémétries par seconde, et la pause s'applique en moins de 50 ms.
+
+**Fils de calcul.**
+- L'attente active des fils du pool avant leur mise en veille est limitée en temps (300 µs) au lieu de
+  200 000 itérations. Ces itérations duraient 2,8 ms, plus que les siestes de 1 ms de l'ancienne boucle :
+  les fils ne se mettaient jamais en veille.
+- La charge CPU de l'application passe de 6,0 à 5,8 cœurs. Le gain est faible parce que le 4 cylindres
+  occupe déjà son fil de simulation 93 % du temps.
+- Le coût par pas est inchangé (16,8 à 23 µs selon la charge de la machine, 6 fils).
+- Le nombre de fils devient un réglage à chaud, `simulation.threads` (0 = automatique, sans reconstruction,
+  résultats identiques au bit près).
+- Mesures :
+  - un point de reprise (clone du moteur à chaque cycle) coûte environ 210 µs, et un instantané de
+    télémétrie 7 µs. Le partage des données immuables par `Arc` n'est donc pas nécessaire ;
+  - l'exemple `realtime` affiche désormais ces deux coûts ;
+  - le test ignoré `ui_frame_cost` de l'application mesure le coût d'une image par espace et par volet.
+
+**Interface.**
+- Elle se redessine au plus à environ 60 Hz (`request_repaint_after`), le rythme de la télémétrie. Les
+  saisies et le path tracer demandent toujours leurs propres images.
+- La barre d'état affiche la **charge du fil de simulation** (part du temps hors sommeil, `sim_load`).
+  - Au-delà de 97 % en temps réel, elle passe en orange, avec une infobulle qui explique que le son va se
+    hacher et comment alléger le calcul.
+  - La même infobulle donne le temps de calcul d'une image de l'interface.
+
+**Ce qui reste.** Le 4 cylindres à 48 kHz n'a pas de marge sur ce poste : quand la machine est chargée, le
+son se hache, mais l'interface reste réactive. Pour gagner de la marge sans perdre en fidélité, il faut
+réduire le coût par pas (étage 1 et barrières, §35.2).

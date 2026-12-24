@@ -768,6 +768,10 @@ impl FrameRenderer for PhysicalRenderer {
         self.names.clone()
     }
 
+    fn internal_rate_hz(&self) -> Option<f64> {
+        Some(self.fs)
+    }
+
     fn pull(&mut self, out: &mut [f32]) -> bool {
         let n = self.names.len();
         if self.queue_head >= self.queue.len() {

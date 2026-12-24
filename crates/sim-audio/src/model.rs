@@ -86,6 +86,17 @@ pub trait FrameRenderer: Send {
     fn pull(&mut self, _out: &mut [f32]) -> bool {
         false
     }
+    /// Internal rate the renderer was built for, Hz (`None` if it does not depend on it). The
+    /// runtime refuses to pair it with a model of another rate: frames would be read at the wrong
+    /// rate and the sound played too slow (low) or too fast (high).
+    fn internal_rate_hz(&self) -> Option<f64> {
+        None
+    }
+}
+
+/// Whether a renderer built for `renderer_rate` Hz can render a model stepping every `dt` s.
+pub fn rates_match(renderer_rate: Option<f64>, dt: f64) -> bool {
+    renderer_rate.is_none_or(|fs| (fs * dt - 1.0).abs() < 1e-9)
 }
 
 /// Commands sent from the UI to the simulation thread. Values are SI.
