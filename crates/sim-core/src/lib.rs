@@ -9,6 +9,7 @@
 pub mod combustion;
 pub mod crank;
 pub mod cylinder;
+pub mod ecu;
 pub mod engine;
 pub mod flow;
 pub mod friction;

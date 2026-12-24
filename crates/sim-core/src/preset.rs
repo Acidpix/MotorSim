@@ -172,6 +172,23 @@ impl Table {
         }
     }
 
+    /// Array of rows of numbers.
+    pub fn rows(&self, path: &str) -> Result<Vec<Vec<f64>>, PresetError> {
+        let number = |v: &toml::Value| match v {
+            toml::Value::Integer(i) => Some(*i as f64),
+            toml::Value::Float(x) => Some(*x),
+            _ => None,
+        };
+        match self.get(path) {
+            None => Err(PresetError::Missing(path.into())),
+            Some(toml::Value::Array(rows)) => rows
+                .iter()
+                .map(|r| r.as_array().and_then(|r| r.iter().map(number).collect::<Option<Vec<f64>>>()).ok_or_else(|| PresetError::Type(path.into())))
+                .collect(),
+            Some(_) => Err(PresetError::Type(path.into())),
+        }
+    }
+
     /// Free string.
     pub fn string(&self, path: &str) -> Result<String, PresetError> {
         match self.get(path) {

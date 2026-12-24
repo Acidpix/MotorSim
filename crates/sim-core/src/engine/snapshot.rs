@@ -295,6 +295,40 @@ pub struct LoadSample {
     pub vehicle: Option<(f64, Option<f64>)>,
 }
 
+/// State of the control unit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EcuSample {
+    /// Load on the axis of the maps (Pa or throttle opening).
+    pub load: f64,
+    /// Intake pressure and temperature it sees, Pa and K.
+    pub intake: (f64, f64),
+    /// Lambda sensors and their loops.
+    pub banks: Vec<BankSample>,
+    /// Electrical width of the last injection (longest of the cylinders), s, and its share of the cycle.
+    pub injection: (f64, f64),
+    /// Learned correction map.
+    pub learned: std::sync::Arc<crate::ecu::Map2>,
+}
+
+/// A lambda sensor and its loop.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BankSample {
+    /// Pipe that holds the sensor.
+    pub pipe: String,
+    /// Cylinders it watches.
+    pub cylinders: Vec<usize>,
+    /// λ of a wideband sensor.
+    pub lambda: f64,
+    /// Voltage of a switching sensor, V.
+    pub voltage: f64,
+    /// Target λ.
+    pub target: f64,
+    /// Fuel correction (fraction).
+    pub correction: f64,
+    /// State of the loop.
+    pub status: crate::ecu::LoopStatus,
+}
+
 /// Instantaneous state for display.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct EngineSnapshot {
@@ -363,6 +397,8 @@ pub struct EngineSnapshot {
     pub valves: Vec<(String, f64)>,
     /// Load on the crankshaft.
     pub load: LoadSample,
+    /// Control unit, when it drives the engine.
+    pub ecu: Option<EcuSample>,
     /// Last completed cycle.
     pub last_cycle: Option<CycleResult>,
 }
@@ -588,7 +624,7 @@ impl Engine {
             starter: self.starter.engaged,
             battery_voltage: self.starter.terminal_voltage(self.omega()),
             ignition: self.ignition,
-            advance_deg: self.cfg.effective_advance(self.omega()).to_degrees(),
+            advance_deg: self.spark_advance().to_degrees(),
             cycles: self.cycles,
             turbos: self.ducts.as_ref().map(|d| d.turbos.iter().map(|t| (t.omega, t.pressure_ratio, t.mdot_compressor, t.power)).collect()).unwrap_or_default(),
             valves: self
@@ -613,6 +649,29 @@ impl Engine {
                     _ => None,
                 },
             },
+            ecu: self.cfg.ecu.enabled.then(|| {
+                let width = (0..self.n_cylinders()).map(|c| self.injection_width(c)).fold(0.0, f64::max);
+                EcuSample {
+                    load: self.ecu.load(&self.cfg.ecu),
+                    intake: (self.ecu.pressure, self.ecu.temperature),
+                    banks: self
+                        .ecu
+                        .banks
+                        .iter()
+                        .map(|b| BankSample {
+                            pipe: self.ducts.as_ref().map(|d| d.sys.pipes[b.tap.pipe].name.clone()).unwrap_or_default(),
+                            cylinders: b.tap.cylinders.clone(),
+                            lambda: b.lambda,
+                            voltage: b.voltage,
+                            target: b.target,
+                            correction: b.correction,
+                            status: b.status,
+                        })
+                        .collect(),
+                    injection: (width, width * self.omega().abs() / self.cycle_angle()),
+                    learned: std::sync::Arc::new(self.ecu.learned.clone()),
+                }
+            }),
             last_cycle: self.last_cycle.clone(),
         }
     }

@@ -86,6 +86,7 @@ pub fn group_label(group: &str) -> &str {
         "Thermique" => "Thermal",
         "Conduits" => "Ducts",
         "Deux temps" => "Two-stroke",
+        "Calculateur" => "Control unit",
         // Simulation, Turbo, Diesel.
         other => other,
     }
@@ -161,6 +162,21 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
         p("simulation.rate_multiplier", "Simulation", t!("Fréquence interne", "Internal rate"), "kHz", 48.0, crate::engine::config::MIN_RATE_MULTIPLIER, crate::engine::config::MAX_RATE_MULTIPLIER, Rebuild, t!("Fréquence du calcul physique, de 20 à 192 kHz. Plus basse : calcul moins coûteux (gros moteurs en temps réel), son limité à 0,45 × la fréquence, précision moindre (PMI à 20 kHz : -0,3 % sur le monocylindre, -3 % sur le 4 cylindres, par rapport à 48 kHz ; 48 kHz lui-même est à environ -1,7 % de la valeur extrapolée sur le 4 cylindres, voir l'étude de convergence). 48 kHz : défaut. Plus haute : plus fin, plus lent (hors ligne). 24, 48, 96 et 192 kHz utilisent des filtres exacts.", "Rate of the physical computation, from 20 to 192 kHz. Lower: cheaper computation (large engines in real time), sound limited to 0.45 × the rate, less accurate (IMEP at 20 kHz: -0.3 % on the single cylinder, -3 % on the four-cylinder, compared with 48 kHz; 48 kHz itself is about -1.7 % from the extrapolated value on the four-cylinder, see the convergence study). 48 kHz: default. Higher: finer, slower (offline). 24, 48, 96 and 192 kHz use exact filters.")),
         ParamSpec { apply: Hot, ..count("simulation.threads", "Simulation", t!("Fils de calcul (0 = automatique)", "Computing threads (0 = automatic)"), 0.0, 16.0, t!("Nombre de fils qui calculent les conduits et les cylindres en parallèle. Résultats identiques au bit près quel que soit ce nombre ; seule la vitesse change. Automatique : un fil pour 40 cellules, de 3 à 6, en laissant deux fils logiques à l'audio et à l'interface (4 cylindres : 6). Moins de fils libère des cœurs pour l'interface et les autres programmes, mais chaque pas est plus long : surveiller la charge et le facteur temps réel dans la barre d'état.", "Number of threads that compute the ducts and cylinders in parallel. Results are identical to the bit whatever this number; only the speed changes. Automatic: one thread per 40 cells, from 3 to 6, leaving two logical threads to the audio and the interface (4 cylinders: 6). Fewer threads free cores for the interface and other programs, but every step takes longer: watch the load and the real-time factor in the status bar.")) },
     ];
+    if crate::ecu::has_ignition(cfg) {
+        const G: &str = "Calculateur";
+        r.push(ParamSpec { apply: Hot, ..count("ecu.enabled", G, t!("Cartes actives (0/1)", "Maps enabled (0/1)"), 0.0, 1.0, t!("Le moteur suit les cartes du calculateur. 0 : commande idéale (injection d'après l'air exact du cycle précédent, avance selon le régime seul).", "The engine follows the maps of the control unit. 0: ideal control (injection from the exact air of the previous cycle, advance from the speed alone).")) });
+        if crate::ecu::has_injection(cfg) {
+            r.push(ParamSpec { apply: Hot, ..count("ecu.closed_loop", G, t!("Correction lambda (0/1)", "Lambda correction (0/1)"), 0.0, 1.0, t!("La sonde corrige le temps d'injection en continu.", "The sensor corrects the injection time continuously.")) });
+            r.push(ParamSpec { apply: Hot, ..count("ecu.learning", G, t!("Apprentissage (0/1)", "Learning (0/1)"), 0.0, 1.0, t!("À régime stable, la correction passe peu à peu dans la carte apprise.", "At a steady point, the correction slowly moves into the learned map.")) });
+            r.push(p("ecu.gain", G, t!("Vivacité de la correction", "Loop speed"), "×", 1.0, 0.1, 5.0, Hot, t!("1 : normale. Plus haut : plus rapide, puis la richesse oscille (le gaz met du temps à atteindre la sonde).", "1: normal. Higher: faster, then the mixture oscillates (the gas takes time to reach the sensor).")));
+            r.push(p("ecu.limit", G, t!("Correction maximale", "Largest correction"), "%", 100.0, 0.05, 0.5, Hot, t!("Limite de la correction, et de ce qui est appris.", "Limit of the correction, and of what is learned.")));
+            r.push(p("ecu.learning_rate", G, t!("Vitesse d'apprentissage", "Learning speed"), "×", 1.0, 0.1, 5.0, Hot, t!("1 : la carte apprise rejoint la correction en une dizaine de fois le retard de la sonde.", "1: the learned map catches up with the correction in about ten times the delay of the sensor.")));
+            r.push(ParamSpec { apply: Hot, ..count("ecu.switching", G, t!("Sonde étroite (0/1)", "Switching sensor (0/1)"), 0.0, 1.0, t!("0 : large bande, mesure λ. 1 : étroite (zircone), distingue seulement riche et pauvre autour de λ = 1 ; la richesse oscille et une cible riche n'est pas corrigée.", "0: wideband, measures λ. 1: switching (zirconia), only tells rich from lean around λ = 1; the mixture swings and a rich target is not corrected.")) });
+            r.push(p("ecu.sensor_time", G, t!("Temps de réponse de la sonde", "Sensor response time"), "ms", 1e3, 5e-3, 1.0, Hot, t!("Constante de temps propre de la sonde [SE] (60 ms : valeur indicative, sans fiche technique vérifiée). Le trajet du gaz jusqu'à elle s'y ajoute : il vient du calcul des conduits.", "Time constant of the sensor itself [SE] (60 ms: indicative, no data sheet checked). The travel of the gas adds to it and comes from the duct computation.")));
+            r.push(p("ecu.sensor_heating", G, t!("Chauffe de la sonde", "Sensor heating"), "s", 1.0, 0.0, 60.0, Hot, t!("Temps avant que la sonde fonctionne, moteur froid [SE]. Divisé par l'accélération thermique.", "Time before the sensor works, engine cold [SE]. Divided by the thermal acceleration.")));
+            r.push(p("ecu.injector_error", G, t!("Débit réel / débit déclaré", "Real / declared flow"), "%", 100.0, 0.7, 1.3, Hot, t!("Erreur sur le débit des injecteurs, que la sonde doit rattraper (100 % : exact).", "Error on the injector flow, for the sensor to make up (100 %: exact).")));
+        }
+    }
     // Spark plug positions (head plane), moved by dragging them on the ignition sheet.
     if cfg.combustion != crate::engine::config::CombustionKind::Diesel {
         let rb = 0.5 * cfg.kin.bore.si();
@@ -278,6 +294,23 @@ pub fn get(cfg: &EngineConfig, id: &str) -> Option<f64> {
             if axis { pl.y.si() } else { pl.x.si() }
         }
         "ignition.cyclic_variability" => cfg.cyclic_variability,
+        id if id.starts_with("ecu.") => {
+            let e = &cfg.ecu;
+            let on = |b: bool| f64::from(u8::from(b));
+            match id {
+                "ecu.enabled" => on(e.enabled),
+                "ecu.closed_loop" => on(e.closed_loop),
+                "ecu.learning" => on(e.learning),
+                "ecu.gain" => e.gain,
+                "ecu.limit" => e.limit,
+                "ecu.learning_rate" => e.learning_rate,
+                "ecu.switching" => on(e.sensor == crate::ecu::LambdaSensor::Switching),
+                "ecu.sensor_time" => e.sensor_time,
+                "ecu.sensor_heating" => e.sensor_heating,
+                "ecu.injector_error" => e.injector_error,
+                _ => return None,
+            }
+        }
         "mixture.octane" => cfg.octane,
         "mixture.phi" => cfg.phi,
         "starter.free_speed" => cfg.starter.free_speed,
@@ -598,6 +631,16 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
         "valves.exhaust_duration" => cfg.exhaust_law.duration = Angle::new(v),
         "valves.exhaust_max_lift" => cfg.exhaust_law.max_lift = Length::new(v),
         "inertia.flywheel" => cfg.crank.j0 = v,
+        "ecu.enabled" => cfg.ecu.enabled = v >= 0.5,
+        "ecu.closed_loop" => cfg.ecu.closed_loop = v >= 0.5,
+        "ecu.learning" => cfg.ecu.learning = v >= 0.5,
+        "ecu.gain" => cfg.ecu.gain = v,
+        "ecu.limit" => cfg.ecu.limit = v,
+        "ecu.learning_rate" => cfg.ecu.learning_rate = v,
+        "ecu.switching" => cfg.ecu.sensor = if v >= 0.5 { crate::ecu::LambdaSensor::Switching } else { crate::ecu::LambdaSensor::Wideband },
+        "ecu.sensor_time" => cfg.ecu.sensor_time = v.max(1e-3),
+        "ecu.sensor_heating" => cfg.ecu.sensor_heating = v,
+        "ecu.injector_error" => cfg.ecu.injector_error = v,
         "thermal.ambient_temperature" => cfg.ambient_temperature = v,
         "thermal.acceleration" => cfg.thermal_acceleration = v.max(1.0),
         "simulation.rate_multiplier" => cfg.rate_multiplier = crate::engine::config::snap_rate(v),

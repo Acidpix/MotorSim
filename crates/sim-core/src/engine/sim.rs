@@ -29,6 +29,7 @@ use crate::combustion::knock::KnockIntegrator;
 use crate::combustion::laminar_speed::{laminar_flame_speed_isooctane, laminar_flame_speed_raw};
 use crate::combustion::wiebe::Wiebe;
 use crate::cylinder::{CylinderState, Thermo, ZoneError, ZoneMode};
+use crate::ecu::{Ecu, EcuInputs};
 use crate::flow::face::{FaceFlux, VolumeState};
 use crate::flow::orifice::{signed_mass_flow, GasState};
 use crate::flow::valve::{LiftLaw, ValveKind};
@@ -566,6 +567,11 @@ struct Cyl {
     cycle_closed: bool,
     /// Injection pulse in progress (port or direct injection).
     pulse: Pulse,
+    /// Electrical width of the last main pulse, s.
+    pulse_width: f64,
+    /// Spark advance of this cycle with the control unit, rad: read from the map once, well before the
+    /// spark, so that a change of the map cannot skip it.
+    map_advance: f64,
     /// Direct-injection fuel rate over the current step, kg/s.
     fuel_rate: f64,
     /// A flame left the cylinder through the valves of this side (0 intake, 1 exhaust) during the
@@ -588,6 +594,9 @@ struct Cyl {
     pulse2: Pulse,
     dsl: crate::combustion::diesel::DieselState,
 }
+
+/// Crank angle before firing TDC at which the advance of the next spark is read from the map, rad.
+const ADVANCE_LATCH: f64 = 2.0 * PI / 3.0;
 
 /// Fuel delivery state of the engine.
 #[derive(Clone, Default)]
@@ -756,6 +765,8 @@ pub struct Engine {
     decompressor_valve: usize,
     work: Vec<CylWork>,
     fuel: FuelState,
+    /// Control unit (only runs when `cfg.ecu.enabled`).
+    pub ecu: Ecu,
     /// Length of one engine cycle (4π or 2π) and the angle that closes a cycle (gas-exchange TDC of a
     /// four-stroke, BDC of a two-stroke), rad.
     cycle: f64,
@@ -958,6 +969,8 @@ impl Engine {
                 seat_changes: Vec::with_capacity(8),
                 cycle_closed: false,
                 pulse: Pulse::default(),
+                pulse_width: 0.0,
+                map_advance: cfg.advance,
                 fuel_rate: 0.0,
                 escape: None,
                 flame_alive: false,
@@ -972,6 +985,7 @@ impl Engine {
                 dsl: Default::default(),
             });
         }
+        let ecu = Ecu::new(&cfg, ducts.as_ref(), cfg.thermal_start == ThermalStart::Warm);
         let phases: Vec<f64> = cyl.iter().map(|c| c.phase).collect();
         let work = cyl
             .iter()
@@ -1043,6 +1057,7 @@ impl Engine {
             split_last: [0.0; 3],
             split_raw: [0.0; 3],
             fuel,
+            ecu,
             cycle: cfg.cycle_angle(),
             cycle_boundary: if cfg.two_stroke.is_some() { PI } else { 2.0 * PI },
             ts_angles: cfg.two_stroke.as_ref().map(|ts| (ts.transfer_opening(&cfg.kin), ts.exhaust_closing(&cfg.kin))).unwrap_or((0.0, 0.0)),
@@ -1746,6 +1761,16 @@ impl Engine {
         self.fuel.delivered
     }
 
+    /// Electrical width of the last main injection of cylinder `c`, s.
+    pub fn injection_width(&self, c: usize) -> f64 {
+        self.cyl[c].pulse_width
+    }
+
+    /// Spark advance in use, rad before TDC (the one read for the last cylinder shown with the control unit).
+    pub fn spark_advance(&self) -> f64 {
+        if self.cfg.ecu.enabled { self.cyl[self.trace_cylinder.min(self.cyl.len() - 1)].map_advance } else { self.cfg.effective_advance(self.omega) }
+    }
+
     /// Liquid fuel held in the wall films, kg.
     pub fn film_mass(&self) -> f64 {
         self.fuel.film.iter().sum()
@@ -1781,6 +1806,12 @@ impl Engine {
         let dt = self.dt;
         if let Some(d) = &mut self.ducts {
             d.snapshot(&self.gas);
+        }
+        if self.cfg.ecu.enabled {
+            let i = EcuInputs { ducts: self.ducts.as_ref(), dt, omega: self.omega, ignition: self.ignition, afr_st: self.gas.afr_st, r_air: self.gas.r(&[1.0, 0.0, 0.0]) };
+            self.ecu.step(&self.cfg, i);
+        } else {
+            self.ecu.switched_off();
         }
         let n = self.cyl.len();
         let (theta0, omega0) = (self.theta, self.omega);
@@ -1946,6 +1977,9 @@ impl Engine {
             let cy = &mut self.cyl[c];
             for &(i, seated) in &cy.seat_changes {
                 self.walls.set_valve_seated(c, i, seated);
+            }
+            if cy.cycle_closed {
+                self.ecu.cycle_done(c, cy.last.is_some_and(|l| l.misfire));
             }
             self.impacts.extend_from_slice(&cy.impacts);
             if let (Some(side), Some(d)) = (cy.escape.take(), &mut self.ducts) {
@@ -2225,7 +2259,10 @@ impl Engine {
         if matches!(fs.kind, FuelSystemKind::PortInjection | FuelSystemKind::DirectInjection) && self.crossed(t0, t1, fs.start_of_injection) {
             let throttle = self.ducts.as_ref().map(|d| d.throttle).unwrap_or(self.cfg.throttle);
             let cut = fs.fuel_cut && throttle <= 0.0 && omega.abs() > fs.fuel_cut_speed;
-            if !cut {
+            let maps = self.cfg.ecu.enabled && crate::ecu::has_injection(&self.cfg);
+            if cut {
+                cy.pulse_width = 0.0;
+            } else {
                 let direct = matches!(fs.kind, FuelSystemKind::DirectInjection);
                 // Air of this cylinder's previous cycle (ideal air estimate [S]); first cycle: 80 % of
                 // the displacement at intake density [S].
@@ -2239,9 +2276,11 @@ impl Engine {
                         let total = q.quantity(pedal, omega, cy.last.map(|l| l.air_mass).unwrap_or(0.0), self.gas.afr_st);
                         (total - fs.pilot.map(|p| p.1).unwrap_or(0.0)).max(0.0)
                     }
+                    None if maps => self.ecu.fuel_mass(c_index, &self.cfg, omega, self.gas.afr_st, self.gas.r(&[1.0, 0.0, 0.0])) * self.cfg.ecu.injector_error,
                     None => air * self.cfg.phi / self.gas.afr_st,
                 };
-                let width = fs.pulse_width.unwrap_or_else(|| fs.injector.pulse_width(mass, dp));
+                let width = fs.pulse_width.filter(|_| !maps).unwrap_or_else(|| fs.injector.pulse_width(mass, dp));
+                cy.pulse_width = width;
                 cy.pulse = Pulse::start(width, fs.injector.dead_time);
                 if width > 0.0 && !cy.dsl.delay_active {
                     cy.dsl.delay_active = true;
@@ -2307,11 +2346,16 @@ impl Engine {
             cy.acc.residual = y[BURNED];
         }
 
-        // Spark.
+        // Spark. With the control unit, its advance is latched 120° before TDC (or when the unit is switched
+        // on, at the latest at the previous spark).
+        if self.cfg.ecu.enabled && self.crossed(t0, t1, self.cycle - ADVANCE_LATCH) {
+            cy.map_advance = self.ecu.advance(&self.cfg, omega).min(0.99 * ADVANCE_LATCH);
+        }
+        let advance = if self.cfg.ecu.enabled { cy.map_advance } else { self.cfg.effective_advance(omega) };
         if !matches!(self.cfg.combustion, CombustionKind::Motoring | CombustionKind::Diesel)
             && self.ignition
             && omega < self.cfg.rev_limit
-            && self.crossed(t0, t1, self.cycle - self.cfg.effective_advance(omega))
+            && self.crossed(t0, t1, self.cycle - advance)
             && cy.mode == ZoneMode::Single
             && !open
         {

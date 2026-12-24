@@ -160,6 +160,12 @@ impl SimModel for EngineModel {
                 }
                 e.load = new;
             }
+            ModelCommand::Ecu(c) => {
+                if c.check().is_ok() {
+                    e.cfg.ecu = (**c).clone();
+                }
+            }
+            ModelCommand::EcuLearned(m) => e.ecu.reset(m.clone()),
             ModelCommand::Param(id, v) if id == FOCUS_CYLINDER => {
                 e.trace_cylinder = (v.max(0.0) as usize).min(e.n_cylinders() - 1);
             }

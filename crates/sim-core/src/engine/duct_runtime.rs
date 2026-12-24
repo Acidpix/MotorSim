@@ -690,6 +690,11 @@ impl DuctRuntime {
         self.end(self.valve_port[cyl][matches!(kind, ValveKind::Exhaust) as usize])
     }
 
+    /// Pressure (Pa) and temperature (K) of volume `k`.
+    pub fn volume_state(&self, k: usize) -> (f64, f64) {
+        (self.vol_state[k].p, self.vol_state[k].t)
+    }
+
     /// Pressure and temperature of every volume (last snapshot), Pa and K.
     pub fn volume_states(&self) -> Vec<(f64, f64)> {
         self.vol_state.iter().map(|v| (v.p, v.t)).collect()

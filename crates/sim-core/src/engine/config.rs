@@ -213,6 +213,8 @@ pub struct EngineConfig {
     pub phi: f64,
     /// Fuel delivery (architecture §23.3).
     pub fuel_system: FuelSystem,
+    /// Control unit: injection and ignition maps, lambda loop (architecture §36); off by default.
+    pub ecu: crate::ecu::EcuConfig,
     /// Compression-ignition combustion parameters (used with [`CombustionKind::Diesel`]).
     pub diesel: crate::combustion::diesel::DieselModel,
     /// A charge outside the flammability limits at the spark is not lit (misfire) [SE].
@@ -428,7 +430,7 @@ impl EngineConfig {
         let precision = bool_or(&t, "simulation.precision", false);
         let ducts = DuctSystem::from_table(&t, ambient, n_cyl)?;
         let fuel_system = FuelSystem::from_table(&t, ducts.as_ref(), ambient, fuel.rho_liquid)?;
-        Ok(Self {
+        let mut cfg = Self {
             name: t.string("name").unwrap_or_else(|_| "unnamed".into()),
             cylinders,
             arrangement,
@@ -462,6 +464,8 @@ impl EngineConfig {
                     ebu_constant: t.number_or("diesel.mixing_constant", d.ebu_constant)?,
                 }
             },
+            // Built from the finished configuration, below.
+            ecu: crate::ecu::EcuConfig::placeholder(),
             misfire: bool_or(&t, "mixture.misfire", true),
             duct_combustion: bool_or(&t, "mixture.duct_combustion", true),
             fuel,
@@ -525,7 +529,9 @@ impl EngineConfig {
                 .quantity_or("simulation.thermal_step", Dim::Time, if precision { PRECISION.thermal_step } else { REAL_TIME.thermal_step })?
                 .clamp(1e-5, 1e-2),
             flame_table_size: if precision { PRECISION.flame_table_size } else { REAL_TIME.flame_table_size },
-        })
+        };
+        cfg.ecu = crate::ecu::EcuConfig::from_table(&t, &cfg)?;
+        Ok(cfg)
     }
 
     /// Length of one engine cycle, rad: 4π (four-stroke) or 2π (two-stroke).

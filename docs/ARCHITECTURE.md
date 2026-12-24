@@ -2646,3 +2646,46 @@ gain mesurable.
 
 **Ce qui reste.** Le V24 à 48 kHz est encore juste sous le temps réel (×0,88, ×0,93 avec les deux cadences). Son coût
 est celui de six 4 cylindres : il ne contient pas de travail inutile connu.
+
+## 36. Calculateur moteur : cartes et boucle lambda
+
+Demande du 24/12/2026 : cartes d'injection et d'allumage, avec une correction par sonde lambda.
+
+### 36.1 C1 — calculateur, sonde, correction, apprentissage (réalisé)
+
+- **Module `sim-core/src/ecu/`** : `map.rs` (carte bilinéaire, constante hors des axes), `sensor.rs` (capteurs et leur
+  place), `mod.rs` (calcul, boucles). Désactivé par défaut : commande idéale d'avant, **résultats identiques au bit
+  près** à la version précédente sur les dix préréglages (état complet du gaz après 9000 pas).
+- **Le calculateur ne connaît que ses capteurs** : régime, pression et température d'admission, papillon, λ. Masse
+  d'essence par cylindre et par cycle :
+  `VE(N, charge) · p V_d / (R_air T) / (λ_cible AFR_st) · (1 + appris) · (1 + correction)`.
+  VE est le remplissage rapporté au collecteur. Axe de charge : pression ou papillon.
+- **Capteurs d'admission** : volume le plus proche des soupapes derrière le papillon (plénum), sinon milieu des
+  conduits d'admission ; moyenne sur un intervalle d'allumage.
+- **Sonde** : une par ligne d'échappement, dans le premier conduit que tout le gaz traverse, derrière la turbine s'il y
+  en a une ; `sensor_pipes` impose un autre conduit. La place est trouvée dans le graphe des liaisons.
+  - λ est exact d'après la composition de la cellule, brûlée ou non. Le trajet du gaz vient du calcul 1D.
+  - Réponse propre du premier ordre, 60 ms, et 15 s de chauffe à froid [SE] : aucune fiche technique vérifiée.
+  - Large bande, ou étroite : courbe de tension en marche autour de λ = 1 [S], dont la boucle n'utilise que le signe.
+  - Limites : une sonde réelle lit un peu pauvre après un raté [S]. En deux-temps, l'air de balayage la fausse aussi,
+    et cela apparaît tout seul.
+- **Correction** : proportionnelle-intégrale, une par sonde, bornée à ±25 %. Constante d'intégration : trois fois le
+  retard estimé (deux cycles, volume jusqu'à la sonde, réponse). Suspendue, correction gardée : sonde froide,
+  lancement, coupure en décélération, étincelle coupée, ratés, puis le temps que ce gaz passe la sonde.
+- **Apprentissage** : à régime et charge stables, la correction passe dans la carte apprise (nœuds voisins, au prorata),
+  à essence constante. La carte de remplissage n'est pas touchée.
+- **Allumage** : avance lue une fois par cycle, 120° avant le PMH. Sans cela, un changement de carte au mauvais moment
+  ferait sauter une étincelle. Sous `advance_start_speed`, avance au lancement.
+- Moteurs sans injecteurs : seule la carte d'allumage agit. Diesel : rien.
+
+**Validation** (`tests/ecu.rs`, 4 cylindres) :
+
+| Essai | Résultat |
+|---|---|
+| Remplissage constant à 0,85 (faux de 8 à 10 %), 1500 à 6000 tr/min | λ admis à 0,3 % de la cible |
+| Injecteur 10 % plus petit que déclaré, apprentissage | +22 % appris en tout, correction nulle, λ juste boucle coupée |
+| Échelon de cible à 3000 tr/min | 85 ms jusqu'à la sonde, dont 26 ms de trajet |
+| Sonde étroite | λ oscille de 0,998 à 1,002, moyenne 1,000 |
+| Avance changée toutes les 14 ms | aucun cycle perdu |
+
+Coût : 0,033 µs par pas, moins de 0,3 % d'un pas du 4 cylindres.

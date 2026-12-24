@@ -114,6 +114,10 @@ pub enum ModelCommand {
     HoldSpeed(Option<f64>),
     /// Load on the crankshaft; a vehicle already rolling keeps its speed.
     Load(sim_core::load::Load),
+    /// Settings and maps of the control unit; what the engine has learned stays.
+    Ecu(Box<sim_core::ecu::EcuConfig>),
+    /// Replaces the learned correction map (and clears the current corrections).
+    EcuLearned(sim_core::ecu::Map2),
     /// Generic named parameter (applied by the model if it knows it).
     Param(String, f64),
 }
