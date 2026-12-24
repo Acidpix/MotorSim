@@ -853,6 +853,7 @@ impl Engine {
             d.throttle = cfg.throttle;
             d.idle = cfg.idle_throttle;
             d.set_double_precision(cfg.double_precision);
+            d.set_multirate(cfg.multirate, dt, cfg.double_precision);
             d.set_threads(Self::pipe_threads(cfg.threads, d.pipes.iter().map(|p| p.n_cells()).sum(), d.pipes.len() + cfg.cylinders.len()));
             if cfg.duct_combustion {
                 d.flame_limits = Some(phi_limits(&gas));

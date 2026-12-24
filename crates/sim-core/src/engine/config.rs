@@ -278,6 +278,9 @@ pub struct EngineConfig {
     /// Interior face fluxes of the pipes in double precision instead of single (see `pipe::faces`); on in
     /// the precision profile.
     pub double_precision: bool,
+    /// Advances the pipes where a wave needs more than two steps to cross a cell every second step only (see
+    /// `DuctRuntime::set_multirate`).
+    pub multirate: bool,
     /// Wall thermal network step, s (architecture §3.3).
     pub thermal_step: f64,
     /// Flame table resolution (radius, gap).
@@ -517,6 +520,7 @@ impl EngineConfig {
             valve_substeps: bool_or(&t, "simulation.valve_substeps", true),
             precision,
             double_precision: bool_or(&t, "simulation.double_precision", precision),
+            multirate: bool_or(&t, "simulation.multirate", false),
             thermal_step: t
                 .quantity_or("simulation.thermal_step", Dim::Time, if precision { PRECISION.thermal_step } else { REAL_TIME.thermal_step })?
                 .clamp(1e-5, 1e-2),

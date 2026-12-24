@@ -217,6 +217,11 @@ impl CellSource {
         }
     }
 
+    /// The source multiplied by `k`.
+    pub fn scaled(&self, k: f64) -> Self {
+        CellSource { mass: k * self.mass, momentum: k * self.momentum, energy: k * self.energy, fuel: k * self.fuel, burned: k * self.burned }
+    }
+
     /// Adds `other` to `self`.
     pub fn add(&mut self, other: &CellSource) {
         self.mass += other.mass;
@@ -630,6 +635,15 @@ impl Pipe {
     pub fn lateral_mut(&mut self) -> &mut [CellSource] {
         self.lateral_active = true;
         &mut self.lateral
+    }
+
+    /// Sum over the cells of the lateral sources requested for the next step.
+    pub fn requested_lateral(&self) -> CellSource {
+        let mut sum = CellSource::default();
+        if self.lateral_active {
+            self.lateral[..self.n].iter().for_each(|s| sum.add(s));
+        }
+        sum
     }
 
     /// Adds a lateral source to cell `i` for the next step.

@@ -1,6 +1,6 @@
 //! Real-time factor of a preset: cost of one internal step at 4000 rpm.
 //!
-//! `cargo run --release -p sim-core --example realtime -- <preset> [threads] [rate_khz] [cell_scale] [held]`
+//! `cargo run --release -p sim-core --example realtime -- <preset> [threads] [rate_khz] [cell_scale] [held|-] [multi|single]`
 //! (`threads` 0 = automatic; `rate_khz` from 20 to 192, default the preset's; `cell_scale` factor
 //! on the pipe cell sizes, default the preset's). With `--features fine-profile`, a finer breakdown (use it
 //! on 1 thread).
@@ -22,11 +22,15 @@ fn main() {
     if std::env::args().nth(5).as_deref() == Some("held") {
         cfg.valve_substeps = false;
     }
+    if let Some(s) = std::env::args().nth(6) {
+        cfg.multirate = s == "multi";
+    }
     let t = std::time::Instant::now();
     let mut e = Engine::new(cfg, 4000.0 * std::f64::consts::TAU / 60.0).expect("engine");
     let build = t.elapsed().as_secs_f64();
     let substeps = |e: &Engine| e.ducts.as_ref().map_or(0, |d| d.pipes.iter().map(|p| p.substeps()).sum::<u64>());
     let cells: usize = e.ducts.as_ref().map_or(0, |d| d.pipes.iter().map(|p| p.n_cells()).sum());
+    let slow: usize = e.ducts.as_ref().map_or(0, |d| d.pipes.iter().zip(d.slow_pipes()).filter(|(_, s)| **s).map(|(p, _)| p.n_cells()).sum());
     let threads = e.ducts.as_ref().map_or(1, |d| d.threads());
     for _ in 0..2000 {
         e.step().expect("step");
@@ -55,7 +59,7 @@ fn main() {
     #[cfg(all(feature = "fine-profile", target_arch = "x86_64"))]
     let (fine_total, fine) = (sim_core::prof::counter() - c0, sim_core::prof::cycles());
     println!(
-        "{} cyl, {cells} cells, {threads} threads, {:.1} kHz: {:.1} µs/step, real-time factor x{:.2} \
+        "{} cyl, {cells} cells ({slow} slow), {threads} threads, {:.1} kHz: {:.1} µs/step, real-time factor x{:.2} \
          (build {build:.2} s, {:.2} CFL sub-steps per step)",
         e.n_cylinders(),
         1e-3 / e.dt(),

@@ -1,9 +1,9 @@
 //! Trajectory of a preset, to compare two builds or two settings of the solver.
 //!
-//! `cargo run --release -p sim-core --example trace -- <preset> <out.bin> [cycles] [rpm] [threads] [rate_khz] [cell_scale] [double|single] [free]`
+//! `cargo run --release -p sim-core --example trace -- <preset> <out.bin> [cycles] [rpm] [threads] [rate_khz] [cell_scale] [double|single] [free|imposed] [multi|single]`
 //! writes, as little-endian `f64`, one row per 48 kHz sample: time (s), pressure of every cylinder (Pa),
 //! mass flow at every mouth (kg/s). The first word is the row length. `free`: no brake, the speed follows from the
-//! torque (instead of being imposed).
+//! torque (instead of being imposed). `multi`: slow pipes advanced every second step (`simulation.multirate`).
 //!
 //! `… --example trace -- diff <a.bin> <b.bin>` prints the largest and RMS differences, relative to the
 //! RMS of each signal of `a`.
@@ -52,6 +52,9 @@ fn main() {
     cfg.cell_scale = num(6, cfg.cell_scale);
     if args.get(7).is_some_and(|s| s == "double") {
         cfg.double_precision = true;
+    }
+    if let Some(s) = args.get(9) {
+        cfg.multirate = s == "multi";
     }
     let omega = num(3, 4000.0) * std::f64::consts::TAU / 60.0;
     let mut e = Engine::new(cfg, omega).expect("engine");
