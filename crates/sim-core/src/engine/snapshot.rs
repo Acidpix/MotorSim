@@ -49,6 +49,8 @@ pub struct PipeGeom {
     pub d_right: f64,
     /// Number of cells.
     pub n_cells: usize,
+    /// Outer wall emissivity (the value used for the radiative loss of the wall nodes).
+    pub emissivity: f64,
 }
 
 /// A connection of the duct graph, for drawing.
@@ -99,11 +101,22 @@ pub enum LinkGeom {
         /// Clean side.
         b: (usize, bool),
     },
-    /// Fixed orifice between two pipe ends.
+    /// Fixed orifice between two pipe ends (also pressure-actuated valves).
     Orifice {
         /// Upstream end.
         a: (usize, bool),
         /// Downstream end.
+        b: (usize, bool),
+    },
+    /// Compressor or turbine of a turbocharger between two pipe ends.
+    Turbo {
+        /// Turbocharger index (order of [`EngineSnapshot::turbos`]).
+        turbo: usize,
+        /// Turbine (false: compressor).
+        turbine: bool,
+        /// Inlet end.
+        a: (usize, bool),
+        /// Outlet end.
         b: (usize, bool),
     },
 }
@@ -314,6 +327,7 @@ impl Engine {
                             d_left: s.d_left,
                             d_right: s.d_right,
                             n_cells: p.n_cells(),
+                            emissivity: s.emissivity,
                         })
                         .collect()
                 })
@@ -337,9 +351,9 @@ impl Engine {
                             DuctLink::Throttle { a, b, .. } => LinkGeom::Throttle { a: port(a), b: port(b) },
                             DuctLink::Orifice { a, b, .. } => LinkGeom::Orifice { a: port(a), b: port(b) },
                             DuctLink::Filter { a, b, .. } => LinkGeom::Filter { a: port(a), b: port(b) },
-                            DuctLink::Compressor { a, b, .. } | DuctLink::Turbine { a, b, .. } | DuctLink::Valve { a, b, .. } => {
-                                LinkGeom::Orifice { a: port(a), b: port(b) }
-                            }
+                            DuctLink::Compressor { a, b, turbo } => LinkGeom::Turbo { turbo: *turbo, turbine: false, a: port(a), b: port(b) },
+                            DuctLink::Turbine { a, b, turbo } => LinkGeom::Turbo { turbo: *turbo, turbine: true, a: port(a), b: port(b) },
+                            DuctLink::Valve { a, b, .. } => LinkGeom::Orifice { a: port(a), b: port(b) },
                         })
                         .collect()
                 })

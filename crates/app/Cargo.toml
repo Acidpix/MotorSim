@@ -13,6 +13,7 @@ realfft = "3.5.1"
 rfd = "0.17.2"
 sim-core = { path = "../sim-core" }
 sim-audio = { path = "../sim-audio" }
+render3d = { path = "../render3d" }
 egui_dock = { version = "0.17", features = ["serde"] }
 serde = { workspace = true, features = ["derive"] }
 toml.workspace = true

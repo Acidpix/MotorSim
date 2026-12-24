@@ -1,0 +1,25 @@
+//! 3D views of the simulated engine (architecture §34): a procedural scene built from the
+//! simulation's geometry and posed from its snapshots, a real-time raster view, a GPU path tracer
+//! lit by HDR environments, cinematic camera shots and offline rendering.
+//!
+//! Colours are linear sRGB in absolute photometric units (the Y of a colour is a luminance in
+//! cd/m²): hot walls emit the black-body radiance of their simulated temperature, environments
+//! are given in cd/m², and the camera exposure (EV100) maps luminance to the display.
+
+pub mod blackbody;
+pub mod camera;
+pub mod env;
+pub mod gpu;
+pub mod mesh;
+pub mod raster;
+pub mod route;
+pub mod scene;
+
+#[cfg(test)]
+mod gpu_tests;
+
+pub use camera::{Camera, Orbit};
+pub use env::{EnvMap, EnvPreset};
+pub use gpu::Gpu;
+pub use raster::{RasterRenderer, RenderSettings};
+pub use scene::{EngineScene, Frame, Palette, SceneOptions, Section};

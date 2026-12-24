@@ -22,6 +22,7 @@ mod tabs;
 mod theme;
 mod ui_kit;
 mod view2d;
+mod view3d;
 
 use bench::{Bench, BenchPoint, ConvergenceJob};
 use dock::{Workspace, Workspaces};
@@ -38,6 +39,9 @@ struct Prefs {
     /// Tachometer of the instruments drawn as a needle dial instead of digits.
     #[serde(default)]
     analog_tach: bool,
+    /// 3D view display choices.
+    #[serde(default)]
+    view3d: view3d::View3dPrefs,
 }
 
 impl Prefs {
@@ -121,6 +125,10 @@ struct App {
     auto_level: bool,
     spectrum: Spectrum,
     monitor_buf: Vec<f32>,
+    // 3D.
+    /// eframe's wgpu device (None in headless tests).
+    gpu: Option<eframe::egui_wgpu::RenderState>,
+    view3d: Option<view3d::View3d>,
 }
 
 impl App {
@@ -133,7 +141,7 @@ impl App {
             banner: None,
             telemetry: None,
             view: ViewOptions::default(),
-            view_kind: ViewKind::Cross,
+            view_kind: ViewKind::Scene3d,
             workspaces: Workspaces::load(),
             input: input::InputState::new(),
             settings_filter: None,
@@ -170,6 +178,8 @@ impl App {
             auto_level: true,
             spectrum: Spectrum::new(),
             monitor_buf: Vec::with_capacity(16_384),
+            gpu: None,
+            view3d: None,
         };
         app.start_host();
         app
@@ -575,7 +585,9 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| {
             theme::apply(&cc.egui_ctx);
-            Ok(Box::new(App::new(cfg, true)))
+            let mut app = App::new(cfg, true);
+            app.gpu = cc.wgpu_render_state.clone();
+            Ok(Box::new(app))
         }),
     )
 }

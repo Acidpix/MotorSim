@@ -1,0 +1,226 @@
+//! GPU resources shared by the raster view and the path tracer: device handles, the environment
+//! texture, the tone-mapping pass and the offscreen output.
+
+use crate::env::EnvMap;
+
+/// Device and queue (cheap clones of wgpu handles).
+#[derive(Debug, Clone)]
+pub struct Gpu {
+    /// Device.
+    pub device: wgpu::Device,
+    /// Queue.
+    pub queue: wgpu::Queue,
+}
+
+impl Gpu {
+    /// Creates a headless device on the best adapter (tests, offline rendering without a window).
+    pub fn headless() -> Result<Gpu, String> {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::from_env_or_default());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            force_fallback_adapter: false,
+            compatible_surface: None,
+        }))
+        .map_err(|e| e.to_string())?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("render3d headless"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
+            memory_hints: wgpu::MemoryHints::Performance,
+            trace: wgpu::Trace::Off,
+        }))
+        .map_err(|e| e.to_string())?;
+        Ok(Gpu { device, queue })
+    }
+}
+
+/// Format of the final image: 8-bit sRGB, like egui's own textures.
+pub const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// Format of the linear radiance targets.
+pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+/// Environment map on the GPU: mipmapped equirectangular texture.
+#[derive(Debug)]
+pub struct EnvTexture {
+    /// Texture.
+    pub texture: wgpu::Texture,
+    /// View over all mips.
+    pub view: wgpu::TextureView,
+    /// Trilinear sampler, repeating in azimuth.
+    pub sampler: wgpu::Sampler,
+    /// Number of mip levels.
+    pub mips: u32,
+    /// Mean luminance, cd/m².
+    pub mean_luminance: f32,
+}
+
+impl EnvTexture {
+    /// Uploads `env` with its mip chain.
+    pub fn new(gpu: &Gpu, env: &EnvMap) -> EnvTexture {
+        let mips = env.mips();
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("environment"),
+            size: wgpu::Extent3d { width: env.width, height: env.height, depth_or_array_layers: 1 },
+            mip_level_count: mips.len() as u32,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: HDR_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        for (level, (w, h, data)) in mips.iter().enumerate() {
+            gpu.queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: level as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                bytemuck::cast_slice(data),
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 8), rows_per_image: Some(*h) },
+                wgpu::Extent3d { width: *w, height: *h, depth_or_array_layers: 1 },
+            );
+        }
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("environment"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        EnvTexture { texture, view, sampler, mips: mips.len() as u32, mean_luminance: env.mean_luminance() }
+    }
+}
+
+/// Final 8-bit image with the tone-mapping pass that fills it from a linear radiance texture.
+#[derive(Debug)]
+pub struct Output {
+    /// Size in pixels.
+    pub size: [u32; 2],
+    /// Display image (sampled by the UI, copied for export).
+    pub texture: wgpu::Texture,
+    /// Its sRGB view (render target).
+    pub view: wgpu::TextureView,
+    /// The same bytes seen as plain `Rgba8Unorm`, for UIs that sample their textures in gamma
+    /// space (egui 0.32): sampling through the sRGB view would decode the gamma twice.
+    pub ui_view: wgpu::TextureView,
+}
+
+/// Tone-mapping pipeline.
+#[derive(Debug)]
+pub struct Tonemap {
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    uniform: wgpu::Buffer,
+}
+
+impl Tonemap {
+    /// Builds the pipeline.
+    pub fn new(gpu: &Gpu) -> Tonemap {
+        let d = &gpu.device;
+        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("tonemap"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/tonemap.wgsl").into()) });
+        let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("tonemap"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
+            ],
+        });
+        let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("tonemap"), bind_group_layouts: &[&layout], push_constant_ranges: &[] });
+        let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("tonemap"),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_main"), buffers: &[], compilation_options: Default::default() },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState { format: OUTPUT_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+        let uniform = d.create_buffer(&wgpu::BufferDescriptor { label: Some("tonemap"), size: 16, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        Tonemap { pipeline, layout, uniform }
+    }
+
+    /// Tone-maps `input` (linear, divided by `samples`) into `out` with the exposure `scale`.
+    pub fn run(&self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder, input: &wgpu::TextureView, out: &Output, scale: f32, samples: f32) {
+        gpu.queue.write_buffer(&self.uniform, 0, bytemuck::cast_slice(&[scale, 1.0 / samples.max(1.0), 0.0, 0.0]));
+        let bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("tonemap"),
+            layout: &self.layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(input) }, wgpu::BindGroupEntry { binding: 1, resource: self.uniform.as_entire_binding() }],
+        });
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("tonemap"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &out.view, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &bg, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+impl Output {
+    /// Creates the display image.
+    pub fn new(gpu: &Gpu, size: [u32; 2]) -> Output {
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("render3d output"),
+            size: wgpu::Extent3d { width: size[0].max(1), height: size[1].max(1), depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: OUTPUT_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[wgpu::TextureFormat::Rgba8Unorm],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let ui_view = texture.create_view(&wgpu::TextureViewDescriptor { format: Some(wgpu::TextureFormat::Rgba8Unorm), ..Default::default() });
+        Output { size, texture, view, ui_view }
+    }
+
+    /// Copies the image back to the CPU as tightly packed RGBA8 (sRGB) rows.
+    pub fn read(&self, gpu: &Gpu) -> Result<Vec<u8>, String> {
+        let [w, h] = [self.size[0].max(1), self.size[1].max(1)];
+        let row = (w * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("readback"), size: (row * h) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("readback") });
+        enc.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo { texture: &self.texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) } },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        gpu.queue.submit([enc.finish()]);
+        let slice = buf.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        gpu.device.poll(wgpu::PollType::Wait).map_err(|e| e.to_string())?;
+        rx.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+        let data = slice.get_mapped_range();
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            let start = (y * row) as usize;
+            out.extend_from_slice(&data[start..start + (w * 4) as usize]);
+        }
+        drop(data);
+        buf.unmap();
+        Ok(out)
+    }
+}

@@ -15,6 +15,8 @@ use egui_phosphor::regular as ic;
 use crate::theme::{ACCENT, ACCENT2, GOOD, LINE, MUTED, TEXT, WARN, strong};
 use crate::ui_kit::{command_button, dial, icon_button, instrument, legend_chip, row, row_with, section};
 use crate::view2d::{self, ColorBy};
+use render3d::env::EnvPreset;
+use render3d::scene::Section;
 use crate::{App, plots};
 
 const RPM: f64 = 60.0 / TAU;
@@ -23,6 +25,8 @@ const K_ABS: f64 = 273.15;
 /// Which drawing the engine view shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewKind {
+    /// 3D view.
+    Scene3d,
     /// Cross-section.
     Cross,
     /// Head seen from above.
@@ -89,6 +93,7 @@ impl App {
             Pane::Library => self.pane_library(ui),
             Pane::Controls => self.pane_controls(ui),
             Pane::Blueprint => self.pane_blueprint(ui),
+            Pane::Render3d => self.pane_render3d(ui),
         }
     }
 
@@ -268,6 +273,17 @@ impl App {
             };
             let (geom, snap, opts) = (&h.geometry, &t.snapshot, &self.view);
             match self.view_kind {
+                ViewKind::Scene3d => match (&mut self.view3d, &self.gpu) {
+                    (Some(v), _) => v.show(ui, &self.prefs.view3d, geom, snap, opts.color_by, opts.wall_temperatures),
+                    (None, Some(rs)) => {
+                        let mut v = crate::view3d::View3d::new(rs);
+                        v.show(ui, &self.prefs.view3d, geom, snap, opts.color_by, opts.wall_temperatures);
+                        self.view3d = Some(v);
+                    }
+                    (None, None) => {
+                        ui.centered_and_justified(|ui| ui.colored_label(MUTED, "Vue 3D indisponible : pas de rendu wgpu."));
+                    }
+                },
                 ViewKind::Cross => view2d::cross_section(ui, geom, snap, opts),
                 ViewKind::Head => view2d::head_top(ui, geom, snap),
                 ViewKind::Wheel => view2d::timing_wheel(ui, geom, snap),
@@ -275,7 +291,7 @@ impl App {
                 ViewKind::All => {}
             }
         });
-        if self.view_kind != ViewKind::All {
+        if !matches!(self.view_kind, ViewKind::All) {
             let c = &self.cfg;
             let n = c.cylinders.len();
             let valves = if c.two_stroke.is_some() { 0 } else { c.layout.valves.len() * n };
@@ -288,13 +304,15 @@ impl App {
         ui.scope_builder(egui::UiBuilder::new().max_rect(bar_rect), |ui| {
             ui.horizontal_centered(|ui| {
                 let tools = [
+                    (ViewKind::Scene3d, ic::CUBE_FOCUS, "Vue 3D (glisser : tourner, clic droit : déplacer, molette : zoom, double clic : recadrer)"),
                     (ViewKind::Cross, ic::CUBE, "Coupe du cylindre"),
                     (ViewKind::Head, ic::CIRCLES_FOUR, "Culasse vue de dessus (soupapes, bougies, fronts de flamme)"),
                     (ViewKind::Wheel, ic::CLOCK_CLOCKWISE, "Diagramme de distribution"),
                     (ViewKind::Ducts, ic::PIPE, "Conduits et ondes de pression"),
                     (ViewKind::All, ic::SQUARES_FOUR, "Toutes les vues"),
                 ];
-                let w = tools.len() as f32 * 40.0 + 4.0 * 40.0 + 30.0;
+                let extra = if self.view_kind == ViewKind::Scene3d { 6.0 * 40.0 + 15.0 } else { 0.0 };
+                let w = tools.len() as f32 * 40.0 + 4.0 * 40.0 + 30.0 + extra;
                 ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
                 egui::Frame::new().fill(crate::theme::RAISED.gamma_multiply(0.6)).corner_radius(6).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
@@ -316,9 +334,122 @@ impl App {
                     if icon_button(ui, ic::FIRE, "Parois colorées par leur température", self.view.wall_temperatures).clicked() {
                         self.view.wall_temperatures = !self.view.wall_temperatures;
                     }
+                    if self.view_kind == ViewKind::Scene3d {
+                        ui.separator();
+                        let p = &mut self.prefs.view3d;
+                        let before = p.clone();
+                        for (sec, icon, tip) in [
+                            (Section::Closed, ic::CUBE, "Moteur fermé"),
+                            (Section::Longitudinal, ic::SCISSORS, "Coupe longitudinale (la moitié tournée vers la caméra est retirée)"),
+                            (Section::Transverse, ic::SQUARE_HALF, "Coupe transversale par le cylindre suivi"),
+                            (Section::XRay, ic::CUBE_TRANSPARENT, "Carters transparents (rayons X)"),
+                        ] {
+                            if icon_button(ui, icon, tip, p.section == sec).clicked() {
+                                p.section = sec;
+                            }
+                        }
+                        if icon_button(ui, ic::SUN, "Incandescence des parois chaudes (corps noir à la température simulée)", p.glow).clicked() {
+                            p.glow = !p.glow;
+                        }
+                        if icon_button(ui, ic::FLAME, "Fronts de flamme", p.flame).clicked() {
+                            p.flame = !p.flame;
+                        }
+                        if *p != before {
+                            let _ = self.prefs.save();
+                        }
+                    }
                 });
             });
         });
+    }
+
+    /// Lighting, exposure and display of the 3D view.
+    fn pane_render3d(&mut self, ui: &mut egui::Ui) {
+        let before = self.prefs.view3d.clone();
+        let env_mean = self.view3d.as_ref().map(|v| v.env_mean());
+        let env_error = self.view3d.as_ref().and_then(|v| v.env_error.clone());
+        let mut reframe = false;
+        {
+            let p = &mut self.prefs.view3d;
+            section(ui, "Éclairage");
+            row_with(ui, Some(ic::SUN_HORIZON), "Environnement", |ui| {
+                let label = match &p.hdri {
+                    Some(path) => std::path::Path::new(path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(),
+                    None => p.env.label().to_string(),
+                };
+                egui::ComboBox::from_id_salt("env3d").selected_text(label).show_ui(ui, |ui| {
+                    for e in EnvPreset::ALL {
+                        if ui.selectable_label(p.hdri.is_none() && p.env == e, e.label()).clicked() {
+                            p.env = e;
+                            p.hdri = None;
+                        }
+                    }
+                });
+                if ui.button(format!("{} HDRI…", ic::FOLDER_OPEN)).on_hover_text("Image d'environnement .hdr ou .exr (par exemple Poly Haven, libres de droits)").clicked()
+                    && let Some(f) = rfd::FileDialog::new().add_filter("HDRI", &["hdr", "exr"]).pick_file()
+                {
+                    p.hdri = Some(f.to_string_lossy().into_owned());
+                }
+            });
+            if p.hdri.is_some() {
+                row_with(ui, Some(ic::SLIDERS_HORIZONTAL), "Luminance pour 1,0", |ui| {
+                    let speed = p.hdri_scale * 0.01;
+                    ui.add(egui::DragValue::new(&mut p.hdri_scale).range(0.01..=1.0e6).speed(speed).suffix(" cd/m²"))
+                        .on_hover_text("Une HDRI n'est calibrée que si son auteur l'indique : cette valeur fixe la luminance d'un pixel de valeur 1.");
+                });
+            }
+            if let Some(e) = &env_error {
+                ui.colored_label(WARN, e);
+            }
+            row_with(ui, Some(ic::ARROWS_CLOCKWISE), "Rotation", |ui| {
+                ui.add(egui::Slider::new(&mut p.env_yaw_deg, 0.0..=360.0).suffix("°"));
+            });
+            section(ui, "Exposition");
+            row_with(ui, Some(ic::APERTURE), "Mode", |ui| {
+                ui.selectable_value(&mut p.auto_exposure, true, "Mesurée").on_hover_text("EV100 = log2(L·100/12,5) sur la luminance moyenne de l'environnement (ISO 2720)");
+                ui.selectable_value(&mut p.auto_exposure, false, "Manuelle");
+            });
+            if p.auto_exposure {
+                row_with(ui, Some(ic::PLUS), "Correction", |ui| {
+                    ui.add(egui::Slider::new(&mut p.ev_comp, -4.0..=6.0).step_by(0.5).suffix(" IL"));
+                });
+            } else {
+                row_with(ui, Some(ic::APERTURE), "EV100", |ui| {
+                    ui.add(egui::Slider::new(&mut p.ev_manual, -2.0..=18.0).step_by(0.25));
+                });
+            }
+            if let Some(m) = env_mean {
+                row(ui, Some(ic::LIGHTBULB), "EV100 utilisé", &format!("{:.1}", p.ev100(m)), Some(&format!("environnement {m:.0} cd/m²")));
+            }
+            section(ui, "Affichage");
+            row_with(ui, Some(ic::SCISSORS), "Carters", |ui| {
+                for (sec, label) in [(Section::Closed, "Fermés"), (Section::Longitudinal, "Coupe long."), (Section::Transverse, "Coupe trans."), (Section::XRay, "Rayons X")] {
+                    ui.selectable_value(&mut p.section, sec, label);
+                }
+            });
+            row_with(ui, Some(ic::FIRE), "Incandescence", |ui| {
+                ui.checkbox(&mut p.glow, "corps noir à la température simulée");
+            });
+            row_with(ui, Some(ic::THERMOMETER), "Gaz coloré", |ui| {
+                ui.checkbox(&mut p.gas, "cylindres et conduits (palette de la vue)");
+            });
+            row_with(ui, Some(ic::FLAME), "Fronts de flamme", |ui| {
+                ui.checkbox(&mut p.flame, "sphères autour des bougies (illustratif)");
+            });
+            section(ui, "Caméra");
+            row_with(ui, Some(ic::CAMERA), "Focale", |ui| {
+                ui.add(egui::Slider::new(&mut p.focal_mm, 14.0..=200.0).logarithmic(true).suffix(" mm"));
+                if ui.button(format!("{} Recadrer", ic::FRAME_CORNERS)).clicked() {
+                    reframe = true;
+                }
+            });
+        }
+        if reframe && let Some(v) = &mut self.view3d {
+            v.reframe();
+        }
+        if self.prefs.view3d != before {
+            let _ = self.prefs.save();
+        }
     }
 
     fn pane_instruments(&mut self, ui: &mut egui::Ui) {

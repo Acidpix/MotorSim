@@ -1,0 +1,17 @@
+[package]
+name = "render3d"
+description = "MotorSim 3D: procedural engine scene, real-time raster view, GPU path tracer, cinematic shots and offline rendering."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sim-core = { path = "../sim-core" }
+wgpu = "25.0.2"
+glam = { version = "0.30", features = ["bytemuck", "serde"] }
+bytemuck = { version = "1", features = ["derive"] }
+image = { version = "0.25", default-features = false, features = ["hdr", "exr", "png"] }
+pollster = "0.4"
+half = { version = "2", features = ["bytemuck"] }
+serde = { workspace = true, features = ["derive"] }

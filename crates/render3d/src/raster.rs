@@ -1,0 +1,355 @@
+//! Real-time raster view: MSAA ×4 into a linear radiance target, then tone mapping.
+
+use crate::camera::Camera;
+use crate::env::exposure_scale;
+use crate::gpu::{EnvTexture, Gpu, HDR_FORMAT, Output, Tonemap};
+use crate::mesh::Mesh;
+use crate::scene::{Frame, Instance, flags};
+use glam::Mat3;
+
+/// Per-frame settings shared with the path tracer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RenderSettings {
+    /// Exposure value at ISO 100.
+    pub ev100: f32,
+    /// Environment multiplier.
+    pub env_intensity: f32,
+    /// Environment rotation about z, rad.
+    pub env_yaw: f32,
+}
+
+impl Default for RenderSettings {
+    fn default() -> Self {
+        RenderSettings { ev100: 9.0, env_intensity: 1.0, env_yaw: 0.0 }
+    }
+}
+
+const MSAA: u32 = 4;
+const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// Per-instance vertex data (15 vec4 attributes).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct GpuInstance {
+    model: [[f32; 4]; 4],
+    normal: [[f32; 4]; 3],
+    base: [f32; 4],
+    emission: [f32; 4],
+    mat: [f32; 4],
+    clip_a: [f32; 4],
+    clip_b: [f32; 4],
+    clip_c: [f32; 4],
+}
+
+impl GpuInstance {
+    pub(crate) fn new(i: &Instance) -> Self {
+        let n = Mat3::from_mat4(i.transform).inverse().transpose();
+        let m = &i.material;
+        let (ca, cb, cc) = match i.clip {
+            Some(c) => ([c.origin.x, c.origin.y, c.origin.z, c.radius], [c.axis.x, c.axis.y, c.axis.z, c.z[0]], [c.z[1], 1.0, 0.0, 0.0]),
+            None => ([0.0; 4], [0.0; 4], [0.0; 4]),
+        };
+        GpuInstance {
+            model: i.transform.to_cols_array_2d(),
+            normal: [n.x_axis.extend(0.0).to_array(), n.y_axis.extend(0.0).to_array(), n.z_axis.extend(0.0).to_array()],
+            base: [m.base[0], m.base[1], m.base[2], m.alpha],
+            emission: [m.emission[0], m.emission[1], m.emission[2], 0.0],
+            mat: [m.metallic, m.roughness, m.flags as f32, m.ior],
+            clip_a: ca,
+            clip_b: cb,
+            clip_c: cc,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Globals {
+    view_proj: [[f32; 4]; 4],
+    inv_view_proj: [[f32; 4]; 4],
+    camera: [f32; 4],
+    plane: [f32; 4],
+    params: [f32; 4],
+    viewport: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Vertex {
+    pos: [f32; 3],
+    nrm: [f32; 3],
+}
+
+struct Targets {
+    size: [u32; 2],
+    color: wgpu::TextureView,
+    depth: wgpu::TextureView,
+    resolve: wgpu::TextureView,
+    output: Output,
+}
+
+/// The raster renderer.
+pub struct RasterRenderer {
+    opaque: wgpu::RenderPipeline,
+    transparent: wgpu::RenderPipeline,
+    background: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    tonemap: Tonemap,
+    globals: wgpu::Buffer,
+    vertices: Option<wgpu::Buffer>,
+    indices: Option<wgpu::Buffer>,
+    /// First index, index count, base vertex of each mesh.
+    ranges: Vec<(u32, u32, i32)>,
+    instances: Option<wgpu::Buffer>,
+    instance_cap: usize,
+    env: Option<EnvTexture>,
+    targets: Option<Targets>,
+}
+
+impl RasterRenderer {
+    /// Builds the pipelines.
+    pub fn new(gpu: &Gpu) -> RasterRenderer {
+        let d = &gpu.device;
+        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("raster"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/raster.wgsl").into()) });
+        let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("raster globals"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry { binding: 2, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+            ],
+        });
+        let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("raster"), bind_group_layouts: &[&layout], push_constant_ranges: &[] });
+        let vertex_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
+        let instance_attrs = wgpu::vertex_attr_array![
+            2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4,
+            6 => Float32x4, 7 => Float32x4, 8 => Float32x4,
+            9 => Float32x4, 10 => Float32x4, 11 => Float32x4,
+            12 => Float32x4, 13 => Float32x4, 14 => Float32x4
+        ];
+        let buffers = [
+            wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Vertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &vertex_attrs },
+            wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<GpuInstance>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &instance_attrs },
+        ];
+        let make = |label: &str, blend: Option<wgpu::BlendState>, depth_write: bool| {
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pl),
+                vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_main"), buffers: &buffers, compilation_options: Default::default() },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend, write_mask: wgpu::ColorWrites::ALL })],
+                    compilation_options: Default::default(),
+                }),
+                // No culling: back faces carry the cut faces and the inside of open pipes.
+                primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: depth_write, depth_compare: wgpu::CompareFunction::Less, stencil: Default::default(), bias: Default::default() }),
+                multisample: wgpu::MultisampleState { count: MSAA, ..Default::default() },
+                multiview: None,
+                cache: None,
+            })
+        };
+        let opaque = make("raster opaque", None, true);
+        let transparent = make("raster transparent", Some(wgpu::BlendState::ALPHA_BLENDING), false);
+        let background = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("raster background"),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_background"), buffers: &[], compilation_options: Default::default() },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_background"),
+                targets: &[Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: false, depth_compare: wgpu::CompareFunction::Always, stencil: Default::default(), bias: Default::default() }),
+            multisample: wgpu::MultisampleState { count: MSAA, ..Default::default() },
+            multiview: None,
+            cache: None,
+        });
+        let globals = d.create_buffer(&wgpu::BufferDescriptor { label: Some("raster globals"), size: std::mem::size_of::<Globals>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        RasterRenderer {
+            opaque,
+            transparent,
+            background,
+            layout,
+            tonemap: Tonemap::new(gpu),
+            globals,
+            vertices: None,
+            indices: None,
+            ranges: Vec::new(),
+            instances: None,
+            instance_cap: 0,
+            env: None,
+            targets: None,
+        }
+    }
+
+    /// Uploads the meshes of a scene (call again after a rebuild).
+    pub fn set_meshes(&mut self, gpu: &Gpu, meshes: &[Mesh]) {
+        let mut verts: Vec<Vertex> = Vec::new();
+        let mut idx: Vec<u32> = Vec::new();
+        self.ranges.clear();
+        for m in meshes {
+            self.ranges.push((idx.len() as u32, m.indices.len() as u32, verts.len() as i32));
+            verts.extend(m.positions.iter().zip(&m.normals).map(|(p, n)| Vertex { pos: p.to_array(), nrm: n.to_array() }));
+            idx.extend_from_slice(&m.indices);
+        }
+        if verts.is_empty() {
+            verts.push(Vertex { pos: [0.0; 3], nrm: [0.0, 0.0, 1.0] });
+            idx.extend_from_slice(&[0, 0, 0]);
+        }
+        use wgpu::util::DeviceExt;
+        self.vertices = Some(gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("raster vertices"), contents: bytemuck::cast_slice(&verts), usage: wgpu::BufferUsages::VERTEX }));
+        self.indices = Some(gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("raster indices"), contents: bytemuck::cast_slice(&idx), usage: wgpu::BufferUsages::INDEX }));
+    }
+
+    /// Sets the environment lighting.
+    pub fn set_environment(&mut self, env: EnvTexture) {
+        self.env = Some(env);
+    }
+
+    /// Mean luminance of the environment, cd/m² (0 before one is set).
+    pub fn environment_luminance(&self) -> f32 {
+        self.env.as_ref().map(|e| e.mean_luminance).unwrap_or(0.0)
+    }
+
+    fn targets(&mut self, gpu: &Gpu, size: [u32; 2]) {
+        if self.targets.as_ref().is_some_and(|t| t.size == size) {
+            return;
+        }
+        let tex = |label: &str, format: wgpu::TextureFormat, samples: u32, usage: wgpu::TextureUsages| {
+            gpu.device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: samples,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage,
+                    view_formats: &[],
+                })
+                .create_view(&wgpu::TextureViewDescriptor::default())
+        };
+        self.targets = Some(Targets {
+            size,
+            color: tex("raster msaa", HDR_FORMAT, MSAA, wgpu::TextureUsages::RENDER_ATTACHMENT),
+            depth: tex("raster depth", DEPTH, MSAA, wgpu::TextureUsages::RENDER_ATTACHMENT),
+            resolve: tex("raster resolve", HDR_FORMAT, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING),
+            output: Output::new(gpu, size),
+        });
+    }
+
+    /// The last rendered image.
+    pub fn output(&self) -> Option<&Output> {
+        self.targets.as_ref().map(|t| &t.output)
+    }
+
+    /// Renders `frame` seen by `camera` into an image of `size` pixels.
+    pub fn render(&mut self, gpu: &Gpu, size: [u32; 2], camera: &Camera, frame: &Frame, settings: &RenderSettings) -> &Output {
+        let size = [size[0].clamp(1, 8192), size[1].clamp(1, 8192)];
+        self.targets(gpu, size);
+        if self.env.is_none() {
+            self.env = Some(EnvTexture::new(gpu, &crate::env::EnvMap::preset(crate::env::EnvPreset::Studio, 512)));
+        }
+        let aspect = size[0] as f32 / size[1] as f32;
+        let vp = camera.projection(aspect) * camera.view();
+        let env = self.env.as_ref().unwrap();
+        let g = Globals {
+            view_proj: vp.to_cols_array_2d(),
+            inv_view_proj: vp.inverse().to_cols_array_2d(),
+            camera: camera.position.extend(1.0).to_array(),
+            plane: frame.plane.map(|p| p.to_array()).unwrap_or([0.0; 4]),
+            params: [if frame.plane.is_some() { 1.0 } else { 0.0 }, settings.env_intensity, settings.env_yaw, (env.mips.saturating_sub(1)) as f32],
+            viewport: [size[0] as f32, size[1] as f32, 0.0, 0.0],
+        };
+        gpu.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
+
+        // Opaque first, then transparent back to front.
+        let mut order: Vec<usize> = (0..frame.instances.len()).filter(|&i| (frame.instances[i].mesh as usize) < self.ranges.len()).collect();
+        let is_transparent = |i: &Instance| i.material.alpha < 0.999 || i.material.flags & flags::GHOST != 0;
+        order.sort_by(|&a, &b| {
+            let (ia, ib) = (&frame.instances[a], &frame.instances[b]);
+            match (is_transparent(ia), is_transparent(ib)) {
+                (false, true) => std::cmp::Ordering::Less,
+                (true, false) => std::cmp::Ordering::Greater,
+                (false, false) => std::cmp::Ordering::Equal,
+                (true, true) => {
+                    let da = camera.position.distance_squared(ia.transform.w_axis.truncate());
+                    let db = camera.position.distance_squared(ib.transform.w_axis.truncate());
+                    db.total_cmp(&da)
+                }
+            }
+        });
+        let data: Vec<GpuInstance> = order.iter().map(|&i| GpuInstance::new(&frame.instances[i])).collect();
+        if data.len() > self.instance_cap || self.instances.is_none() {
+            self.instance_cap = data.len().next_power_of_two().max(64);
+            self.instances = Some(gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("raster instances"),
+                size: (self.instance_cap * std::mem::size_of::<GpuInstance>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        let inst_buf = self.instances.as_ref().unwrap();
+        if !data.is_empty() {
+            gpu.queue.write_buffer(inst_buf, 0, bytemuck::cast_slice(&data));
+        }
+        let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("raster globals"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.globals.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&env.view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&env.sampler) },
+            ],
+        });
+        let t = self.targets.as_ref().unwrap();
+        let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("raster") });
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("raster"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &t.color, resolve_target: Some(&t.resolve), ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Discard } })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &t.depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }), stencil_ops: None }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_bind_group(0, &bind, &[]);
+            pass.set_pipeline(&self.background);
+            pass.draw(0..3, 0..1);
+            if let (Some(vb), Some(ib)) = (&self.vertices, &self.indices) {
+                pass.set_vertex_buffer(0, vb.slice(..));
+                pass.set_vertex_buffer(1, inst_buf.slice(..));
+                pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                let mut transparent = false;
+                pass.set_pipeline(&self.opaque);
+                for (k, &i) in order.iter().enumerate() {
+                    let inst = &frame.instances[i];
+                    if !transparent && is_transparent(inst) {
+                        transparent = true;
+                        pass.set_pipeline(&self.transparent);
+                    }
+                    let (first, count, base) = self.ranges[inst.mesh as usize];
+                    if count > 0 {
+                        pass.draw_indexed(first..first + count, base, k as u32..k as u32 + 1);
+                    }
+                }
+            }
+        }
+        self.tonemap.run(gpu, &mut enc, &t.resolve, &t.output, exposure_scale(settings.ev100), 1.0);
+        gpu.queue.submit([enc.finish()]);
+        &self.targets.as_ref().unwrap().output
+    }
+}

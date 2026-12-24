@@ -63,7 +63,7 @@ mod tests {
             vs.push(ValveGeom { exhaust: false, x: -0.015, y: 0.01 * i as f64 - 0.01, head_diameter: 0.03, stem_diameter: 0.006 });
             vs.push(ValveGeom { exhaust: true, x: 0.015, y: 0.01 * i as f64 - 0.01, head_diameter: 0.026, stem_diameter: 0.006 });
         }
-        let pipe = |name: &str, exhaust| PipeGeom { name: name.into(), exhaust, length: 0.3, d_left: 0.03, d_right: 0.04, n_cells: 12 };
+        let pipe = |name: &str, exhaust| PipeGeom { name: name.into(), exhaust, length: 0.3, d_left: 0.03, d_right: 0.04, n_cells: 12, emissivity: 0.8 };
         EngineGeometry {
             bore: 0.08,
             stroke: 0.09,

@@ -1915,3 +1915,95 @@ ces conduits feraient des sous-pas avec des faces de jonction figées.
 - La comparaison de configurations superposées et la carte de rendement (balayage régime × charge) ne sont
   pas encore faites.
 - Embrayage et rapports attendront le modèle de véhicule.
+
+## 34. Rendu 3D, photoréaliste et cinématique
+
+Trois jalons, un commit chacun : **R1** vue 3D temps réel, **R2** path tracer GPU avec HDRI, **R3** mode
+cinématique et rendu hors ligne. Nouveau crate `render3d` (wgpu 25, le même GPU et le même périphérique
+que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app/src/view3d.rs`.
+
+### 34.1 Principe : la scène découle de la simulation
+
+- `EngineScene::new(&EngineGeometry)` construit une fois les maillages ; `frame(&EngineSnapshot)` pose chaque
+  objet à chaque image. Repère monde : mètres, x le long du vilebrequin, z vers le haut (celui des positions
+  des sources acoustiques).
+- **Dessiné à la cote simulée** : alésage, course, bielle, désaxage, garde au PMH, forme du toit, position,
+  diamètre et levée de chaque soupape, bougies, rayon de flamme, angle de chaque cylindre et calage des
+  bancs, longueurs et diamètres des conduits, volumes, papillon, régime turbo.
+- **Cinématique exacte** : maneton (r sin φ, r cos φ), axe de piston (e, r cos φ + √(l² − (r sin φ − e)²)),
+  la formule du §4.1 ; un test vérifie la rigidité de la bielle et l'égalité avec `SliderCrank`.
+- **Illustratif [S]** : ce que la simulation ne connaît pas (carters, tourillons, flasques et contrepoids,
+  segments, ressorts, volant, bougie M14) a des proportions rapportées à l'alésage, les mêmes que la
+  coupe 2D (axe de piston → couronne 0,30 B, hauteur 0,55 B).
+- **Conduits** : la simulation est 1D (longueur, diamètres, connexions, pas de forme). Le routage garde les
+  longueurs et diamètres vrais et invente les coudes [S] : sortie latérale de la culasse, rayon de cintrage
+  2,5 D, échappement vers le bas puis l'arrière, admission vers le haut puis l'avant. Les jonctions se
+  placent au barycentre des arrivées, les volumes sont des cylindres L = 1,8 D au volume simulé, le
+  compresseur et la turbine d'un même turbo partagent un axe. Un tronçon par cellule, coloré par l'état
+  de son gaz ou par la température de sa paroi.
+- **Températures** : l'instantané porte les parois du cylindre suivi ; les autres cylindres sont dessinés
+  avec les mêmes valeurs [S].
+
+### 34.2 Unités photométriques et incandescence
+
+- Toutes les couleurs sont en sRGB linéaire, en **unités absolues** : la composante Y d'une couleur est une
+  luminance en cd/m².
+- Émission des parois chaudes : loi de Planck intégrée sur les fonctions colorimétriques CIE 1931
+  (approximation analytique de Wyman, Sloan et Shirley, JCGT 2(2), 2013), K_m = 683 lm/W, passage XYZ →
+  sRGB (CEI 61966-2-1). Corps gris [S] d'émissivité égale à celle de la thermique (matériaux du §6.1,
+  émissivité propre à chaque conduit) : la paroi rayonne ce que le bilan thermique lui fait perdre.
+- Contrôle : un corps noir à 2045 K donne 6,0·10⁵ cd/m², la définition de la candela avant 1979, à 6 % près.
+  Les composantes hors gamut (rouge profond) sont écrêtées [S].
+- Exposition : EV100 = log2(L·100/12,5) (ISO 2720), mesurée sur la luminance moyenne de l'environnement, avec
+  une correction réglable (+2 IL par défaut, car le fit ACES assombrit les tons moyens) ou en manuel ;
+  L_max = 1,2·2^EV100 (Lagarde et de Rousiers, SIGGRAPH 2014).
+- Courbe : ACES RRT+ODT, fit de S. Hill (BakingLab, 2016).
+- Conséquence voulue : un collecteur à 900 K se voit à peine en studio et rougeoie dans la cellule
+  sombre, comme en vrai.
+
+### 34.3 Environnements
+
+- Cartes équirectangulaires en cd/m² :
+  - **Studio** : trois panneaux de 0,9 à 3·10³ cd/m² [S] dans une pièce grise éclairée par eux, L = ρE/π.
+  - **Cellule d'essai sombre** : une rampe de 300 cd/m² et des murs à environ 3 cd/m².
+  - **Ciel couvert CIE** : L(γ) = L_z (1 + 2 sin γ)/3 (Moon et Spencer 1942 ; CIE S 011), L_z = 4·10³ cd/m² [S],
+    sol d'albédo 0,2. Un test vérifie E_h = 7π L_z/9.
+- **HDRI** `.hdr` ou `.exr` (crate `image`) : une HDRI n'est en général pas calibrée, donc un facteur réglable
+  fixe la luminance d'un pixel de valeur 1.
+
+### 34.4 R1 — vue temps réel (réalisée)
+
+- Pixellisation MSAA ×4 vers une cible linéaire `Rgba16Float`, puis tone mapping vers `Rgba8UnormSrgb`.
+- egui 0.32 échantillonne en espace gamma : il reçoit une vue `Rgba8Unorm` de la même texture.
+- Matériaux métal-rugosité ; valeurs F0 mesurées des métaux d'après Hoffman (SIGGRAPH 2013).
+- Éclairage par l'environnement préfiltré par niveaux de mip, avec le BRDF d'environnement analytique de
+  Karis (2014).
+- **Coupe** longitudinale ou transversale : la moitié tournée vers la caméra est retirée. Les faces arrière
+  des solides coupés sont dessinées comme faces de coupe hachurées, à la manière des coupes de CAO.
+- **Rayons X** : carters fantômes.
+- Gaz des cylindres et des conduits coloré avec la palette des vues 2D. Fronts de flamme : sphères autour
+  des bougies limitées à l'alésage (illustratif).
+- Commandes : glisser pour tourner, clic droit pour déplacer, molette pour zoomer, double clic pour recadrer.
+- Volet « Rendu 3D » : environnement, HDRI, exposition, coupe, incandescence, focale.
+
+### 34.5 R2 — path tracer (prévu)
+
+- Compute shader WGSL en accumulation progressive :
+  - BVH à deux niveaux construite sur le CPU (BLAS par maillage, TLAS par image) ;
+  - échantillonnage d'importance de l'environnement (CDF marginale et conditionnelles, PBRT 3ᵉ éd. §14.2.4),
+    combiné par MIS à l'échantillonnage du BSDF ;
+  - GGX par échantillonnage des normales visibles (Heitz 2018) ;
+  - verre lisse (Fresnel exact) pour les carters en rayons X ;
+  - surfaces émissives à la luminance du corps noir.
+- Caméra à lentille mince : la profondeur de champ vient de la focale et du nombre d'ouverture
+  (pupille f/2N).
+- Flou de mouvement : K poses de la scène prises dans l'obturateur ; chaque rayon en tire une.
+
+### 34.6 R3 — cinématique et rendu hors ligne (prévu)
+
+- Plans à images clés (position, cible, focale, ouverture, mise au point, papillon), interpolation
+  Catmull-Rom centripète.
+- Rendu image par image, en vitesse de simulation déterministe, à partir d'une copie du modèle en cours,
+  avec une piste WAV issue de la même simulation.
+- Sortie : séquence PNG, puis MP4 si `ffmpeg` est présent. Les plans ralentis sont muets (pas de
+  pitch-shifting).

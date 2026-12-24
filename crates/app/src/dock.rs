@@ -63,11 +63,13 @@ pub enum Pane {
     Controls,
     /// Blueprint sheet of the selected settings category.
     Blueprint,
+    /// Lighting, exposure and display of the 3D view.
+    Render3d,
 }
 
 impl Pane {
     /// Every pane, for the "add a pane" menu.
-    pub const ALL: [Pane; 25] = [
+    pub const ALL: [Pane; 26] = [
         Pane::EngineSheet,
         Pane::ConfigMenu,
         Pane::Settings,
@@ -93,6 +95,7 @@ impl Pane {
         Pane::Library,
         Pane::Controls,
         Pane::Blueprint,
+        Pane::Render3d,
     ];
 
     /// Line icon of the pane (Phosphor).
@@ -124,6 +127,7 @@ impl Pane {
             Pane::Library => ic::BOOKS,
             Pane::Controls => ic::GAME_CONTROLLER,
             Pane::Blueprint => ic::BLUEPRINT,
+            Pane::Render3d => ic::APERTURE,
         }
     }
 
@@ -155,6 +159,7 @@ impl Pane {
             Pane::Library => "Bibliothèque",
             Pane::Controls => "Commandes",
             Pane::Blueprint => "Planche technique",
+            Pane::Render3d => "Rendu 3D",
         }
     }
 }
@@ -222,7 +227,7 @@ impl Workspace {
                 let [top, _] = t.split_below(NodeIndex::root(), 0.72, vec![Pane::ConfigMenu]);
                 let [upper, middle] = t.split_below(top, 0.57, vec![Pane::Instruments]);
                 let [m_mid, _] = t.split_left(middle, 0.24, vec![Pane::SimControl, Pane::TimeControl]);
-                t.split_right(m_mid, 0.70, vec![Pane::Conditions]);
+                t.split_right(m_mid, 0.70, vec![Pane::Conditions, Pane::Render3d]);
                 let [center, _] = t.split_left(upper, 0.22, vec![Pane::EngineSheet]);
                 t.split_right(center, 0.62, vec![Pane::Curves, Pane::Performance, Pane::RealTime, Pane::Bsfc]);
                 s
@@ -283,7 +288,7 @@ impl Workspace {
 }
 
 /// Version of the default layouts: saved layouts of another version are replaced by the defaults.
-const LAYOUT_VERSION: u32 = 4;
+const LAYOUT_VERSION: u32 = 5;
 
 /// All workspaces with their layouts.
 #[derive(Serialize, Deserialize)]
