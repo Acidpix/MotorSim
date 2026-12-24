@@ -15,6 +15,7 @@ use egui_phosphor::regular as ic;
 use crate::theme::{accent, accent2, bg, good, line, muted, soft, strong, text, warn};
 use crate::ui_kit::{dial, fig, icon_button, instrument, legend_chip, row, row_with, section, text_button};
 use crate::view2d::{self, ColorBy};
+use crate::view3d::Renderer;
 use render3d::scene::{Look, Section};
 use crate::{App, plots};
 
@@ -352,7 +353,7 @@ impl App {
                         }
                     }
                     (None, Some(rs)) => {
-                        let mut v = crate::view3d::View3d::new(rs);
+                        let mut v = crate::view3d::View3d::new(rs, self.render_gpu.clone());
                         v.show(ui, &self.prefs.view3d, geom, snap, opts.color_by, opts.wall_temperatures);
                         self.view3d = Some(v);
                     }
@@ -372,7 +373,7 @@ impl App {
             crate::layout::round_corners(ui.painter(), view_rect, 8.0);
         }
         // Not where the 3D tool row needs the place.
-        let room = self.view_kind != ViewKind::Scene3d || view_rect.width() > 640.0;
+        let room = self.view_kind != ViewKind::Scene3d || view_rect.width() > 720.0;
         if room && !matches!(self.view_kind, ViewKind::All | ViewKind::Ducts) {
             let c = &self.cfg;
             let n = c.cylinders.len();
@@ -385,7 +386,7 @@ impl App {
         }
         if self.view_kind == ViewKind::Scene3d {
             // 3D options: a compact tool row in the top-left corner of the view.
-            let row_rect = egui::Rect::from_min_size(view_rect.min + egui::vec2(8.0, 8.0), egui::vec2(11.0 * 40.0 + 40.0, 40.0));
+            let row_rect = egui::Rect::from_min_size(view_rect.min + egui::vec2(8.0, 8.0), egui::vec2(13.0 * 40.0 + 40.0, 40.0));
             ui.scope_builder(egui::UiBuilder::new().max_rect(row_rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
                 egui::Frame::new().fill(crate::theme::raised().gamma_multiply(0.7)).corner_radius(crate::theme::CARD_RADIUS).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
@@ -414,8 +415,14 @@ impl App {
                         p.cut.clear_ducts = !p.cut.clear_ducts;
                     }
                     ui.separator();
-                    if icon_button(ui, ic::SPARKLE, "Rendu photoréaliste (path tracing, s'affine image après image)", p.path_traced).clicked() {
-                        p.path_traced = !p.path_traced;
+                    for (r, icon, tip) in [
+                        (Renderer::Fast, ic::LIGHTNING, "Vue rapide"),
+                        (Renderer::Realtime, ic::FILM_STRIP, "RTX temps réel : rayons tracés à chaque image, reconstruits par DLSS"),
+                        (Renderer::Photo, ic::SPARKLE, "Photoréaliste : l'image s'affine tant que rien ne bouge (figer l'instant)"),
+                    ] {
+                        if icon_button(ui, icon, tip, p.renderer == r).clicked() {
+                            p.renderer = r;
+                        }
                     }
                     if icon_button(ui, ic::SNOWFLAKE, "Figer l'instant : la pose ne bouge plus et le rendu photoréaliste s'affine pendant que le moteur tourne", p.freeze).clicked() {
                         p.freeze = !p.freeze;

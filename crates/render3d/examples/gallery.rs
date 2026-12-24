@@ -7,7 +7,7 @@
 use render3d::camera::Orbit;
 use render3d::env::{EnvMap, EnvPreset, ev100_for_illuminance};
 use render3d::gpu::EnvTexture;
-use render3d::{Background, EngineScene, Look, Gpu, Palette, PathTracer, RasterRenderer, RenderSettings, SceneOptions, Section, TraceSettings, Visible};
+use render3d::{Background, DlssQuality, EngineScene, Look, MeshData, Gpu, Palette, PathTracer, RasterRenderer, Realtime, RealtimeSettings, RenderSettings, SceneOptions, Section, TraceSettings, Visible};
 use sim_core::engine::{Engine, EngineConfig};
 
 struct Heat;
@@ -71,24 +71,58 @@ fn main() {
             "low" => (2.2, 0.05, Section::Closed),
             "horiz" => (1.0, 0.9, Section::Horizontal),
             "cut" => (1.1, 0.35, Section::Longitudinal),
+            "rtcut" => (1.1, 0.35, Section::Longitudinal),
+            "rt" => (0.75, 0.3, Section::Closed),
+            "rttrans" => (0.35, 0.25, Section::Transverse),
             "tcut" => (1.1, 0.35, Section::Longitudinal),
             "trans" | "ttrans" => (0.35, 0.25, Section::Transverse),
             _ => (0.9, 0.35, Section::Closed),
         };
         let mut orbit = Orbit { yaw, pitch, ..Orbit::default() };
-        let (lo, hi) = if matches!(v, "cut" | "horiz" | "trans" | "traced" | "tcut" | "ttrans" | "near" | "side" | "low") { scene.core_bounds() } else { scene.bounds() };
+        let (lo, hi) = if matches!(v, "cut" | "horiz" | "trans" | "traced" | "tcut" | "ttrans" | "rt" | "rtcut" | "rttrans" | "near" | "side" | "low") { scene.core_bounds() } else { scene.bounds() };
         orbit.frame(lo, hi);
         if matches!(v, "near" | "side" | "low") {
             orbit.distance *= 1.35;
         }
-        if !matches!(v, "cut" | "horiz" | "trans" | "traced" | "tcut" | "ttrans" | "near" | "side" | "low") {
+        if !matches!(v, "cut" | "horiz" | "trans" | "traced" | "tcut" | "ttrans" | "rt" | "rtcut" | "rttrans" | "near" | "side" | "low") {
             orbit.distance *= 0.75;
         }
         let cam = orbit.camera();
         let opt = SceneOptions { section, camera: cam.position, look: Look::Realistic, visible: Visible { ducts: !bare, turbo: !bare, ..Default::default() }, reference_luminance: 0.72 * 2f32.powf(settings.ev100), ..SceneOptions::default() };
         let frame = scene.frame(&snap, &opt, &Heat);
         let path = std::path::PathBuf::from(format!("{prefix}_{name}.png"));
-        if matches!(v, "traced" | "tcut" | "ttrans") {
+        if v.starts_with("rt") {
+            let mut rt = match Realtime::new(&gpu) {
+                Ok(r) => r,
+                Err(e) => {
+                    println!("{v}: {e}");
+                    continue;
+                }
+            };
+            rt.set_environment(&gpu, &map);
+            rt.set_scene(&gpu, &MeshData::new(&scene.meshes, false), &scene.flow_paths());
+            let quality = DlssQuality::ALL[std::env::var("GALLERY_DLSS").ok().and_then(|s| s.parse::<usize>().ok()).unwrap_or(2)];
+            let out_size = if std::env::var_os("GALLERY_1440").is_some() { [2560, 1440] } else { size };
+            let set = RealtimeSettings { trace: TraceSettings { render: settings, max_bounces: 4 }, quality, samples: 1 };
+            let still = std::env::var_os("GALLERY_STILL").is_some();
+            let n = if still { 64 } else { snaps.len() };
+            let mut t = std::time::Instant::now();
+            let mut times = render3d::realtime::Times::default();
+            // The sequence of snapshots, or its last one again and again.
+            for (k, s) in snaps.iter().chain(std::iter::repeat(&snap)).take(n).enumerate() {
+                if k == n / 2 {
+                    t = std::time::Instant::now();
+                }
+                let frame = scene.frame(if still { &snap } else { s }, &opt, &Heat);
+                rt.render(&gpu, out_size, &cam, &frame, &set).expect("realtime");
+                gpu.device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+                if rt.times() != Default::default() {
+                    times = rt.times();
+                }
+            }
+            println!("{v}: {quality:?} {:?} -> {out_size:?}, {:.1} ms per image, GPU {times:?}", rt.traced_size(), t.elapsed().as_secs_f64() * 1000.0 / (n - n / 2) as f64);
+            rt.output().unwrap().save_png(&gpu, &path).expect("png");
+        } else if matches!(v, "traced" | "tcut" | "ttrans") {
             let mut pt = PathTracer::with_backend(&gpu, std::env::var_os("GALLERY_SW").is_none());
             println!("{}: RT cores {}", gpu.name, pt.hardware());
             pt.set_environment(&gpu, &map);
@@ -100,7 +134,7 @@ fn main() {
             pt.render(&gpu, size, &cam, &TraceSettings { render: settings, max_bounces: 6 }, 8);
             pt.read_radiance(&gpu).expect("readback");
             println!("path tracer: {:.1} ms per sample", t.elapsed().as_secs_f64() * 125.0);
-            pt.render(&gpu, size, &cam, &TraceSettings { render: settings, max_bounces: 6 }, 96).save_png(&gpu, &path).expect("png");
+            pt.render(&gpu, size, &cam, &TraceSettings { render: settings, max_bounces: std::env::var("GALLERY_B").ok().and_then(|s| s.parse().ok()).unwrap_or(6) }, std::env::var("GALLERY_SPP").ok().and_then(|s| s.parse().ok()).unwrap_or(96)).save_png(&gpu, &path).expect("png");
         } else {
             raster.render(&gpu, size, &cam, &frame, &settings).read(&gpu).expect("readback");
             let t = std::time::Instant::now();

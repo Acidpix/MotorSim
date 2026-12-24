@@ -23,3 +23,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 
 [dev-dependencies]
 hound.workspace = true
+
+[features]
+# NVIDIA DLSS Ray Reconstruction (needs the NVIDIA SDK, see README).
+dlss = ["render3d/dlss"]

@@ -153,6 +153,8 @@ struct App {
     // 3D.
     /// eframe's wgpu device (None in headless tests).
     gpu: Option<eframe::egui_wgpu::RenderState>,
+    /// The same device with what is known of it (ray tracing, DLSS).
+    render_gpu: Option<render3d::Gpu>,
     view3d: Option<view3d::View3d>,
     /// Pictures of the built-in environments (settings page).
     env_thumbs: Vec<(render3d::EnvPreset, eframe::egui::TextureHandle)>,
@@ -217,6 +219,7 @@ impl App {
             spectrum: Spectrum::new(),
             monitor_buf: Vec::with_capacity(16_384),
             gpu: None,
+            render_gpu: None,
             view3d: None,
             env_thumbs: Vec::new(),
             cinema_t: 0.0,
@@ -761,8 +764,10 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     // One device for the interface and the 3D view, made here to have hardware ray tracing on it.
+    let mut render_gpu = None;
     match render3d::gpu::GpuSetup::new() {
         Ok(s) => {
+            render_gpu = Some(s.gpu.clone());
             options.wgpu_options.wgpu_setup = eframe::egui_wgpu::WgpuSetup::Existing(eframe::egui_wgpu::WgpuSetupExisting {
                 instance: s.instance,
                 adapter: s.adapter,
@@ -780,6 +785,7 @@ fn main() -> eframe::Result<()> {
             let mut app = App::new(cfg, true);
             theme::apply(&cc.egui_ctx, &app.prefs.colors);
             app.gpu = cc.wgpu_render_state.clone();
+            app.render_gpu = render_gpu;
             Ok(Box::new(app))
         }),
     )

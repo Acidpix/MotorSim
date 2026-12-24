@@ -14,6 +14,10 @@ pub struct Gpu {
     pub name: String,
     /// Hardware ray queries are available and enabled.
     pub ray_query: bool,
+    /// Adapter, when known (DLSS needs it).
+    pub adapter: Option<wgpu::Adapter>,
+    /// DLSS Ray Reconstruction is available on this device.
+    pub dlss: bool,
 }
 
 /// Instance, adapter and device made together, for an application that shares them.
@@ -42,6 +46,13 @@ impl GpuSetup {
 
     fn with(backends: wgpu::Backends) -> Result<GpuSetup, String> {
         let desc = wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle_from_env() };
+        #[cfg(feature = "dlss")]
+        let mut support = dlss_wgpu::FeatureSupport::default();
+        #[cfg(feature = "dlss")]
+        let use_dlss = backends == wgpu::Backends::VULKAN && std::env::var_os("MOTORSIM_NO_DLSS").is_none();
+        #[cfg(feature = "dlss")]
+        let instance = if use_dlss { dlss_wgpu::create_instance(crate::dlss::PROJECT, &desc, &mut support).map_err(|e| format!("DLSS : {e}"))? } else { wgpu::Instance::new(desc) };
+        #[cfg(not(feature = "dlss"))]
         let instance = wgpu::Instance::new(desc);
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })).map_err(|e| e.to_string())?;
         let info = adapter.get_info();
@@ -52,16 +63,26 @@ impl GpuSetup {
         // SAFETY: the ray-query feature is only used through wgpu's validated API; "experimental"
         // stands for possible bugs in it, accepted here with the software tracer as a fallback.
         let experimental = if ray_query { unsafe { wgpu::ExperimentalFeatures::enabled() } } else { wgpu::ExperimentalFeatures::disabled() };
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        let clocks = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+        let descriptor = wgpu::DeviceDescriptor {
             label: Some("MotorSim"),
-            required_features: (if ray_query { wanted } else { wgpu::Features::empty() }) | (adapter.features() & wgpu::Features::TIMESTAMP_QUERY),
+            required_features: (if ray_query { wanted } else { wgpu::Features::empty() }) | (adapter.features() & clocks),
             required_limits: limits,
             experimental_features: experimental,
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,
-        }))
-        .map_err(|e| e.to_string())?;
-        let gpu = Gpu { device, queue, name: format!("{} ({:?})", info.name, info.backend), ray_query };
+        };
+        let plain = || pollster::block_on(adapter.request_device(&descriptor)).map_err(|e| e.to_string());
+        #[cfg(not(feature = "dlss"))]
+        let ((device, queue), dlss) = (plain()?, false);
+        #[cfg(feature = "dlss")]
+        let ((device, queue), dlss) = if use_dlss && ray_query {
+            let d = dlss_wgpu::request_device(crate::dlss::PROJECT, &adapter, &descriptor, &mut support, None).map_err(|e| format!("DLSS : {e}"))?;
+            (d, support.ray_reconstruction_supported)
+        } else {
+            (plain()?, false)
+        };
+        let gpu = Gpu { device, queue, name: format!("{} ({:?})", info.name, info.backend), ray_query, adapter: Some(adapter.clone()), dlss };
         Ok(GpuSetup { instance, adapter, gpu })
     }
 }
@@ -70,7 +91,7 @@ impl Gpu {
     /// Handles made elsewhere (the application's own device).
     pub fn shared(device: wgpu::Device, queue: wgpu::Queue, name: String) -> Gpu {
         let ray_query = device.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
-        Gpu { device, queue, name, ray_query }
+        Gpu { device, queue, name, ray_query, adapter: None, dlss: false }
     }
 
     /// Creates a headless device on the best adapter (tests, offline rendering without a window).

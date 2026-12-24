@@ -5,12 +5,12 @@ use eframe::egui::{self, RichText};
 use egui_phosphor::regular as ic;
 use render3d::env::EnvPreset;
 use render3d::scene::CutSide;
-use render3d::{Background, EnvMap, Look, Section};
+use render3d::{Background, DlssQuality, EnvMap, Look, Section};
 
 use crate::App;
 use crate::theme::{muted, warn};
 use crate::ui_kit::{row, row_with};
-use crate::view3d::View3dPrefs;
+use crate::view3d::{Renderer, View3dPrefs};
 
 /// Quality presets: label, mesh fineness, small hardware, samples per pixel, bounces.
 const QUALITY: [(&str, f32, bool, u32, u32); 4] = [("Bas", 0.6, false, 256, 3), ("Moyen", 0.8, true, 512, 4), ("Élevé", 1.0, true, 1024, 6), ("Ultra", 1.6, true, 4096, 10)];
@@ -60,6 +60,15 @@ impl App {
         let mut save_png: Option<std::path::PathBuf> = None;
         let n_cyl = self.cfg.cylinders.len();
         let card = self.view3d.as_ref().map(|v| (v.gpu().name.clone(), v.gpu().ray_query));
+        // Why there is no real-time path tracing, if so.
+        let live_info = self.view3d.as_ref().and_then(|v| v.live_info.clone());
+        let live_missing = match (&live_info, &self.render_gpu) {
+            (Some(Err(e)), _) => Some(e.clone()),
+            _ if !render3d::dlss::COMPILED => Some("compilé sans DLSS (voir le README)".to_string()),
+            (_, Some(g)) if !g.ray_query => Some("carte graphique sans ray tracing matériel".into()),
+            (_, Some(g)) if !g.dlss => Some("DLSS Ray Reconstruction indisponible sur cette carte".into()),
+            _ => None,
+        };
         let thumbs = &mut self.env_thumbs;
         let p = &mut self.prefs.view3d;
 
@@ -354,15 +363,47 @@ impl App {
             });
         });
 
-        group(ui, "Rendu photoréaliste", |ui| {
+        group(ui, "Moteur de rendu", |ui| {
+            setting(ui, ic::SPARKLE, "Rendu", &mut p.renderer, &def.renderer, |ui, v| {
+                ui.selectable_value(v, Renderer::Fast, "Rapide").on_hover_text("Pixellisation, environ 1 ms par image");
+                let ok = live_missing.is_none();
+                let r = ui.add_enabled_ui(ok, |ui| ui.selectable_value(v, Renderer::Realtime, "RTX temps réel")).inner;
+                r.on_hover_text("Rayons tracés à chaque image, débruités et agrandis par NVIDIA DLSS Ray Reconstruction").on_disabled_hover_text(live_missing.clone().unwrap_or_default());
+                ui.selectable_value(v, Renderer::Photo, "Photoréaliste").on_hover_text("Référence, sans IA : l'image s'affine tant que rien ne bouge");
+            });
+            if let Some(e) = &live_missing {
+                ui.small(RichText::new(format!("RTX temps réel : {e}.")).color(muted()));
+            }
             if let Some((_, true)) = &card {
                 setting(ui, ic::CPU, "Cœurs RT", &mut p.rt_cores, &def.rt_cores, |ui, v| {
                     ui.checkbox(v, "rayons tracés par le matériel RTX (sinon par un calcul équivalent, plus lent)");
                 });
             }
-            row_with(ui, Some(ic::SPARKLE), "Path tracing", |ui| {
-                ui.checkbox(&mut p.path_traced, "actif");
-                ui.checkbox(&mut p.freeze, "figer l'instant");
+        });
+
+        if live_missing.is_none() {
+            group(ui, "NVIDIA DLSS", |ui| {
+                setting(ui, ic::ARROWS_OUT_SIMPLE, "Résolution tracée", &mut p.dlss, &def.dlss, |ui, v| {
+                    for q in DlssQuality::ALL {
+                        ui.selectable_value(v, q, q.label());
+                    }
+                });
+                setting(ui, ic::IMAGES, "Échantillons", &mut p.rt_samples, &def.rt_samples, |ui, v| {
+                    ui.add(egui::Slider::new(v, 1..=8).suffix(" /pixel tracé"));
+                });
+                setting(ui, ic::ARROWS_OUT, "Rebonds", &mut p.rt_bounces, &def.rt_bounces, |ui, v| {
+                    ui.add(egui::Slider::new(v, 1..=12));
+                });
+                if let Some(Ok((s, t))) = &live_info {
+                    row(ui, Some(ic::TIMER), "Temps carte graphique", &format!("{:.1} ms", t.trace + t.reconstruct), Some(&format!("rayons {:.1} ms à {} × {}, DLSS {:.1} ms", t.trace, s[0], s[1], t.reconstruct)));
+                }
+                ui.small(RichText::new("NVIDIA, GeForce RTX et DLSS sont des marques de NVIDIA Corporation. Au régime réel, les pièces mobiles font plus d'un tour par image : elles restent plus floues qu'au ralenti.").color(muted()));
+            });
+        }
+
+        group(ui, "Rendu photoréaliste", |ui| {
+            row_with(ui, Some(ic::SNOWFLAKE), "Instant", |ui| {
+                ui.checkbox(&mut p.freeze, "figer : la pose ne bouge plus et l'image s'affine");
             });
             setting(ui, ic::IMAGES, "Échantillons", &mut p.max_spp, &def.max_spp, |ui, v| {
                 ui.add(egui::Slider::new(v, 16..=16384).logarithmic(true).suffix(" /pixel"));
@@ -380,6 +421,7 @@ impl App {
             Some((name, rt)) => {
                 row(ui, Some(ic::GRAPHICS_CARD), "Carte graphique", name, None);
                 row(ui, Some(ic::CPU), "Ray tracing matériel", if *rt { "disponible" } else { "indisponible" }, (!rt).then_some("le path tracer utilise un calcul logiciel"));
+                row(ui, Some(ic::MAGIC_WAND), "DLSS Ray Reconstruction", if live_missing.is_none() { "disponible" } else { "indisponible" }, live_missing.as_deref());
             }
             None => {
                 ui.label(RichText::new("Ouvrir la vue 3D pour voir l'état de la carte graphique.").color(muted()));

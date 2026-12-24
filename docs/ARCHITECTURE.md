@@ -2240,6 +2240,35 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
 - **Performance**, RTX 3080, 1280 × 800, 6 rebonds : 5,4 à 5,6 ms par échantillon en coupe, contre 34 à 50 ms par
   le calcul logiciel. Structures d'un 4 cylindres turbo (1,3 million de triangles) : 45 ms ; V24 : 117 ms.
 
+### 34.12 RT3 — path tracing temps réel, DLSS Ray Reconstruction (réalisé)
+
+- **Trois rendus** au choix : *Rapide* (pixellisation), *RTX temps réel*, *Photoréaliste* (accumulation, sans IA :
+  la référence). « Figer l'instant » passe du temps réel à l'accumulation.
+- **`realtime.rs`** : un échantillon par pixel à résolution réduite, avec décalage sous-pixel. Guides lus sur la
+  première surface opaque : albédos diffus et spéculaire, normale et rugosité, profondeur, vecteurs de mouvement,
+  distance vue dans le miroir. DLSS débruite et agrandit, puis vient le tone mapping habituel.
+  - Mouvement : pose précédente de chaque instance (n-ième usage de chaque maillage). Une face de coupe reste où
+    est le plan.
+  - Particules : couche à part, agrandie sans débruitage.
+  - Luminance d'un échantillon bornée à 24 fois le blanc : moins de scintillement, un peu d'énergie perdue [S].
+    Sténopé ; la profondeur de champ est réservée à l'accumulation.
+- **Licence** : option de compilation `dlss`, absente par défaut. Aucun fichier NVIDIA dans le dépôt ; `build.rs`
+  copie les bibliothèques du SDK du développeur. Un tel binaire ne doit pas être distribué sans permission
+  additionnelle à la GPL (voir le README). Sans DLSS ou sans carte RTX, l'interface le dit et montre la vue rapide.
+- **Validation** (avec `--features dlss`) : vecteurs égaux à la projection géométrique à 0,12 pixel près sur tous
+  les pixels testés ; image fixe à 1,3/255 (écart quadratique moyen, blocs de 4 × 4) de la référence à 512
+  échantillons.
+- **Performance**, RTX 3080, vue en coupe, 2560 × 1440, processeur compris :
+
+  | Moteur | Qualité (1707 × 960) | Performance (1280 × 720) |
+  |---|---|---|
+  | 4 cylindres turbo | 17,6 ms | 11,4 ms |
+  | V8 | 16,8 ms | 10,1 ms |
+  | V24 | 16,1 ms | 11,3 ms |
+
+- **Limite** : au régime réel, le vilebrequin fait plus d'un tour par image. Aucune image passée ne sert alors à
+  reconstruire ces pièces, qui restent plus floues qu'au ralenti.
+
 ## 35. Passe d'optimisation de la simulation
 
 Mesures sur Ryzen 5 5600X (6 cœurs, 12 fils) : µs par pas interne, meilleur de trois, exemple `realtime`.

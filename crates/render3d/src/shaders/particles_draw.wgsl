@@ -1,9 +1,11 @@
 struct View {
     view_proj: mat4x4<f32>,
-    // position; section plane; plane active, cut the ducts, height of the image in pixels, unused
+    // position; section plane; plane active, exposure scale, height of the image in pixels, unused;
+    // view axis
     camera: vec4<f32>,
     plane: vec4<f32>,
     opts: vec4<f32>,
+    fwd: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> F: Flow;

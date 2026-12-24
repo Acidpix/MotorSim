@@ -7,12 +7,24 @@ use render3d::env::{EnvMap, EnvPreset, ev100_for_illuminance};
 use render3d::gpu::{EnvTexture, Gpu, Output};
 use render3d::scene::{EngineScene, Palette, SceneOptions, Section};
 use render3d::parts::Detail;
-use render3d::{Background, GasOptions, Look, ParticleOptions, SectionCut, MeshData, PathTracer, RasterRenderer, RenderSettings, TraceSettings, Visible};
+use render3d::{Background, DlssQuality, Realtime, RealtimeSettings, GasOptions, Look, ParticleOptions, SectionCut, MeshData, PathTracer, RasterRenderer, RenderSettings, TraceSettings, Visible};
 use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use crate::view2d::{ColorBy, colors};
+
+/// How the 3D view is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum Renderer {
+    /// Rasterised.
+    #[default]
+    Fast,
+    /// Path traced at every image, reconstructed by DLSS.
+    Realtime,
+    /// Path traced, refined as long as nothing moves: the reference.
+    Photo,
+}
 
 /// Saved display choices of the 3D view.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -55,8 +67,17 @@ pub struct View3dPrefs {
     pub particles: ParticleOptions,
     /// Lens focal length, mm.
     pub focal_mm: f32,
-    /// Photorealistic rendering (path tracing) instead of the real-time view.
+    /// Former switch of the path tracer, read from older files (see [`View3dPrefs::migrate`]).
+    #[serde(skip_serializing)]
     pub path_traced: bool,
+    /// Renderer.
+    pub renderer: Renderer,
+    /// Traced resolution of the real-time path tracer.
+    pub dlss: DlssQuality,
+    /// Its samples per traced pixel.
+    pub rt_samples: u32,
+    /// Its longest light path, bounces.
+    pub rt_bounces: u32,
     /// Samples per pixel after which the path tracer stops refining.
     pub max_spp: u32,
     /// Longest light path, bounces.
@@ -103,6 +124,10 @@ impl Default for View3dPrefs {
             particles: ParticleOptions::default(),
             focal_mm: 50.0,
             path_traced: false,
+            renderer: Renderer::Fast,
+            dlss: DlssQuality::Balanced,
+            rt_samples: 1,
+            rt_bounces: 4,
             max_spp: 1024,
             bounces: 6,
             f_number: 0.0,
@@ -132,6 +157,9 @@ impl View3dPrefs {
     pub fn migrate(&mut self) {
         if std::mem::take(&mut self.metal) {
             self.look = Look::BlackBody;
+        }
+        if std::mem::take(&mut self.path_traced) {
+            self.renderer = Renderer::Photo;
         }
     }
 
@@ -224,12 +252,22 @@ struct Built {
     data: MeshData,
 }
 
+/// Real-time path tracer of the view.
+struct Live {
+    /// The renderer, or why there is none.
+    renderer: Result<Box<Realtime>, String>,
+    scene_gen: u64,
+    env_gen: u64,
+    /// Section, look…: what makes the past images useless when it changes.
+    key: u64,
+}
+
 /// GPU state of the 3D view.
 pub struct View3d {
     gpu: Gpu,
     egui: Arc<egui::mutex::RwLock<egui_wgpu::Renderer>>,
     raster: RasterRenderer,
-    texture: Option<(egui::TextureId, [u32; 2], bool)>,
+    texture: Option<(egui::TextureId, [u32; 2], Renderer)>,
     scene: Option<Built>,
     /// Scene being built on another thread.
     building: Option<std::sync::mpsc::Receiver<Built>>,
@@ -244,6 +282,10 @@ pub struct View3d {
     pub env_error: Option<String>,
     env_lux: f32,
     traced: Option<Traced>,
+    live: Option<Live>,
+    /// State of the real-time path tracer, for display: traced size, GPU times, or the reason why
+    /// it is not there.
+    pub live_info: Option<Result<([u32; 2], render3d::realtime::Times), String>>,
     frozen: Option<EngineSnapshot>,
     /// Samples accumulated by the path tracer and its target, when it is in use.
     pub progress: Option<(u32, u32)>,
@@ -263,9 +305,9 @@ pub struct View3d {
 
 impl View3d {
     /// Creates the view on eframe's device.
-    pub fn new(rs: &egui_wgpu::RenderState) -> View3d {
+    pub fn new(rs: &egui_wgpu::RenderState, gpu: Option<Gpu>) -> View3d {
         let info = rs.adapter.get_info();
-        let gpu = Gpu::shared(rs.device.clone(), rs.queue.clone(), format!("{} ({:?})", info.name, info.backend));
+        let gpu = gpu.unwrap_or_else(|| Gpu::shared(rs.device.clone(), rs.queue.clone(), format!("{} ({:?})", info.name, info.backend)));
         let raster = RasterRenderer::new(&gpu);
         View3d {
             gpu,
@@ -283,6 +325,8 @@ impl View3d {
             env_error: None,
             env_lux: 1000.0,
             traced: None,
+            live: None,
+            live_info: None,
             frozen: None,
             progress: None,
             export_msg: None,
@@ -373,7 +417,11 @@ impl View3d {
 
     /// Saves the image on screen as a PNG.
     pub fn export_png(&mut self, path: &std::path::Path, prefs: &View3dPrefs) {
-        let out = if prefs.path_traced { self.traced.as_ref().and_then(|t| t.tracer.output()) } else { self.raster.output() };
+        let out = match self.texture.map_or(prefs.renderer, |t| t.2) {
+            Renderer::Photo => self.traced.as_ref().and_then(|t| t.tracer.output()),
+            Renderer::Realtime => self.live.as_ref().and_then(|l| l.renderer.as_ref().ok()).and_then(|r| r.output()),
+            Renderer::Fast => self.raster.output(),
+        };
         self.export_msg = Some(match out.map(|o| o.save_png(&self.gpu, path)) {
             Some(Ok(())) => format!("Image enregistrée : {}", path.display()),
             Some(Err(e)) => e,
@@ -439,7 +487,49 @@ impl View3d {
         }
         let snap = self.frozen.as_ref().unwrap_or(snap);
 
-        let out: &Output = if prefs.path_traced {
+        // A frozen instant is refined by accumulation; without DLSS the real-time renderer gives way
+        // to the fast one.
+        let mut renderer = if prefs.renderer == Renderer::Realtime && prefs.freeze { Renderer::Photo } else { prefs.renderer };
+        if renderer == Renderer::Realtime {
+            let l = self.live.get_or_insert_with(|| Live { renderer: Realtime::new(&self.gpu).map(Box::new), scene_gen: 0, env_gen: 0, key: 0 });
+            match &mut l.renderer {
+                Ok(r) => {
+                    if l.scene_gen != self.scene_gen {
+                        r.set_scene(&self.gpu, &built.data, &scene.flow_paths());
+                        l.scene_gen = self.scene_gen;
+                    }
+                    if l.env_gen != self.env_gen
+                        && let Some(map) = &self.env_map
+                    {
+                        r.set_environment(&self.gpu, map);
+                        l.env_gen = self.env_gen;
+                    }
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    (prefs.section, prefs.look, prefs.visible, format!("{:?}{:?}{:?}", prefs.cut.side, prefs.cut.clear_ducts, prefs.background)).hash(&mut h);
+                    let key = h.finish();
+                    if key != l.key {
+                        r.reset();
+                        l.key = key;
+                    }
+                    let frame = scene.frame(snap, &opts, &palette);
+                    let set = RealtimeSettings { trace: TraceSettings { render: settings, max_bounces: prefs.rt_bounces }, quality: prefs.dlss, samples: prefs.rt_samples };
+                    let failed = r.render(&self.gpu, size, &cam, &frame, &set).err();
+                    self.live_info = Some(Ok((r.traced_size(), r.times())));
+                    if let Some(e) = failed {
+                        l.renderer = Err(e);
+                    }
+                }
+                Err(e) => {
+                    self.live_info = Some(Err(e.clone()));
+                    renderer = Renderer::Fast;
+                }
+            }
+        }
+        let live = self.live.as_ref().and_then(|l| l.renderer.as_ref().ok()).and_then(|r| r.output());
+        let out: &Output = if renderer == Renderer::Realtime && let Some(o) = live {
+            self.progress = None;
+            o
+        } else if renderer == Renderer::Photo {
             // Another traversal: start again, once its hierarchies are there.
             if self.traced.as_ref().is_some_and(|t| t.tracer.hardware() != hardware) && (hardware || built.software) {
                 self.traced = None;
@@ -486,7 +576,7 @@ impl View3d {
             let frame = scene.frame(snap, &opts, &palette);
             self.raster.render(&self.gpu, size, &cam, &frame, &settings)
         };
-        let traced = prefs.path_traced;
+        let traced = renderer;
         let tid = match self.texture {
             Some((id, s, t)) if s == out.size && t == traced && !self.texture_stale => id,
             Some((id, _, _)) => {
@@ -508,6 +598,9 @@ impl View3d {
             painter.arrow(p, q - p, egui::Stroke::new(2.0_f32, c));
             painter.arrow(p, p - q, egui::Stroke::new(2.0_f32, c));
             painter.circle(p, 7.0, c, egui::Stroke::new(1.5_f32, Color32::from_black_alpha(160)));
+        }
+        if let (Renderer::Realtime, Some(Err(e))) = (prefs.renderer, &self.live_info) {
+            ui.painter().text(rect.left_bottom() + egui::vec2(10.0, -8.0), egui::Align2::LEFT_BOTTOM, format!("RTX temps réel indisponible : {e}. Vue rapide affichée."), egui::FontId::proportional(12.0), Color32::from_gray(225));
         }
         if let Some((n, target)) = self.progress {
             let hint = if !prefs.freeze && n < 4 { "  ·  figer l'instant pour affiner" } else { "" };
@@ -590,5 +683,8 @@ mod tests {
         let mut metal: View3dPrefs = serde_json::from_str(r#"{"metal":true}"#).unwrap();
         metal.migrate();
         assert_eq!((metal.look, metal.metal), (Look::BlackBody, false));
+        let mut traced: View3dPrefs = serde_json::from_str(r#"{"path_traced":true}"#).unwrap();
+        traced.migrate();
+        assert_eq!((traced.renderer, traced.path_traced), (Renderer::Photo, false));
     }
 }

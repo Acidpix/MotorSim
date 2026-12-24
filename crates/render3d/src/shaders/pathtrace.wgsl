@@ -272,32 +272,22 @@ fn fresnel_dielectric(cos_i: f32, eta: f32) -> f32 {
 
 // --- main ------------------------------------------------------------------------------------
 
-@compute @workgroup_size(8, 8, 1)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let w = P.info.x;
-    let hgt = P.info.y;
-    if (gid.x >= w || gid.y >= hgt) {
-        return;
-    }
-    let idx = gid.y * w + gid.x;
-    rng = pcg(idx ^ pcg(P.info.z * 0x9E3779B9u + 0x632BE5ABu));
-    let slice = min(u32(rand() * f32(P.info.w)), P.info.w - 1u);
+// First opaque surface of a camera path, for the real-time renderer.
+struct Guide {
+    found: bool,
+    cap: bool,
+    inst: u32,
+    p: vec3<f32>,
+    n: vec3<f32>,
+    s: Surf,
+};
+var<private> guide_on: bool;
+var<private> guide: Guide;
 
-    // Thin-lens camera.
-    let jx = (f32(gid.x) + rand()) / f32(w) * 2.0 - 1.0;
-    let jy = 1.0 - (f32(gid.y) + rand()) / f32(hgt) * 2.0;
-    let th = P.lens.z;
-    let dir0 = normalize(P.cam_fwd.xyz + P.cam_right.xyz * (jx * th * P.lens.w) + P.cam_up.xyz * (jy * th));
-    var ro = P.cam_pos.xyz;
-    var rd = dir0;
-    if (P.lens.x > 0.0) {
-        let focus = ro + dir0 * (P.lens.y / dot(dir0, P.cam_fwd.xyz));
-        let r = P.lens.x * sqrt(rand());
-        let ph = TAU * rand();
-        ro = ro + P.cam_right.xyz * (r * cos(ph)) + P.cam_up.xyz * (r * sin(ph));
-        rd = normalize(focus - ro);
-    }
-
+// Radiance along a camera ray; `jy`: height on the screen, for a gradient background.
+fn path(ro0: vec3<f32>, rd0: vec3<f32>, jy: f32, slice: u32) -> vec3<f32> {
+    var ro = ro0;
+    var rd = rd0;
     var radiance = vec3<f32>(0.0);
     var thr = vec3<f32>(1.0);
     var specular = true;
@@ -414,6 +404,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (!h.cap) {
             radiance += thr * emission;
         }
+        if (guide_on && direct && !guide.found && (I.flags & F_GLASS) == 0u) {
+            guide.found = true;
+            guide.cap = h.cap;
+            guide.inst = h.inst;
+            guide.p = p;
+            guide.n = ns;
+            guide.s = s;
+        }
         if (depth >= P.opts.x) {
             break;
         }
@@ -478,6 +476,36 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (any(radiance != radiance) || any(abs(radiance) > vec3<f32>(1e12))) {
         radiance = vec3<f32>(0.0);
     }
+    return radiance;
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let w = P.info.x;
+    let hgt = P.info.y;
+    if (gid.x >= w || gid.y >= hgt) {
+        return;
+    }
+    let idx = gid.y * w + gid.x;
+    rng = pcg(idx ^ pcg(P.info.z * 0x9E3779B9u + 0x632BE5ABu));
+    let slice = min(u32(rand() * f32(P.info.w)), P.info.w - 1u);
+
+    // Thin-lens camera.
+    let jx = (f32(gid.x) + rand()) / f32(w) * 2.0 - 1.0;
+    let jy = 1.0 - (f32(gid.y) + rand()) / f32(hgt) * 2.0;
+    let th = P.lens.z;
+    let dir0 = normalize(P.cam_fwd.xyz + P.cam_right.xyz * (jx * th * P.lens.w) + P.cam_up.xyz * (jy * th));
+    var ro = P.cam_pos.xyz;
+    var rd = dir0;
+    if (P.lens.x > 0.0) {
+        let focus = ro + dir0 * (P.lens.y / dot(dir0, P.cam_fwd.xyz));
+        let r = P.lens.x * sqrt(rand());
+        let ph = TAU * rand();
+        ro = ro + P.cam_right.xyz * (r * cos(ph)) + P.cam_up.xyz * (r * sin(ph));
+        rd = normalize(focus - ro);
+    }
+
+    let radiance = path(ro, rd, jy, slice);
     var acc = vec4<f32>(radiance, 1.0);
     if (P.info.z > 0u) {
         acc += accum[idx];

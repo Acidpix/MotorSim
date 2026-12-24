@@ -18,6 +18,23 @@ cargo run --release -p sim-core --example single_cylinder -- presets/single_cyli
 cargo run --release -p sim-audio --example engine_wav -- 2000 7000 6
 ```
 
+## Real-time ray tracing (optional, NVIDIA RTX)
+
+The 3D view path-traces on the RT cores of any card with Vulkan ray queries. Real-time path tracing
+also needs NVIDIA DLSS Ray Reconstruction, which is proprietary and therefore not part of this
+repository nor of the default build. To build it for yourself:
+
+1. Accept the [NVIDIA RTX SDKs License](https://github.com/NVIDIA/DLSS/blob/v310.9.1/LICENSE.txt) and
+   clone the [DLSS SDK v310.9.1](https://github.com/NVIDIA/DLSS/tree/v310.9.1); set `DLSS_SDK` to its folder.
+2. Install the [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) (or clone
+   [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers)); set `VULKAN_SDK`.
+3. Install LLVM/clang, or set `LIBCLANG_PATH` to a folder with `libclang`.
+4. `cargo run --release -p app --features dlss`
+
+The build copies `nvngx_dlssd.dll`, `nvngx_dlss.dll` and their licence next to the executable. Such a binary combines GPL-3.0
+code with a proprietary library: do not distribute it without an additional permission of the
+copyright holders (GPL-3.0 section 7) and without meeting NVIDIA's own terms.
+
 Architecture, equations and sources: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (French).
 
 License: GPL-3.0-only.
