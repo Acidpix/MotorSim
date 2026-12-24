@@ -2156,6 +2156,8 @@ réglage. La colonne « avant » est le coût réel dans l'application.
 
 ### 35.2 Ce qui reste
 
+(État à la fin de la première passe ; presque tout a été traité depuis, voir §35.4.)
+
 - **Gros moteurs** : environ 7 cellules par conduit en moyenne. Le reste qui ne remplit pas un groupe de
   quatre passe en scalaire.
 - **Étage 1** : faces des liaisons (volumes environ 300 ns, jonctions environ 340 ns, perforés) et dérivées
@@ -2235,3 +2237,81 @@ fréquence interne, et toute l'interface ramait.
 **Ce qui reste.** Le 4 cylindres à 48 kHz n'a pas de marge sur ce poste : quand la machine est chargée, le
 son se hache, mais l'interface reste réactive. Pour gagner de la marge sans perdre en fidélité, il faut
 réduire le coût par pas (étage 1 et barrières, §35.2).
+
+### 35.4 Deuxième passe : coût d'un pas divisé par deux (24/12/2026)
+
+Demande : le 4 cylindres atteignait vite 100 % de charge. Mesures sur Ryzen 5 5600X, µs par pas, meilleur de
+trois mesures alternées ancien / nouveau, exemple `realtime` :
+
+| Preset (cadence) | 1 fil, avant | 1 fil, après | Fils auto, avant | Fils auto, après | Temps réel après |
+|---|---|---|---|---|---|
+| 4 cylindres en ligne (48 kHz) | 42,4 | 19,7 | 16,8 (6 fils) | 10,1 (4 fils) | ×2,1 |
+| Monocylindre à conduits (48 kHz) | 11,5 | 6,4 | 7,0 | 4,9 | ×4,3 |
+| 2T 125 GP (96 kHz) | 12,8 | 6,8 | 7,5 | 5,4 | ×1,9 |
+| Diesel monocylindre (96 kHz) | 10,0 | 5,5 | 6,3 | 4,3 | ×2,4 |
+| 4 cylindres turbo (96 kHz) | 56,8 | 30,1 | 20,7 | 14,5 | ×0,72 |
+| V8 (48 kHz) | 83,8 | 38,6 | 27,3 | 15,3 | ×1,4 |
+| V12 (48 kHz) | 110,9 | 53,4 | 33,8 | 21,1 | ×0,99 |
+| V24 (48 kHz) | 192,3 | 93,1 | 55,6 | 32,3 | ×0,64 |
+
+Dans la chaîne temps réel complète (simulation et rendu audio, sans interface), la charge du fil de
+simulation du 4 cylindres passe de 98-100 % à environ 62 %. L'écart avec les 48 % du seul pas vient du rendu
+acoustique et des réveils.
+
+**Ce qui a été fait.** Le profil fin (`--features fine-profile`, module `prof`) mesure chaque partie du pas.
+
+1. **Liaisons résolues par quatre** (`network/batch.rs`) : jonctions de deux conduits, ouvertures dans un volume
+   et cellules perforées. Mêmes équations que les modèles scalaires, Newton avec dérivée exacte, départ
+   extrapolé des deux pas précédents. Les cas rares (orifice presque sonique, non-convergence) repassent par le
+   modèle scalaire. De 14,4 à environ 2,8 µs avec le filtre à air (Newton à deux inconnues), le papillon et les
+   bouches.
+2. **Soupapes** : Newton avec dérivée exacte de l'équation de face (2 à 3 évaluations au lieu d'environ 4) ; le
+   flux d'une soupape fermée est repris du premier étage.
+3. **Cylindres** : une seule évaluation de la cinématique et des levées par étage ; rayon de flamme par inversion
+   exacte de la table au lieu de 60 bissections ; angles de came calculés une fois ; `wrap` au lieu du `fmod` de
+   la bibliothèque C.
+4. **Conduits** : colonnes complétées à un multiple de quatre cellules, donc plus aucun reste scalaire (47
+   cellules sur 203 dans le 4 cylindres). Frottement, échange thermique et sources latérales sont vectorisés.
+   Les états d'extrémité sont lus dans les colonnes du pas suivant, déjà calculées.
+5. **Flux entre mailles** (`pipe/faces.rs`) : les conduits d'un groupe sont mis bout à bout. L'énergie de
+   formation, linéaire dans les masses partielles, est sortie des noyaux et transportée par les flux d'espèces
+   en double précision. Les noyaux existent en `f64` et en `f32` (8 cellules par instruction).
+6. **Combustion dans les conduits** : intégrale d'auto-allumage par quatre cellules.
+7. **Parallélisme** : chaque tâche a son fil attitré, donc ses données restent dans le cache du même cœur, et les
+   fils libres prennent les tâches que personne n'a commencées. Les volumes avancent dans la phase parallèle. Un
+   fil pour 60 cellules, de 2 à 8 (au lieu de 30 cellules, 3 à 8).
+
+**Exactitude.** L'exemple `trace` enregistre les pressions des cylindres et les débits aux bouches, et compare deux
+trajectoires.
+
+- **Défaut trouvé et corrigé.** Quand le gaz d'un conduit arrivait vite dans un volume à une pression à peine
+  supérieure, la résolution encadrée pouvait finir sur la discontinuité de son résidu et rendre un débit presque
+  nul : un mur devant un gaz à 300 m/s, d'un pas à l'autre. Il en naissait une oscillation parasite à l'admission,
+  très sensible aux arrondis. Le sens de l'écoulement se décide maintenant à la pression du volume. Test :
+  `fast_gas_enters_a_volume_at_nearly_the_same_pressure`.
+- **Équivalence.** L'ancien code avec cette seule correction redonne le nouveau (en `f64`) sur 6 cycles à
+  4000 tr/min : écart maximal de 2·10⁻¹⁰ sur les pressions des cylindres et de 10⁻⁷ aux bouches, relativement à la
+  variation efficace du signal (monocylindre, diesel, 4 cylindres atmosphérique et turbo).
+- **Simple précision des flux.** Masse, quantité de mouvement, énergie, espèces et température restent en `f64`, et
+  le même flux sort d'une maille et entre dans la suivante : la conservation est exacte et l'arrondi ne
+  s'accumule pas. Écart efficace `f32` / `f64` sur 6 cycles : environ 10⁻⁸ sur les pressions des cylindres et 10⁻⁶
+  aux bouches. Diviser par deux le pas ou les mailles change les mêmes signaux de 2·10⁻³ à 9·10⁻³ et de
+  2·10⁻² à 6·10⁻² : l'arrondi est environ 10 000 fois plus petit que l'erreur de discrétisation.
+- **Deux-temps** : un front de flamme discret à l'échappement rend ses cycles sensibles à toute perturbation. Un
+  régime décalé de 10⁻⁶ tr/min l'écarte plus que le passage en `f32`.
+- `simulation.double_precision` rétablit les flux en `f64`. Le mode précision et l'étude de convergence l'utilisent
+  toujours.
+- Les résultats restent identiques au bit près quel que soit le nombre de fils : les groupes de conduits et de
+  liaisons sont fixés à la construction, et chaque voie est indépendante de ses voisines
+  (`unused_lanes_never_reach_the_cells`, `grouped_pipes_match_pipes_stepped_alone`).
+
+**Écarté : le calcul sur GPU.** Un moteur n'a que quelques centaines de cellules et 48 000 pas par seconde, chacun
+dépendant du précédent. Un aller-retour entre processeur et carte graphique dure plus longtemps que le budget
+d'un pas (20,8 µs), et les shaders `wgpu` n'ont pas de `f64` en standard. Il conviendrait pour simuler des
+centaines de moteurs à la fois.
+
+**Ce qui reste.**
+- Le passage à l'échelle : de 19,7 à 10,1 µs avec 4 fils. Le reste est de la synchronisation, des échanges entre
+  cœurs et environ 1,5 µs de travail série.
+- Le rendu acoustique, sur le même fil que la simulation.
+- Le turbo à 96 kHz et le V24 restent sous le temps réel sur ce poste.
