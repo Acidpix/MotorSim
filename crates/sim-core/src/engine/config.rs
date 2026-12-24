@@ -275,6 +275,9 @@ pub struct EngineConfig {
     /// Precision profile requested (see [`EngineConfig::apply_precision`]); informative once loaded,
     /// the numerical settings below carry the effect.
     pub precision: bool,
+    /// Interior face fluxes of the pipes in double precision instead of single (see `pipe::faces`); on in
+    /// the precision profile.
+    pub double_precision: bool,
     /// Wall thermal network step, s (architecture §3.3).
     pub thermal_step: f64,
     /// Flame table resolution (radius, gap).
@@ -513,6 +516,7 @@ impl EngineConfig {
                 .clamp(MIN_CELL_SCALE, MAX_CELL_SCALE),
             valve_substeps: bool_or(&t, "simulation.valve_substeps", true),
             precision,
+            double_precision: bool_or(&t, "simulation.double_precision", precision),
             thermal_step: t
                 .quantity_or("simulation.thermal_step", Dim::Time, if precision { PRECISION.thermal_step } else { REAL_TIME.thermal_step })?
                 .clamp(1e-5, 1e-2),
@@ -814,6 +818,7 @@ impl EngineConfig {
     pub fn apply_precision(&mut self, on: bool) {
         let p = if on { PRECISION } else { REAL_TIME };
         self.precision = on;
+        self.double_precision = on;
         self.rate_multiplier = p.rate_multiplier;
         self.cell_scale = p.cell_scale;
         self.thermal_step = p.thermal_step;

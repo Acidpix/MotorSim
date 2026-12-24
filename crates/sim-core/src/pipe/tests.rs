@@ -601,7 +601,7 @@ fn unused_lanes_never_reach_the_cells() {
                 p.step(&g, 8.0e-6, &l, &r);
                 // Scales everything the kernels left past the end of the pipe.
                 let s = &mut p.scratch;
-                let columns = s.w.iter_mut().chain(&mut s.hl).chain(&mut s.lin).chain([&mut s.gam, &mut s.off, &mut s.inv_cv, &mut s.inv_gm1, &mut s.cp]);
+                let columns = s.w.iter_mut().chain(&mut s.hl).chain(&mut s.lin).chain([&mut s.gam, &mut s.inv_cv, &mut s.inv_gm1, &mut s.cp]);
                 for c in columns {
                     c[n..].iter_mut().for_each(|v| *v *= dirt);
                 }
@@ -633,5 +633,60 @@ fn end_states_from_the_columns_match_the_conserved_state() {
     let b = p.end_state(End::Right);
     for (x, y) in [(a.rho, b.rho), (a.p, b.p), (a.t, b.t), (a.gamma, b.gamma), (a.h, b.h), (a.r, b.r), (a.u_in, b.u_in)] {
         assert!((x - y).abs() <= 1e-13 * y.abs(), "{x} vs {y}");
+    }
+}
+
+/// Pipes stepped as a group give bit for bit the result of each pipe stepped alone, in double precision;
+/// in single precision they stay close and conserve mass and energy to double-precision round-off.
+#[test]
+fn grouped_pipes_match_pipes_stepped_alone() {
+    let g = gas();
+    let make = || -> Vec<Pipe> {
+        [23usize, 2, 12, 1, 7, 10, 3]
+            .iter()
+            .enumerate()
+            .map(|(k, &n)| {
+                let mut p = Pipe::new(&spec(0.03 * n as f64 - 0.001, 0.03, 0.035, 0.03 + 0.003 * k as f64, FrictionModel::Blasius, WallHeatModel::Adiabatic), &g, 1.1e5, 500.0, [0.7, 0.02, 0.28]);
+                assert_eq!(p.n_cells(), n);
+                set_cell_p(&mut p, &g, n / 2, 1.1, 1.9e5, [0.2, 0.0, 0.8]);
+                p
+            })
+            .collect()
+    };
+    let dt = 1.0 / 48_000.0;
+    let walls = |p: &Pipe| [End::Left, End::Right].map(|e| crate::network::closed_end(&p.end_state(e)));
+    let mut alone = make();
+    let run = |double: bool| {
+        let mut pipes = make();
+        let mut groups = PipeGroup::plan(&pipes, double);
+        assert!(groups.len() > 1);
+        for _ in 0..1000 {
+            for gr in &mut groups {
+                let members = gr.members().to_vec();
+                let flux: Vec<_> = members.iter().map(|&i| walls(&pipes[i])).collect();
+                let mut refs: Vec<(usize, &mut Pipe)> = pipes.iter_mut().enumerate().filter(|(i, _)| members.contains(i)).collect();
+                refs.sort_by_key(|(i, _)| members.iter().position(|m| m == i));
+                let mut refs: Vec<Option<&mut Pipe>> = refs.into_iter().map(|(_, p)| Some(p)).collect();
+                gr.step(&mut refs, &flux, &g, dt, &mut |_, _| panic!("no sub-step expected"));
+            }
+        }
+        pipes
+    };
+    let (double, single) = (run(true), run(false));
+    let start: Vec<(f64, f64)> = alone.iter().map(|p| (p.mass(), p.energy())).collect();
+    for p in &mut alone {
+        for _ in 0..1000 {
+            let [l, r] = walls(p);
+            p.step(&g, dt, &l, &r);
+        }
+    }
+    for (k, a) in alone.iter().enumerate() {
+        assert_eq!(a.columns(), double[k].columns(), "pipe {k}");
+        assert!((single[k].mass() / start[k].0 - 1.0).abs() < 1e-13, "mass of pipe {k}");
+        assert!((single[k].energy() - start[k].1).abs() < 1e-12 * start[k].1.abs().max(start[k].0 * 1e6), "energy of pipe {k}");
+        for i in 0..a.n_cells() {
+            let (x, y) = (a.cell(i), single[k].cell(i));
+            assert!((x.p / y.p - 1.0).abs() < 2e-5 && (x.t / y.t - 1.0).abs() < 2e-5, "pipe {k} cell {i}: {x:?} {y:?}");
+        }
     }
 }

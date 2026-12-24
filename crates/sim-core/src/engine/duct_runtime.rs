@@ -18,7 +18,7 @@ use crate::network::batch::{self, Warm, LANES};
 use crate::network::valve::FaceHint;
 use crate::network::{self, OpenEnd, Throttle, Volume0D};
 use crate::parallel::{SharedMut, StepPool};
-use crate::pipe::{Boundary, CellSource, ExternalConvection, FrictionModel, Pipe, PipeSpec, PipeWallSpec, WallHeatModel};
+use crate::pipe::{Boundary, CellSource, ExternalConvection, FrictionModel, Pipe, PipeGroup, PipeSpec, MAX_GROUP, PipeWallSpec, WallHeatModel};
 use crate::combustion::duct_flame::{PipeFlame, VolumeFlame};
 use crate::prof::{time, Slot};
 use crate::thermo::mixture::{Composition, GasModel};
@@ -130,7 +130,9 @@ pub struct DuctRuntime {
     perf_count: Vec<usize>,
     perf_out: Vec<(CellSource, FaceFlux)>,
     ends_fresh: bool,
-    /// Pipes by decreasing cell count: the claiming order of the parallel jobs.
+    /// Pipes stepped together, one parallel job per group, and the precision of their fluxes.
+    groups: Vec<PipeGroup>,
+    /// Pipes by decreasing cell count: the claiming order of the wall steps.
     pipe_order: Vec<usize>,
     /// Jobs of the first phase, by decreasing cost: links solved alone or four at a time.
     link_jobs: Vec<LinkJob>,
@@ -436,6 +438,7 @@ impl DuctRuntime {
             perf_count: Vec::new(),
             perf_out: Vec::new(),
             ends_fresh: false,
+            groups: Vec::new(),
             pipe_order: Vec::new(),
             link_jobs: Vec::new(),
             warm: Vec::new(),
@@ -458,6 +461,7 @@ impl DuctRuntime {
         }
         rt.pipe_order = (0..rt.pipes.len()).collect();
         rt.pipe_order.sort_by_key(|&i| std::cmp::Reverse(rt.pipes[i].n_cells()));
+        rt.groups = PipeGroup::plan(&rt.pipes, false);
         rt.link_jobs = rt.plan_link_jobs();
         rt.warm = vec![Warm::default(); rt.link_jobs.len()];
         rt.snapshot(gas);
@@ -830,50 +834,60 @@ impl DuctRuntime {
             let limits = self.flame_limits;
             let ends_ptr = EndsPtr(ends.as_mut_ptr());
             let means_ptr = SharedMut::new(&mut means);
+            let mut groups = std::mem::take(&mut self.groups);
+            let groups_ptr = SharedMut::new(&mut groups);
+            let n_groups = groups.len();
             let valve_end_of = &self.valve_end_of;
             let flux = &flux;
-            let order = &self.pipe_order;
             let (n_extra, f_extra) = extra;
-            self.run_items(order.len() + n_extra, &|j| {
-                if j >= order.len() {
-                    f_extra(j - order.len());
-                    return;
-                }
-                let i = order[j];
-                // SAFETY: pipe `i` and `ends[i]` belong to this item only (`pipe_order` is a
-                // permutation); `run_items` returns after every item is done.
-                let p = unsafe { &mut *pipes_ptr.get().add(i) };
-                match (coupling, valve_end_of[i]) {
-                    (Some(cp), [l, r]) if l.is_some() || r.is_some() => {
-                        let (mut acc_l, mut acc_r) = ((FaceFlux::zero(), false), (FaceFlux::zero(), false));
-                        {
-                            let mut rule_l = l.map(|(c, side)| valve_rule(&cp[c], side, gas, &mut acc_l));
-                            let mut rule_r = r.map(|(c, side)| valve_rule(&cp[c], side, gas, &mut acc_r));
-                            let lb = match rule_l.as_mut() {
-                                Some(rule) => Boundary::PerSubstep { held: flux[i][0], rule },
-                                None => Boundary::Fixed(flux[i][0]),
-                            };
-                            let rb = match rule_r.as_mut() {
-                                Some(rule) => Boundary::PerSubstep { held: flux[i][1], rule },
-                                None => Boundary::Fixed(flux[i][1]),
-                            };
-                            p.step_with(gas, dt, lb, rb);
-                        }
-                        for (end, acc) in [(l, acc_l), (r, acc_r)] {
-                            if let (Some((c, side)), (sum, true)) = (end, acc) {
-                                // SAFETY: each valve port end belongs to one pipe, so to one item.
-                                unsafe { means_ptr.get(c)[side] = sum.scaled(1.0 / dt) };
-                            }
+            // A pipe that needs CFL sub-steps, with its valve faces re-solved at each of them.
+            let alone = |i: usize, p: &mut Pipe| match (coupling, valve_end_of[i]) {
+                (Some(cp), [l, r]) if l.is_some() || r.is_some() => {
+                    let (mut acc_l, mut acc_r) = ((FaceFlux::zero(), false), (FaceFlux::zero(), false));
+                    {
+                        let mut rule_l = l.map(|(c, side)| valve_rule(&cp[c], side, gas, &mut acc_l));
+                        let mut rule_r = r.map(|(c, side)| valve_rule(&cp[c], side, gas, &mut acc_r));
+                        let lb = match rule_l.as_mut() {
+                            Some(rule) => Boundary::PerSubstep { held: flux[i][0], rule },
+                            None => Boundary::Fixed(flux[i][0]),
+                        };
+                        let rb = match rule_r.as_mut() {
+                            Some(rule) => Boundary::PerSubstep { held: flux[i][1], rule },
+                            None => Boundary::Fixed(flux[i][1]),
+                        };
+                        p.step_with(gas, dt, lb, rb);
+                    }
+                    for (end, acc) in [(l, acc_l), (r, acc_r)] {
+                        if let (Some((c, side)), (sum, true)) = (end, acc) {
+                            // SAFETY: each valve port end belongs to one pipe, so to one item.
+                            unsafe { means_ptr.get(c)[side] = sum.scaled(1.0 / dt) };
                         }
                     }
-                    _ => p.step(gas, dt, &flux[i][0], &flux[i][1]),
                 }
-                if let Some(lim) = limits {
-                    // SAFETY: flame state `i` belongs to this item only, as pipe `i`.
-                    unsafe { flames_ptr.get(i).step(p, gas, dt, lim) };
+                _ => p.step(gas, dt, &flux[i][0], &flux[i][1]),
+            };
+            self.run_items(n_groups + n_extra, &|j| {
+                if j >= n_groups {
+                    f_extra(j - n_groups);
+                    return;
                 }
-                time(Slot::PipeEnds, || unsafe { *ends_ptr.get().add(i) = [p.end_state(End::Left), p.end_state(End::Right)] });
+                // SAFETY: group `j` and its pipes, flames and end states belong to this item only (each
+                // pipe is in one group); `run_items` returns after every item is done.
+                let group = unsafe { groups_ptr.get(j) };
+                let members: [usize; MAX_GROUP] = std::array::from_fn(|k| *group.members().get(k).unwrap_or(&usize::MAX));
+                let members = &members[..group.members().len()];
+                let mut refs: [Option<&mut Pipe>; MAX_GROUP] = std::array::from_fn(|k| members.get(k).map(|&i| unsafe { &mut *pipes_ptr.get().add(i) }));
+                let faces: [[FaceFlux; 2]; MAX_GROUP] = std::array::from_fn(|k| members.get(k).map_or([FaceFlux::zero(); 2], |&i| flux[i]));
+                group.step(&mut refs[..members.len()], &faces, gas, dt, &mut |k, p| alone(members[k], p));
+                for (&i, p) in members.iter().zip(refs.iter_mut().flatten()) {
+                    if let Some(lim) = limits {
+                        // SAFETY: as above.
+                        unsafe { flames_ptr.get(i).step(p, gas, dt, lim) };
+                    }
+                    time(Slot::PipeEnds, || unsafe { *ends_ptr.get().add(i) = [p.end_state(End::Left), p.end_state(End::Right)] });
+                }
             });
+            self.groups = groups;
         }
         self.valve_flux_mean = means;
         for f in &mut self.vol_net {
@@ -1037,6 +1051,12 @@ impl DuctRuntime {
     /// The result is identical whatever the thread count.
     pub fn set_threads(&mut self, threads: usize) {
         self.pool = PoolSlot::new(threads.max(1));
+    }
+
+    /// Computes the interior face fluxes of the pipes in double precision (`true`) or in single precision
+    /// (see `pipe::faces`: the state and its update are in double precision in both cases).
+    pub fn set_double_precision(&mut self, double: bool) {
+        self.groups = PipeGroup::plan(&self.pipes, double);
     }
 
     /// Number of participants stepping the ducts (1 = serial).
