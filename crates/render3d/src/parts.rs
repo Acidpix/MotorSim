@@ -164,7 +164,7 @@ fn flange(r: f32, t: f32, segs: usize) -> (Mesh, Mesh) {
         pts.push((u, s));
     }
     // Radial distance of the hull boundary: the smallest s(v) / (u·v).
-    let outline: Vec<Vec2> = pts.iter().map(|&(u, _)| u * pts.iter().filter_map(|&(v, s)| { let c = u.dot(v); (c > 0.05).then(|| s / c) }).fold(f32::MAX, f32::min)).collect();
+    let outline: Vec<Vec2> = pts.iter().map(|&(u, _)| u * pts.iter().filter_map(|&(v, s)| { let c = u.dot(v); (c > 0.05).then_some(s / c) }).fold(f32::MAX, f32::min)).collect();
     let mut m = Mesh::default();
     let n = outline.len();
     for (z, up) in [(0.0, false), (t, true)] {

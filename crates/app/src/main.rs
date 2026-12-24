@@ -98,7 +98,15 @@ fn system_language() -> Lang {
         // SAFETY: no argument and no precondition. The low ten bits are the primary language, 0x0C French.
         if unsafe { GetUserDefaultUILanguage() } & 0x3FF == 0x0C { Lang::Fr } else { Lang::En }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        // An application started from the Finder has no `LANG`: ask for the user's preferred languages,
+        // printed as `( "fr-FR", "en-US" )`.
+        let out = std::process::Command::new("/usr/bin/defaults").args(["read", "-g", "AppleLanguages"]).output();
+        let list = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        Lang::from_code(list.trim_start_matches(|c: char| !c.is_ascii_alphabetic()))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let v = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()));
         Lang::from_code(&v.unwrap_or_default())
@@ -356,7 +364,7 @@ impl App {
     fn open_preset(&mut self) {
         let dialog = rfd::FileDialog::new()
             .add_filter(t!("Préréglage TOML", "TOML preset"), &["toml"])
-            .set_directory(concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets"));
+            .set_directory(host::presets_dir());
         if let Some(path) = dialog.pick_file() {
             self.open_preset_path(&path.to_string_lossy());
         }
@@ -822,7 +830,7 @@ fn main() -> eframe::Result<()> {
     let preset = std::env::args()
         .skip(1)
         .find(|a| !a.starts_with("--"))
-        .unwrap_or_else(|| host::DEFAULT_PRESET.to_string());
+        .unwrap_or_else(host::default_preset);
     let cfg = host::load_config(&preset).unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(1)
@@ -868,7 +876,7 @@ pub(crate) mod tests {
 
     #[test]
     fn headless_smoke() {
-        let cfg = host::load_config(host::DEFAULT_PRESET).expect("preset");
+        let cfg = host::load_config(&host::default_preset()).expect("preset");
         let mut app = App::new(cfg, false);
         assert!(app.host.is_some(), "{:?}", app.banner);
         let ctx = egui::Context::default();

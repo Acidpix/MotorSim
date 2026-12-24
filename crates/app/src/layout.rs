@@ -278,8 +278,12 @@ impl Workspace {
     }
 }
 
-/// Folder of the user settings (`%APPDATA%\MotorSim` on Windows, `~/.config/motorsim` elsewhere).
+/// Folder of the user settings (`%APPDATA%\MotorSim` on Windows, `~/Library/Application Support/MotorSim`
+/// on macOS, `~/.config/motorsim` elsewhere).
 pub fn config_dir() -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        return std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support/MotorSim"));
+    }
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;

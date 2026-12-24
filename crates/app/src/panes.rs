@@ -1134,7 +1134,7 @@ impl App {
             self.open_preset();
         }
         ui.add_space(4.0);
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets");
+        let dir = crate::host::presets_dir();
         let mut entries: Vec<(String, String)> = std::fs::read_dir(dir)
             .map(|rd| {
                 rd.filter_map(|e| e.ok())
