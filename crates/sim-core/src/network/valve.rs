@@ -93,7 +93,17 @@ pub fn valve_flux(_gas: &GasModel, cd_area: f64, vol: &VolumeState, end: &EndSta
 
     let ev = face.eval(p);
     let (y, h_total) = if ev.from_volume { (vol.y, vol.h) } else { (end.y, end.h + 0.5 * end.u_in * end.u_in) };
-    flux(ev.mass, &y, h_total, ev.u, p, end.area)
+    // Inflow: the jet from the valve enters the pipe at most at the face sound speed; the rest of its
+    // momentum is lost in the mixing (Borda-Carnot), as for the orifice links **[S]**. Without the cap a
+    // strong blowdown (boosted engine, high exhaust-valve-opening pressure) injected a supersonic stream
+    // that no downstream junction law could take.
+    let mut u = ev.u;
+    if ev.from_volume {
+        let g = end.gamma;
+        let a_face = end.sound_speed() * (p / end.p).powf((g - 1.0) / (2.0 * g));
+        u = u.min(a_face);
+    }
+    flux(ev.mass, &y, h_total, u, p, end.area)
 }
 
 /// Result of one residual evaluation at a trial face pressure.

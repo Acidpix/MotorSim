@@ -1,0 +1,780 @@
+# Generic inline four-cylinder four-stroke spark-ignition engine, 2.0 L, 16 valves (the cylinder
+# of the single-cylinder reference preset, x4). Reference preset of milestone 5: plenum intake with
+# air filter, 4-2-1 exhaust manifold, absorptive straight-through silencer, liquid cooling with an
+# electric fan. Not a specific product. Crank angles: 0 deg = firing TDC of cylinder 1.
+
+name = "Inline-4 4T SI 2.0 L 16V turbocharged, intercooler, wastegate, blow-off valve (generic)"
+
+[engine]
+cylinders = 4
+arrangement = "inline"
+firing_order = [1, 3, 4, 2]     # usual inline-4 order (Heywood 1988 §2.x; flat-plane crank)
+cylinder_pitch = "96 mm"
+[geometry]
+bore = "86 mm"
+stroke = "86 mm"
+rod_length = "143 mm"           # rod/crank ratio 3.3, typical 3-4 (Heywood 1988 §2.2)
+pin_offset = "0 mm"
+compression_ratio = 9.5        # typical NA SI 8.5-12 (Heywood 1988 §1.8)
+
+[chamber]
+roof = "pent_roof"              # flat | pent_roof | hemispherical
+roof_angle = "18 deg"           # each roof plane vs deck plane
+crown = "flat"
+
+[valves]
+n_intake = 2
+n_exhaust = 2
+intake_diameter = "32 mm"       # ~0.37 B per valve for 4V heads (Heywood 1988 §6.3, typical)
+exhaust_diameter = "27 mm"
+intake_valve_mass = "45 g"
+exhaust_valve_mass = "40 g"
+min_bridge = "3 mm"
+# Cam events include lash ramps. Valve lift-off/seating are about 15 deg inside the event:
+# IVO ~ 10 deg BTDC (350 deg), IVC ~ 50 deg ABDC (590 deg), EVO ~ 50 deg BBDC (130 deg),
+# EVC ~ 10 deg ATDC (370 deg): moderate timing of Heywood 1988 §6.3.
+intake_opening = "335 deg"
+intake_duration = "270 deg"
+intake_max_lift = "9.5 mm"
+exhaust_opening = "115 deg"
+exhaust_duration = "270 deg"
+exhaust_max_lift = "8.5 mm"
+lash = "0.15 mm"
+ramp_height = "0.30 mm"
+ramp_duration = "20 deg"
+
+[ignition]
+model = "flame"                 # flame (turbulent entrainment, N plugs) | wiebe | motoring
+n_plugs = 1
+plug_hole_diameter = "12 mm"    # M12 plugs, common on 4-valve heads
+advance = "10 deg"              # knock-limited at full boost (Douaud-Eyzat still predicts late knock) [calibrated]
+rev_limit = "6800 rpm"          # ignition cut
+wiebe_duration = "60 deg"       # used by the wiebe model only
+knock = true
+cyclic_variability = 0.10       # std. dev. of ln(u') cycle to cycle [SE], tuned for COV(IMEP) ~2-3 %
+
+[mixture]
+fuel = "isooctane"
+phi = 1.0
+octane = 98
+misfire = true                  # no ignition outside the flammability limits [SE]
+duct_combustion = true          # backfire / afterfire in the ducts [SE]
+
+[fuel_system]
+type = "port_injection"         # one injector per intake port, aimed at the valves
+injector_flow = "300 cc/min"    # static flow at the rated pressure (injector data sheet)
+rail_pressure = "3 bar"         # regulator referenced to the manifold: constant pressure drop
+dead_time = "0.8 ms"            # opening delay at 14 V (illustrative; from the injector data sheet)
+injector_distance = "60 mm"     # from the intake valves
+start_of_injection = "0 deg"    # after firing TDC (injection on closed valves at part load)
+fuel_cut = true                 # deceleration fuel cut with the throttle released
+fuel_cut_speed = "1500 rpm"
+film_fraction = 0.0             # Aquino X-tau wall film off (no checked published values)
+
+[inertia]
+flywheel = "0.15 kg*m2"         # flywheel + crankshaft + big ends, 2 L car engine (typical, to verify)
+reciprocating_mass = "550 g"    # piston assembly + 1/3 of the rod (two-mass rod model [S])
+
+[boundaries]
+ambient_pressure = "1.0 atm"
+
+[controls]
+throttle = 1.0                  # 0 closed .. 1 wide open
+idle_throttle = 0.06            # opening left by the idle stop screw (60 mm throttle, ~900 rpm idle)
+
+[starter]
+free_speed = "300 rpm"          # no-load cranking speed at the crankshaft (car starters 200-300 rpm)
+stall_torque = "300 N*m"        # at the crankshaft: ~20 N*m starter motor x ~13:1 ring gear (typical, to verify);
+                                # one cylinder in compression needs ~170 N*m peak at cranking speed
+nominal_voltage = "12.7 V"
+battery_voltage = "12.7 V"
+decompressor = false
+
+# ---------------------------------------------------------------- intake --------------
+# Mouth -> snorkel -> airbox (dirty side) -> filter -> clean duct -> throttle -> plenum ->
+# 4 runners -> 4 head ports. Premixed charge at the mouth [S] (fuel systems: milestone 6).
+
+[[pipe]]
+name = "snorkel"
+length = "250 mm"
+diameter = "60 mm"
+dx = "30 mm"
+heat = "adiabatic"              # plastic duct [S]
+
+[[volume]]
+name = "airbox"
+volume = "8 L"                  # dirty side of the air box (typical 2 L car, to verify)
+
+[[pipe]]
+name = "airbox_out"
+length = "40 mm"
+diameter = "70 mm"
+dx = "30 mm"
+heat = "adiabatic"
+
+[[pipe]]
+name = "clean_duct"
+length = "350 mm"
+diameter = "65 mm"
+dx = "30 mm"
+heat = "adiabatic"
+
+[[pipe]]
+name = "throttle_body"
+length = "80 mm"
+diameter = "60 mm"
+dx = "30 mm"
+wall = "aluminium"
+wall_thickness = "3 mm"
+
+[[volume]]
+name = "plenum"
+volume = "3 L"                  # ~1.5 x displacement, common for NA inline-4 (typical, to verify)
+
+[[pipe]]
+name = "runner1"
+length = "300 mm"
+diameter_left = "42 mm"
+diameter_right = "38 mm"
+dx = "30 mm"
+wall = "aluminium"
+wall_thickness = "3 mm"
+
+[[pipe]]
+name = "intake_port1"
+length = "90 mm"
+diameter_left = "38 mm"
+diameter_right = "36 mm"
+dx = "30 mm"
+heat = "caton_heywood"
+head_port = "intake"
+cylinder = 1
+
+[[pipe]]
+name = "runner2"
+length = "300 mm"
+diameter_left = "42 mm"
+diameter_right = "38 mm"
+dx = "30 mm"
+wall = "aluminium"
+wall_thickness = "3 mm"
+
+[[pipe]]
+name = "intake_port2"
+length = "90 mm"
+diameter_left = "38 mm"
+diameter_right = "36 mm"
+dx = "30 mm"
+heat = "caton_heywood"
+head_port = "intake"
+cylinder = 2
+
+[[pipe]]
+name = "runner3"
+length = "300 mm"
+diameter_left = "42 mm"
+diameter_right = "38 mm"
+dx = "30 mm"
+wall = "aluminium"
+wall_thickness = "3 mm"
+
+[[pipe]]
+name = "intake_port3"
+length = "90 mm"
+diameter_left = "38 mm"
+diameter_right = "36 mm"
+dx = "30 mm"
+heat = "caton_heywood"
+head_port = "intake"
+cylinder = 3
+
+[[pipe]]
+name = "runner4"
+length = "300 mm"
+diameter_left = "42 mm"
+diameter_right = "38 mm"
+dx = "30 mm"
+wall = "aluminium"
+wall_thickness = "3 mm"
+
+[[pipe]]
+name = "intake_port4"
+length = "90 mm"
+diameter_left = "38 mm"
+diameter_right = "36 mm"
+dx = "30 mm"
+heat = "caton_heywood"
+head_port = "intake"
+cylinder = 4
+
+[[link]]
+type = "open"
+port = "snorkel:left"
+track = "intake"
+end_correction = true
+x = "0.35 m"
+y = "0.40 m"
+z = "0.45 m"
+
+[[link]]
+type = "volume"
+volume = "airbox"
+port = "snorkel:right"
+
+[[link]]
+type = "volume"
+volume = "airbox"
+port = "airbox_out:left"
+loss = 0.05
+
+[[link]]
+type = "filter"                 # paper panel filter, Darcy-Forchheimer [SE]
+upstream = "airbox_out:right"
+downstream = "clean_duct:left"
+area = "300 cm2"
+rated_flow = "0.1 kg/s"         # clean element: ~2.5 kPa at 0.1 kg/s (typical, to verify)
+rated_dp = "2.5 kPa"
+
+# Turbocharger compressor, charge pipe, blow-off valve branch, intercooler.
+[[link]]
+type = "compressor"
+upstream = "clean_duct:right"
+downstream = "charge_pipe:left"
+turbo = "t1"
+
+[[pipe]]
+name = "charge_pipe"
+length = "400 mm"
+diameter = "45 mm"
+dx = "25 mm"
+wall = "aluminium"
+wall_thickness = "2 mm"
+
+[[pipe]]
+name = "ic_in"
+length = "100 mm"
+diameter = "50 mm"
+dx = "25 mm"
+wall = "aluminium"
+wall_thickness = "2 mm"
+
+[[pipe]]
+name = "bov_pipe"
+length = "80 mm"
+diameter = "28 mm"
+dx = "20 mm"
+wall = "aluminium"
+wall_thickness = "2 mm"
+
+[[pipe]]
+name = "bov_vent"
+length = "60 mm"
+diameter = "32 mm"
+dx = "20 mm"
+wall = "aluminium"
+wall_thickness = "2 mm"
+
+[[link]]
+type = "junction"
+ports = ["charge_pipe:right", "ic_in:left", "bov_pipe:left"]
+
+# Blow-off valve vented to the atmosphere (audible): diaphragm between boost and manifold pressure.
+[[link]]
+type = "valve"
+upstream = "bov_pipe:right"
+downstream = "bov_vent:left"
+diameter = "28 mm"
+sense = "bov_pipe:left"
+reference = "plenum"
+threshold = "0.5 bar"           # illustrative spring preload
+span = "0.2 bar"
+
+[[link]]
+type = "open"
+port = "bov_vent:right"
+track = "blowoff"
+end_correction = true
+x = "0.30 m"
+y = "0.25 m"
+z = "0.35 m"
+
+[[volume]]
+name = "intercooler"
+volume = "4 L"
+heat_conductance = "180 W/K"    # UA: effectiveness ≈ 0.7 at 0.15 kg/s (illustrative)
+initial_temperature = "320 K"
+
+[[link]]
+type = "volume"
+volume = "intercooler"
+port = "ic_in:right"
+loss = 0.5                      # core and tank losses (illustrative)
+
+[[link]]
+type = "volume"
+volume = "intercooler"
+port = "ic_out:left"
+loss = 0.5
+
+[[pipe]]
+name = "ic_out"
+length = "300 mm"
+diameter = "50 mm"
+dx = "25 mm"
+wall = "aluminium"
+wall_thickness = "2 mm"
+
+[[link]]
+type = "junction"
+ports = ["ic_out:right", "throttle_body:left"]
+
+[[link]]
+type = "throttle"
+upstream = "throttle_body:right"
+downstream = "plenum_inlet:left"
+bore = "60 mm"
+shaft_diameter = "10 mm"
+closed_angle = "8 deg"
+
+[[pipe]]
+name = "plenum_inlet"
+length = "60 mm"
+diameter = "60 mm"
+dx = "30 mm"
+wall = "aluminium"
+wall_thickness = "3 mm"
+
+[[link]]
+type = "volume"
+volume = "plenum"
+port = "plenum_inlet:right"
+
+[[link]]
+type = "volume"
+volume = "plenum"
+port = "runner1:left"
+loss = 0.05                     # bell-mouthed runner entry (Idelchik §3)
+
+[[link]]
+type = "junction"
+ports = ["runner1:right", "intake_port1:left"]
+
+[[link]]
+type = "valves"
+kind = "intake"
+cylinder = 1
+port = "intake_port1:right"
+
+[[link]]
+type = "volume"
+volume = "plenum"
+port = "runner2:left"
+loss = 0.05                     # bell-mouthed runner entry (Idelchik §3)
+
+[[link]]
+type = "junction"
+ports = ["runner2:right", "intake_port2:left"]
+
+[[link]]
+type = "valves"
+kind = "intake"
+cylinder = 2
+port = "intake_port2:right"
+
+[[link]]
+type = "volume"
+volume = "plenum"
+port = "runner3:left"
+loss = 0.05                     # bell-mouthed runner entry (Idelchik §3)
+
+[[link]]
+type = "junction"
+ports = ["runner3:right", "intake_port3:left"]
+
+[[link]]
+type = "valves"
+kind = "intake"
+cylinder = 3
+port = "intake_port3:right"
+
+[[link]]
+type = "volume"
+volume = "plenum"
+port = "runner4:left"
+loss = 0.05                     # bell-mouthed runner entry (Idelchik §3)
+
+[[link]]
+type = "junction"
+ports = ["runner4:right", "intake_port4:left"]
+
+[[link]]
+type = "valves"
+kind = "intake"
+cylinder = 4
+port = "intake_port4:right"
+
+# ---------------------------------------------------------------- exhaust -------------
+# 4 head ports -> 4 primaries -> pairs 1+4 and 2+3 (180 deg apart in the firing order) ->
+# 2 secondaries -> collector -> front pipe -> absorptive straight-through silencer -> tailpipe.
+
+[[pipe]]
+name = "exhaust_port1"
+length = "80 mm"
+diameter_left = "32 mm"
+diameter_right = "34 mm"
+dx = "20 mm"            # 4 cells: a 2-cell port between valve face and junction is unstable at boost
+heat = "caton_heywood"
+head_port = "exhaust"
+cylinder = 1
+initial_temperature = "700 K"
+
+[[pipe]]
+name = "primary1"
+length = "450 mm"
+diameter = "38 mm"
+dx = "40 mm"
+wall = "steel"
+wall_thickness = "1.5 mm"
+initial_temperature = "650 K"
+
+[[link]]
+type = "valves"
+kind = "exhaust"
+cylinder = 1
+port = "exhaust_port1:left"
+
+[[link]]
+type = "junction"
+ports = ["exhaust_port1:right", "primary1:left"]
+
+[[pipe]]
+name = "exhaust_port2"
+length = "80 mm"
+diameter_left = "32 mm"
+diameter_right = "34 mm"
+dx = "20 mm"            # 4 cells: a 2-cell port between valve face and junction is unstable at boost
+heat = "caton_heywood"
+head_port = "exhaust"
+cylinder = 2
+initial_temperature = "700 K"
+
+[[pipe]]
+name = "primary2"
+length = "450 mm"
+diameter = "38 mm"
+dx = "40 mm"
+wall = "steel"
+wall_thickness = "1.5 mm"
+initial_temperature = "650 K"
+
+[[link]]
+type = "valves"
+kind = "exhaust"
+cylinder = 2
+port = "exhaust_port2:left"
+
+[[link]]
+type = "junction"
+ports = ["exhaust_port2:right", "primary2:left"]
+
+[[pipe]]
+name = "exhaust_port3"
+length = "80 mm"
+diameter_left = "32 mm"
+diameter_right = "34 mm"
+dx = "20 mm"            # 4 cells: a 2-cell port between valve face and junction is unstable at boost
+heat = "caton_heywood"
+head_port = "exhaust"
+cylinder = 3
+initial_temperature = "700 K"
+
+[[pipe]]
+name = "primary3"
+length = "450 mm"
+diameter = "38 mm"
+dx = "40 mm"
+wall = "steel"
+wall_thickness = "1.5 mm"
+initial_temperature = "650 K"
+
+[[link]]
+type = "valves"
+kind = "exhaust"
+cylinder = 3
+port = "exhaust_port3:left"
+
+[[link]]
+type = "junction"
+ports = ["exhaust_port3:right", "primary3:left"]
+
+[[pipe]]
+name = "exhaust_port4"
+length = "80 mm"
+diameter_left = "32 mm"
+diameter_right = "34 mm"
+dx = "20 mm"            # 4 cells: a 2-cell port between valve face and junction is unstable at boost
+heat = "caton_heywood"
+head_port = "exhaust"
+cylinder = 4
+initial_temperature = "700 K"
+
+[[pipe]]
+name = "primary4"
+length = "450 mm"
+diameter = "38 mm"
+dx = "40 mm"
+wall = "steel"
+wall_thickness = "1.5 mm"
+initial_temperature = "650 K"
+
+[[link]]
+type = "valves"
+kind = "exhaust"
+cylinder = 4
+port = "exhaust_port4:left"
+
+[[link]]
+type = "junction"
+ports = ["exhaust_port4:right", "primary4:left"]
+
+[[pipe]]
+name = "secondary14"
+length = "400 mm"
+diameter = "45 mm"
+dx = "40 mm"
+wall = "steel"
+wall_thickness = "1.5 mm"
+initial_temperature = "620 K"
+
+[[pipe]]
+name = "secondary23"
+length = "400 mm"
+diameter = "45 mm"
+dx = "40 mm"
+wall = "steel"
+wall_thickness = "1.5 mm"
+initial_temperature = "620 K"
+
+[[pipe]]
+name = "front_pipe"
+length = "900 mm"
+diameter = "50 mm"
+dx = "40 mm"
+wall = "steel"
+wall_thickness = "1.5 mm"
+initial_temperature = "580 K"
+
+[[pipe]]
+name = "silencer_core"
+length = "420 mm"
+diameter = "50 mm"
+dx = "40 mm"
+wall = "stainless"
+wall_thickness = "1.0 mm"
+initial_temperature = "550 K"
+
+[[volume]]
+name = "silencer_shell"
+volume = "6 L"                  # shell around the perforated core, packed with fibre
+initial_temperature = "500 K"
+
+[[perforate]]
+pipe = "silencer_core"
+volume = "silencer_shell"
+from = "30 mm"
+to = "390 mm"
+porosity = 0.10                 # 10 % open area, 3.5 mm holes (Munjal 2014, typical, to verify)
+hole_diameter = "3.5 mm"
+absorbent_resistivity = "15000 Pa*s/m2"   # basalt / glass wool, Delany & Bazley 1970 range
+absorbent_thickness = "40 mm"
+
+[[pipe]]
+name = "tailpipe"
+length = "500 mm"
+diameter = "50 mm"
+dx = "40 mm"
+wall = "stainless"
+wall_thickness = "1.0 mm"
+initial_temperature = "500 K"
+
+[[volume]]
+name = "merge14"
+volume = "0.15 L"               # merge collector: a small real volume (~1.5 x the branch volumes over one diameter) [S]
+initial_temperature = "650 K"
+
+[[link]]
+type = "volume"
+volume = "merge14"
+port = "primary1:right"
+
+[[link]]
+type = "volume"
+volume = "merge14"
+port = "primary4:right"
+
+[[link]]
+type = "volume"
+volume = "merge14"
+port = "secondary14:left"
+
+[[volume]]
+name = "merge23"
+volume = "0.15 L"               # merge collector: a small real volume (~1.5 x the branch volumes over one diameter) [S]
+initial_temperature = "650 K"
+
+[[link]]
+type = "volume"
+volume = "merge23"
+port = "primary2:right"
+
+[[link]]
+type = "volume"
+volume = "merge23"
+port = "primary3:right"
+
+[[link]]
+type = "volume"
+volume = "merge23"
+port = "secondary23:left"
+
+[[volume]]
+name = "collector"
+volume = "0.15 L"               # merge collector: a small real volume (~1.5 x the branch volumes over one diameter) [S]
+initial_temperature = "620 K"
+
+[[link]]
+type = "volume"
+volume = "collector"
+port = "secondary14:right"
+
+[[link]]
+type = "volume"
+volume = "collector"
+port = "secondary23:right"
+
+[[link]]
+type = "volume"
+volume = "collector"
+port = "turbine_in:left"
+
+# Turbine with its wastegate in parallel.
+[[pipe]]
+name = "turbine_in"
+length = "80 mm"
+diameter = "45 mm"
+dx = "25 mm"
+wall = "cast_iron"
+wall_thickness = "4 mm"
+initial_temperature = "900 K"
+
+[[pipe]]
+name = "turbine_feed"
+length = "60 mm"
+diameter = "40 mm"
+dx = "20 mm"
+wall = "cast_iron"
+wall_thickness = "4 mm"
+initial_temperature = "900 K"
+
+[[pipe]]
+name = "wg_pipe"
+length = "60 mm"
+diameter = "25 mm"
+dx = "20 mm"
+wall = "cast_iron"
+wall_thickness = "4 mm"
+initial_temperature = "900 K"
+
+[[link]]
+type = "junction"
+ports = ["turbine_in:right", "turbine_feed:left", "wg_pipe:left"]
+
+[[link]]
+type = "turbine"
+upstream = "turbine_feed:right"
+downstream = "downpipe:left"
+turbo = "t1"
+
+[[link]]
+type = "valve"                  # wastegate: actuator on the boost pressure
+upstream = "wg_pipe:right"
+downstream = "wg_out:left"
+diameter = "25 mm"
+sense = "ic_out:right"
+threshold = "0.7 bar"           # boost target above ambient (illustrative)
+span = "0.25 bar"
+
+[[pipe]]
+name = "downpipe"
+length = "300 mm"
+diameter = "55 mm"
+dx = "25 mm"
+wall = "steel"
+wall_thickness = "1.5 mm"
+initial_temperature = "750 K"
+
+[[pipe]]
+name = "wg_out"
+length = "60 mm"
+diameter = "25 mm"
+dx = "20 mm"
+wall = "steel"
+wall_thickness = "1.5 mm"
+initial_temperature = "750 K"
+
+[[link]]
+type = "junction"
+ports = ["downpipe:right", "wg_out:right", "front_pipe:left"]
+
+# Turbocharger of a 2 L engine (dimensions of the size class, illustrative; efficiencies [SE]).
+[[turbo]]
+name = "t1"
+compressor_tip_diameter = "60 mm"
+compressor_inducer_diameter = "44 mm"
+compressor_blades = 12          # 6 main + 6 splitter
+compressor_backsweep = "30 deg"
+compressor_exit_width = "4.5 mm"
+compressor_peak_efficiency = 0.75
+compressor_design_flow_coefficient = 0.075
+compressor_duct_length = "0.3 m"
+turbine_tip_diameter = "54 mm"
+turbine_nozzle_area = "7.0 cm2"
+turbine_peak_efficiency = 0.70
+inertia = "3e-5 kg*m2"
+bearing_friction = 1.2e-6       # N·m·s: ≈ 300 W at 150 000 rpm (illustrative)
+initial_speed = "30000 rpm"
+
+[[link]]
+type = "junction"
+ports = ["front_pipe:right", "silencer_core:left"]
+
+[[link]]
+type = "junction"
+ports = ["silencer_core:right", "tailpipe:left"]
+
+[[link]]
+type = "open"
+port = "tailpipe:right"
+track = "exhaust"
+end_correction = true
+x = "-1.60 m"
+y = "-0.30 m"
+z = "0.20 m"
+
+[cooling]
+type = "liquid"                 # liquid | air
+fan = true                      # electric fan with thermoswitch
+fan_on = "98 degC"
+fan_off = "93 degC"
+fan_air_speed = "6 m/s"
+
+[thermal]
+start = "warm"
+ambient_temperature = "25 degC"
+acceleration = 1.0
+
+[simulation]
+rate_multiplier = 2             # 96 kHz: at 48 kHz the hot, high-pressure exhaust ports sub-step with held junction faces and drain
+# Cells: 30 mm intake (~10 cells per wavelength up to ~1.2 kHz in cold air) and 40 mm exhaust
+# (~1.6 kHz in hot gas) so that the four cylinders run in real time on 4-5 cores (architecture §14).
+threads = 0                     # 0 = automatic

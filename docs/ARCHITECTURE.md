@@ -1754,3 +1754,90 @@ Source principale : G.P. Blair, *The Basic Design of Two-Stroke Engines*, SAE, 1
 - Courbe d'avance à l'injection.
 - Régulateur avec intégrale.
 - Deux temps diesel uniflux et compresseur Roots, reportés au jalon turbo.
+
+## 32. Notes d'implémentation — jalon 9 (turbo et son complet)
+
+### 32.1 Turbocompresseur [SE]
+
+- Liens de conduits `type = "compressor"` et `type = "turbine"` reliés à un `[[turbo]]`.
+- **Compresseur** : débit d'état avec l'inertie du système de compression (Greitzer 1976, modèle B),
+  dṁ/dt = (A_c/L_c)(Π p₀₁ − p₂), intégré de façon semi-implicite. Caractéristique construite depuis
+  la roue (Dixon et Hall 2014, ch. 7), en coefficient de débit φ = ṁ/(ρ₀₁U₂D₂²) et de hauteur
+  isentropique ψ = Δh_is/U₂² :
+  - travail d'Euler σ − (c_m2/U₂) tan β₂b, glissement de Wiesner (1967) σ = 1 − √cos β₂b / Z^0,7 ;
+  - rendement parabolique en φ, illustratif ;
+  - sous le pic, cubique de Moore et Greitzer (1986), raccordée en valeur et en pente. Hauteur à
+    débit nul : rotation solide entre inducteur et sortie, ψ₀ = ½(1 − D₁²/D₂²). Une première version
+    avec ψ₀ = ½ dépassait le pic et supprimait le pompage ;
+  - le gaz reçoit Δh = ψU₂²/η ; le reflux passe sans échange de travail **[S]**.
+- **Turbine** : tuyère équivalente (Watson et Janota 1982) et rendement total-statique parabolique en
+  U/c_s, d'optimum 0,7 (Dixon et Hall, ch. 8). Couple fini à l'arrêt.
+- **Arbre** : J ω̇ = τ_t − τ_c − c_b ω. L'énergie cédée par le gaz moins la variation d'énergie
+  cinétique du rotor est comptée en pertes d'arbre : le bilan ferme exactement.
+- **Vannes à commande pneumatique** (`type = "valve"`) : orifice dont l'ouverture vaut
+  (p_mesurée − p_référence − seuil)/plage, bornée à [0, 1] **[S]**, membrane quasi statique.
+  - Wastegate : pression de suralimentation contre l'ambiante.
+  - Vanne de décharge : suralimentation contre collecteur, débouchant par une bouche, donc audible.
+- **Intercooler** : volume 0D avec une conductance UA vers l'air ambiant **[S]**, pertes de charge par
+  les coefficients de liaison.
+
+### 32.2 Corrections numériques révélées par les fortes charges
+
+À 19 bar de PME, la bouffée d'échappement des cylindres suralimentés faisait diverger les conduits
+d'échappement. Trois défauts, corrigés à la source :
+
+1. **Jet de soupape supersonique** : la vitesse de face issue de la caractéristique dépassait le son
+   à faible pression de face. Elle est plafonnée à la vitesse du son, le reste de la quantité de
+   mouvement étant perdu par mélange (Borda-Carnot) **[S]**, comme pour les liens orifice et papillon.
+2. **Jonction face à un écoulement supersonique** : la loi de branche le long de la caractéristique
+   suppose une compression isentropique. En subsonique, une compression réduit le débit massique
+   (d(ρu)/(ρu) = dp/(ρa²)·(1 − a/u)). En supersonique elle l'augmente, alors que l'écoulement réel
+   forme un choc. Le débit sortant comprimé est donc borné au débit de la cellule ; la borne n'agit
+   jamais en subsonique.
+3. **Température après un grand changement** : l'inversion de T se faisait en un seul pas de Newton
+   amorcé. Elle itère maintenant jusqu'à convergence quand la première correction dépasse 5 K, par
+   exemple quand une charge fraîche froide traverse une cellule chaude.
+
+Effet sur les moteurs existants : aucun au troisième chiffre (4 cylindres 13,54 bar, monocylindre
+11,92 bar, deux temps 8,55 bar).
+
+Les conduits d'échappement du preset turbo ont 4 cellules : avec 2 cellules, la face de soupape et
+la jonction agissent sur les mêmes cellules et se renforcent. Le preset tourne à 96 kHz : à 48 kHz,
+ces conduits feraient des sous-pas avec des faces de jonction figées.
+
+### 32.3 Preset `inline4_4t_si_turbo.toml`
+
+- Le 4 cylindres de 2,0 L, avec :
+  - taux de compression 9,5, octane 98 ;
+  - compresseur Ø 60 mm, 12 aubes, recul de 30° ; turbine Ø 54 mm, tuyère de 7 cm² ;
+  - intercooler de 4 L, UA 180 W/K ;
+  - wastegate de 25 mm (seuil 0,7 bar) ; vanne de décharge de 28 mm.
+  Dimensions de la classe de taille, illustratives.
+- **À 4000 tr/min pleine charge** : turbo à 119 000 tr/min, rapport de pression 1,94, wastegate
+  ouverte à 20 %, rendement volumétrique 1,66, PME 16 à 19 bar.
+  - Le preset tourne en limite de cliquetis : Douaud-Eyzat prédit un cliquetis tardif (25 à 45°
+    après le PMH) même avec 10° d'avance. Faute de données, cette corrélation n'a pas pu être jugée
+    sous suralimentation.
+- **Au lâcher du papillon** :
+  - la vanne de décharge de 28 mm s'ouvre en grand et le débit du compresseur reste positif ;
+  - sans elle, il s'inverse : le pompage émerge ;
+  - avec une vanne de 20 mm, le compresseur pompait encore.
+- Masse et énergie conservées à 10⁻¹² près, énergie du rotor et chaleur de l'intercooler comprises.
+- Coût : 0,36 fois le temps réel à 96 kHz sur une machine chargée.
+
+### 32.4 Son
+
+- La décharge de la vanne de décharge et la wastegate sont entendues par les bouches et
+  l'échappement, sans modèle ajouté.
+- **Sifflement du compresseur** [SE, désactivable] : raie à Z·N/60 dont la phase est intégrée depuis
+  la vitesse simulée. Puissance acoustique η_ac P_c avec η_ac = 10⁻⁶, réglage de niveau **sans source
+  vérifiée**. Rayonnée en monopôle depuis la bouche d'admission, sur une piste « turbo ». Non
+  représentés : raies de la turbine, bruit de « scie » au-delà de Mach 1 en bout d'aube, bruit large
+  bande.
+
+### 32.5 Non représenté
+
+- Cartes de compresseur et de turbine mesurées (import CSV).
+- Turbine à géométrie variable.
+- Masses thermiques des carters de turbo et du faisceau d'intercooler.
+- Décrochage tournant.

@@ -24,12 +24,26 @@ fn branch(e: &EndState, p: f64) -> (f64, f64) {
 
 /// [`branch`] plus the derivative `dṁ/dp` of the branch mass flow (closed form: with `u = 2a/(γ−1) − R`,
 /// `ρ ∝ p^(1/γ)` and `a ∝ p^((γ−1)/2γ)`, `d(ρuA)/dp = ρ(u + a)A/(γp)`).
+///
+/// Compression limit: gas leaving the pipe cannot be drawn out faster than it arrives, `|ṁ| ≤ ρ|u|A`
+/// of the end cell, when the face is compressed (`p > p_end`). Along the outgoing characteristic a
+/// compression lowers the mass flux of a subsonic outflow (`d(ρu)/(ρu) = dp/(ρa²)·(1 − a/u)`), so the
+/// limit never acts there; for a supersonic outflow the isentropic law would raise it, while the real
+/// flow forms a shock that moves into the pipe. Without the limit a cold, fast parcel (fresh charge
+/// blown through to the exhaust of a boosted engine) was drained out of its cell in a few steps.
 #[inline]
 pub(super) fn branch_d(e: &EndState, p: f64) -> (f64, f64, f64) {
     let g = e.gamma;
     let (a, rho) = isentropic_pair(e.sound_speed(), e.rho, e.p, p, g);
     let u = 2.0 * a / (g - 1.0) - outgoing_invariant(e);
-    (rho * u * e.area, u, rho * (u + a) * e.area / (g * p))
+    let m = rho * u * e.area;
+    if p > e.p && m < 0.0 {
+        let cap = e.rho * e.u_in.min(0.0) * e.area;
+        if m < cap {
+            return (cap, cap / (rho * e.area), 0.0);
+        }
+    }
+    (m, u, rho * (u + a) * e.area / (g * p))
 }
 
 /// Root of `Σ ṁ_k(p) = 0` by safeguarded Newton iteration from `p0` (the sum increases with `p`);
@@ -51,6 +65,9 @@ fn newton_root(ends: &[EndState], p0: f64) -> Option<f64> {
             hi = p;
         } else {
             lo = p;
+        }
+        if df <= 0.0 {
+            return None;
         }
         let mut pn = p - f / df;
         if !(pn > lo && pn < hi) {

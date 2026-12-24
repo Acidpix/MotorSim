@@ -11,7 +11,7 @@
 //! Every flux is computed once and applied to both sides, so mass, energy and species are conserved
 //! to round-off; only open ends (atmosphere) and walls exchange with the outside.
 
-use super::ducts::{DuctFriction, DuctHeat, DuctLink, DuctSystem, PerforateTarget, PortRef};
+use super::ducts::{DuctFriction, DuctHeat, DuctLink, DuctSystem, PerforateTarget, PortRef, Sense};
 use crate::flow::face::{End, EndState, FaceFlux, VolumeState};
 use crate::flow::valve::ValveKind;
 use crate::network::{self, OpenEnd, Throttle, Volume0D};
@@ -105,6 +105,14 @@ pub struct DuctRuntime {
     pub flame_limits: Option<(f64, f64)>,
     /// Link using each pipe end (left, right).
     port_link: Vec<[usize; 2]>,
+    /// Turbochargers, in the order of `sys.turbos`.
+    pub turbos: Vec<TurboState>,
+    /// Energy lost by the turbocharger shafts (bearing friction, with the integration residual that
+    /// closes the shaft energy balance exactly), J.
+    pub turbo_loss: f64,
+    /// Opening fraction of each pressure-actuated valve link (0 for other links).
+    pub valve_opening: Vec<f64>,
+    p_amb: f64,
     ends: Vec<[EndState; 2]>,
     flux: Vec<[FaceFlux; 2]>,
     vol_state: Vec<VolumeState>,
@@ -159,14 +167,34 @@ struct LinkOut {
     volume: FaceFlux,
     /// Flux into the pipe through an open end.
     boundary: FaceFlux,
-    /// Solver state carried to the next step (air filter: mass flow, warm start).
+    /// Solver state carried to the next step (air filter: mass flow, warm start; compressor: mass
+    /// flow).
     state: f64,
+    /// Power given to the gas by a turbomachine (compressor > 0, turbine < 0), W.
+    power: f64,
+    /// Torque on the turbocharger shaft (turbine > 0, compressor < 0), N·m.
+    torque: f64,
+    /// Compressor pressure ratio of the characteristic.
+    ratio: f64,
 }
 
 impl Default for LinkOut {
     fn default() -> Self {
-        LinkOut { volume: FaceFlux::zero(), boundary: FaceFlux::zero(), state: 0.0 }
+        LinkOut { volume: FaceFlux::zero(), boundary: FaceFlux::zero(), state: 0.0, power: 0.0, torque: 0.0, ratio: 1.0 }
     }
+}
+
+/// Live state of a turbocharger.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TurboState {
+    /// Shaft speed, rad/s.
+    pub omega: f64,
+    /// Compressor mass flow, kg/s.
+    pub mdot_compressor: f64,
+    /// Compressor pressure ratio of the characteristic at the last step.
+    pub pressure_ratio: f64,
+    /// Compressor and turbine powers of the last step (to / from the gas), W.
+    pub power: [f64; 2],
 }
 
 #[derive(Clone, Copy)]
@@ -290,8 +318,17 @@ impl DuctRuntime {
                 Pipe::new(&spec, gas, p_amb, d.initial_temperature, y)
             })
             .collect();
-        let volumes: Vec<Volume0D> =
-            sys.volumes.iter().map(|v| Volume0D::new(gas, v.volume, p_amb, v.initial_temperature, y_fresh)).collect();
+        let volumes: Vec<Volume0D> = sys
+            .volumes
+            .iter()
+            .map(|v| {
+                let mut vol = Volume0D::new(gas, v.volume, p_amb, v.initial_temperature, y_fresh);
+                // Intercooler-like volumes exchange with ambient air through their conductance **[S]**.
+                vol.wall_ha = v.heat_conductance;
+                vol.wall_temperature = t_amb;
+                vol
+            })
+            .collect();
         let mut mouths = Vec::new();
         let mut open = Vec::new();
         let mut throttles = Vec::new();
@@ -313,6 +350,7 @@ impl DuctRuntime {
         }
         let n = pipes.len();
         let n_volumes = volumes.len();
+        let turbos0: Vec<TurboState> = sys.turbos.iter().map(|t| TurboState { omega: t.initial_speed, ..Default::default() }).collect();
         let sys_links_len = sys.links.len();
         let mut rt = DuctRuntime {
             ends: pipes.iter().map(|p| [p.end_state(End::Left), p.end_state(End::Right)]).collect(),
@@ -344,6 +382,10 @@ impl DuctRuntime {
             volume_flames: vec![VolumeFlame::default(); n_volumes],
             flame_limits: None,
             port_link: Vec::new(),
+            turbos: turbos0,
+            turbo_loss: 0.0,
+            valve_opening: vec![0.0; sys_links_len],
+            p_amb,
             open,
             throttles,
             link_out: vec![LinkOut::default(); sys_links_len],
@@ -401,7 +443,12 @@ impl DuctRuntime {
         for l in &sys.links {
             match l {
                 DuctLink::Junction { ports } => groups.push(ports.iter().map(|p| p.pipe).collect()),
-                DuctLink::Throttle { a, b, .. } | DuctLink::Orifice { a, b, .. } | DuctLink::Filter { a, b, .. } => groups.push(vec![a.pipe, b.pipe]),
+                DuctLink::Throttle { a, b, .. }
+                | DuctLink::Orifice { a, b, .. }
+                | DuctLink::Filter { a, b, .. }
+                | DuctLink::Compressor { a, b, .. }
+                | DuctLink::Turbine { a, b, .. }
+                | DuctLink::Valve { a, b, .. } => groups.push(vec![a.pipe, b.pipe]),
                 _ => {}
             }
         }
@@ -466,7 +513,7 @@ impl DuctRuntime {
 
     /// Flux of link `li` from the frozen states, written into `flux` (raw, one pipe end per entry
     /// owned by this link); returns the link's contributions to the volumes and the boundary.
-    fn link_flux(&self, gas: &GasModel, li: usize, flux: FluxPtr, prev: &LinkOut) -> LinkOut {
+    fn link_flux(&self, gas: &GasModel, li: usize, flux: FluxPtr, prev: &LinkOut, dt: f64) -> LinkOut {
         let ends = &self.ends;
         let end = |p: &PortRef| &ends[p.pipe][idx(p.end)];
         // SAFETY: each pipe end is used by exactly one link (validated), so links write disjoint
@@ -516,6 +563,38 @@ impl DuctRuntime {
             DuctLink::Filter { a, b, filter } => {
                 let (fa, fb, m) = network::air_filter_between_from(gas, filter, end(a), end(b), prev.state);
                 out.state = m;
+                put(a, fa);
+                put(b, fb);
+            }
+            DuctLink::Compressor { a, b, turbo } => {
+                let c = &self.sys.turbos[*turbo].compressor;
+                let r = network::compressor_between(gas, c, end(a), end(b), self.turbos[*turbo].omega, prev.state, dt);
+                out.state = r.mdot;
+                out.power = r.power;
+                let w = self.turbos[*turbo].omega;
+                out.torque = if w > 1e-9 { -r.power / w } else { 0.0 };
+                out.ratio = r.pressure_ratio;
+                put(a, r.into_a);
+                put(b, r.into_b);
+            }
+            DuctLink::Turbine { a, b, turbo } => {
+                let t = &self.sys.turbos[*turbo].turbine;
+                let r = network::turbine_between(gas, t, end(a), end(b), self.turbos[*turbo].omega);
+                out.power = -r.power;
+                out.torque = r.torque;
+                put(a, r.into_a);
+                put(b, r.into_b);
+            }
+            DuctLink::Valve { a, b, diameter, cd, sense, reference, threshold, span } => {
+                let read = |s: &Sense| match s {
+                    Sense::Port(p) => end(p).p,
+                    Sense::Volume(v) => self.vol_state[*v].p,
+                };
+                let p_ref = reference.as_ref().map(read).unwrap_or(self.p_amb);
+                let open = ((read(sense) - p_ref - threshold) / span).clamp(0.0, 1.0);
+                out.state = open;
+                let cd_area = recovered_area(open * cd * std::f64::consts::PI * diameter * diameter / 4.0, end(a).area.min(end(b).area));
+                let (fa, fb) = if cd_area > 0.0 { network::orifice_between(gas, cd_area, end(a), end(b)) } else { (network::closed_end(end(a)), network::closed_end(end(b))) };
                 put(a, fa);
                 put(b, fb);
             }
@@ -617,7 +696,7 @@ impl DuctRuntime {
         }
         // SAFETY: job `j` owns `link_out[k]` (`link_order` is a permutation).
         let slot = unsafe { &mut *st.link_ptr.get().add(k) };
-        *slot = self.link_flux(gas, k, st.flux_ptr, slot);
+        *slot = self.link_flux(gas, k, st.flux_ptr, slot, dt);
     }
 
     /// Ends a step: valve fluxes, pipe steps with their new end states (in parallel), then the volumes
@@ -730,6 +809,39 @@ impl DuctRuntime {
         for (v, f) in self.volumes.iter_mut().zip(&self.vol_net) {
             v.apply(dt, f);
         }
+        // Turbocharger shafts: J ω̇ = Σ torques − c_b ω (explicit); the energy given by the gas minus the
+        // change of rotor kinetic energy is booked as shaft loss, so the balance closes exactly.
+        for (ti, ts) in self.turbos.iter_mut().enumerate() {
+            let spec = &self.sys.turbos[ti];
+            let (mut torque, mut gas_power, mut pc, mut pt) = (0.0, 0.0, 0.0, 0.0);
+            for (li, l) in self.sys.links.iter().enumerate() {
+                match l {
+                    DuctLink::Compressor { turbo, .. } if *turbo == ti => {
+                        torque += link_out[li].torque;
+                        gas_power += link_out[li].power;
+                        pc = link_out[li].power;
+                        ts.mdot_compressor = link_out[li].state;
+                        ts.pressure_ratio = link_out[li].ratio;
+                    }
+                    DuctLink::Turbine { turbo, .. } if *turbo == ti => {
+                        torque += link_out[li].torque;
+                        gas_power += link_out[li].power;
+                        pt = -link_out[li].power;
+                    }
+                    _ => {}
+                }
+            }
+            let w0 = ts.omega;
+            let w1 = (w0 + dt * (torque - spec.bearing * w0) / spec.inertia).max(0.0);
+            self.turbo_loss += -gas_power * dt - 0.5 * spec.inertia * (w1 * w1 - w0 * w0);
+            ts.omega = w1;
+            ts.power = [pc, pt];
+        }
+        for (li, l) in self.sys.links.iter().enumerate() {
+            if matches!(l, DuctLink::Valve { .. }) {
+                self.valve_opening[li] = link_out[li].state;
+            }
+        }
         if let Some(lim) = self.flame_limits {
             for (vf, v) in self.volume_flames.iter_mut().zip(self.volumes.iter_mut()) {
                 vf.step(v, gas, dt, lim);
@@ -770,7 +882,12 @@ impl DuctRuntime {
                     enter(*q, pipes, flames);
                 }
             }
-            DuctLink::Throttle { a, b, .. } | DuctLink::Orifice { a, b, .. } | DuctLink::Filter { a, b, .. } => {
+            DuctLink::Throttle { a, b, .. }
+            | DuctLink::Orifice { a, b, .. }
+            | DuctLink::Filter { a, b, .. }
+            | DuctLink::Compressor { a, b, .. }
+            | DuctLink::Turbine { a, b, .. }
+            | DuctLink::Valve { a, b, .. } => {
                 enter(if *a == from { *b } else { *a }, pipes, flames);
             }
             DuctLink::Volume { volume, .. } => {
@@ -895,15 +1012,18 @@ impl DuctRuntime {
         self.pipes.iter().map(Pipe::energy).sum::<f64>() + self.volumes.iter().map(Volume0D::energy).sum::<f64>()
     }
 
-    /// Energy stored in the pipe walls plus heat lost to ambient and heat not yet applied, J.
+    /// Energy stored in the pipe walls plus heat lost to ambient and heat not yet applied, plus the
+    /// turbocharger rotor kinetic energy and shaft losses and the heat given by the volumes, J.
     /// For head ports only the heat not yet taken by the engine counts (their wall belongs to the
     /// engine thermal model).
     pub fn wall_side_energy(&self) -> f64 {
-        self.pipes
+        let shafts: f64 = self.turbos.iter().zip(&self.sys.turbos).map(|(t, s)| 0.5 * s.inertia * t.omega * t.omega).sum();
+        let volumes: f64 = self.volumes.iter().map(|v| v.heat_out).sum();
+        shafts + self.turbo_loss + volumes + self.pipes
             .iter()
             .zip(&self.sys.pipes)
             .map(|(p, d)| if d.head_port.is_some() { p.pending_wall_heat() } else { p.wall_energy() + p.heat_to_ambient() + p.pending_wall_heat() })
-            .sum()
+            .sum::<f64>()
     }
 }
 

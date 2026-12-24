@@ -111,6 +111,8 @@ mod tests {
             throttle: 0.4,
             ignition: true,
             advance_deg: 20.0,
+            turbos: Vec::new(),
+            valves: Vec::new(),
             ..Default::default()
         }
     }

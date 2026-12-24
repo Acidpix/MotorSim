@@ -124,6 +124,8 @@ pub struct DuctVolume {
     pub volume: f64,
     /// Initial temperature, K.
     pub initial_temperature: f64,
+    /// Heat conductance of the walls to ambient air, W/K (intercooler `UA`; 0 = adiabatic).
+    pub heat_conductance: f64,
 }
 
 /// A pipe end.
@@ -211,6 +213,54 @@ pub enum DuctLink {
         /// Element.
         filter: AirFilter,
     },
+    /// Compressor of turbocharger `turbo` from the inlet end `a` to the outlet end `b`.
+    Compressor {
+        /// Inlet pipe end.
+        a: PortRef,
+        /// Outlet pipe end.
+        b: PortRef,
+        /// Index in [`DuctSystem::turbos`].
+        turbo: usize,
+    },
+    /// Turbine of turbocharger `turbo` from the inlet end `a` to the outlet end `b`.
+    Turbine {
+        /// Inlet pipe end.
+        a: PortRef,
+        /// Outlet pipe end.
+        b: PortRef,
+        /// Index in [`DuctSystem::turbos`].
+        turbo: usize,
+    },
+    /// Pressure-actuated valve (wastegate, blow-off valve) between two pipe ends: an orifice whose
+    /// opening fraction is `clamp((p_sense − p_reference − threshold)/span, 0, 1)` (diaphragm against a
+    /// preloaded spring, quasi-static **[S]**).
+    Valve {
+        /// Upstream pipe end.
+        a: PortRef,
+        /// Downstream pipe end.
+        b: PortRef,
+        /// Full-open diameter, m.
+        diameter: f64,
+        /// Discharge coefficient.
+        cd: f64,
+        /// Pressure acting on the diaphragm.
+        sense: Sense,
+        /// Pressure on the other side of the diaphragm (`None`: ambient).
+        reference: Option<Sense>,
+        /// Pressure difference at which the valve starts to open, Pa.
+        threshold: f64,
+        /// Further pressure difference to open fully, Pa.
+        span: f64,
+    },
+}
+
+/// Where a valve actuator reads a pressure.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Sense {
+    /// A pipe end (its frozen end pressure).
+    Port(PortRef),
+    /// A 0D volume.
+    Volume(usize),
 }
 
 /// What the outside of a perforated section opens onto.
@@ -246,6 +296,8 @@ pub struct DuctSystem {
     pub links: Vec<DuctLink>,
     /// Perforated sections.
     pub perforates: Vec<DuctPerforate>,
+    /// Turbochargers.
+    pub turbos: Vec<crate::network::Turbocharger>,
 }
 
 fn invalid(key: &str, msg: impl Into<String>) -> PresetError {
@@ -343,13 +395,51 @@ impl DuctSystem {
                 name: v.string("name").map_err(|_| PresetError::Missing(format!("volume[{i}].name")))?,
                 volume: v.quantity("volume", Dim::Volume)?,
                 initial_temperature: v.quantity_or("initial_temperature", Dim::Temperature, ambient_temperature)?,
+                heat_conductance: v.quantity_or("heat_conductance", Dim::ThermalConductance, 0.0)?,
+            });
+        }
+        for (i, tb) in t.tables("turbo")?.iter().enumerate() {
+            let key = |k: &str| format!("turbo[{i}].{k}");
+            let rpm = std::f64::consts::TAU / 60.0;
+            sys.turbos.push(crate::network::Turbocharger {
+                name: tb.string("name").map_err(|_| PresetError::Missing(key("name")))?,
+                compressor: crate::network::Compressor {
+                    tip_diameter: tb.quantity("compressor_tip_diameter", Dim::Length)?,
+                    blades: tb.number("compressor_blades")?,
+                    backsweep: tb.quantity("compressor_backsweep", Dim::Angle)?,
+                    exit_width: tb.quantity("compressor_exit_width", Dim::Length)?,
+                    eta_max: tb.number("compressor_peak_efficiency")?,
+                    design_flow_coefficient: tb.number("compressor_design_flow_coefficient")?,
+                    inducer_diameter: tb.quantity("compressor_inducer_diameter", Dim::Length)?,
+                    duct_length: tb.quantity_or("compressor_duct_length", Dim::Length, 0.3)?,
+                },
+                turbine: crate::network::Turbine {
+                    tip_diameter: tb.quantity("turbine_tip_diameter", Dim::Length)?,
+                    nozzle_area: tb.quantity("turbine_nozzle_area", Dim::Area)?,
+                    eta_max: tb.number("turbine_peak_efficiency")?,
+                },
+                inertia: tb.quantity("inertia", Dim::Inertia)?,
+                bearing: tb.number_or("bearing_friction", 0.0)?,
+                initial_speed: tb.quantity_or("initial_speed", Dim::AngularVelocity, 30_000.0 * rpm)?,
             });
         }
         for (i, l) in t.tables("link")?.iter().enumerate() {
             let key = |k: &str| format!("link[{i}].{k}");
             let port = |k: &str| -> Result<PortRef, PresetError> { sys.port(&l.string(k).map_err(|_| PresetError::Missing(key(k)))?, &key(k)) };
             // "ports": the two-stroke equivalent of "valves" (intake = crankcase inlet, exhaust = exhaust port).
-            let kinds = ["open", "closed", "valves", "ports", "junction", "volume", "throttle", "orifice", "filter"];
+            let kinds = ["open", "closed", "valves", "ports", "junction", "volume", "throttle", "orifice", "filter", "compressor", "turbine", "valve"];
+            let turbo = |k: &str| -> Result<usize, PresetError> {
+                let name = l.string(k).map_err(|_| PresetError::Missing(key(k)))?;
+                sys.turbos.iter().position(|t| t.name == name).ok_or_else(|| invalid(&key(k), format!("unknown turbo '{name}'")))
+            };
+            let sense = |k: &str| -> Result<Sense, PresetError> {
+                let v = l.string(k).map_err(|_| PresetError::Missing(key(k)))?;
+                if let Some(vi) = sys.volumes.iter().position(|x| x.name == v) {
+                    Ok(Sense::Volume(vi))
+                } else {
+                    Ok(Sense::Port(sys.port(&v, &key(k))?))
+                }
+            };
             let link = match l.choice("type", &kinds)?.as_str() {
                 "open" => DuctLink::Open {
                     port: port("port")?,
@@ -389,6 +479,18 @@ impl DuctSystem {
                         .ok_or_else(|| invalid(&key("volume"), format!("unknown volume '{name}'")))?;
                     DuctLink::Volume { volume, port: port("port")?, loss: l.number_or("loss", 0.0)? }
                 }
+                "compressor" => DuctLink::Compressor { a: port("upstream")?, b: port("downstream")?, turbo: turbo("turbo")? },
+                "turbine" => DuctLink::Turbine { a: port("upstream")?, b: port("downstream")?, turbo: turbo("turbo")? },
+                "valve" => DuctLink::Valve {
+                    a: port("upstream")?,
+                    b: port("downstream")?,
+                    diameter: l.quantity("diameter", Dim::Length)?,
+                    cd: l.number_or("cd", 0.61)?,
+                    sense: sense("sense")?,
+                    reference: if l.has("reference") { Some(sense("reference")?) } else { None },
+                    threshold: l.quantity("threshold", Dim::Pressure)?,
+                    span: l.quantity("span", Dim::Pressure)?.max(1.0),
+                },
                 "orifice" => DuctLink::Orifice {
                     a: port("upstream")?,
                     b: port("downstream")?,
@@ -482,7 +584,12 @@ impl DuctSystem {
         match link {
             DuctLink::Valves { port, .. } | DuctLink::Open { port, .. } | DuctLink::Closed { port } | DuctLink::Volume { port, .. } => vec![*port],
             DuctLink::Junction { ports } => ports.clone(),
-            DuctLink::Throttle { a, b, .. } | DuctLink::Orifice { a, b, .. } | DuctLink::Filter { a, b, .. } => vec![*a, *b],
+            DuctLink::Throttle { a, b, .. }
+            | DuctLink::Orifice { a, b, .. }
+            | DuctLink::Filter { a, b, .. }
+            | DuctLink::Compressor { a, b, .. }
+            | DuctLink::Turbine { a, b, .. }
+            | DuctLink::Valve { a, b, .. } => vec![*a, *b],
         }
     }
 

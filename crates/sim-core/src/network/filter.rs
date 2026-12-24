@@ -78,7 +78,7 @@ impl AirFilter {
 
 /// Face pressure of a pipe end for a given mass flow into the pipe (inverse of the characteristic
 /// branch law, safeguarded Newton; the branch flow increases with the face pressure).
-fn face_pressure(e: &EndState, target: f64) -> f64 {
+pub(crate) fn face_pressure(e: &EndState, target: f64) -> f64 {
     let (mut lo, mut hi) = (0.0_f64, f64::INFINITY);
     let mut p = e.p;
     for _ in 0..40 {

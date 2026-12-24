@@ -84,6 +84,11 @@ impl SimModel for EngineModel {
                     .collect()
             },
             bores: vec![self.engine.cfg.kin.bore.si(); self.engine.n_cylinders()],
+            turbos: {
+                // Compressor noise leaves through the intake: radiated from the first intake mouth.
+                let intake = mouths.iter().find(|m| m.track == "intake").or(mouths.first()).map(|m| m.position).unwrap_or([0.0; 3]);
+                self.engine.ducts.as_ref().map(|d| d.sys.turbos.iter().map(|t| (t.compressor.blades, intake)).collect()).unwrap_or_default()
+            },
         }
     }
 
@@ -125,6 +130,10 @@ impl SimModel for EngineModel {
             }
         }
         frame.omega = self.engine.omega();
+        frame.turbos.clear();
+        if let Some(d) = self.engine.ducts.as_ref() {
+            frame.turbos.extend(d.turbos.iter().map(|t| if stopped { (0.0, 0.0) } else { (t.omega, t.power[0]) }));
+        }
         if self.engine.cycles != self.trace_cycle {
             self.trace_cycle = self.engine.cycles;
             self.trace = Arc::new(self.engine.last_trace.clone());

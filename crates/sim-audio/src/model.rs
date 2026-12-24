@@ -55,6 +55,8 @@ pub struct SourceLayout {
     pub cylinders: Vec<[f64; 3]>,
     /// Bore of each cylinder, m (piston area for the gas force).
     pub bores: Vec<f64>,
+    /// Turbocharger compressors: blade count and radiation position (intake mouth), m.
+    pub turbos: Vec<(f64, [f64; 3])>,
 }
 
 /// Physical quantities of one internal step.
@@ -68,6 +70,8 @@ pub struct AcousticFrame {
     pub impacts: Vec<Impact>,
     /// Crank speed, rad/s (for speed-dependent models such as order tracking in the UI).
     pub omega: f64,
+    /// Each turbocharger: shaft speed (rad/s) and compressor power (W).
+    pub turbos: Vec<(f64, f64)>,
 }
 
 /// Turns acoustic frames into microphone pressure.

@@ -188,6 +188,10 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
             r.push(p(&format!("volume.{}.volume", v.name), "Conduits", &format!("{} : volume", v.name), "L", 1e3, 0.05e-3, 100e-3, Rebuild, "Volume de la chambre."));
         }
         for l in &d.links {
+            if let crate::engine::ducts::DuctLink::Valve { a, .. } = l {
+                let name = &d.pipes[a.pipe].name;
+                r.push(p(&format!("valve.{name}.threshold"), "Turbo", &format!("Seuil d'ouverture ({name})"), "bar", 1e-5, 0.0, 3e5, Rebuild, "Différence de pression à laquelle la vanne commence à s'ouvrir (wastegate : pression de suralimentation visée ; décharge : écart suralimentation − collecteur)."));
+            }
             if let crate::engine::ducts::DuctLink::Orifice { a, .. } = l {
                 let name = &d.pipes[a.pipe].name;
                 r.push(p(&format!("orifice.{name}.diameter"), "Conduits", &format!("Restriction après {name}"), "mm", 1e3, 2e-3, 200e-3, Rebuild, "Diamètre de la restriction fixe (silencieux, chicane)."));
@@ -272,6 +276,13 @@ pub fn get(cfg: &EngineConfig, id: &str) -> Option<f64> {
                     let i = d.pipes.iter().position(|p| p.name == name)?;
                     d.links.iter().find_map(|l| match l {
                         crate::engine::ducts::DuctLink::Orifice { a, diameter, .. } if a.pipe == i => Some(*diameter),
+                        _ => None,
+                    })?
+                }
+                ("valve", "threshold") => {
+                    let i = d.pipes.iter().position(|p| p.name == name)?;
+                    d.links.iter().find_map(|l| match l {
+                        crate::engine::ducts::DuctLink::Valve { a, threshold, .. } if a.pipe == i => Some(*threshold),
                         _ => None,
                     })?
                 }
@@ -471,6 +482,16 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
                         }
                     }
                 }
+                ("valve", "threshold") => {
+                    let i = d.pipes.iter().position(|p| p.name == name).ok_or("unknown pipe")?;
+                    for l in &mut d.links {
+                        if let crate::engine::ducts::DuctLink::Valve { a, threshold, .. } = l {
+                            if a.pipe == i {
+                                *threshold = v.max(0.0);
+                            }
+                        }
+                    }
+                }
                 _ => return Err(format!("unknown parameter '{id}'")),
             }
         }
@@ -551,6 +572,13 @@ mod tests {
         assert!(set(&mut c.clone(), "fuel_system.main_jet", 1e-3).is_err());
         let pfi = EngineConfig::from_toml(include_str!("../../../presets/inline4_4t_si.toml")).unwrap();
         assert!(registry(&pfi).iter().any(|p| p.id == "fuel_system.start_of_injection"));
+        // Turbo: valve thresholds.
+        let tb = EngineConfig::from_toml(include_str!("../../../presets/inline4_4t_si_turbo.toml")).unwrap();
+        let rt = registry(&tb);
+        assert!((get(&tb, "valve.wg_pipe.threshold").unwrap() - 0.7e5).abs() < 1e-6);
+        for p in &rt {
+            assert!(get(&tb, &p.id).unwrap_or_else(|| panic!("get {}", p.id)).is_finite(), "{}", p.id);
+        }
         // Diesel: no spark parameters, combustion and quantity parameters instead.
         let dsl = EngineConfig::from_toml(include_str!("../../../presets/single_cylinder_4t_diesel.toml")).unwrap();
         let rd = registry(&dsl);

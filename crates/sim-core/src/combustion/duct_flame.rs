@@ -353,7 +353,12 @@ mod tests {
         fl.spawn_at_end(End::Left, 0.5, p.dx());
         let dt = 1e-5;
         let mut steps = 0;
-        while !fl.fronts.is_empty() && steps < 200_000 {
+        // Until the fronts are gone, then long enough for the compressed end gas to autoignite.
+        let mut extra = 20_000;
+        while (!fl.fronts.is_empty() || extra > 0) && steps < 200_000 {
+            if fl.fronts.is_empty() {
+                extra -= 1;
+            }
             let ends = [p.end_state(End::Left), p.end_state(End::Right)];
             let (l, r) = (crate::network::closed_end(&ends[0]), crate::network::closed_end(&ends[1]));
             p.step(&gas, dt, &l, &r);

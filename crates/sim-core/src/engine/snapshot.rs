@@ -254,6 +254,11 @@ pub struct EngineSnapshot {
     pub advance_deg: f64,
     /// Number of completed cycles.
     pub cycles: usize,
+    /// Turbochargers: shaft speed (rad/s), compressor pressure ratio and mass flow (kg/s), compressor
+    /// and turbine powers (W).
+    pub turbos: Vec<(f64, f64, f64, [f64; 2])>,
+    /// Opening fraction of the pressure-actuated valves (wastegate, blow-off), with their pipe name.
+    pub valves: Vec<(String, f64)>,
     /// Last completed cycle.
     pub last_cycle: Option<CycleResult>,
 }
@@ -332,6 +337,9 @@ impl Engine {
                             DuctLink::Throttle { a, b, .. } => LinkGeom::Throttle { a: port(a), b: port(b) },
                             DuctLink::Orifice { a, b, .. } => LinkGeom::Orifice { a: port(a), b: port(b) },
                             DuctLink::Filter { a, b, .. } => LinkGeom::Filter { a: port(a), b: port(b) },
+                            DuctLink::Compressor { a, b, .. } | DuctLink::Turbine { a, b, .. } | DuctLink::Valve { a, b, .. } => {
+                                LinkGeom::Orifice { a: port(a), b: port(b) }
+                            }
                         })
                         .collect()
                 })
@@ -429,6 +437,22 @@ impl Engine {
             ignition: self.ignition,
             advance_deg: self.cfg.effective_advance(self.omega()).to_degrees(),
             cycles: self.cycles,
+            turbos: self.ducts.as_ref().map(|d| d.turbos.iter().map(|t| (t.omega, t.pressure_ratio, t.mdot_compressor, t.power)).collect()).unwrap_or_default(),
+            valves: self
+                .ducts
+                .as_ref()
+                .map(|d| {
+                    d.sys
+                        .links
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(li, l)| match l {
+                            super::ducts::DuctLink::Valve { a, .. } => Some((d.sys.pipes[a.pipe].name.clone(), d.valve_opening[li])),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             last_cycle: self.last_cycle.clone(),
         }
     }

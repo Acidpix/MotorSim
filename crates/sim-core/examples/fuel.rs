@@ -41,6 +41,20 @@ fn main() {
         }
         let r = e.run_cycles(1).expect("run").expect("result");
         let phi = if r.air_mass > 0.0 { r.fuel_mass / r.air_mass * afr } else { 0.0 };
+        if let Some(d) = e.ducts.as_ref() {
+            for t in &d.turbos {
+                let wg: Vec<String> = d.valve_opening.iter().filter(|v| **v > 0.0).map(|v| format!("{v:.2}")).collect();
+                println!(
+                    "      turbo {:.0} rpm, PR {:.2}, mdot {:.3} kg/s, P_c {:.1} kW, P_t {:.1} kW, valves open {:?}",
+                    t.omega * 60.0 / std::f64::consts::TAU,
+                    t.pressure_ratio,
+                    t.mdot_compressor,
+                    t.power[0] / 1e3,
+                    t.power[1] / 1e3,
+                    wg
+                );
+            }
+        }
         println!(
             "{:5} {:7.2} {:6.3} {:7.3} {:8} {:10.3} {:10.3} {:6.3} {:6.3} {:6.1} {:7.1} {:>6} {:6.0} {:6.2} {:6.0}",
             k,

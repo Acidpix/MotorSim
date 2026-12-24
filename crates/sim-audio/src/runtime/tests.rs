@@ -30,7 +30,7 @@ impl SimModel for Dummy {
         DT
     }
     fn layout(&self) -> SourceLayout {
-        SourceLayout { mouths: vec![("out".into(), [0.0; 3])], cylinders: vec![], bores: vec![] }
+        SourceLayout { mouths: vec![("out".into(), [0.0; 3])], cylinders: vec![], bores: vec![], turbos: vec![] }
     }
     fn step(&mut self, frame: &mut AcousticFrame) {
         self.n += 1;

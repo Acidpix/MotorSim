@@ -195,6 +195,16 @@ impl App {
             ui.label("Avance utilisée");
             ui.label(format!("{:.1}° avant PMH", s.advance_deg));
             ui.end_row();
+            for (k, (w, pr, m, pw)) in s.turbos.iter().enumerate() {
+                ui.label(format!("Turbo {}", k + 1));
+                ui.label(format!("{:.0} tr/min · Π {:.2} · {:.0} g/s · {:.1}/{:.1} kW", w * RPM, pr, m * 1e3, pw[0] / 1e3, pw[1] / 1e3));
+                ui.end_row();
+            }
+            for (name, open) in &s.valves {
+                ui.label(format!("Vanne {name}"));
+                ui.label(format!("{:.0} % ouverte", open * 100.0));
+                ui.end_row();
+            }
             ui.label("Cycles");
             ui.label(s.cycles.to_string());
             ui.end_row();

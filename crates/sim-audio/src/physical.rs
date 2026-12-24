@@ -33,7 +33,14 @@
 //!    windowed-sinc kernel and fed to the same mode transfer (own state, own track). The scale is
 //!    `impact_gain` (default 1, to verify).
 //!
-//! Tracks: one per distinct mouth name, then `"jet"`, `"structure"`, `"mechanical"`. Output rate 48 kHz
+//! 7. **Turbocharger compressor tone** **[SE]**: a tone at the blade-passing frequency `Z N/60`, its
+//!    phase integrated from the simulated shaft speed, radiating an acoustic power
+//!    `W = η_ac P_c` (fraction `η_ac` of the compressor power, default 1e-6, **no checked source**:
+//!    a level setting, not a calibrated model) from the intake mouth as a free-field monopole
+//!    `p_rms = √(ρ₀ a₀ W / (4π r²))`. Above 0.45 times the internal rate it is dropped. Switchable.
+//!
+//! Tracks: one per distinct mouth name, then `"jet"`, `"structure"`, `"mechanical"`, and `"turbo"`
+//! with turbochargers. Output rate 48 kHz
 //! through [`Decimator`]. [`PhysicalRenderer::push`] does not allocate (all buffers are sized at
 //! construction).
 
@@ -50,6 +57,8 @@ pub const JET_TRACK: &str = "jet";
 pub const STRUCTURE_TRACK: &str = "structure";
 /// Name of the mechanical impact track.
 pub const MECHANICAL_TRACK: &str = "mechanical";
+/// Track of the turbocharger compressor tone.
+pub const TURBO_TRACK: &str = "turbo";
 
 /// Reference frequency of the absorption filter match, Hz [S].
 const ABSORPTION_MATCH_HZ: f64 = 4_000.0;
@@ -201,6 +210,10 @@ pub struct AcousticOptions {
     pub impacts: bool,
     /// Scale of the impact excitation (to verify).
     pub impact_gain: f64,
+    /// Turbocharger compressor tone enabled.
+    pub turbo: bool,
+    /// Acoustic efficiency of the compressor tone (fraction of the compressor power) [SE].
+    pub turbo_efficiency: f64,
 }
 
 impl Default for AcousticOptions {
@@ -221,6 +234,8 @@ impl Default for AcousticOptions {
             // Calibrated for valve-train and piston-slap noise of order 70–80 dB SPL at 1.5 m [SE],
             // to verify.
             impact_gain: 5.0,
+            turbo: true,
+            turbo_efficiency: 1e-6,
         }
     }
 }
@@ -523,6 +538,9 @@ pub struct PhysicalRenderer {
     jet_track: usize,
     struct_track: usize,
     mech_track: usize,
+    turbo_track: usize,
+    /// Per turbocharger: blade count, distance to the microphone (m), tone phase (rad).
+    turbos: Vec<(f64, f64, f64)>,
     mouths: Vec<MouthChain>,
     cyls: Vec<CylChain>,
     bank: ModeBank,
@@ -588,6 +606,18 @@ impl PhysicalRenderer {
         names.push(STRUCTURE_TRACK.into());
         let mech_track = names.len();
         names.push(MECHANICAL_TRACK.into());
+        let turbo_track = names.len();
+        if !layout.turbos.is_empty() {
+            names.push(TURBO_TRACK.into());
+        }
+        let turbos: Vec<(f64, f64, f64)> = layout
+            .turbos
+            .iter()
+            .map(|(z, pos)| {
+                let d = [pos[0] - options.mic[0], pos[1] - options.mic[1], pos[2] - options.mic[2]];
+                (*z, (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(0.1), 0.0)
+            })
+            .collect();
 
         let mut mouths = Vec::new();
         for (i, (name, pos)) in layout.mouths.iter().enumerate() {
@@ -648,6 +678,8 @@ impl PhysicalRenderer {
             jet_track,
             struct_track,
             mech_track,
+            turbo_track,
+            turbos,
             mouths,
             cyls,
             bank,
@@ -808,6 +840,18 @@ impl FrameRenderer for PhysicalRenderer {
             self.acc[self.mech_track] += cy.mech_abs.process(p, o.absorption);
         }
 
+        if o.turbo && !self.turbos.is_empty() {
+            for (t, (z, r, phase)) in self.turbos.iter_mut().enumerate() {
+                let (omega, power) = frame.turbos.get(t).copied().unwrap_or((0.0, 0.0));
+                let f = *z * omega.abs() / std::f64::consts::TAU;
+                *phase = (*phase + std::f64::consts::TAU * f / self.fs) % std::f64::consts::TAU;
+                if f < 0.45 * self.fs && power > 0.0 {
+                    let w = o.turbo_efficiency * power;
+                    let p_rms = (self.rho0 * self.a0 * w / (4.0 * std::f64::consts::PI * *r * *r)).sqrt();
+                    self.acc[self.turbo_track] += std::f64::consts::SQRT_2 * p_rms * phase.sin();
+                }
+            }
+        }
         self.queue.clear();
         self.queue_head = 0;
         match &mut self.conv {
@@ -871,6 +915,7 @@ mod tests {
             mouths: vec![("exhaust".into(), mouth)],
             cylinders: if cyl { vec![[0.0; 3]] } else { vec![] },
             bores: if cyl { vec![0.08] } else { vec![] },
+            turbos: vec![],
         }
     }
 
@@ -1181,6 +1226,35 @@ mod tests {
             // One second of input gives one second of output, less the converter latency (< 10 ms).
             assert!((47_500..=48_000).contains(&n), "{fs}: {n} frames");
         }
+    }
+
+    #[test]
+    fn turbo_tone_at_the_blade_passing_frequency() {
+        let mut lay = layout([1.0, 0.0, 0.0], false);
+        lay.turbos = vec![(12.0, [2.0, 1.0, 0.0])];
+        let mut r = PhysicalRenderer::new(&lay, FS, quiet()).unwrap();
+        let t = r.track_names().iter().position(|n| n == TURBO_TRACK).unwrap();
+        // 10 000 rpm shaft, 12 blades: 2 kHz; 10 kW compressor power.
+        let omega = 10_000.0 * std::f64::consts::TAU / 60.0;
+        let frame = AcousticFrame { mouths: vec![Default::default()], turbos: vec![(omega, 10e3)], ..Default::default() };
+        let mut out = vec![0.0f32; r.track_names().len()];
+        let mut sig = Vec::new();
+        for _ in 0..(0.2 * FS) as usize {
+            if r.push(&frame, &mut out) {
+                sig.push(out[t] as f64);
+            }
+        }
+        let sig = &sig[sig.len() / 2..];
+        // Zero crossings: 2 per period at 2 kHz over the 48 kHz output.
+        let crossings = sig.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count() as f64;
+        let f = crossings / (sig.len() as f64 / 48_000.0);
+        assert!((f - 2000.0).abs() < 25.0, "{f}");
+        // Level: W = 1e-6 × 10 kW = 10 mW at r = 1 m → p_rms = √(ρ a W / 4π).
+        let rms = (sig.iter().map(|v| v * v).sum::<f64>() / sig.len() as f64).sqrt();
+        let a0 = (1.4 * 287.05 * 293.15f64).sqrt();
+        let rho0 = 101_325.0 / (287.05 * 293.15);
+        let expect = (rho0 * a0 * 1e-2 / (4.0 * std::f64::consts::PI)).sqrt();
+        assert!((rms / expect - 1.0).abs() < 0.05, "{rms} vs {expect}");
     }
 
     #[test]

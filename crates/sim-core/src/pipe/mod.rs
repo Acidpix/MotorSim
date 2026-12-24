@@ -983,8 +983,21 @@ impl Pipe {
                 h_abs += yf * if hlf[i].is_nan() { gas.fuel_h(t) } else { hlf[i] };
             }
             let du = h_abs - r * t - e;
-            let t = t - du * icv[i];
-            temp[i] = t.max(20.0);
+            let mut t1 = t - du * icv[i];
+            // Large change (a cold charge sweeping through a hot cell, combustion): the single
+            // warm-started step is no longer accurate; iterate a full Newton on the new composition.
+            if (t1 - t).abs() > 5.0 {
+                for _ in 0..8 {
+                    let tt = t1.max(20.0);
+                    let f = gas.u(&y, tt) - e;
+                    let step = f / gas.cv(&y, tt);
+                    t1 = tt - step;
+                    if step.abs() < 1e-9 * tt {
+                        break;
+                    }
+                }
+            }
+            temp[i] = t1.max(20.0);
         }
     }
 }
