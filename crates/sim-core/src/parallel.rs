@@ -224,18 +224,6 @@ impl StepPool {
         }
     }
 
-    /// Runs `f(i)` for every `i` in `0..n`, taken in order by whoever is free. Items must be independent.
-    pub fn run_items(&self, n: usize, f: &(dyn Fn(usize) + Sync)) {
-        let next = AtomicUsize::new(0);
-        self.run(&|_| loop {
-            let i = next.fetch_add(1, Ordering::Relaxed);
-            if i >= n {
-                break;
-            }
-            f(i);
-        });
-    }
-
     /// Runs `stages` (each after the ones it depends on, which come before it), their items shared out by
     /// `schedule`, made for the participants of this pool.
     ///

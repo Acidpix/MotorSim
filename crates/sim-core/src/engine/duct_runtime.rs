@@ -153,8 +153,6 @@ pub struct DuctRuntime {
     port_cylinders: Vec<Vec<usize>>,
     /// Shares the items of a step out between the participants (see [`DuctRuntime::plan`]).
     schedule: Schedule,
-    /// Pipes by decreasing cell count: the claiming order of the wall steps.
-    pipe_order: Vec<usize>,
     /// Jobs of [`DuctRuntime::job`]: links solved alone or four at a time.
     link_jobs: Vec<LinkJob>,
     /// Warm starts of the batched jobs (by job index).
@@ -220,6 +218,8 @@ pub struct DuctStep {
     vol_state: Vec<VolumeState>,
     groups: Vec<PipeGroup>,
     valve_flux_mean: Vec<[FaceFlux; 2]>,
+    /// Time over which each item also advances the walls of its pipes, s.
+    wall_step: Option<f64>,
     /// A flame front left a pipe during the step.
     fronts: AtomicBool,
     at: StepPtr,
@@ -249,6 +249,11 @@ impl DuctStep {
     pub fn add_lateral(&mut self, pipe: usize, cell: usize, src: &CellSource) {
         // SAFETY: exclusive access.
         unsafe { self.at.pipes.get(pipe) }.add_lateral(cell, src);
+    }
+
+    /// Has the pipe walls (except head ports, owned by the engine) advanced by `dt` too, after the gas.
+    pub fn advance_walls(&mut self, dt: f64) {
+        self.wall_step = Some(dt);
     }
 
     /// Mean flux of the valve faces of cylinder `cyl` (intake, exhaust) over the step, into the pipes.
@@ -466,7 +471,6 @@ impl DuctRuntime {
             schedule: Schedule::default(),
             next_ends: Vec::new(),
             next_vol_state: Vec::new(),
-            pipe_order: Vec::new(),
             link_jobs: Vec::new(),
             warm: Vec::new(),
             pool: PoolSlot::new(1),
@@ -486,8 +490,6 @@ impl DuctRuntime {
                 rt.port_link[p.pipe][idx(p.end)] = li;
             }
         }
-        rt.pipe_order = (0..rt.pipes.len()).collect();
-        rt.pipe_order.sort_by_key(|&i| std::cmp::Reverse(rt.pipes[i].n_cells()));
         rt.link_jobs = rt.plan_link_jobs();
         rt.warm = vec![Warm::default(); rt.link_jobs.len()];
         rt.plan_groups(false);
@@ -757,7 +759,7 @@ impl DuctRuntime {
             groups: SharedMut::new(&mut groups),
             valve_flux_mean: SharedMut::new(&mut valve_flux_mean),
         };
-        DuctStep { pipes, volumes, flux, link_out, perf_out, warm, flames, volume_flames, vol_net, ends, vol_state, groups, valve_flux_mean, fronts: AtomicBool::new(false), at }
+        DuctStep { pipes, volumes, flux, link_out, perf_out, warm, flames, volume_flames, vol_net, ends, vol_state, groups, valve_flux_mean, wall_step: None, fronts: AtomicBool::new(false), at }
     }
 
     /// Number of items of [`DuctRuntime::job`] (links and perforated sections).
@@ -917,7 +919,7 @@ impl DuctRuntime {
         });
     }
 
-    /// Steps the pipes of group `g` and their flames, and computes their new end states. `alone(i, pipe,
+    /// Steps the pipes of group `g`, their flames and their walls when due, and computes their new end states. `alone(i, pipe,
     /// flux)` steps pipe `i` if it needs CFL sub-steps, or returns `false` to have it stepped at constant
     /// boundary fluxes.
     fn step_group(&self, st: &DuctStep, g: usize, gas: &GasModel, dt: f64, alone: &mut dyn FnMut(usize, &mut Pipe, &[FaceFlux; 2]) -> bool) {
@@ -943,6 +945,9 @@ impl DuctRuntime {
                 }
             }
             time(Slot::PipeEnds, || unsafe { *st.at.ends.get(i) = [p.end_state(End::Left), p.end_state(End::Right)] });
+            if let Some(dt) = st.wall_step {
+                p.step_walls(dt);
+            }
         }
     }
 
@@ -982,7 +987,7 @@ impl DuctRuntime {
     /// in link order so that the result does not depend on the thread count.
     pub fn finish_step(&mut self, st: DuctStep, gas: &GasModel, dt: f64) {
         let mut mark = Mark::start();
-        let DuctStep { mut pipes, volumes, flux, link_out, perf_out, warm, mut flames, volume_flames, vol_net, ends, vol_state, groups, valve_flux_mean, fronts, at: _ } = st;
+        let DuctStep { mut pipes, volumes, flux, link_out, perf_out, warm, mut flames, volume_flames, vol_net, ends, vol_state, groups, valve_flux_mean, wall_step: _, fronts, at: _ } = st;
         self.next_ends = std::mem::replace(&mut self.ends, ends);
         self.next_vol_state = std::mem::replace(&mut self.vol_state, vol_state);
         (self.volumes, self.volume_flames, self.vol_net) = (volumes, volume_flames, vol_net);
@@ -1214,18 +1219,6 @@ impl DuctRuntime {
         let volumes = (!self.volumes.is_empty()).then_some(100 * self.volumes.len());
         let free_home = balance(&free.iter().map(pipes).chain(volumes).collect::<Vec<_>>(), &mut after);
         self.schedule = Schedule::new(&[cylinder_home.clone(), link_home, cylinder_home, port_home, free_home], threads);
-    }
-
-    /// Advances the pipe walls (except head ports, owned by the engine) by `dt`.
-    pub fn step_walls(&mut self, dt: f64) {
-        let pipes = SharedMut::new(&mut self.pipes);
-        let order = &self.pipe_order;
-        // SAFETY: one pipe per item (`pipe_order` is a permutation); the run ends after every item.
-        let item = |j: usize| unsafe { pipes.get(order[j]) }.step_walls(dt);
-        match self.pool.get() {
-            Some(pool) => pool.run_items(order.len(), &item),
-            None => (0..order.len()).for_each(item),
-        }
     }
 
     /// Pipes whose wall belongs to the head port of `kind` of cylinder `cyl`.

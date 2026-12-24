@@ -1788,6 +1788,10 @@ impl Engine {
             for (pipe, cell, src) in &self.fuel.sources {
                 st.add_lateral(*pipe, *cell, src);
             }
+            // The step that ends with the thermal step of the engine walls (see `book_engine`).
+            if self.thermal_counter + 1 >= self.thermal_every {
+                st.advance_walls((self.thermal_counter + 1) as f64 * dt);
+            }
         }
         clock.lap(&mut self.profile, Phase::Prepare);
 
@@ -2112,9 +2116,6 @@ impl Engine {
             let air = self.load.air_speed(self.omega);
             self.walls.step(span, self.omega, air);
             self.sync_port_walls();
-            if let Some(d) = &mut self.ducts {
-                d.step_walls(span);
-            }
             self.thermal_counter = 0;
         }
     }
