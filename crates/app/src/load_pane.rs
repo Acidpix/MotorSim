@@ -385,11 +385,11 @@ mod tests {
         for f in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets")).unwrap() {
             let cfg = crate::host::load_config(&f.unwrap().path().to_string_lossy()).unwrap();
             let mut l = LoadState::new(&cfg);
-            for k in 0..CLASSES.len() {
+            for (k, class) in CLASSES.iter().enumerate() {
                 l.set_class(k);
                 l.gear = 1;
                 let d = l.drive(&cfg);
-                assert_eq!(d.vehicle.gears(), CLASSES[k].ratios.len());
+                assert_eq!(d.vehicle.gears(), class.ratios.len());
                 assert!(d.clutch_capacity > 5.0 && Load::Vehicle(d).torque_peek(300.0).is_finite());
             }
         }
