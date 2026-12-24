@@ -7,7 +7,7 @@
 use render3d::camera::Orbit;
 use render3d::env::{EnvMap, EnvPreset, ev100_for_illuminance};
 use render3d::gpu::EnvTexture;
-use render3d::{Background, EngineScene, Gpu, Palette, PathTracer, RasterRenderer, RenderSettings, SceneOptions, Section, TraceSettings};
+use render3d::{Background, EngineScene, Gpu, Palette, PathTracer, RasterRenderer, RenderSettings, SceneOptions, Section, TraceSettings, Visible};
 use sim_core::engine::{Engine, EngineConfig};
 
 struct Heat;
@@ -31,7 +31,8 @@ fn main() {
     for _ in 0..1500 {
         e.step().expect("step");
     }
-    let (geom, snap) = (e.geometry(), e.snapshot());
+    let (mut geom, snap) = (e.geometry(), e.snapshot());
+    geom.air_cooled |= std::env::var_os("GALLERY_AIR").is_some();
     let t = std::time::Instant::now();
     let scene = EngineScene::new(&geom);
     let err = scene.layout.pipes.iter().zip(&geom.pipes).filter_map(|(p, g)| p.as_ref().map(|p| (p.length_error, g.name.clone()))).filter(|x| x.0.abs() > 0.01).collect::<Vec<_>>();
@@ -45,7 +46,9 @@ fn main() {
     raster.set_environment(EnvTexture::new(&gpu, &map));
     raster.set_meshes(&gpu, &scene.meshes);
     let size = [1280, 800];
-    for v in views.split(',') {
+    for name in views.split(',') {
+        // `view-bare` leaves the ducts out.
+        let (v, bare) = name.split_once('-').map_or((name, false), |(v, _)| (v, true));
         let (yaw, pitch, section) = match v {
             "front" => (0.15, 0.25, Section::Closed),
             "rear" => (3.0, 0.3, Section::Closed),
@@ -68,9 +71,9 @@ fn main() {
             orbit.distance *= 0.75;
         }
         let cam = orbit.camera();
-        let opt = SceneOptions { section, camera: cam.position, gas: section == Section::Transverse, ..SceneOptions::default() };
+        let opt = SceneOptions { section, camera: cam.position, gas: section == Section::Transverse, visible: Visible { ducts: !bare, turbo: !bare, ..Default::default() }, ..SceneOptions::default() };
         let frame = scene.frame(&snap, &opt, &Heat);
-        let path = std::path::PathBuf::from(format!("{prefix}_{v}.png"));
+        let path = std::path::PathBuf::from(format!("{prefix}_{name}.png"));
         if v == "traced" {
             let mut pt = PathTracer::new(&gpu);
             pt.set_environment(&gpu, &map);

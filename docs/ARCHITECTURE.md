@@ -2174,6 +2174,22 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
   d'environnements, fond, exposition, pièces visibles, finesse, caméra, path tracing ; retour à la valeur par
   défaut sur chaque ligne.
 
+### 34.8 F2 — bloc, culasse, distribution, équipage mobile (réalisé)
+
+- **Pièces moulées** (`engine_parts.rs`) : bloc avec carter-moteur, culasses, couvre-culasses, carter d'huile. Chacune
+  est un seul solide fermé avec ses cavités (alésages, chambres, conduits, puits de ressort et de bougie) : une
+  coupe montre donc la vraie matière. Parois de fonderie, nervures, vis et couvercles sont illustratifs [S].
+- **Cotes simulées** : alésage, chambre, sièges, tiges, bougies, conduits de culasse sur leur tracé, vilebrequin,
+  bielle, piston et dôme.
+- **Arbres à cames** : le profil est la loi de levée simulée (`EngineGeometry::lift_curves`), enroulée autour du
+  cercle de base. Le galet touche donc toujours son poussoir ; un test le vérifie à 0,3 mm près.
+- **Refroidissement par air** : fûts et culasse à ailettes. Moteur à lumières : culasse simple sans distribution.
+- **Coupe en vue temps réel** : le tampon stencil repère les pixels où la première surface d'un solide coupé est
+  une face arrière ; leur profondeur est ramenée au plan de coupe, comme dans le path tracer. Auparavant la face
+  de coupe gardait la profondeur du fond de la pièce.
+- **Correction** : une bougie sur l'arête d'un toit à deux pentes était dessinée inclinée ; elle suit l'axe de
+  l'alésage.
+
 ## 35. Passe d'optimisation de la simulation
 
 Mesures sur Ryzen 5 5600X (6 cœurs, 12 fils) : µs par pas interne, meilleur de trois, exemple `realtime`.

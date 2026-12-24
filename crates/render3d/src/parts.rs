@@ -84,7 +84,7 @@ impl Detail {
     }
 }
 
-fn pose(p: Vec3, z: Vec3) -> Mat4 {
+pub(crate) fn pose(p: Vec3, z: Vec3) -> Mat4 {
     Mat4::from_rotation_translation(Quat::from_rotation_arc(Vec3::Z, z.normalize_or(Vec3::Z)), p)
 }
 
@@ -133,13 +133,13 @@ pub fn tube(p: &RoutedPipe, wall: f32, n_cells: usize, segs: usize) -> (Mesh, Me
 }
 
 /// Ring of rectangular section with small chamfers, from z = −h to h.
-fn ring(r_in: f32, r_out: f32, h: f32, segs: usize) -> Mesh {
+pub(crate) fn ring(r_in: f32, r_out: f32, h: f32, segs: usize) -> Mesh {
     let c = (0.25 * (r_out - r_in)).min(0.4 * h).min(0.0015);
     Mesh::lathe(&[(r_in, -h), (r_out - c, -h), (r_out, -h + c), (r_out, h - c), (r_out - c, h), (r_in, h), (r_in, -h)], segs)
 }
 
 /// Hexagon-head screw: washer face at z = 0, across flats `af`.
-fn bolt(af: f32) -> Mesh {
+pub(crate) fn bolt(af: f32) -> Mesh {
     let r = af / 3f32.sqrt();
     let hex: Vec<Vec2> = (0..6).map(|k| Vec2::from_angle(TAU * k as f32 / 6.0) * r).collect();
     let mut m = Mesh::lathe(&[(0.0, 0.0), (1.15 * r, 0.0), (1.15 * r, 0.12 * af), (0.0, 0.12 * af)], 18);
@@ -325,7 +325,7 @@ fn turbo_housings(e: &Element, g: &TurboGeom, clocking: f32, detail: Detail) -> 
     let build = |outer: Vec<Prim>, inner: Vec<Prim>, blend: f32, ports: [usize; 2], w: f32| -> (Mesh, Mesh) {
         let o: Vec<_> = ports.iter().map(|&k| open(k, 0.5 * d[k] + 0.6 * w)).collect();
         let i: Vec<_> = ports.iter().map(|&k| open(k, 0.5 * d[k] + 0.6 * w)).collect();
-        (Solid { add: outer, cut: vec![], blend }.mesh(cell, &o).transformed(e.frame), Solid { add: inner, cut: vec![], blend: 0.3 * blend }.mesh(cell, &i).flipped().transformed(e.frame))
+        (Solid { add: outer, blend, ..Default::default() }.mesh(cell, &o).transformed(e.frame), Solid { add: inner, blend: 0.3 * blend, ..Default::default() }.mesh(cell, &i).flipped().transformed(e.frame))
     };
     // Turbine: scroll, wheel cavity, axial outlet with its flange.
     let w = 0.0045;
@@ -422,8 +422,8 @@ fn vessel(e: &Element, shape: Shape, wall: f32, detail: Detail) -> (Mesh, Mesh, 
     let size = h.max_element();
     let cell = (size / 40.0).clamp(0.0020, 0.0055) / detail.0.clamp(0.4, 2.0);
     let open: Vec<(Vec3, Vec3, f32)> = e.ports.iter().map(|q| (q.pos, q.out, 0.5 * q.d + 0.7 * q.wall)).collect();
-    let mut o = Solid { add: outer, cut: vec![], blend }.mesh(cell, &open);
-    let i = Solid { add: inner, cut: vec![], blend }.mesh(cell, &open.iter().map(|q| (q.0 + q.1 * 0.001, q.1, q.2)).collect::<Vec<_>>()).flipped();
+    let mut o = Solid { add: outer, blend, ..Default::default() }.mesh(cell, &open);
+    let i = Solid { add: inner, blend, ..Default::default() }.mesh(cell, &open.iter().map(|q| (q.0 + q.1 * 0.001, q.1, q.2)).collect::<Vec<_>>()).flipped();
     let mut trim = Mesh::default();
     match shape {
         Shape::Cooler => {
@@ -592,6 +592,7 @@ fn element(geom: &EngineGeometry, layout: &Layout, e: &Element, detail: Detail) 
                     ],
                     cut: vec![Prim::Cone { a: Vec3::Z * -2.0 * h, b: Vec3::Z * 2.0 * h, ra: r + 0.0031, rb: r + 0.0031 }],
                     blend: 0.012,
+                    ..Default::default()
                 };
                 let mut m = body.mesh(0.0018 / detail.0.clamp(0.4, 2.0), &[]);
                 for s in [-1.0f32, 1.0] {

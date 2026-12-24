@@ -58,7 +58,7 @@ impl Default for RenderSettings {
 }
 
 const MSAA: u32 = 4;
-const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
 
 /// Per-instance vertex data (13 vec4 attributes).
 #[repr(C)]
@@ -131,6 +131,10 @@ struct Targets {
 /// The raster renderer.
 pub struct RasterRenderer {
     opaque: wgpu::RenderPipeline,
+    /// Solids of the section: marks in the stencil where their nearest surface is a back face.
+    section: wgpu::RenderPipeline,
+    /// Moves the depth of those pixels to the section plane.
+    cap: wgpu::RenderPipeline,
     transparent: wgpu::RenderPipeline,
     background: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
@@ -188,7 +192,8 @@ impl RasterRenderer {
             wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Vertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &vertex_attrs },
             wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<GpuInstance>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &instance_attrs },
         ];
-        let make = |label: &str, blend: Option<wgpu::BlendState>, depth_write: bool| {
+        let mark = |op| wgpu::StencilFaceState { compare: wgpu::CompareFunction::Always, fail_op: wgpu::StencilOperation::Keep, depth_fail_op: wgpu::StencilOperation::Keep, pass_op: op };
+        let make = |label: &str, blend: Option<wgpu::BlendState>, depth_write: bool, stencil: wgpu::StencilState| {
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&pl),
@@ -201,14 +206,16 @@ impl RasterRenderer {
                 }),
                 // No culling: back faces carry the cut faces and the inside of open pipes.
                 primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
-                depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: depth_write, depth_compare: wgpu::CompareFunction::Less, stencil: Default::default(), bias: Default::default() }),
+                depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: depth_write, depth_compare: wgpu::CompareFunction::Less, stencil: stencil.clone(), bias: Default::default() }),
                 multisample: wgpu::MultisampleState { count: MSAA, ..Default::default() },
                 multiview: None,
                 cache: None,
             })
         };
-        let opaque = make("raster opaque", None, true);
-        let transparent = make("raster transparent", Some(wgpu::BlendState::ALPHA_BLENDING), false);
+        let opaque = make("raster opaque", None, true, Default::default());
+        // Front faces clear the mark, back faces set it; the nearest one has the last word.
+        let section = make("raster section", None, true, wgpu::StencilState { front: mark(wgpu::StencilOperation::Zero), back: mark(wgpu::StencilOperation::Replace), read_mask: 0xff, write_mask: 0xff });
+        let transparent = make("raster transparent", Some(wgpu::BlendState::ALPHA_BLENDING), false, Default::default());
         let background = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("raster background"),
             layout: Some(&pl),
@@ -225,9 +232,28 @@ impl RasterRenderer {
             multiview: None,
             cache: None,
         });
+        let marked = wgpu::StencilFaceState { compare: wgpu::CompareFunction::Equal, ..mark(wgpu::StencilOperation::Keep) };
+        let cap = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("raster cap depth"),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_background"), buffers: &[], compilation_options: Default::default() },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_cap"),
+                targets: &[Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::empty() })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: true, depth_compare: wgpu::CompareFunction::Always, stencil: wgpu::StencilState { front: marked, back: marked, read_mask: 0xff, write_mask: 0 }, bias: Default::default() }),
+            multisample: wgpu::MultisampleState { count: MSAA, ..Default::default() },
+            multiview: None,
+            cache: None,
+        });
         let globals = d.create_buffer(&wgpu::BufferDescriptor { label: Some("raster globals"), size: std::mem::size_of::<Globals>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         RasterRenderer {
             opaque,
+            section,
+            cap,
             transparent,
             background,
             layout,
@@ -329,12 +355,14 @@ impl RasterRenderer {
         // Opaque first, then transparent back to front.
         let mut order: Vec<usize> = (0..frame.instances.len()).filter(|&i| (frame.instances[i].mesh as usize) < self.ranges.len()).collect();
         let is_transparent = |i: &Instance| i.material.alpha < 0.999 || i.material.flags & flags::GHOST != 0;
+        let is_cut = |i: &Instance| frame.plane.is_some() && i.material.flags & flags::CUT != 0;
         order.sort_by(|&a, &b| {
             let (ia, ib) = (&frame.instances[a], &frame.instances[b]);
             match (is_transparent(ia), is_transparent(ib)) {
                 (false, true) => std::cmp::Ordering::Less,
                 (true, false) => std::cmp::Ordering::Greater,
-                (false, false) => std::cmp::Ordering::Equal,
+                // Solids of the section before what stands inside them.
+                (false, false) => is_cut(ib).cmp(&is_cut(ia)),
                 (true, true) => {
                     let da = camera.position.distance_squared(ia.transform.w_axis.truncate());
                     let db = camera.position.distance_squared(ib.transform.w_axis.truncate());
@@ -373,7 +401,7 @@ impl RasterRenderer {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("raster"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &t.color, resolve_target: Some(&t.resolve), ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Discard } })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &t.depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }), stencil_ops: None }),
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &t.depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }), stencil_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0), store: wgpu::StoreOp::Discard }) }),
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
@@ -385,9 +413,17 @@ impl RasterRenderer {
                 pass.set_vertex_buffer(1, inst_buf.slice(..));
                 pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                 let mut transparent = false;
-                pass.set_pipeline(&self.opaque);
+                let mut section = order.first().is_some_and(|&i| is_cut(&frame.instances[i]) && !is_transparent(&frame.instances[i]));
+                pass.set_stencil_reference(1);
+                pass.set_pipeline(if section { &self.section } else { &self.opaque });
                 for (k, &i) in order.iter().enumerate() {
                     let inst = &frame.instances[i];
+                    if section && (!is_cut(inst) || is_transparent(inst)) {
+                        section = false;
+                        pass.set_pipeline(&self.cap);
+                        pass.draw(0..3, 0..1);
+                        pass.set_pipeline(&self.opaque);
+                    }
                     if !transparent && is_transparent(inst) {
                         transparent = true;
                         pass.set_pipeline(&self.transparent);

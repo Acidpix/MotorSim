@@ -873,7 +873,7 @@ impl Placer<'_> {
                     reverse(&mut ch);
                     on.swap(0, 1);
                 }
-                k += self.path_cost(&ch, &path, &placed, on) / n + 150.0 * (length(&path) / lens[j] - 1.002).max(0.0);
+                k += self.path_cost(&ch, &path, &placed, on) / n + 400.0 * (length(&path) / lens[j] - 1.002).max(0.0);
                 paths.push(path);
             }
             (k, ports, paths)
@@ -904,8 +904,11 @@ impl Placer<'_> {
             let mut step = 0.035f32;
             while step > 0.004 {
                 let mut moved = false;
-                for a in [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z] {
-                    let g = Mat4::from_translation(a * step) * f;
+                let shifts = [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z].map(|a| (a * step, Quat::IDENTITY));
+                let turns = [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z].map(|a| (Vec3::ZERO, Quat::from_axis_angle(a, 4.0 * step)));
+                for (t, q) in shifts.into_iter().chain(turns.into_iter().filter(|_| !plenum)) {
+                    let o = f.w_axis.truncate();
+                    let g = Mat4::from_translation(o + t) * Mat4::from_quat(q) * Mat4::from_translation(-o) * f;
                     let c = full(&g).0;
                     if c < k - 1e-4 {
                         (k, f) = (c, g);
