@@ -2329,7 +2329,8 @@ trois mesures alternées ancien / nouveau, exemple `realtime` :
 | V24 (48 kHz) | 192,3 | 93,1 | 55,6 | 32,3 | ×0,64 |
 
 Dans la chaîne temps réel complète (simulation et rendu audio, sans interface), la charge du fil de
-simulation du 4 cylindres passe de 98-100 % à environ 62 %. L'écart avec les 48 % du seul pas vient du rendu
+simulation du 4 cylindres passe de 98-100 % à environ 62 %. Dans l'application, à 4000 tr/min pleins gaz, elle
+affiche 58 % ; le V8 y tient tout juste le temps réel (97 %). L'écart avec les 48 % du seul pas vient du rendu
 acoustique et des réveils.
 
 **Ce qui a été fait.** Le profil fin (`--features fine-profile`, module `prof`) mesure chaque partie du pas.
