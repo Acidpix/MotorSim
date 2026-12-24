@@ -1,7 +1,6 @@
 //! Wall friction factors and gas-side heat transfer coefficients of the pipe (architecture §7.1).
 
-use super::{FrictionModel, WallHeatModel};
-use crate::thermal::convection::nusselt_to_h;
+use super::FrictionModel;
 
 /// Reynolds number below which the flow is treated as laminar **[S]** (pipe transition, Incropera 2011 §8.4).
 pub(super) const RE_LAMINAR_LIMIT: f64 = 2300.0;
@@ -28,74 +27,6 @@ pub(crate) fn viscosity(t: f64) -> f64 {
     MU_REF * (T_REF + S) / (T_REF * T_REF.sqrt()) * (t * t.sqrt()) / (t + S)
 }
 
-/// Thermal conductivity of air, W/(m·K): `thermo::transport::air_conductivity` without `powf`.
-#[inline]
-pub(super) fn conductivity(t: f64) -> f64 {
-    const K_REF: f64 = 0.0241; // W/(m·K), White 2006, Table 1-3
-    const T_REF: f64 = 273.15; // K
-    const S: f64 = 194.0; // K
-    K_REF * (T_REF + S) / (T_REF * T_REF.sqrt()) * (t * t.sqrt()) / (t + S)
-}
-
-/// Prandtl number `c_p μ / k` of the air-like gas: the `T^1.5` factors cancel, so no `powf` is needed
-/// (equal to `thermo::transport::prandtl` to round-off).
-#[inline]
-pub(super) fn prandtl(cp: f64, t: f64) -> f64 {
-    const MU_REF: f64 = 1.716e-5;
-    const K_REF: f64 = 0.0241;
-    const S_MU: f64 = 110.4;
-    const S_K: f64 = 194.0;
-    cp * (MU_REF / K_REF) * (t + S_K) / (t + S_MU) * ((273.15 + S_MU) / (273.15 + S_K))
-}
-
-/// Reynolds number `ρ|u|D/μ` as a fraction `(num, den)` (one square root, no division): with Sutherland's
-/// law μ = MU_REF (T_REF+S)/(T_REF √T_REF) · T√T / (T + S) it is `ρ|u|D (T + S) / (C · T√T)`.
-#[inline]
-pub(super) fn reynolds_parts(rho_speed_d: f64, t: f64) -> (f64, f64) {
-    const MU_REF: f64 = 1.716e-5;
-    const T_REF: f64 = 273.15;
-    const S: f64 = 110.4;
-    (rho_speed_d * (t + S), MU_REF * (T_REF + S) / (T_REF * T_REF.sqrt()) * (t * t.sqrt()))
-}
-
-/// [`blasius`] of the Reynolds number `num/den` (`den > 0`) with a single division: `16/max(Re, 1)` below
-/// [`RE_LAMINAR_LIMIT`], else `0.0791 (den/num)^¼`.
-#[inline]
-pub(super) fn blasius_parts(num: f64, den: f64) -> f64 {
-    let inv_re = den / num;
-    if num < RE_LAMINAR_LIMIT * den {
-        16.0 * if inv_re < 1.0 { inv_re } else { 1.0 }
-    } else {
-        0.0791 * inv_re.sqrt().sqrt()
-    }
-}
-
-/// `Pr^(−2/3)` without `cbrt`: Newton iteration `z ← z (4 − x z³)/3` for `z = x^(−1/3)`, `x = Pr²`, from a
-/// linear seed good to a few percent around Pr = 0.7 (four iterations give full precision), with a `cbrt`
-/// fallback if the residual shows the seed was too far off (Pr far from the gas range).
-#[inline]
-pub(super) fn pr_pow_m23(pr: f64) -> f64 {
-    let x = pr * pr;
-    let mut z = 2.2 - 1.3 * pr;
-    for _ in 0..4 {
-        let z3 = z * z * z;
-        z *= (4.0 - x * z3) * (1.0 / 3.0);
-    }
-    let res = x * z * z * z - 1.0;
-    if res.abs() < 1e-13 {
-        z
-    } else {
-        let c = pr.cbrt();
-        1.0 / (c * c)
-    }
-}
-
-/// Colburn analogy `h = (f/2) ρ|u| c_p Pr^(−2/3)` (Colburn 1933) **[SE]**.
-#[inline]
-pub(super) fn colburn_h(rho: f64, speed: f64, cp: f64, pr: f64, f: f64) -> f64 {
-    rho * speed * cp * (0.5 * f * pr_pow_m23(pr))
-}
-
 /// Fanning friction factor of the selected model; zero for [`FrictionModel::Inviscid`].
 /// Haaland (1983): `1/√f_D = −1.8 log10[(ε/D/3.7)^1.11 + 6.9/Re]`, Fanning `f = f_D/4` **[SE]**.
 pub(super) fn fanning_friction(model: &FrictionModel, re: f64, d: f64) -> f64 {
@@ -114,53 +45,90 @@ pub(super) fn fanning_friction(model: &FrictionModel, re: f64, d: f64) -> f64 {
     }
 }
 
-/// Local gas state needed by the gas-side heat transfer models.
-pub(super) struct GasSide {
-    /// Density, kg/m³.
-    pub rho: f64,
-    /// Speed magnitude, m/s.
-    pub speed: f64,
-    /// Local diameter, m.
-    pub d: f64,
-    /// Reynolds number based on `d` (-).
-    pub re: f64,
-    /// Specific heat at constant pressure, J/(kg·K).
-    pub cp: f64,
-    /// Prandtl number (-).
-    pub pr: f64,
-    /// Thermal conductivity of the gas, W/(m·K).
-    pub k: f64,
-    /// Fanning friction factor used by the Colburn analogy (-).
-    pub f: f64,
-    /// Gas temperature, K.
-    pub t_gas: f64,
-}
+/// Closures of four cells at a time.
+///
+/// The transport properties are the Sutherland laws of [`crate::thermo::transport`] with `T^1.5` written
+/// `T·√T`. The correlations are those of [`crate::thermal::convection`], arranged so as to need few
+/// divisions and no `powf` (equal to round-off, see the tests).
+pub(super) mod x4 {
+    use super::RE_LAMINAR_LIMIT;
+    use wide::{f64x4, CmpGt, CmpLt};
 
-/// Gas-side convective coefficient h, W/(m²·K) (architecture §6.4, §7.1).
-pub(super) fn gas_side_h(model: &WallHeatModel, g: &GasSide, t_wall: f64) -> f64 {
-    match *model {
-        WallHeatModel::Adiabatic => 0.0,
-        WallHeatModel::Constant { h } => h,
-        // Colburn analogy h = (f/2) ρ|u| c_p Pr^−2/3 (Colburn 1933) [SE]; the constants are those of
-        // `thermal::convection::colburn_h`.
-        // Pr^(−2/3) is evaluated as 1/∛Pr² (no `powf`).
-        WallHeatModel::Colburn => {
-            colburn_h(g.rho, g.speed, g.cp, g.pr, g.f)
+    const MU_REF: f64 = 1.716e-5; // Pa·s, White 2006, Table 1-2
+    const K_REF: f64 = 0.0241; // W/(m·K), White 2006, Table 1-3
+    const T_REF: f64 = 273.15; // K
+    const S_MU: f64 = 110.4; // K
+    const S_K: f64 = 194.0; // K
+
+    #[inline(always)]
+    fn k(x: f64) -> f64x4 {
+        f64x4::splat(x)
+    }
+
+    /// Prandtl number `c_p μ / k`: the `T^1.5` factors cancel.
+    #[inline(always)]
+    pub(in crate::pipe) fn prandtl(cp: f64x4, t: f64x4) -> f64x4 {
+        cp * k(MU_REF / K_REF * ((T_REF + S_MU) / (T_REF + S_K))) * (t + k(S_K)) / (t + k(S_MU))
+    }
+
+    /// Thermal conductivity, W/(m·K).
+    #[inline(always)]
+    pub(in crate::pipe) fn conductivity(t: f64x4) -> f64x4 {
+        k(K_REF * (T_REF + S_K) / (T_REF * T_REF.sqrt())) * (t * t.sqrt()) / (t + k(S_K))
+    }
+
+    /// Reynolds number `ρ|u|D/μ` as a fraction `(num, den)`: with Sutherland's law
+    /// `μ = C·T√T/(T + S)` it is `ρ|u|D (T + S) / (C·T√T)`.
+    #[inline(always)]
+    pub(in crate::pipe) fn reynolds_parts(rho_speed_d: f64x4, t: f64x4) -> (f64x4, f64x4) {
+        (rho_speed_d * (t + k(S_MU)), k(MU_REF * (T_REF + S_MU) / (T_REF * T_REF.sqrt())) * (t * t.sqrt()))
+    }
+
+    /// [`super::blasius`] of the Reynolds number `num/den` (`den > 0`): `16/max(Re, 1)` below
+    /// [`RE_LAMINAR_LIMIT`], else `0.0791 (den/num)^¼`.
+    #[inline(always)]
+    pub(in crate::pipe) fn blasius_parts(num: f64x4, den: f64x4) -> f64x4 {
+        let inv_re = den / num;
+        let laminar = k(16.0) * inv_re.cmp_lt(k(1.0)).blend(inv_re, k(1.0));
+        let turbulent = k(0.0791) * inv_re.sqrt().sqrt();
+        num.cmp_lt(k(RE_LAMINAR_LIMIT) * den).blend(laminar, turbulent)
+    }
+
+    /// `Pr^(−2/3)` by Newton iteration `z ← z (4 − x z³)/3` for `z = x^(−1/3)`, `x = Pr²`, from a linear seed
+    /// good to a few percent around Pr = 0.7 (four iterations give full precision), with a `cbrt` fallback
+    /// if the residual shows the seed was too far off (Pr far from the gas range).
+    #[inline(always)]
+    pub(in crate::pipe) fn pr_pow_m23(pr: f64x4) -> f64x4 {
+        let x = pr * pr;
+        let mut z = k(2.2) - k(1.3) * pr;
+        for _ in 0..4 {
+            z *= (k(4.0) - x * (z * z * z)) * k(1.0 / 3.0);
         }
-        // STAND-IN [SE], to verify: the Caton and Heywood (1981, Int. J. Heat Mass Transfer 24) port
-        // correlation could not be checked against the primary source; Dittus-Boelter (Incropera 2011,
-        // eq. 8.60, heated/cooled exponent) is used instead, with the same Nu k/D conversion.
-        WallHeatModel::CatonHeywood => {
-            if g.re <= 0.0 {
-                0.0
-            } else {
-                // Same as `nusselt_to_h(dittus_boelter(..))` (Nu = 0.023 Re^0.8 Pr^n, n = 0.4 heating / 0.3 cooling
-                // the fluid): the two powers are merged into one `exp` of a sum of logarithms (≈2× cheaper
-                // than two `powf`, equal to round-off).
-                let n = if t_wall > g.t_gas { 0.4 } else { 0.3 };
-                nusselt_to_h(0.023 * (0.8 * g.re.ln() + n * g.pr.ln()).exp(), g.k, g.d)
-            }
+        let good = (x * z * z * z - k(1.0)).abs().cmp_lt(k(1e-13));
+        if good.all() {
+            return z;
         }
+        // Lane by lane: a cell never depends on its neighbours in the batch.
+        good.blend(z, f64x4::new(pr.to_array().map(|p| p.cbrt().powi(-2))))
+    }
+
+    /// Colburn analogy `h = (f/2) ρ|u| c_p Pr^(−2/3)` (Colburn 1933) **[SE]**.
+    #[inline(always)]
+    pub(in crate::pipe) fn colburn_h(rho: f64x4, speed: f64x4, cp: f64x4, pr: f64x4, f: f64x4) -> f64x4 {
+        rho * speed * cp * (k(0.5) * f * pr_pow_m23(pr))
+    }
+
+    /// Port coefficient, W/(m²·K).
+    ///
+    /// STAND-IN **[SE]**, to verify: the Caton and Heywood (1981, Int. J. Heat Mass Transfer 24) port
+    /// correlation could not be checked against the primary source; Dittus-Boelter (Incropera 2011, eq.
+    /// 8.60, `Nu = 0.023 Re^0.8 Pr^n`, n = 0.4 heating / 0.3 cooling the fluid) is used instead, with
+    /// `h = Nu k/D`. The two powers are merged into one exponential.
+    #[inline(always)]
+    pub(in crate::pipe) fn port_h(re: f64x4, pr: f64x4, t: f64x4, t_wall: f64x4, inv_d: f64x4) -> f64x4 {
+        let n = t_wall.cmp_gt(t).blend(k(0.4), k(0.3));
+        let nu = k(0.023) * (k(0.8) * re.max(k(1e-300)).ln() + n * pr.ln()).exp();
+        re.cmp_gt(k(0.0)).blend(nu, k(0.0)) * conductivity(t) * inv_d
     }
 }
 
@@ -169,50 +137,60 @@ mod tests {
     use super::*;
     use crate::thermo::transport;
 
+    fn all(f: impl Fn(wide::f64x4) -> wide::f64x4, x: f64) -> f64 {
+        let v = f(wide::f64x4::splat(x)).to_array();
+        assert!(v.iter().all(|a| a.to_bits() == v[0].to_bits()));
+        v[0]
+    }
+
+    fn rel(a: f64, b: f64) -> f64 {
+        ((a - b) / b).abs()
+    }
+
     #[test]
-    fn caton_heywood_matches_dittus_boelter() {
-        use crate::thermal::convection::dittus_boelter;
+    fn port_coefficient_matches_dittus_boelter() {
+        use crate::thermal::convection::{dittus_boelter, nusselt_to_h};
+        use wide::f64x4;
         for (re, pr, tw, tg) in [(1e3, 0.7, 300.0, 600.0), (5e4, 0.75, 800.0, 600.0), (3e6, 0.68, 500.0, 1200.0)] {
-            let g = GasSide { rho: 1.0, speed: 1.0, d: 0.04, re, cp: 1100.0, pr, k: 0.05, f: 0.0, t_gas: tg };
-            let h = gas_side_h(&WallHeatModel::CatonHeywood, &g, tw);
-            let exact = nusselt_to_h(dittus_boelter(re, pr, tw > tg), 0.05, 0.04);
-            assert!(((h - exact) / exact).abs() < 1e-13);
+            let k = f64x4::splat;
+            let h = x4::port_h(k(re), k(pr), k(tg), k(tw), k(1.0 / 0.04)).to_array()[2];
+            let exact = nusselt_to_h(dittus_boelter(re, pr, tw > tg), transport::air_conductivity(tg), 0.04);
+            // The logarithm of `wide` is good to 5e-14 per power of two of its argument.
+            assert!(rel(h, exact) < 1e-12, "{h} {exact}");
         }
+        assert_eq!(all(|re| x4::port_h(re, wide::f64x4::splat(0.7), wide::f64x4::splat(300.0), wide::f64x4::splat(400.0), wide::f64x4::splat(25.0)), 0.0), 0.0);
     }
 
     #[test]
     fn pr_power_matches_cbrt() {
         for pr in [0.05_f64, 0.3, 0.55, 0.65, 0.7, 0.72, 0.8, 0.9, 1.0, 1.3, 2.0, 7.0] {
             let c = pr.cbrt();
-            let exact = 1.0 / (c * c);
-            assert!(((pr_pow_m23(pr) - exact) / exact).abs() < 1e-12, "{pr}");
+            assert!(rel(all(x4::pr_pow_m23, pr), 1.0 / (c * c)) < 1e-12, "{pr}");
         }
     }
 
     #[test]
-    fn reynolds_parts_match_viscosity() {
-        for t in [200.0, 300.0, 650.0, 1200.0, 2400.0] {
-            let x = 3.7;
-            let (num, den) = reynolds_parts(x, t);
-            assert!((num / den - x / viscosity(t)).abs() / (x / viscosity(t)) < 1e-13);
-        }
+    fn friction_factor_of_a_fraction_matches_blasius() {
+        use wide::f64x4;
         for (num, den) in [(0.0, 1.0), (5.0, 1.0), (2299.0, 1.0), (2301.0, 1.0), (1e5, 3.0), (3e6, 1.0)] {
             let re: f64 = num / den;
-            assert!(((blasius_parts(num, den) - blasius(re)) / blasius(re)).abs() < 1e-14, "{re}");
+            assert!(rel(all(|n| x4::blasius_parts(n, f64x4::splat(den)), num), blasius(re)) < 1e-14, "{re}");
         }
     }
 
     #[test]
     fn fast_properties_match_transport_module() {
+        use wide::f64x4;
         for t in [200.0, 300.0, 650.0, 1200.0, 2400.0] {
-            let rel = |a: f64, b: f64| ((a - b) / b).abs();
             assert!(rel(viscosity(t), transport::air_viscosity(t)) < 1e-13);
-            assert!(rel(conductivity(t), transport::air_conductivity(t)) < 1e-13);
-            assert!(rel(prandtl(1100.0, t), transport::prandtl(1100.0, t)) < 1e-13);
+            assert!(rel(all(x4::conductivity, t), transport::air_conductivity(t)) < 1e-13);
+            assert!(rel(all(|t| x4::prandtl(f64x4::splat(1100.0), t), t), transport::prandtl(1100.0, t)) < 1e-13);
+            let (num, den) = x4::reynolds_parts(f64x4::splat(3.7), f64x4::splat(t));
+            assert!(rel((num / den).to_array()[1], 3.7 / transport::air_viscosity(t)) < 1e-13);
         }
         for re in [10.0, 3000.0, 5e4, 2e6] {
             let exact = if re < RE_LAMINAR_LIMIT { 16.0 / re } else { 0.0791 * re.powf(-0.25) };
-            assert!(((blasius(re) - exact) / exact).abs() < 1e-14);
+            assert!(rel(blasius(re), exact) < 1e-14);
         }
     }
 }

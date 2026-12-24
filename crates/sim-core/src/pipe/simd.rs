@@ -146,10 +146,18 @@ pub(super) fn cons_flux_x4(v: &[f64x4; 5], a: f64x4, inv_gm1: f64x4) -> ([f64x4;
     ([v[0], m, e, v[0] * v[3], v[0] * v[4]], [m, m * v[1] + v[2], v[1] * (e + v[2]), m * v[3], m * v[4]])
 }
 
+/// `x` limited to `[lo, hi]` (as `f64::clamp`).
+#[inline(always)]
+pub(super) fn clamp(x: f64x4, lo: f64x4, hi: f64x4) -> f64x4 {
+    let a = x.cmp_lt(lo).blend(lo, x);
+    a.cmp_gt(hi).blend(hi, a)
+}
+
 /// Four values of a column from index `j`.
 #[inline(always)]
 pub(super) fn load(c: &[f64], j: usize) -> f64x4 {
-    f64x4::new([c[j], c[j + 1], c[j + 2], c[j + 3]])
+    let v: [f64; 4] = c[j..j + 4].try_into().expect("four values");
+    f64x4::new(v)
 }
 
 /// Stores four values at index `j`.

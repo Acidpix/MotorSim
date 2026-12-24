@@ -47,6 +47,7 @@ fn set_cell(pipe: &mut Pipe, g: &GasModel, i: usize, rho: f64, u: f64, t: f64, y
     pipe.mass_fuel[i] = rho * vol * y[FUEL];
     pipe.mass_burned[i] = rho * vol * y[BURNED];
     pipe.temp[i] = t;
+    pipe.fresh = false;
 }
 
 fn set_cell_p(pipe: &mut Pipe, g: &GasModel, i: usize, rho: f64, p: f64, y: Composition) {
@@ -574,38 +575,63 @@ fn contact_interfaces_keep_pressure() {
     }
 }
 
-/// The four-cell kernels give bit-for-bit the scalar result, including cells whose temperatures
-/// straddle the polynomial range boundary (1000 K), fuel-free and fuelled cells, a tapered pipe,
-/// friction and wall heat transfer.
+/// The unused lanes past the last cell never reach the result: whatever they hold, every cell evolves
+/// bit for bit the same (all remainders of the length by four; tapered pipe, friction, wall heat, lateral
+/// sources, temperatures on both sides of the polynomial boundary at 1000 K).
 #[test]
-fn four_cell_kernels_match_the_scalar_path_bit_for_bit() {
-    use std::sync::atomic::Ordering;
+fn unused_lanes_never_reach_the_cells() {
     let g = gas();
-    let run = |scalar: bool| {
-        super::FORCE_SCALAR.store(scalar, Ordering::Relaxed);
-        let mut p = Pipe::new(&spec(0.6, 0.01, 0.035, 0.05, FrictionModel::Blasius, WallHeatModel::Colburn), &g, 1.5e5, 900.0, AIR);
-        let n = p.n_cells();
-        for i in 0..n {
-            let f = i as f64 / (n - 1) as f64;
-            let y = if i % 3 == 0 { [0.95, 0.0, 0.05] } else { [0.6, 0.03, 0.37] };
-            let t = 700.0 + 600.0 * f;
-            let rho = (1.5e5 + 4.0e4 * (6.0 * f).sin()) / (g.r(&y) * t);
-            set_cell(&mut p, &g, i, rho, 30.0 * (f - 0.5), t, y);
-        }
-        // Reflecting closed ends; the initial gradients drive the waves.
-        for _ in 0..400 {
-            let l = crate::network::closed_end(&p.end_state(End::Left));
-            let r = crate::network::closed_end(&p.end_state(End::Right));
-            p.step(&g, 8.0e-6, &l, &r);
-        }
-        let v: Vec<u64> = (0..n).flat_map(|i| {
-            let c = p.cell(i);
-            [c.p.to_bits(), c.t.to_bits(), c.u.to_bits()]
-        }).collect();
-        super::FORCE_SCALAR.store(false, Ordering::Relaxed);
-        v
-    };
-    let scalar = run(true);
-    let simd = run(false);
-    assert_eq!(simd, scalar);
+    for n in [1usize, 2, 3, 4, 5, 6, 7, 23] {
+        let run = |dirt: f64| {
+            let mut p = Pipe::new(&spec(0.01 * n as f64 - 0.001, 0.01, 0.035, 0.05, FrictionModel::Blasius, WallHeatModel::Colburn), &g, 1.5e5, 900.0, AIR);
+            assert_eq!(p.n_cells(), n);
+            for i in 0..n {
+                let f = i as f64 / n as f64;
+                let y = if i % 3 == 0 { [0.95, 0.0, 0.05] } else { [0.6, 0.03, 0.37] };
+                let t = 700.0 + 600.0 * f;
+                let rho = (1.5e5 + 4.0e4 * (6.0 * f).sin()) / (g.r(&y) * t);
+                set_cell(&mut p, &g, i, rho, 30.0 * (f - 0.5), t, y);
+            }
+            for s in 0..200 {
+                let l = crate::network::closed_end(&p.end_state(End::Left));
+                let r = crate::network::closed_end(&p.end_state(End::Right));
+                if s % 3 == 0 {
+                    p.add_lateral(n / 2, &CellSource::outflow(1e-4, &p.cell_state(n / 2)));
+                }
+                p.step(&g, 8.0e-6, &l, &r);
+                // Scales everything the kernels left past the end of the pipe.
+                let s = &mut p.scratch;
+                let columns = s.w.iter_mut().chain(&mut s.hl).chain(&mut s.lin).chain([&mut s.gam, &mut s.off, &mut s.inv_cv, &mut s.inv_gm1, &mut s.cp]);
+                for c in columns {
+                    c[n..].iter_mut().for_each(|v| *v *= dirt);
+                }
+                for c in [&mut p.mass, &mut p.mom, &mut p.energy, &mut p.temp] {
+                    c[n..].iter_mut().for_each(|v| *v *= dirt);
+                }
+            }
+            (0..n).flat_map(|i| {
+                let c = p.cell(i);
+                [c.p.to_bits(), c.t.to_bits(), c.u.to_bits()]
+            }).collect::<Vec<u64>>()
+        };
+        assert_eq!(run(1.0), run(1.7), "{n} cells");
+    }
+}
+
+/// End states read from the primitive columns equal those computed from the conserved state.
+#[test]
+fn end_states_from_the_columns_match_the_conserved_state() {
+    let g = gas();
+    let mut p = Pipe::new(&spec(0.09, 0.01, 0.035, 0.05, FrictionModel::Blasius, WallHeatModel::Colburn), &g, 1.5e5, 900.0, [0.6, 0.03, 0.37]);
+    set_cell_p(&mut p, &g, 3, 1.0, 3.0e5, AIR);
+    for _ in 0..50 {
+        let (l, r) = (p.end_state(End::Left), p.end_state(End::Right));
+        p.step(&g, 8.0e-6, &crate::network::closed_end(&l), &crate::network::closed_end(&r));
+    }
+    let a = p.end_state(End::Right);
+    p.fresh = false;
+    let b = p.end_state(End::Right);
+    for (x, y) in [(a.rho, b.rho), (a.p, b.p), (a.t, b.t), (a.gamma, b.gamma), (a.h, b.h), (a.r, b.r), (a.u_in, b.u_in)] {
+        assert!((x - y).abs() <= 1e-13 * y.abs(), "{x} vs {y}");
+    }
 }

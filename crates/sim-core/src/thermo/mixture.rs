@@ -238,6 +238,19 @@ impl FuelTab {
     }
 }
 
+/// Specific heats and enthalpies of the AIR and BURNED lumps from their coefficients `cp(lump, power)` and
+/// `h(lump, power)`.
+#[inline(always)]
+fn lump_poly_x4(t: wide::f64x4, cp: impl Fn(usize, usize) -> wide::f64x4, h: impl Fn(usize, usize) -> wide::f64x4) -> ([wide::f64x4; 2], [wide::f64x4; 2]) {
+    let t2 = t * t;
+    let t4 = t2 * t2;
+    let t3 = t2 * t;
+    let t5 = t4 * t;
+    let cp = |l: usize| cp(l, 0) + t * cp(l, 1) + t2 * (cp(l, 2) + t * cp(l, 3)) + t4 * cp(l, 4);
+    let h = |l: usize| h(l, 0) + t * h(l, 1) + t2 * h(l, 2) + t3 * h(l, 3) + t4 * h(l, 4) + t5 * h(l, 5);
+    ([cp(0), cp(1)], [h(0), h(1)])
+}
+
 /// Thermochemical calorie, J (same as in `species`).
 const CAL_J: f64 = 4.184;
 
@@ -340,26 +353,21 @@ impl GasModel {
         ([cp(&tab[0].cp), cp(&tab[1].cp)], [h(&tab[0].h), h(&tab[1].h)])
     }
 
-    /// [`GasModel::lump_cp_h`] of four temperatures, operation for operation (bit-identical), or
-    /// `None` when they do not all lie in the same polynomial range.
+    /// [`GasModel::lump_cp_h`] of four temperatures, operation for operation (bit-identical); lanes on
+    /// both sides of the polynomial boundary take the coefficients of their own range.
     #[inline]
-    pub fn lump_cp_h_x4(&self, t: wide::f64x4) -> Option<([wide::f64x4; 2], [wide::f64x4; 2])> {
+    pub fn lump_cp_h_x4(&self, t: wide::f64x4) -> ([wide::f64x4; 2], [wide::f64x4; 2]) {
         use wide::{f64x4, CmpLt};
         let f = &self.fast;
-        let low = t.cmp_lt(f64x4::splat(f.t_mid)).move_mask();
-        let tab = match low {
-            0b1111 => &f.tab[0],
-            0 => &f.tab[1],
-            _ => return None,
-        };
-        let t2 = t * t;
-        let t4 = t2 * t2;
-        let t3 = t2 * t;
-        let t5 = t4 * t;
-        let k = f64x4::splat;
-        let cp = |c: &[f64; 5]| k(c[0]) + t * k(c[1]) + t2 * (k(c[2]) + t * k(c[3])) + t4 * k(c[4]);
-        let h = |c: &[f64; 6]| k(c[0]) + t * k(c[1]) + t2 * k(c[2]) + t3 * k(c[3]) + t4 * k(c[4]) + t5 * k(c[5]);
-        Some(([cp(&tab[0].cp), cp(&tab[1].cp)], [h(&tab[0].h), h(&tab[1].h)]))
+        let low = t.cmp_lt(f64x4::splat(f.t_mid));
+        match low.move_mask() {
+            0b1111 => lump_poly_x4(t, |l, k| f64x4::splat(f.tab[0][l].cp[k]), |l, k| f64x4::splat(f.tab[0][l].h[k])),
+            0 => lump_poly_x4(t, |l, k| f64x4::splat(f.tab[1][l].cp[k]), |l, k| f64x4::splat(f.tab[1][l].h[k])),
+            _ => {
+                let mix = |a: f64, b: f64| low.blend(f64x4::splat(a), f64x4::splat(b));
+                lump_poly_x4(t, |l, k| mix(f.tab[0][l].cp[k], f.tab[1][l].cp[k]), |l, k| mix(f.tab[0][l].h[k], f.tab[1][l].h[k]))
+            }
+        }
     }
 
     /// `(fuel_cp, fuel_h)` of four temperatures, operation for operation (bit-identical).
