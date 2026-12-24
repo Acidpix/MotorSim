@@ -1503,15 +1503,45 @@ culasse et de cylindre sur les corrélations séparées de Pinkel et Ellerbrock 
 
 ### 28.5 Limites connues relevées pendant ce jalon
 
-- **Interfaces de composition dans les conduits** : le schéma conservatif à EOS figée par cellule
-  transporte l'énergie avec la composition moyenne de la cellule mais les espèces avec la composition
-  reconstruite. À une interface entre gaz d'enthalpies de formation différentes (frais / brûlé /
-  carburant), cela crée des oscillations de pression parasites : c'est le défaut connu des schémas
-  conservatifs multi-espèces (Abgrall 1996, J. Comput. Phys. 125 ; Karni 1994). Le test de
-  non-régression des conduits (cellules à 40 % de carburant) montre jusqu'à 9 % d'écart de pression
-  sur une cellule pour un simple décalage de l'enthalpie de formation du carburant de h_fg. L'effet
-  dans un moteur réel (interfaces frais/brûlé au reflux, carburant injecté) reste à mesurer. Ce défaut
-  existait avant ce jalon.
+- **Interfaces de composition dans les conduits** : corrigé après le jalon, voir §29.
 - Le monocylindre à conduits (prémélangé, inchangé) n'a qu'un rendement volumétrique de 0,46 à
-  7000 tr/min, constaté en préparant le preset carburateur ; à examiner (accord des conduits ou
-  limite numérique).
+  7000 tr/min. Examiné après le jalon (§29) : baisse progressive avec le régime, 0,71 sans conduits
+  (limite des soupapes), aucun effet d'une prise d'air plus grosse, +7 % avec un collecteur de 48 mm
+  au lieu de 40 mm. C'est l'accord et le dimensionnement de l'échappement de ce preset, pas un défaut
+  du solveur.
+
+## 29. Correction des interfaces de composition dans les conduits
+
+- **Défaut** : l'équation d'état figée par cellule n'avait qu'une constante d'énergie, celle de la
+  composition moyenne de la cellule. La reconstruction MUSCL et le prédicteur donnent aux bords une
+  composition différente, mais leur énergie restait calculée avec cette constante. Les enthalpies de
+  formation des lots (air, carburant, gaz brûlés) diffèrent de plusieurs MJ/kg, donc l'énergie
+  transportée ne correspondait plus aux espèces transportées, d'où des pressions et des vitesses
+  parasites aux interfaces.
+- **Mesure** : interface transportée à 20 m/s à pression uniforme dans un conduit de 1 m (mailles de
+  1 cm), écart maximal sur 1500 pas (test `pipe::tests::contact_interfaces_keep_pressure`) :
+
+  | Interface | Avant | Après |
+  |---|---|---|
+  | Témoin uniforme | 2·10⁻¹⁵ | 1·10⁻¹⁵ |
+  | Frais / brûlé, 300 K | 3,7 % ; 12,5 m/s | 2·10⁻⁷ ; 0 m/s |
+  | Air / mélange riche, 300 K | 3,8 % ; 11,6 m/s | 1,5·10⁻⁴ ; 0,03 m/s |
+  | Frais / brûlé, 300 / 1000 K | 1,6 % ; 7,8 m/s | 0,25 % ; 0,7 m/s |
+  | Air / air, 300 / 1000 K | 0,6 % ; 1,6 m/s | 0,6 % ; 1,6 m/s |
+
+- **Correction** : équation d'état figée linéaire *par lot*, à la température de la cellule :
+  e_k(T) ≈ a_k + c_v,k T avec a_k = h_k(T_c) − c_p,k(T_c) T_c. Un état de composition Y a alors
+  ρe = ρ Σ Y_k a_k + p Σ Y_k c_v,k / Σ Y_k R_k. Le prédicteur (états conservatifs et retour aux
+  variables primitives) et le solveur HLLC (constante d'énergie, γ et vitesse du son de chaque état
+  de bord) l'utilisent ; elle coïncide avec l'ancienne au centre de la cellule. Le schéma reste
+  exactement conservatif.
+- **Reste** : aux interfaces de température, le mélange numérique de gaz dont c_v dépend de T change
+  la pression (le mélange réel à volume fixe le ferait aussi, mais la diffusion numérique mélange bien
+  plus). Un schéma qui conserve exactement l'énergie ne peut pas l'annuler. La méthode « double flux »
+  (Abgrall et Karni 2001, J. Comput. Phys. 169) le fait, au prix de la conservation exacte de
+  l'énergie : non retenue.
+- **Effet sur le moteur** : 4 cylindres à 4000 tr/min, PMI +0,15 % et rendement volumétrique +0,2 % ;
+  monocylindre à conduits à 4000 tr/min pleine charge, rendement volumétrique −1,3 % ; à 2500 tr/min
+  et 15 % de papillon, +0,5 %.
+- **Fronts de flamme** : avec le nouveau schéma, l'écoulement peut repousser un front dans le gaz
+  qu'il vient de brûler ; il est alors replacé dans la cellule suivante au lieu de s'éteindre.

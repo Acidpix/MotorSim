@@ -216,8 +216,10 @@ impl PipeFlame {
             let rho = m / (pipe.cell_area(i) * dx);
             let u = mom[i] / m;
             let p = rho * gas.r(&y) * t;
-            if b <= MIN_BURNABLE * m && i == f.cell {
-                // This front has consumed its cell: it moves on to the next one.
+            // The front consumed its cell, or the flow pushed it back into the gas it has burned: it moves
+            // on to the next cell ahead.
+            let behind = f.cell != usize::MAX && if f.dir > 0.0 { i <= f.cell } else { i >= f.cell };
+            if b <= MIN_BURNABLE * m && behind {
                 let x = if f.dir > 0.0 { (i + 1) as f64 * dx + 1e-6 * dx } else { i as f64 * dx - 1e-6 * dx };
                 if x < 0.0 || x > length {
                     self.exits.push(if x < 0.0 { End::Left } else { End::Right });

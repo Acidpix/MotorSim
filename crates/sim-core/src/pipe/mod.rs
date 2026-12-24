@@ -13,8 +13,14 @@
 //! well-balanced in general; exactly balanced for a uniform pressure at rest).
 //!
 //! Thermodynamics: the energy is absolute and inverted through [`GasModel`]. Each cell keeps its
-//! temperature; one warm-started Newton step per time step inverts `GasModel::u`, and the MUSCL
-//! reconstruction and wave speeds use γ and an energy offset frozen per cell over the step **[S]**.
+//! temperature; one warm-started Newton step per time step inverts `GasModel::u`. The MUSCL
+//! reconstruction, the predictor and the Riemann solver use an equation of state frozen per cell over
+//! the step **[S]**, linearised *per lump* about the cell temperature: each lump k has the energy
+//! `e_k(T) ≈ a_k + c_v,k T`, so a state of composition Y has `ρe = ρ Σ Y_k a_k + p Σ Y_k c_v,k / Σ Y_k R_k`.
+//! Every reconstructed or predicted state thus carries the energy of its own composition: with a single
+//! offset per cell (the composition of the cell mean), the energy and the species fluxes did not match
+//! at a composition interface, which produced spurious pressure and velocity oscillations (up to 3.7 %
+//! and 12 m/s at a fresh/burned interface; see `pipe::tests::contact_interfaces_keep_pressure`).
 //!
 //! Conservation: mass, momentum, energy and species change only through the boundary face fluxes and
 //! the wall heat exchange, which is transferred exactly to the wall nodes (or taken by the caller).
@@ -249,6 +255,11 @@ struct Scratch {
     hl: [Vec<f64>; 3],
     /// Frozen energy offset per cell, J/kg.
     off: Vec<f64>,
+    /// Lump-linear frozen EOS per cell: `a_air`, `a_fuel − a_air`, `a_burned − a_air` (J/kg) and
+    /// `c_v,air`, `c_v,fuel − c_v,air`, `c_v,burned − c_v,air` (J/(kg·K)) at the cell temperature, with
+    /// `a_k = h_k(T) − c_p,k(T)·T` (fuel terms zero when the cell holds no fuel: its edge states then
+    /// hold none either).
+    lin: [Vec<f64>; 6],
     /// 1/c_v per cell at the start of the step, kg·K/J (Newton slope).
     inv_cv: Vec<f64>,
     /// Fanning friction factor per cell (-).
@@ -270,6 +281,8 @@ struct Scratch {
 #[derive(Clone)]
 pub struct Pipe {
     gas: GasModel,
+    /// Gas constants of the lumps for the lump-linear EOS: `R_air`, `R_fuel − R_air`, `R_burned − R_air`.
+    r_lin: [f64; 3],
     name: String,
     length: f64,
     dx: f64,
@@ -369,6 +382,7 @@ impl Pipe {
             w: std::array::from_fn(|_| vec![0.0; n]),
             gam: vec![1.4; n],
             off: vec![0.0; n],
+            lin: std::array::from_fn(|_| vec![0.0; n]),
             inv_cv: vec![1.0; n],
             inv_gm1: vec![2.5; n],
             cp: vec![1000.0; n],
@@ -385,7 +399,9 @@ impl Pipe {
             ExternalConvection::Forced { air_speed } => air_speed,
             ExternalConvection::Natural => 0.0,
         };
+        let rl = gas.lump_r();
         Pipe {
+            r_lin: [rl[0], rl[1] - rl[0], rl[2] - rl[0]],
             gas: gas.clone(),
             name: spec.name.clone(),
             length,
@@ -723,6 +739,9 @@ impl Pipe {
                 (&mut s.gam[..n], &mut s.off[..n], &mut s.inv_cv[..n], &mut s.inv_gm1[..n], &mut s.cp[..n]);
             let [ha_s, hb_s, hf_s] = &mut s.hl;
             let (ha_s, hb_s, hf_s) = (&mut ha_s[..n], &mut hb_s[..n], &mut hf_s[..n]);
+            let [la, lf, lb, ca, cf, cb] = &mut s.lin;
+            let (la, lf, lb, ca, cf, cb) = (&mut la[..n], &mut lf[..n], &mut lb[..n], &mut ca[..n], &mut cf[..n], &mut cb[..n]);
+            let rl = gas.lump_r();
             let (mass, mom, mf, mb) = (&self.mass[..n], &self.mom[..n], &self.mass_fuel[..n], &self.mass_burned[..n]);
             let (inv_vol, temp) = (&self.inv_vol[..n], &self.temp[..n]);
             for i in 0..n {
@@ -739,11 +758,20 @@ impl Pipe {
                 let mut cp = y[0] * cpa + y[2] * cpb;
                 let mut h_abs = y[0] * ha + y[2] * hb;
                 hf_s[i] = f64::NAN;
+                let a_air = ha - cpa * t;
+                la[i] = a_air;
+                lb[i] = hb - cpb * t - a_air;
+                ca[i] = cpa - rl[0];
+                cb[i] = (cpb - rl[2]) - ca[i];
+                lf[i] = 0.0;
+                cf[i] = 0.0;
                 if yf != 0.0 {
                     let (cpf, hf) = (gas.fuel_cp(t), gas.fuel_h(t));
                     cp += yf * cpf;
                     h_abs += yf * hf;
                     hf_s[i] = hf;
+                    lf[i] = hf - cpf * t - a_air;
+                    cf[i] = (cpf - rl[1]) - ca[i];
                 }
                 ha_s[i] = ha;
                 hb_s[i] = hb;
@@ -854,6 +882,8 @@ impl Pipe {
             gam: &s.gam,
             off: &s.off,
             inv_gm1: &s.inv_gm1,
+            lin: &s.lin,
+            r_lin: self.r_lin,
             fric: &s.fric,
             area_ratio: &self.area_ratio,
             inv_d: &self.inv_d,
@@ -877,9 +907,8 @@ impl Pipe {
             hllc_faces(
                 &s.er,
                 &s.el,
-                &s.gam,
-                &s.off,
-                &s.inv_gm1,
+                &s.lin,
+                self.r_lin,
                 &self.area_face,
                 [&mut f0[1..n], &mut f1[1..n], &mut f2[1..n], &mut f3[1..n], &mut f4[1..n]],
             );
@@ -964,9 +993,12 @@ impl Pipe {
 struct PredictIn<'a> {
     w: &'a [Vec<f64>; 5],
     sig: &'a [Vec<f64>; 5],
+    #[allow(dead_code)]
     gam: &'a [f64],
     off: &'a [f64],
     inv_gm1: &'a [f64],
+    lin: &'a [Vec<f64>; 6],
+    r_lin: [f64; 3],
     fric: &'a [f64],
     area_ratio: &'a [f64],
     inv_d: &'a [f64],
@@ -1000,21 +1032,25 @@ fn predict_kernel(inp: &PredictIn, fac: f64, hdt: f64, el: [&mut [f64]; 6], er: 
     let [g0, g1, g2, g3, g4] = inp.sig;
     let (b0, b1, b2, b3, b4) = (&b0[..n], &b1[..n], &b2[..n], &b3[..n], &b4[..n]);
     let (g0, g1, g2, g3, g4) = (&g0[..n], &g1[..n], &g2[..n], &g3[..n], &g4[..n]);
-    let (gam, off, igm, fric) = (&inp.gam[..n], &inp.off[..n], &inp.inv_gm1[..n], &inp.fric[..n]);
+    let (off, igm, fric) = (&inp.off[..n], &inp.inv_gm1[..n], &inp.fric[..n]);
+    let [la, lf, lb, ca, cf, cb] = inp.lin;
+    let (la, lf, lb, ca, cf, cb) = (&la[..n], &lf[..n], &lb[..n], &ca[..n], &cf[..n], &cb[..n]);
+    let rl = inp.r_lin;
     let (area_ratio, inv_d) = (&inp.area_ratio[..n], &inp.inv_d[..n]);
     let [l0, l1, l2, l3, l4, l5] = el;
     let [r0, r1, r2, r3, r4, r5] = er;
     for i in 0..n {
         let base = [b0[i], b1[i], b2[i], b3[i], b4[i]];
         let slope = [g0[i], g1[i], g2[i], g3[i], g4[i]];
-        let g = gam[i];
         let a = off[i];
-        let gm1 = g - 1.0;
         let inv_gm1 = igm[i];
+        let eos = LinEos { a: la[i], da_f: lf[i], da_b: lb[i], cv: ca[i], dcv_f: cf[i], dcv_b: cb[i], r: rl };
         let vl: [f64; 5] = std::array::from_fn(|k| base[k] + -0.5 * slope[k]);
         let vr: [f64; 5] = std::array::from_fn(|k| base[k] + 0.5 * slope[k]);
-        let (mut cl, fl) = cons_flux(&vl, a, inv_gm1);
-        let (mut cr, fr) = cons_flux(&vr, a, inv_gm1);
+        let (al, il) = eos.at(vl[3], vl[4]);
+        let (ar, ir) = eos.at(vr[3], vr[4]);
+        let (mut cl, fl) = cons_flux(&vl, al, il);
+        let (mut cr, fr) = cons_flux(&vr, ar, ir);
         let (rho, u, p, yf, yb) = (base[0], base[1], base[2], base[3], base[4]);
         let frc = 2.0 * fric[i] * inv_d[i] * rho * u * u.abs();
         let etot = rho * (a + 0.5 * u * u) + p * inv_gm1;
@@ -1026,8 +1062,8 @@ fn predict_kernel(inp: &PredictIn, fac: f64, hdt: f64, el: [&mut [f64]; 6], er: 
             cl[k] += du;
             cr[k] += du;
         }
-        let e = to_prim(&cl, &vl, gm1, a);
-        let f = to_prim(&cr, &vr, gm1, a);
+        let e = to_prim(&cl, &vl, &eos);
+        let f = to_prim(&cr, &vr, &eos);
         (l0[i], l1[i], l2[i], l3[i], l4[i], l5[i]) = (e[0], e[1], e[2], e[3], e[4], e[5]);
         (r0[i], r1[i], r2[i], r3[i], r4[i], r5[i]) = (f[0], f[1], f[2], f[3], f[4], f[5]);
     }
@@ -1036,26 +1072,22 @@ fn predict_kernel(inp: &PredictIn, fac: f64, hdt: f64, el: [&mut [f64]; 6], er: 
 /// HLLC rates (times the face area) at the interior faces `1..n`: face `j + 1` joins the right edge state of
 /// cell `j` (`er`) and the left edge state of cell `j + 1` (`el`).
 #[inline(never)]
-fn hllc_faces(
-    er: &[Vec<f64>; 6],
-    el: &[Vec<f64>; 6],
-    gam: &[f64],
-    off: &[f64],
-    inv_gm1: &[f64],
-    area_face: &[f64],
-    out: [&mut [f64]; 5],
-) {
+fn hllc_faces(er: &[Vec<f64>; 6], el: &[Vec<f64>; 6], lin: &[Vec<f64>; 6], r_lin: [f64; 3], area_face: &[f64], out: [&mut [f64]; 5]) {
     let m = out[0].len();
     let [a0, a1, a2, a3, a4, a5] = er;
     let [c0, c1, c2, c3, c4, c5] = el;
     let (a0, a1, a2, a3, a4, a5) = (&a0[..m], &a1[..m], &a2[..m], &a3[..m], &a4[..m], &a5[..m]);
     let (c0, c1, c2, c3, c4, c5) = (&c0[1..=m], &c1[1..=m], &c2[1..=m], &c3[1..=m], &c4[1..=m], &c5[1..=m]);
-    let (gl, gr, ol, or, il, ir) = (&gam[..m], &gam[1..=m], &off[..m], &off[1..=m], &inv_gm1[..m], &inv_gm1[1..=m]);
+    let [la, lf, lb, ca, cf, cb] = lin;
+    let eos = |i: usize| LinEos { a: la[i], da_f: lf[i], da_b: lb[i], cv: ca[i], dcv_f: cf[i], dcv_b: cb[i], r: r_lin };
     let af = &area_face[1..=m];
     let [f0, f1, f2, f3, f4] = out;
     for j in 0..m {
-        let l = Prim { rho: a0[j], u: a1[j], p: a2[j], yf: a3[j], yb: a4[j], gamma: gl[j], a: ol[j], inv_rho: a5[j], inv_gm1: il[j] };
-        let r = Prim { rho: c0[j], u: c1[j], p: c2[j], yf: c3[j], yb: c4[j], gamma: gr[j], a: or[j], inv_rho: c5[j], inv_gm1: ir[j] };
+        // Each edge state with the lump-linear EOS of its own cell and its own composition.
+        let (ol, il) = eos(j).at(a3[j], a4[j]);
+        let (or, ir) = eos(j + 1).at(c3[j], c4[j]);
+        let l = Prim { rho: a0[j], u: a1[j], p: a2[j], yf: a3[j], yb: a4[j], gamma: 1.0 + 1.0 / il, a: ol, inv_rho: a5[j], inv_gm1: il };
+        let r = Prim { rho: c0[j], u: c1[j], p: c2[j], yf: c3[j], yb: c4[j], gamma: 1.0 + 1.0 / ir, a: or, inv_rho: c5[j], inv_gm1: ir };
         let f = hllc(&l, &r);
         let a = af[j];
         f0[j] = f[0] * a;
@@ -1074,18 +1106,44 @@ fn cons_flux(v: &[f64; 5], a: f64, inv_gm1: f64) -> ([f64; 5], [f64; 5]) {
     ([v[0], m, e, v[0] * v[3], v[0] * v[4]], [m, m * v[1] + v[2], v[1] * (e + v[2]), m * v[3], m * v[4]])
 }
 
-/// Primitive state `[ρ, u, p, Y_F, Y_B, 1/ρ]` of an advanced conserved vector `c`; the unadvanced edge
-/// state `fallback` is used if the result is not physical (non-positive or non-finite ρ or p).
+/// Lump-linear frozen equation of state of one cell (see the module documentation).
+#[derive(Clone, Copy)]
+struct LinEos {
+    a: f64,
+    da_f: f64,
+    da_b: f64,
+    cv: f64,
+    dcv_f: f64,
+    dcv_b: f64,
+    r: [f64; 3],
+}
+
+impl LinEos {
+    /// Energy offset `Σ Y_k a_k` (J/kg) and `1/(γ−1) = Σ Y_k c_v,k / Σ Y_k R_k` of composition (Y_F, Y_B).
+    #[inline(always)]
+    fn at(&self, yf: f64, yb: f64) -> (f64, f64) {
+        let a = self.a + yf * self.da_f + yb * self.da_b;
+        let cv = self.cv + yf * self.dcv_f + yb * self.dcv_b;
+        let r = self.r[0] + yf * self.r[1] + yb * self.r[2];
+        (a, cv / r)
+    }
+}
+
+/// Primitive state `[ρ, u, p, Y_F, Y_B, 1/ρ]` of an advanced conserved vector `c` with the cell's
+/// lump-linear EOS; the unadvanced edge state `fallback` is used if the result is not physical
+/// (non-positive or non-finite ρ or p).
 #[inline(always)]
-fn to_prim(c: &[f64; 5], fallback: &[f64; 5], gm1: f64, a: f64) -> [f64; 6] {
+fn to_prim(c: &[f64; 5], fallback: &[f64; 5], eos: &LinEos) -> [f64; 6] {
     let rho = c[0];
     let inv_rho = 1.0 / rho;
     let u = c[1] * inv_rho;
-    let p = gm1 * (c[2] - rho * (a + 0.5 * u * u));
+    let (yf, yb) = (c[3] * inv_rho, c[4] * inv_rho);
+    let (a, igm) = eos.at(yf, yb);
+    let p = (c[2] - rho * (a + 0.5 * u * u)) / igm;
     if rho.is_nan() || rho <= 0.0 || p.is_nan() || p <= 0.0 || !p.is_finite() {
         return [fallback[0], fallback[1], fallback[2], fallback[3], fallback[4], 1.0 / fallback[0]];
     }
-    [rho, u, p, c[3] * inv_rho, c[4] * inv_rho, inv_rho]
+    [rho, u, p, yf, yb, inv_rho]
 }
 
 /// Van Leer limited slope from the three consecutive values `wm`, `w`, `wp` (zero at extrema).
