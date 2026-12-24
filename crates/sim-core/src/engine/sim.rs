@@ -2087,6 +2087,12 @@ impl Engine {
         }
     }
 
+    /// Heat given by the cylinder gas to the walls and not yet deposited on their nodes (this is done at the
+    /// thermal steps), J.
+    pub fn undeposited_wall_heat(&self) -> f64 {
+        self.work.iter().map(|w| w.wall_heat.iter().sum::<f64>()).sum()
+    }
+
     /// Deposits the heat given by the cylinder gas since the last call on the wall nodes. Their temperatures
     /// only change at the thermal steps: calling this just before one loses nothing.
     fn flush_wall_heat(&mut self) {

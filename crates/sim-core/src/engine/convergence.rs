@@ -125,6 +125,7 @@ pub fn study(cfg: &EngineConfig, rpm: f64, finest: Level, tol: f64, max_cycles: 
         let mut c = cfg.clone();
         c.rate_multiplier = l.rate_multiplier;
         c.double_precision = true;
+        c.multirate = false;
         c.cell_scale = l.cell_scale;
         c.thermal_start = ThermalStart::Warm;
         let mut e = Engine::new(c, AngularVelocity::from_rpm(rpm).si()).map_err(|e| e.to_string())?;

@@ -2599,6 +2599,47 @@ de fils.
   aucun gain mesurable. Les copies de colonnes annulent celui du calcul.
 
 **Ce qui reste.** Le rendu acoustique ne coûte que 0,35 µs par pas (4 cylindres). Le turbo à 96 kHz et le V24 à
-48 kHz restent juste sous le temps réel sur ce poste. Avec 6 fils, le 4 cylindres va trois fois plus vite qu'avec un
+48 kHz restent juste sous le temps réel sur ce poste (turbo : voir §35.6). Avec 6 fils, le 4 cylindres va trois fois plus vite qu'avec un
 seul : le reste tient à la baisse de fréquence du processeur, aux cœurs partagés avec les autres programmes et aux
 échanges de données.
+
+### 35.6 Quatrième passe : compresseur du turbo et conduits à deux cadences (24/12/2026)
+
+**Compresseur (résultats identiques au bit près).** Le sommet de la caractéristique ne dépend que de la géométrie,
+mais il était cherché sur 400 points deux fois par pas : environ 5 µs dans une seule tâche, que les autres cœurs
+attendaient. Il est calculé une fois, à la construction (`Characteristic`). La turbine garde aussi le départ à chaud
+de sa face d'un pas à l'autre (mêmes racines, à la tolérance du solveur). Le 4 cylindres turbo à 96 kHz passe de 9,7
+à 8,2 µs par pas : **il tourne en temps réel (×1,27)**.
+
+**Conduits à deux cadences** (`simulation.multirate`, désactivé par défaut). Là où une onde met plus de deux pas à
+traverser une maille (admission froide, échappement du turbo à 96 kHz), le conduit peut avancer d'un pas double, un pas
+sur deux.
+- Restent à chaque pas : les conduits des soupapes, ceux qui portent une bouche ouverte et ceux reliés à un autre
+  conduit par une perforation. Le choix est fixé à la construction, à partir des vitesses maximales attendues
+  (480 m/s à l'admission, 1000 m/s à l'échappement). Un conduit lent qui dépasse la CFL prend des sous-pas.
+- Les liaisons sont résolues à chaque pas avec le dernier état connu du conduit lent, qui reçoit ensuite la moyenne des
+  deux flux. Masse et énergie sont exactes après chaque pas, flux en attente compris.
+- Les jonctions entre deux conduits lents sont résolues un pas sur deux.
+
+Gain et écart à 4000 tr/min. L'écart est efficace, relatif au signal, sur 3 ou 4 cycles ; « mailles / 2 » donne la
+même mesure quand on divise les mailles par deux :
+
+| Preset | Gain, 1 fil | Gain, fils auto | Écart, cylindres | mailles / 2 | Écart, bouches | mailles / 2 |
+|---|---|---|---|---|---|---|
+| 4 cylindres | 6 % | 3 % | 4·10⁻⁴ | 6·10⁻³ | 4·10⁻³ | 5·10⁻² |
+| 4 cylindres turbo | 14 % | 11 % | 4·10⁻⁴ | 9·10⁻³ | 6·10⁻³ | 6·10⁻² |
+| Diesel monocylindre | 12 % | aucun | 1,5·10⁻⁴ | 1,5·10⁻³ | 5·10⁻³ | 8·10⁻² |
+| V8 | 4 % | 2 % | – | – | – | – |
+| V24 | – | 6 % | – | – | – | – |
+
+- **Son** (débit aux bouches, sous 5 kHz) : rien ne change à l'échappement. À l'admission, moins de 0,8 dB par bande,
+  sauf 2,3 dB entre 1 et 2,5 kHz sur le V8. Diviser les mailles par deux déplace les mêmes bandes de 1 à 13 dB.
+- **Décision** : l'option devait être active par défaut si son écart était au moins 10 fois plus petit que l'erreur de
+  maillage sur tous les signaux. Il l'est 5 à 10 fois selon le signal (5 fois au débit d'admission du diesel) : elle
+  reste désactivée, pour les gros moteurs. Le mode précision et l'étude de convergence ne l'utilisent jamais.
+
+**Essayé et écarté** : sauter la recherche d'auto-allumage dans les conduits où rien n'est chaud et inflammable. Aucun
+gain mesurable.
+
+**Ce qui reste.** Le V24 à 48 kHz est encore juste sous le temps réel (×0,88, ×0,93 avec les deux cadences). Son coût
+est celui de six 4 cylindres : il ne contient pas de travail inutile connu.

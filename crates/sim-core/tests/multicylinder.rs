@@ -24,14 +24,20 @@ fn inline_four_fires_every_180_degrees() {
 #[test]
 #[cfg_attr(debug_assertions, ignore)]
 fn four_cylinder_engine_conserves_mass_and_energy() {
-    let mut e = Engine::new(cfg(), rpm(3000.0)).unwrap();
+    for multirate in [false, true] {
+        conserves_mass_and_energy(EngineConfig { multirate, ..cfg() });
+    }
+}
+
+fn conserves_mass_and_energy(c: EngineConfig) {
+    let mut e = Engine::new(c, rpm(3000.0)).unwrap();
     e.run_cycles(1).unwrap();
     let snap = |e: &Engine| {
         let d = e.ducts.as_ref().unwrap();
         let net = &e.walls.net;
         let t = e.totals();
         let mass = e.cylinders_mass() + d.gas_mass() - d.boundary_mass.iter().sum::<f64>();
-        let energy = e.cylinders_energy() + d.gas_energy() + net.stored_energy() + net.energy_to_boundaries() + net.pending_deposits() + d.wall_side_energy()
+        let energy = e.cylinders_energy() + d.gas_energy() + net.stored_energy() + net.energy_to_boundaries() + net.pending_deposits() + e.undeposited_wall_heat() + d.wall_side_energy()
             - d.boundary_energy
             + t.work
             - t.friction;
@@ -39,9 +45,13 @@ fn four_cylinder_engine_conserves_mass_and_energy() {
     };
     let (m0, e0, scale) = snap(&e);
     e.run_cycles(2).unwrap();
-    let (m1, e1, _) = snap(&e);
-    assert!((m1 - m0).abs() < 1e-11 * m0, "mass drift {} kg of {m0}", m1 - m0);
-    assert!((e1 - e0).abs() < 1e-12 * scale, "energy drift {} J (scale {scale})", e1 - e0);
+    // At any step, not only at the end of a cycle.
+    for _ in 0..5 {
+        let (m1, e1, _) = snap(&e);
+        assert!((m1 - m0).abs() < 1e-11 * m0, "mass drift {} kg of {m0}", m1 - m0);
+        assert!((e1 - e0).abs() < 1e-12 * scale, "energy drift {} J (scale {scale})", e1 - e0);
+        e.step().unwrap();
+    }
 }
 
 /// The parallel step (worker pool) gives bit-for-bit the serial result.
@@ -95,6 +105,37 @@ fn clone_keeps_threads_and_results() {
             assert_eq!(e.cylinder_thermo(k).p, other.cylinder_thermo(k).p);
         }
     }
+}
+
+/// Slow pipes advanced every second step: same result for any thread count, a copy made between the two
+/// steps of the slow pipes continues like the original, and the cycle stays that of the full computation.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn two_rates_are_deterministic_and_keep_the_cycle() {
+    let build = |multirate: bool, threads: usize| Engine::new(EngineConfig { multirate, threads, ..cfg() }, rpm(4000.0)).unwrap();
+    let (mut a, mut b) = (build(true, 1), build(true, 4));
+    assert!(a.ducts.as_ref().unwrap().slow_pipes().iter().any(|s| *s));
+    let run = |e: &mut Engine, n: usize| (0..n).for_each(|_| e.step().unwrap());
+    run(&mut a, 1501);
+    run(&mut b, 1501);
+    let mut c = a.clone();
+    for e in [&mut a, &mut b, &mut c] {
+        run(e, 1500);
+    }
+    for other in [&b, &c] {
+        assert_eq!(a.ducts.as_ref().unwrap().gas_energy(), other.ducts.as_ref().unwrap().gas_energy());
+        for k in 0..4 {
+            assert_eq!(a.cylinder_thermo(k).p, other.cylinder_thermo(k).p);
+        }
+    }
+    let cycle = |multirate: bool| {
+        let mut e = build(multirate, 0);
+        e.run_cycles(6).unwrap();
+        let r = e.last_cycle.clone().unwrap();
+        (r.imep, r.volumetric_efficiency)
+    };
+    let (full, two) = (cycle(false), cycle(true));
+    assert!((two.0 / full.0 - 1.0).abs() < 2e-3 && (two.1 / full.1 - 1.0).abs() < 2e-3, "IMEP, VE: {full:?} -> {two:?}");
 }
 
 /// The inline-4 runs with all four cylinders contributing evenly at full load.

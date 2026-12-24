@@ -604,8 +604,6 @@ impl DuctRuntime {
             if let PerforateTarget::Pipe(o) = pf.target {
                 slow[pf.pipe] = false;
                 slow[o] = false;
-            } else if std::env::var("MR_PERF").is_ok() {
-                slow[pf.pipe] = false;
             }
         }
         self.slow = slow;
@@ -1465,5 +1463,106 @@ fn valve_rule<'a>(cp: &'a ValveCoupling, side: usize, gas: &'a GasModel, acc: &'
         acc.0 = acc.0.axpy(h, &f);
         acc.1 = true;
         f
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::ducts::DuctPipe;
+    use crate::thermal::materials::Material;
+    use crate::thermo::mixture::FuelSpec;
+
+    const DT: f64 = 1e-5;
+    const P0: f64 = 1e5;
+
+    /// Three pipes in a row: open end, fast; two slow ones; closed end.
+    fn ducts(gas: &GasModel, multirate: bool) -> DuctRuntime {
+        let pipe = |name: &str| DuctPipe {
+            name: name.into(),
+            length: 0.6,
+            d_left: 0.04,
+            d_right: 0.04,
+            dx: 0.03,
+            friction: DuctFriction::Inviscid,
+            heat: DuctHeat::Adiabatic,
+            wall: Material::CarbonSteel,
+            wall_thickness: 1e-3,
+            insulation: None,
+            emissivity: 0.0,
+            head_port: None,
+            cylinder: 0,
+            initial_temperature: 300.0,
+        };
+        let port = |pipe: usize, end: End| PortRef { pipe, end };
+        let sys = DuctSystem {
+            pipes: vec![pipe("a"), pipe("b"), pipe("c")],
+            links: vec![
+                DuctLink::Open { port: port(0, End::Left), end_correction: false, track: "t".into(), position: [0.0; 3] },
+                DuctLink::Junction { ports: vec![port(0, End::Right), port(1, End::Left)] },
+                DuctLink::Junction { ports: vec![port(1, End::Right), port(2, End::Left)] },
+                DuctLink::Closed { port: port(2, End::Right) },
+            ],
+            ..Default::default()
+        };
+        let y = [1.0, 0.0, 0.0];
+        let mut d = DuctRuntime::new(sys, gas, P0, 300.0, y, y, y);
+        d.set_multirate(multirate, DT, false);
+        d
+    }
+
+    fn step(d: &mut DuctRuntime, gas: &GasModel) {
+        d.snapshot(gas);
+        d.step(gas, DT, &[]);
+    }
+
+    /// A smooth pressure wave starting in a slow pipe crosses the link with a fast one as if all the pipes
+    /// advanced at every step, without a reflection of its own.
+    #[test]
+    fn a_wave_crosses_the_link_between_the_two_rates() {
+        let gas = GasModel::new(FuelSpec::isooctane());
+        let run = |multirate: bool| {
+            let mut d = ducts(&gas, multirate);
+            assert_eq!(d.slow_pipes(), [false, multirate, multirate]);
+            for i in 0..d.pipes[2].n_cells() {
+                // About ten cells per wavelength, the resolution asked of the ducts (architecture §7.4).
+                let x = (i as f64 - 10.0) / 5.0;
+                d.pipes[2].set_cell_primitive(i, P0 * (1.0 + 0.05 * (-x * x).exp()), 0.0, 300.0, [1.0, 0.0, 0.0]);
+            }
+            // Pressure in the middle of the fast and of the first slow pipe: the wave, then its echoes.
+            (0..600).map(|_| {
+                step(&mut d, &gas);
+                [d.pipes[0].cell(10).p - P0, d.pipes[1].cell(10).p - P0]
+            }).collect::<Vec<_>>()
+        };
+        let (plain, two) = (run(false), run(true));
+        for k in 0..2 {
+            let peak = plain.iter().map(|p| p[k].abs()).fold(0.0, f64::max);
+            // The slow pipe is one step late every second step: compared when both are up to date.
+            let worst = plain.iter().zip(&two).skip(1).step_by(2).map(|(a, b)| (a[k] - b[k]).abs()).fold(0.0, f64::max);
+            assert!(peak > 1000.0 && worst < 0.03 * peak, "probe {k}: difference {worst} Pa, wave {peak} Pa");
+        }
+    }
+
+    /// Mass and energy are exact after every step, also when the slow pipes are behind and when one of them
+    /// needs CFL sub-steps.
+    #[test]
+    fn two_rates_conserve_at_every_step() {
+        let gas = GasModel::new(FuelSpec::isooctane());
+        let mut d = ducts(&gas, true);
+        // Burning-like pocket: too fast for the double step.
+        for i in 5..12 {
+            d.pipes[1].set_cell_primitive(i, 6.0 * P0, 0.0, 2800.0, [0.0, 0.0, 1.0]);
+        }
+        let balance = |d: &DuctRuntime| (d.gas_mass() - d.boundary_mass.iter().sum::<f64>(), d.gas_energy() + d.wall_side_energy() - d.boundary_energy);
+        d.snapshot(&gas);
+        let (m0, e0) = balance(&d);
+        let scale = d.pipes.iter().map(|p| p.columns()[2].iter().map(|e| e.abs()).sum::<f64>()).sum::<f64>();
+        for _ in 0..401 {
+            step(&mut d, &gas);
+            let (m, e) = balance(&d);
+            assert!((m - m0).abs() < 1e-12 * m0 && (e - e0).abs() < 1e-11 * scale, "mass {m0} -> {m}, energy {e0} -> {e}");
+        }
+        assert!(d.pipes[1].substeps() > 0, "no sub-step was needed");
     }
 }
