@@ -318,6 +318,19 @@ pub struct Totals {
     pub crankcase_work: f64,
 }
 
+impl Totals {
+    fn add(&mut self, o: &Totals) {
+        for (m, d) in self.mass_in.iter_mut().zip(o.mass_in) {
+            *m += d;
+        }
+        self.enthalpy_in += o.enthalpy_in;
+        self.work += o.work;
+        self.wall_heat += o.wall_heat;
+        self.friction += o.friction;
+        self.crankcase_work += o.crankcase_work;
+    }
+}
+
 /// One point of the recorded in-cylinder trace.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TracePoint {
@@ -633,8 +646,22 @@ struct CylWork {
     /// Heun-averaged fluxes of the valves into their pipes.
     flux: [FaceFlux; 2],
     couple: ValveCoupling,
-    /// Two zones during the step.
+    shared: SharedRates,
+    /// Heat given to each surface (J) and gas-side conductance integrated over time (J/K), since the last
+    /// [`Engine::flush_wall_heat`].
+    wall_heat: [f64; MAX_SURFACES],
+    wall_ha: [f64; MAX_SURFACES],
+    /// The cylinder had two zones since then.
     two_zones: bool,
+}
+
+/// What a cylinder adds during a step to the engine totals: gathered by its thread on its own cache lines,
+/// summed serially.
+#[derive(Clone, Copy, Default)]
+struct SharedRates {
+    totals: Totals,
+    burn_limited: bool,
+    outflow_limited: bool,
 }
 
 /// Crank angles and speeds of the stages of a step.
@@ -954,6 +981,9 @@ impl Engine {
                 torque2: 0.0,
                 flux: [FaceFlux::zero(); 2],
                 couple: ValveCoupling::default(),
+                shared: SharedRates::default(),
+                wall_heat: [0.0; MAX_SURFACES],
+                wall_ha: [0.0; MAX_SURFACES],
                 two_zones: false,
             })
             .collect();
@@ -1839,9 +1869,8 @@ impl Engine {
                         Ok(())
                     })?;
                     cy.hints = w.a.hints;
-                    w.two_zones = cy.mode == ZoneMode::Two;
                     time(Slot::CylEvents, || {
-                        this.book_cylinder(cy, &w.a, k.theta, dt, seated.get(c));
+                        this.book_cylinder(cy, w, k.theta, dt, seated.get(c));
                         let p_in = match (&this.ducts, &duct_step) {
                             (Some(d), Some(st)) => st.new_end(d.valve_port[c][0]).p,
                             _ => this.cfg.intake.p,
@@ -1898,9 +1927,12 @@ impl Engine {
         }
         // Friction power, Heun average of the two stage speeds (as the crank acceleration).
         let friction = self.friction_torque() * 0.5 * (omega0 * omega0.tanh() + omega1 * omega1.tanh());
-        for (c, w) in work.iter().enumerate() {
-            self.book(c, &w.a, w.two_zones, dt);
+        for w in &work {
+            self.totals.add(&w.shared.totals);
+            self.numerics.burn_limited += u64::from(w.shared.burn_limited);
+            self.numerics.outflow_limited += u64::from(w.shared.outflow_limited);
         }
+        self.work = work;
         self.book_engine(friction, dt);
         clock.lap(&mut self.profile, Phase::Book);
         let mut result = Ok(());
@@ -1916,12 +1948,11 @@ impl Engine {
             }
         }
         if result.is_ok() && self.record_trace && self.trace_cylinder < n {
-            result = self.trace_point(&work[self.trace_cylinder].a);
+            result = self.trace_point();
         }
         if result.is_ok() && self.crossed(theta0, self.theta, self.cycle_boundary) {
             self.finish_cycle();
         }
-        self.work = work;
         clock.lap(&mut self.profile, Phase::Tail);
         self.profile.steps += 1;
         self.numerics.steps += 1;
@@ -1988,9 +2019,29 @@ impl Engine {
         changed
     }
 
-    /// Books the rates `a` of a step in the accumulators of cylinder `cy`; `theta` is the new crank angle,
-    /// `seated` the time its valves spent seated. Touches nothing shared between the cylinders.
-    fn book_cylinder(&self, cy: &mut Cyl, a: &Aux, theta: f64, dt: f64, seated: &mut [f64]) {
+    /// Books the rates `w.a` of a step in the accumulators of cylinder `cy` and in `w`; `theta` is the new
+    /// crank angle, `seated` the time its valves spent seated. Touches nothing shared between the cylinders.
+    fn book_cylinder(&self, cy: &mut Cyl, w: &mut CylWork, theta: f64, dt: f64, seated: &mut [f64]) {
+        let a = &w.a;
+        let mut mass_in: Composition = std::array::from_fn(|k| (a.m_in[0][k] + a.m_in[1][k]) * dt);
+        mass_in[FUEL] += a.fuel_in * dt;
+        w.shared = SharedRates {
+            totals: Totals {
+                mass_in,
+                enthalpy_in: (a.h_in[0] + a.h_in[1] + a.fuel_h) * dt,
+                work: a.work * dt,
+                wall_heat: a.q_total * dt,
+                crankcase_work: a.cc_work * dt,
+                friction: 0.0,
+            },
+            burn_limited: a.burn_limited > 0,
+            outflow_limited: a.outflow_limited > 0,
+        };
+        for j in 0..MAX_SURFACES {
+            w.wall_heat[j] += a.q[j] * dt;
+            w.wall_ha[j] += a.ha[j] * dt;
+        }
+        w.two_zones |= cy.mode == ZoneMode::Two;
         for k in 0..3 {
             cy.acc.m_in_intake[k] += a.m_in[0][k] * dt;
             cy.acc.m_in_exhaust[k] += a.m_in[1][k] * dt;
@@ -2030,33 +2081,23 @@ impl Engine {
         }
     }
 
-    /// Books the rates `a` of cylinder `c` in what the cylinders share: engine totals and walls.
-    fn book(&mut self, c: usize, a: &Aux, two_zones: bool, dt: f64) {
-        self.numerics.burn_limited += u64::from(a.burn_limited > 0);
-        self.numerics.outflow_limited += u64::from(a.outflow_limited > 0);
-        for k in 0..3 {
-            self.totals.mass_in[k] += (a.m_in[0][k] + a.m_in[1][k]) * dt;
+    /// Deposits the heat given by the cylinder gas since the last call on the wall nodes. Their temperatures
+    /// only change at the thermal steps: calling this just before one loses nothing.
+    fn flush_wall_heat(&mut self) {
+        for (cy, w) in self.cyl.iter().zip(&mut self.work) {
+            let (heat, ha) = (std::mem::take(&mut w.wall_heat), std::mem::take(&mut w.wall_ha));
+            for ((&(surface, node), e), ha) in cy.surfaces.iter().zip(heat).zip(ha) {
+                self.walls.net.deposit(node, e);
+                self.node_energy[node] += e;
+                let tw = self.walls.net.temperature(node);
+                let g = &mut self.wall_gas[node];
+                g.0 += e;
+                g.1 += ha;
+                g.2 += e + ha * tw;
+                self.split_acc[surface.group()] += e;
+            }
+            self.split_fired |= std::mem::take(&mut w.two_zones);
         }
-        self.totals.enthalpy_in += (a.h_in[0] + a.h_in[1] + a.fuel_h) * dt;
-        self.totals.mass_in[FUEL] += a.fuel_in * dt;
-        self.totals.work += a.work * dt;
-        self.totals.wall_heat += a.q_total * dt;
-        if self.cfg.two_stroke.is_some() {
-            self.totals.crankcase_work += a.cc_work * dt;
-        }
-        // Heat to the walls: deposited on the nodes, applied at the next thermal step.
-        for (j, &(surface, node)) in self.cyl[c].surfaces.iter().enumerate() {
-            let e = a.q[j] * dt;
-            self.walls.net.deposit(node, e);
-            self.node_energy[node] += e;
-            let w = &mut self.wall_gas[node];
-            let tw = self.walls.net.temperature(node);
-            w.0 += e;
-            w.1 += a.ha[j] * dt;
-            w.2 += (a.q[j] + a.ha[j] * tw) * dt;
-            self.split_acc[surface.group()] += e;
-        }
-        self.split_fired |= two_zones;
     }
 
     fn book_engine(&mut self, friction: f64, dt: f64) {
@@ -2066,6 +2107,7 @@ impl Engine {
         self.thermal_counter += 1;
         if self.thermal_counter >= self.thermal_every {
             let span = self.thermal_counter as f64 * dt;
+            self.flush_wall_heat();
             self.port_heat_exchange();
             let air = self.load.air_speed(self.omega);
             self.walls.step(span, self.omega, air);
@@ -2322,8 +2364,9 @@ impl Engine {
     }
 
     /// Records the trace point of the traced cylinder (serial, after the parallel events).
-    fn trace_point(&mut self, a: &Aux) -> Result<(), SimError> {
+    fn trace_point(&mut self) -> Result<(), SimError> {
         let c = self.trace_cylinder;
+        let m_in = self.work[c].a.m_in;
         if self.cyl[c].cycle_closed {
             self.last_trace = std::mem::take(&mut self.trace);
         }
@@ -2345,8 +2388,8 @@ impl Engine {
             flame_radius: r,
             lift_intake: li,
             lift_exhaust: le,
-            mdot_intake: total(&a.m_in[0]),
-            mdot_exhaust: total(&a.m_in[1]),
+            mdot_intake: total(&m_in[0]),
+            mdot_exhaust: total(&m_in[1]),
         };
         self.trace.push(point);
         Ok(())
@@ -2403,6 +2446,7 @@ impl Engine {
     /// `m_g = target_g Σ R̄ / R̄_g` (within 0.1–10). Only fired cycles count: the published split is
     /// for fired operation.
     fn update_surface_split(&mut self) {
+        self.flush_wall_heat();
         const W: f64 = 0.2;
         let acc = std::mem::take(&mut self.split_acc);
         let fired = std::mem::replace(&mut self.split_fired, false);
@@ -2682,12 +2726,14 @@ impl Engine {
         }
         self.run_cycles(2)?;
         for _ in 0..iterations {
+            self.flush_wall_heat();
             self.node_energy.iter_mut().for_each(|e| *e = 0.0);
             self.wall_gas.iter_mut().for_each(|w| *w = (0.0, 0.0, 0.0));
             self.seated_time.iter_mut().for_each(|v| v.iter_mut().for_each(|t| *t = 0.0));
             self.friction_energy = 0.0;
             let t_start = self.time;
             self.run_cycles(2)?;
+            self.flush_wall_heat();
             let span = self.time - t_start;
             // Heat from the cylinder gas follows the wall temperature: `G (T_eff − T_w)` with the
             // cycle-mean conductance `G = <h A>` and the h-weighted effective gas temperature

@@ -27,6 +27,7 @@ use crate::pipe::{Boundary, CellSource, ExternalConvection, FrictionModel, Pipe,
 use crate::combustion::duct_flame::{PipeFlame, VolumeFlame};
 use crate::prof::{time, Mark, Slot};
 use crate::thermo::mixture::{Composition, GasModel};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Side of the engine a pipe belongs to (found from the graph).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,6 +121,9 @@ pub struct DuctRuntime {
     pub turbo_loss: f64,
     /// Opening fraction of each pressure-actuated valve link (0 for other links).
     pub valve_opening: Vec<f64>,
+    /// Open ends (in the order of `mouths`) and pressure-actuated valves among the links.
+    open_links: Vec<usize>,
+    valve_links: Vec<usize>,
     p_amb: f64,
     ends: Vec<[EndState; 2]>,
     flux: Vec<[FaceFlux; 2]>,
@@ -216,6 +220,8 @@ pub struct DuctStep {
     vol_state: Vec<VolumeState>,
     groups: Vec<PipeGroup>,
     valve_flux_mean: Vec<[FaceFlux; 2]>,
+    /// A flame front left a pipe during the step.
+    fronts: AtomicBool,
     at: StepPtr,
 }
 
@@ -409,12 +415,15 @@ impl DuctRuntime {
         let n_volumes = volumes.len();
         let turbos0: Vec<TurboState> = sys.turbos.iter().map(|t| TurboState { omega: t.initial_speed, ..Default::default() }).collect();
         let sys_links_len = sys.links.len();
+        let links = |kind: &dyn Fn(&DuctLink) -> bool| sys.links.iter().enumerate().filter(|(_, l)| kind(l)).map(|(i, _)| i).collect();
         let mut rt = DuctRuntime {
             ends: pipes.iter().map(|p| [p.end_state(End::Left), p.end_state(End::Right)]).collect(),
             flux: vec![[FaceFlux::zero(); 2]; n],
             vol_state: Vec::new(),
             vol_net: vec![FaceFlux::zero(); volumes.len()],
             mouth_flow: vec![0.0; mouths.len()],
+            open_links: links(&|l| matches!(l, DuctLink::Open { .. })),
+            valve_links: links(&|l| matches!(l, DuctLink::Valve { .. })),
             sys,
             pipes,
             volumes,
@@ -748,7 +757,7 @@ impl DuctRuntime {
             groups: SharedMut::new(&mut groups),
             valve_flux_mean: SharedMut::new(&mut valve_flux_mean),
         };
-        DuctStep { pipes, volumes, flux, link_out, perf_out, warm, flames, volume_flames, vol_net, ends, vol_state, groups, valve_flux_mean, at }
+        DuctStep { pipes, volumes, flux, link_out, perf_out, warm, flames, volume_flames, vol_net, ends, vol_state, groups, valve_flux_mean, fronts: AtomicBool::new(false), at }
     }
 
     /// Number of items of [`DuctRuntime::job`] (links and perforated sections).
@@ -927,7 +936,11 @@ impl DuctRuntime {
         for (&i, p) in members.iter().zip(refs.iter_mut().flatten()) {
             if let Some(lim) = self.flame_limits {
                 // SAFETY: as above.
-                time(Slot::DuctFlames, || unsafe { st.at.flames.get(i).step(p, gas, dt, lim) });
+                let flame = unsafe { st.at.flames.get(i) };
+                time(Slot::DuctFlames, || flame.step(p, gas, dt, lim));
+                if !flame.exits.is_empty() {
+                    st.fronts.store(true, Ordering::Relaxed);
+                }
             }
             time(Slot::PipeEnds, || unsafe { *st.at.ends.get(i) = [p.end_state(End::Left), p.end_state(End::Right)] });
         }
@@ -969,22 +982,18 @@ impl DuctRuntime {
     /// in link order so that the result does not depend on the thread count.
     pub fn finish_step(&mut self, st: DuctStep, gas: &GasModel, dt: f64) {
         let mut mark = Mark::start();
-        let DuctStep { mut pipes, volumes, flux, link_out, perf_out, warm, mut flames, volume_flames, vol_net, ends, vol_state, groups, valve_flux_mean, at: _ } = st;
+        let DuctStep { mut pipes, volumes, flux, link_out, perf_out, warm, mut flames, volume_flames, vol_net, ends, vol_state, groups, valve_flux_mean, fronts, at: _ } = st;
         self.next_ends = std::mem::replace(&mut self.ends, ends);
         self.next_vol_state = std::mem::replace(&mut self.vol_state, vol_state);
         (self.volumes, self.volume_flames, self.vol_net) = (volumes, volume_flames, vol_net);
         (self.warm, self.groups, self.valve_flux_mean) = (warm, groups, valve_flux_mean);
-        let mut mouth = 0;
-        for (link, out) in self.sys.links.iter().zip(&link_out) {
-            if let DuctLink::Open { .. } = link {
-                let f = &out.boundary;
-                self.mouth_flow[mouth] = -f.mass;
-                mouth += 1;
-                for k in 0..3 {
-                    self.boundary_mass[k] += f.species[k] * dt;
-                }
-                self.boundary_energy += f.energy * dt;
+        for (flow, &li) in self.mouth_flow.iter_mut().zip(&self.open_links) {
+            let f = &link_out[li].boundary;
+            *flow = -f.mass;
+            for k in 0..3 {
+                self.boundary_mass[k] += f.species[k] * dt;
             }
+            self.boundary_energy += f.energy * dt;
         }
         // Turbocharger shafts: J ω̇ = Σ torques − c_b ω (explicit); the energy given by the gas minus the
         // change of rotor kinetic energy is booked as shaft loss, so the balance closes exactly.
@@ -1014,12 +1023,10 @@ impl DuctRuntime {
             ts.omega = w1;
             ts.power = [pc, pt];
         }
-        for (li, l) in self.sys.links.iter().enumerate() {
-            if matches!(l, DuctLink::Valve { .. }) {
-                self.valve_opening[li] = link_out[li].state;
-            }
+        for &li in &self.valve_links {
+            self.valve_opening[li] = link_out[li].state;
         }
-        if let Some(lim) = self.flame_limits {
+        if let (Some(lim), true) = (self.flame_limits, fronts.into_inner()) {
             // Fronts that left a pipe, in pipe order (deterministic).
             for i in 0..pipes.len() {
                 let exits = std::mem::take(&mut flames[i].exits);
