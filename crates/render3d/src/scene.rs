@@ -589,14 +589,9 @@ impl EngineScene {
             let n = scene.geometry.pipes[pi].n_cells.clamp(1, 4000);
             let mut cells = Vec::new();
             if let Some(p) = p {
-                for k in 0..n {
-                    let (s0, s1) = (k as f32 / n as f32, (k + 1) as f32 / n as f32);
-                    let pts = sub_path(&p.path, &p.s, s0, s1);
-                    let dd = p.d;
-                    let m = Mesh::sweep(&pts, |i| {
-                        let f = s0 + (s1 - s0) * i as f32 / (pts.len() - 1).max(1) as f32;
-                        0.5 * (dd[0] + (dd[1] - dd[0]) * f)
-                    }, 20);
+                // One sweep of the whole pipe with a ring at every cell boundary, cut into cells:
+                // neighbouring cells share their boundary ring exactly (no seam).
+                for m in split_sweep(&p.path, &p.s, p.d, n, 20) {
                     scene.meshes.push(m);
                     cells.push((scene.meshes.len() - 1) as MeshId);
                 }
@@ -956,6 +951,43 @@ fn ceiling(d: &Dims, roof: RoofGeom) -> Mesh {
     }
 }
 
+/// Tube along `path` (arc fractions `s`, end diameters `d`) cut into `n` equal-length cells, each
+/// its own mesh; the cuts are rings of the same sweep, shared by both neighbours.
+fn split_sweep(path: &[Vec3], s: &[f32], d: [f32; 2], n: usize, segments: usize) -> Vec<Mesh> {
+    // Points of the path plus the cell boundaries, in arc order, with the ring index of each boundary.
+    let mut pts: Vec<(f32, Vec3)> = path.iter().zip(s).map(|(&p, &f)| (f, p)).collect();
+    for k in 0..=n {
+        let f = k as f32 / n as f32;
+        pts.push((f, sub_path(path, s, f, f)[0]));
+    }
+    pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    pts.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-7 || a.1.distance(b.1) < 1e-7);
+    let fr: Vec<f32> = pts.iter().map(|p| p.0).collect();
+    let line: Vec<Vec3> = pts.iter().map(|p| p.1).collect();
+    let full = Mesh::sweep(&line, |i| 0.5 * (d[0] + (d[1] - d[0]) * fr[i]), segments);
+    let ring = segments + 1;
+    let ring_at = |f: f32| fr.iter().enumerate().min_by(|a, b| (a.1 - f).abs().total_cmp(&(b.1 - f).abs())).map(|(i, _)| i).unwrap_or(0);
+    (0..n)
+        .map(|k| {
+            let (r0, r1) = (ring_at(k as f32 / n as f32), ring_at((k + 1) as f32 / n as f32).max(ring_at(k as f32 / n as f32) + 1).min(line.len() - 1));
+            let mut m = Mesh::default();
+            if full.positions.is_empty() || r1 <= r0 {
+                return m;
+            }
+            m.positions.extend_from_slice(&full.positions[r0 * ring..(r1 + 1) * ring]);
+            m.normals.extend_from_slice(&full.normals[r0 * ring..(r1 + 1) * ring]);
+            for i in 0..(r1 - r0) as u32 {
+                for j in 0..segments as u32 {
+                    let v00 = i * ring as u32 + j;
+                    let (v01, v10) = (v00 + 1, v00 + ring as u32);
+                    m.quad(v00, v01, v10 + 1, v10);
+                }
+            }
+            m
+        })
+        .collect()
+}
+
 /// Part of a polyline between arc fractions `s0` and `s1`.
 fn sub_path(path: &[Vec3], s: &[f32], s0: f32, s1: f32) -> Vec<Vec3> {
     let at = |x: f32| -> Vec3 {
@@ -1086,6 +1118,23 @@ pub(crate) mod tests {
             let ours = s_tdc - pin.z;
             let theirs = kin.distance_from_tdc(phi as f64) as f32;
             assert!((ours - theirs).abs() < 2e-6, "{deg}: {ours} vs {theirs}");
+        }
+    }
+
+    #[test]
+    fn pipe_cells_join_without_seams() {
+        let g = geometry(RoofGeom::Flat, 1, 0.0);
+        let s = EngineScene::new(&g);
+        for cells in &s.ids.cells {
+            for w in cells.windows(2) {
+                let (a, b) = (&s.meshes[w[0] as usize], &s.meshes[w[1] as usize]);
+                // Last ring of a cell = first ring of the next one (21 vertices per ring).
+                let ring = 21;
+                let end = &a.positions[a.positions.len() - ring..];
+                let start = &b.positions[..ring];
+                let gap = end.iter().zip(start).map(|(p, q)| p.distance(*q)).fold(0.0f32, f32::max);
+                assert!(gap < 2e-4, "seam of {gap} m");
+            }
         }
     }
 
