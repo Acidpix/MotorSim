@@ -55,6 +55,7 @@ mod tests;
 use std::f64::consts::PI;
 
 use crate::flow::face::{End, EndState, FaceFlux};
+use crate::prof::{time, Slot};
 use crate::thermal::materials::Material;
 use crate::thermo::mixture::{Composition, GasModel, BURNED, FUEL};
 use closure::{fanning_friction, gas_side_h, GasSide};
@@ -543,21 +544,23 @@ impl Pipe {
     /// [`Pipe::step`] with boundary rules that may be re-evaluated at every CFL sub-step (see
     /// [`Boundary`]).
     pub fn step_with(&mut self, gas: &GasModel, dt: f64, mut left: Boundary<'_>, mut right: Boundary<'_>) {
-        let smax = self.primitives(gas);
+        let smax = time(Slot::PipePrimitives, || self.primitives(gas));
+        time(Slot::PipeClosures, || self.closures());
         let n_sub = ((dt * smax) / (CFL * self.dx) - 1e-9).ceil().max(1.0) as u64;
         let h = dt / n_sub as f64;
         self.substeps += n_sub - 1;
         for s in 0..n_sub {
             if s > 0 {
-                self.primitives(gas);
+                time(Slot::PipePrimitives, || self.primitives(gas));
+                time(Slot::PipeClosures, || self.closures());
             }
             let tau = (s as f64 + 0.5) / n_sub as f64;
             let l = left.flux(self, End::Left, n_sub, tau, h);
             let r = right.flux(self, End::Right, n_sub, tau, h);
-            self.slopes();
-            self.predict(h);
-            self.fluxes(&l, &r);
-            self.update(gas, h);
+            time(Slot::PipeSlopes, || self.slopes());
+            time(Slot::PipePredict, || self.predict(h));
+            time(Slot::PipeFluxes, || self.fluxes(&l, &r));
+            time(Slot::PipeUpdate, || self.update(gas, h));
         }
         if self.lateral_active {
             self.lateral.fill(CellSource::default());
@@ -874,7 +877,6 @@ impl Pipe {
                 smax = smax.max(u.abs() + (gam * rt).sqrt());
             }
         }
-        self.closures();
         smax
     }
 

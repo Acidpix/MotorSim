@@ -39,6 +39,7 @@ use crate::load::Load;
 use crate::network;
 use crate::network::valve::FaceHint;
 use crate::parallel::SharedMut;
+use crate::prof::{time, Mark, Slot};
 use crate::pipe::CellSource;
 use crate::thermal::engine_walls::{EngineWalls, EngineWallsSpec, WallValveSpec};
 use crate::thermal::network::NodeId;
@@ -1214,9 +1215,11 @@ impl Engine {
         let kin = &self.cfg.kin;
         let gas = &self.gas;
         let local = theta - cy.phase;
+        let mut mark = Mark::start();
         let v = kin.volume(local);
         let dvdt = kin.dvolume_dtheta(local) * omega;
         let th = x.st.thermo(gas, cy.mode, v, guess)?;
+        mark.lap(Slot::CylThermo);
         let mut d = CylX::zero();
         let mut aux = Aux::zero();
         let sp = kin.mean_piston_speed(omega.abs());
@@ -1417,6 +1420,8 @@ impl Engine {
             }
         }
 
+        mark.lap(Slot::CylGasExchange);
+
         // --- Combustion ---
         let gap = self.gap(local);
         let mut r_f = 0.0;
@@ -1503,6 +1508,8 @@ impl Engine {
             aux.diesel_burn = r;
         }
 
+        mark.lap(Slot::CylCombustion);
+
         // --- Wall heat (Woschni) ---
         let phase = if cy.mode == ZoneMode::Single && self.any_valve_open(local, omega) {
             WoschniPhase::GasExchange
@@ -1546,6 +1553,8 @@ impl Engine {
             aux.q_total += qu + qb;
             q_u += qu;
         }
+
+        mark.lap(Slot::CylWallHeat);
 
         // --- Direct injection: liquid fuel into the unburned charge ---
         if cy.fuel_rate > 0.0 {
@@ -1793,7 +1802,7 @@ impl Engine {
         {
             let (cyls, gas, kin, theta) = (&self.cyl, &self.gas, &self.cfg.kin, self.theta);
             let (thn, err, th1) = (SharedMut::new(&mut s.th2), SharedMut::new(&mut s.err), &s.th1);
-            let thermo = |c: usize| {
+            let thermo = |c: usize| time(Slot::CylThermoEnd, || {
                 let cy = &cyls[c];
                 let v = kin.volume(theta - cy.phase);
                 // SAFETY: element `c` is written by this item only.
@@ -1803,7 +1812,7 @@ impl Engine {
                         Err(e) => *err.get(c) = Some(e.into()),
                     }
                 }
-            };
+            });
             let coupling = if self.cfg.valve_substeps { Some(&s.couple[..]) } else { None };
             match (&mut self.ducts, duct_step) {
                 (Some(d), Some(st)) => d.finish_step(st, gas, dt, &s.flux, coupling, (n, &thermo)),

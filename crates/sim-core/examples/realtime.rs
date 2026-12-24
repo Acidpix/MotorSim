@@ -2,7 +2,8 @@
 //!
 //! `cargo run --release -p sim-core --example realtime -- <preset> [threads] [rate_khz] [cell_scale] [held]`
 //! (`threads` 0 = automatic; `rate_khz` from 20 to 192, default the preset's; `cell_scale` factor
-//! on the pipe cell sizes, default the preset's).
+//! on the pipe cell sizes, default the preset's). With `--features fine-profile`, a finer breakdown (use it
+//! on 1 thread).
 
 use sim_core::engine::{config::snap_rate, Engine, EngineConfig};
 
@@ -31,11 +32,18 @@ fn main() {
     let s0 = substeps(&e);
     e.reset_profile();
     let n = 10_000;
+    #[cfg(all(feature = "fine-profile", target_arch = "x86_64"))]
+    let c0 = {
+        sim_core::prof::reset();
+        sim_core::prof::counter()
+    };
     let t = std::time::Instant::now();
     for _ in 0..n {
         e.step().expect("step");
     }
     let per_step = t.elapsed().as_secs_f64() / n as f64;
+    #[cfg(all(feature = "fine-profile", target_arch = "x86_64"))]
+    let (fine_total, fine) = (sim_core::prof::counter() - c0, sim_core::prof::cycles());
     println!(
         "{} cyl, {cells} cells, {threads} threads, {:.1} kHz: {:.1} µs/step, real-time factor x{:.2} \
          (build {build:.2} s, {:.2} CFL sub-steps per step)",
@@ -45,6 +53,14 @@ fn main() {
         e.dt() / per_step,
         (substeps(&e) - s0) as f64 / n as f64
     );
+    #[cfg(all(feature = "fine-profile", target_arch = "x86_64"))]
+    {
+        // The counter runs at a constant rate: calibrated on the run itself.
+        let us = per_step * 1e6 / fine_total as f64;
+        for (name, c) in sim_core::prof::NAMES.iter().zip(fine) {
+            println!("  {name:<20} {:6.2} µs/step", c as f64 * us);
+        }
+    }
     let names = ["snapshot", "stage 1", "stage 2", "pipes", "book", "events", "tail"];
     let parts: Vec<String> = names.iter().zip(e.profile().micros_per_step()).map(|(n, t)| format!("{n} {t:.1}")).collect();
     println!("  µs/step by phase: {}", parts.join(", "));

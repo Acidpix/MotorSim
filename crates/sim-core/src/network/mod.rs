@@ -14,6 +14,7 @@
 mod common;
 mod solve;
 
+pub mod batch;
 pub mod boundary;
 pub mod filter;
 pub mod perforate;

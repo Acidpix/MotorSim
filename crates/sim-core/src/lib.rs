@@ -22,6 +22,7 @@ pub mod parallel;
 pub mod params;
 pub mod pipe;
 pub mod preset;
+pub mod prof;
 pub mod thermal;
 pub mod thermo;
 pub mod twostroke;

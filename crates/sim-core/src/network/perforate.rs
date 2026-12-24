@@ -105,16 +105,20 @@ fn pair_flow(perf: &Perforate, a: &CellState, b: &CellState, area_open: f64, are
         Some(ab) if ab.resistivity > 0.0 && ab.thickness > 0.0 => ab.resistivity * ab.thickness / (up.rho * area_surf),
         _ => 0.0,
     };
-    let mut m = series_flow(perf.cd * area_open, &up.gas_state(), down.p, k);
-    // Stability limiters.
-    let dp = up.p - down.p;
-    let comp = up.gamma * up.p / up.mass.max(1e-300) + down.gamma * down.p / down.mass.max(1e-300);
-    m = m.min(MAX_EQUALISE_FRACTION * dp / (comp * dt)).min(MAX_DONOR_FRACTION * up.mass / dt);
+    let m = limit_lateral(series_flow(perf.cd * area_open, &up.gas_state(), down.p, k), up, down, dt);
     if a_is_up {
         m
     } else {
         -m
     }
+}
+
+/// Stability limiters of a lateral flow `m` from `up` to `down` (module documentation).
+#[inline]
+pub(super) fn limit_lateral(m: f64, up: &CellState, down: &CellState, dt: f64) -> f64 {
+    let dp = up.p - down.p;
+    let comp = up.gamma * up.p / up.mass.max(1e-300) + down.gamma * down.p / down.mass.max(1e-300);
+    m.min(MAX_EQUALISE_FRACTION * dp / (comp * dt)).min(MAX_DONOR_FRACTION * up.mass / dt)
 }
 
 fn cell_geometry(perf: &Perforate, cs: &CellState, dx: f64) -> (f64, f64) {
@@ -145,7 +149,13 @@ pub fn volume_as_cell(vol: &VolumeState, vol_mass: f64, n: usize) -> CellState {
 /// function of the states, so the cells of a section can be evaluated in parallel.
 pub fn perforate_cell_to_volume(perf: &Perforate, cs: &CellState, dx: f64, vol: &VolumeState, vs: &CellState, dt: f64) -> (CellSource, FaceFlux) {
     let (a_open, a_surf) = cell_geometry(perf, cs, dx);
-    let s = pair_flow(perf, cs, vs, a_open, a_surf, dt);
+    cell_exchange(pair_flow(perf, cs, vs, a_open, a_surf, dt), cs, vol)
+}
+
+/// Lateral source of the cell `cs` and flux into the volume `vol` of a flow `s` (kg/s, > 0 out of the
+/// cell).
+#[inline]
+pub(super) fn cell_exchange(s: f64, cs: &CellState, vol: &VolumeState) -> (CellSource, FaceFlux) {
     if s >= 0.0 {
         // Out of the pipe cell into the volume.
         (CellSource::outflow(s, cs), transport(s, &cs.y, cs.h + 0.5 * cs.u * cs.u))
