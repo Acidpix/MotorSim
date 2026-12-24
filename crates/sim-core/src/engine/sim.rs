@@ -1060,18 +1060,17 @@ impl Engine {
         Ok(e)
     }
 
-    /// Threads for the duct and cylinder work: `requested`, or automatically one per 60 cells, at least
-    /// 2 and at most 8, no more than there are pipes and cylinders to share out, and leaving two
-    /// logical cores to the audio and UI threads. Measured on 6 cores / 12 threads (best of two, µs per
-    /// step at 1, 2, 3, 4, 6, 8 threads): ducted single cylinder 6.9, 5.0, 5.0, 4.9, 5.1, 5.8; inline four
-    /// 20.1, 14.3, 11.7, 10.5, 10.2, 13.0; V8 39.7, 25.1, 19.6, 17.5, 15.9, 16.4; V12 58.7, 33.5, 26.3, 23.3,
-    /// 20.3, 20.2.
+    /// Threads for the duct and cylinder work: `requested`, or automatically one per 40 cells, at least
+    /// 3 and at most 6, no more than there are pipes and cylinders to share out, and leaving two
+    /// logical cores to the audio and UI threads. Measured on 6 cores / 12 threads (best cycle of three runs, µs
+    /// per step at 2, 3, 4, 5, 6, 8 threads): ducted single cylinder 4.6, 3.4, 3.2, 3.3, 3.3, 4.5; inline four
+    /// 12.7, 9.0, 7.9, 7.3, 6.9, 7.7; V8 22.6, 16.2, 13.0, 11.9, 11.2, 11.2; V24 (from 5) 25.7, 24.4, 25.9.
     fn pipe_threads(requested: usize, cells: usize, items: usize) -> usize {
         if requested > 0 {
             return requested;
         }
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-        cells.div_ceil(60).clamp(2, 8).min(items.max(1)).min(cores.saturating_sub(2).max(1))
+        cells.div_ceil(40).clamp(3, 6).min(items.max(1)).min(cores.saturating_sub(2).max(1))
     }
 
     /// Runs the duct and cylinder work on `threads` participants (0: the automatic choice of the
