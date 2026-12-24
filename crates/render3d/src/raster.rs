@@ -193,7 +193,7 @@ impl RasterRenderer {
                 },
             ],
         });
-        let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("raster"), bind_group_layouts: &[&layout], push_constant_ranges: &[] });
+        let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("raster"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
         let vertex_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 15 => Float32];
         let instance_attrs = wgpu::vertex_attr_array![
             2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4,
@@ -205,6 +205,7 @@ impl RasterRenderer {
             wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Vertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &vertex_attrs },
             wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<GpuInstance>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &instance_attrs },
         ];
+        let buffers = buffers.map(Some);
         let mark = |op| wgpu::StencilFaceState { compare: wgpu::CompareFunction::Always, fail_op: wgpu::StencilOperation::Keep, depth_fail_op: wgpu::StencilOperation::Keep, pass_op: op };
         let make = |label: &str, blend: Option<wgpu::BlendState>, depth_write: bool, stencil: wgpu::StencilState| {
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -219,9 +220,9 @@ impl RasterRenderer {
                 }),
                 // No culling: back faces carry the cut faces and the inside of open pipes.
                 primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
-                depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: depth_write, depth_compare: wgpu::CompareFunction::Less, stencil: stencil.clone(), bias: Default::default() }),
+                depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(depth_write), depth_compare: Some(wgpu::CompareFunction::Less), stencil: stencil.clone(), bias: Default::default() }),
                 multisample: wgpu::MultisampleState { count: MSAA, ..Default::default() },
-                multiview: None,
+                multiview_mask: None,
                 cache: None,
             })
         };
@@ -240,9 +241,9 @@ impl RasterRenderer {
                 compilation_options: Default::default(),
             }),
             primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: false, depth_compare: wgpu::CompareFunction::Always, stencil: Default::default(), bias: Default::default() }),
+            depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(false), depth_compare: Some(wgpu::CompareFunction::Always), stencil: Default::default(), bias: Default::default() }),
             multisample: wgpu::MultisampleState { count: MSAA, ..Default::default() },
-            multiview: None,
+            multiview_mask: None,
             cache: None,
         });
         let marked = wgpu::StencilFaceState { compare: wgpu::CompareFunction::Equal, ..mark(wgpu::StencilOperation::Keep) };
@@ -257,9 +258,9 @@ impl RasterRenderer {
                 compilation_options: Default::default(),
             }),
             primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: true, depth_compare: wgpu::CompareFunction::Always, stencil: wgpu::StencilState { front: marked, back: marked, read_mask: 0xff, write_mask: 0 }, bias: Default::default() }),
+            depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Always), stencil: wgpu::StencilState { front: marked, back: marked, read_mask: 0xff, write_mask: 0 }, bias: Default::default() }),
             multisample: wgpu::MultisampleState { count: MSAA, ..Default::default() },
-            multiview: None,
+            multiview_mask: None,
             cache: None,
         });
         // Drawn by the far sides of the boxes, so that it also works from inside; the shader puts the
@@ -275,9 +276,9 @@ impl RasterRenderer {
                 compilation_options: Default::default(),
             }),
             primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Front), ..Default::default() },
-            depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: false, depth_compare: wgpu::CompareFunction::Less, stencil: Default::default(), bias: Default::default() }),
+            depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(false), depth_compare: Some(wgpu::CompareFunction::Less), stencil: Default::default(), bias: Default::default() }),
             multisample: wgpu::MultisampleState { count: MSAA, ..Default::default() },
-            multiview: None,
+            multiview_mask: None,
             cache: None,
         });
         let gas_buf = d.create_buffer(&wgpu::BufferDescriptor { label: Some("gases"), size: std::mem::size_of::<crate::gas::GasFrame>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
@@ -444,10 +445,11 @@ impl RasterRenderer {
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("raster"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &t.color, resolve_target: Some(&t.resolve), ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Discard } })],
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &t.color, depth_slice: None, resolve_target: Some(&t.resolve), ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Discard } })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &t.depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }), stencil_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0), store: wgpu::StoreOp::Discard }) }),
                 timestamp_writes: None,
                 occlusion_query_set: None,
+                multiview_mask: None,
             });
             pass.set_bind_group(0, &bind, &[]);
             pass.set_pipeline(&self.background);

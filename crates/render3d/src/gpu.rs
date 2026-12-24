@@ -3,34 +3,79 @@
 
 use crate::env::EnvMap;
 
-/// Device and queue (cheap clones of wgpu handles).
+/// Device and queue (cheap clones of wgpu handles) and what they can do.
 #[derive(Debug, Clone)]
 pub struct Gpu {
     /// Device.
     pub device: wgpu::Device,
     /// Queue.
     pub queue: wgpu::Queue,
+    /// Adapter description, for display.
+    pub name: String,
+    /// Hardware ray queries are available and enabled.
+    pub ray_query: bool,
 }
 
-impl Gpu {
-    /// Creates a headless device on the best adapter (tests, offline rendering without a window).
-    pub fn headless() -> Result<Gpu, String> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::from_env_or_default());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            force_fallback_adapter: false,
-            compatible_surface: None,
-        }))
-        .map_err(|e| e.to_string())?;
+/// Instance, adapter and device made together, for an application that shares them.
+pub struct GpuSetup {
+    /// Instance.
+    pub instance: wgpu::Instance,
+    /// Adapter.
+    pub adapter: wgpu::Adapter,
+    /// Device and queue.
+    pub gpu: Gpu,
+}
+
+impl GpuSetup {
+    /// Vulkan device with hardware ray tracing where the machine has one, otherwise the usual
+    /// device of the platform. `MOTORSIM_NO_RT` leaves ray tracing out, `WGPU_BACKEND` chooses the
+    /// backend. The handles work with any window of the process.
+    pub fn new() -> Result<GpuSetup, String> {
+        let forced = std::env::var_os("WGPU_BACKEND").is_some();
+        let vulkan = || GpuSetup::with(wgpu::Backends::VULKAN);
+        if !forced && let Ok(s) = vulkan() && s.gpu.ray_query {
+            return Ok(s);
+        }
+        let any = wgpu::InstanceDescriptor::new_without_display_handle_from_env().backends;
+        GpuSetup::with(any)
+    }
+
+    fn with(backends: wgpu::Backends) -> Result<GpuSetup, String> {
+        let desc = wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle_from_env() };
+        let instance = wgpu::Instance::new(desc);
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })).map_err(|e| e.to_string())?;
+        let info = adapter.get_info();
+        let wanted = wgpu::Features::EXPERIMENTAL_RAY_QUERY;
+        let ray_query = adapter.features().contains(wanted) && std::env::var_os("MOTORSIM_NO_RT").is_none();
+        // The path tracer binds more buffers than the portable minimum.
+        let limits = adapter.limits();
+        // SAFETY: the ray-query feature is only used through wgpu's validated API; "experimental"
+        // stands for possible bugs in it, accepted here with the software tracer as a fallback.
+        let experimental = if ray_query { unsafe { wgpu::ExperimentalFeatures::enabled() } } else { wgpu::ExperimentalFeatures::disabled() };
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("render3d headless"),
-            required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
+            label: Some("MotorSim"),
+            required_features: (if ray_query { wanted } else { wgpu::Features::empty() }) | (adapter.features() & wgpu::Features::TIMESTAMP_QUERY),
+            required_limits: limits,
+            experimental_features: experimental,
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,
         }))
         .map_err(|e| e.to_string())?;
-        Ok(Gpu { device, queue })
+        let gpu = Gpu { device, queue, name: format!("{} ({:?})", info.name, info.backend), ray_query };
+        Ok(GpuSetup { instance, adapter, gpu })
+    }
+}
+
+impl Gpu {
+    /// Handles made elsewhere (the application's own device).
+    pub fn shared(device: wgpu::Device, queue: wgpu::Queue, name: String) -> Gpu {
+        let ray_query = device.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+        Gpu { device, queue, name, ray_query }
+    }
+
+    /// Creates a headless device on the best adapter (tests, offline rendering without a window).
+    pub fn headless() -> Result<Gpu, String> {
+        GpuSetup::new().map(|s| s.gpu)
     }
 }
 
@@ -96,7 +141,7 @@ impl EnvTexture {
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
         EnvTexture { texture, view, sampler, mips: mips.len() as u32, mean_luminance: env.mean_luminance() }
@@ -147,7 +192,7 @@ impl Tonemap {
                 },
             ],
         });
-        let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("tonemap"), bind_group_layouts: &[&layout], push_constant_ranges: &[] });
+        let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("tonemap"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
         let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("tonemap"),
             layout: Some(&pl),
@@ -161,7 +206,7 @@ impl Tonemap {
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
-            multiview: None,
+            multiview_mask: None,
             cache: None,
         });
         let uniform = d.create_buffer(&wgpu::BufferDescriptor { label: Some("tonemap"), size: 16, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
@@ -178,10 +223,11 @@ impl Tonemap {
         });
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("tonemap"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &out.view, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &out.view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
+                multiview_mask: None,
         });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &bg, &[]);
@@ -230,9 +276,9 @@ impl Output {
         slice.map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
         });
-        gpu.device.poll(wgpu::PollType::Wait).map_err(|e| e.to_string())?;
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| e.to_string())?;
         rx.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
-        let data = slice.get_mapped_range();
+        let data = slice.get_mapped_range().map_err(|e| e.to_string())?;
         let mut out = Vec::with_capacity((w * h * 4) as usize);
         for y in 0..h {
             let start = (y * row) as usize;

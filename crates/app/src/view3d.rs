@@ -257,7 +257,8 @@ pub struct View3d {
 impl View3d {
     /// Creates the view on eframe's device.
     pub fn new(rs: &egui_wgpu::RenderState) -> View3d {
-        let gpu = Gpu { device: rs.device.clone(), queue: rs.queue.clone() };
+        let info = rs.adapter.get_info();
+        let gpu = Gpu::shared(rs.device.clone(), rs.queue.clone(), format!("{} ({:?})", info.name, info.backend));
         let raster = RasterRenderer::new(&gpu);
         View3d {
             gpu,

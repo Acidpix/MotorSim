@@ -125,8 +125,8 @@ mod tests {
         for color_by in [ColorBy::Temperature, ColorBy::Pressure, ColorBy::Composition] {
             for wall_temperatures in [false, true] {
                 let opts = ViewOptions { color_by, wall_temperatures };
-                let _ = ctx.run(egui::RawInput::default(), |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
                         cross_section(ui, geom, snap, &opts);
                         head_top(ui, geom, snap);
                         ducts(ui, geom, snap, &opts);

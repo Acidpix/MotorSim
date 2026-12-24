@@ -246,7 +246,7 @@ impl InputState {
                 }
             }
         }
-        let typing = ctx.wants_keyboard_input();
+        let typing = ctx.egui_wants_keyboard_input();
         let mut thr = throttle;
         let mut starter = self.starter_held;
         if !typing && self.capture.is_none() {

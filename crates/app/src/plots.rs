@@ -54,7 +54,7 @@ fn memory_bool(ui: &egui::Ui, id: egui::Id) -> bool {
 /// Pressure–volume diagram of the last cycle (log axes option), current point highlighted.
 /// `current` is `(V in m³, p in Pa)`.
 pub fn pv(ui: &mut egui::Ui, trace: &[TracePoint], current: Option<(f64, f64)>) {
-    let id = ui.id().with("pv_log");
+    let id = ui.scope_id().with("pv_log");
     let mut log = memory_bool(ui, id);
     if ui.checkbox(&mut log, "log-log").changed() {
         ui.memory_mut(|m| m.data.insert_persisted(id, log));
@@ -104,7 +104,7 @@ pub fn p_theta(ui: &mut egui::Ui, trace: &[TracePoint], current_angle: Option<f6
     let total = ui.available_height().max(240.0);
     let p: Vec<[f64; 2]> = trace.iter().map(|t| [t.angle_deg, t.p / 1e5]).collect();
     let xb: Vec<[f64; 2]> = trace.iter().map(|t| [t.angle_deg, t.x_b]).collect();
-    let link = ui.id().with("ptheta_link");
+    let link = ui.scope_id().with("ptheta_link");
     Plot::new("ptheta_p")
         .y_axis_min_width(42.0)
         .height(total * 0.62)
@@ -147,7 +147,7 @@ pub fn flows(ui: &mut egui::Ui, trace: &[TracePoint]) {
     let series = |f: &dyn Fn(&TracePoint) -> f64| -> Vec<[f64; 2]> {
         trace.iter().map(|t| [t.angle_deg, f(t)]).collect()
     };
-    let link = ui.id().with("flows_link");
+    let link = ui.scope_id().with("flows_link");
     Plot::new("flows_lift")
         .y_axis_min_width(42.0)
         .height(total * 0.45)

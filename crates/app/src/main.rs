@@ -463,7 +463,8 @@ impl App {
         self.spectrum.push(&self.monitor_buf);
     }
 
-    fn draw(&mut self, ctx: &egui::Context) {
+    fn draw(&mut self, root: &mut egui::Ui) {
+        let ctx = &root.ctx().clone();
         if !self.themed {
             // Fonts take effect at the next frame: draw nothing with them before.
             theme::apply(ctx, &self.prefs.colors);
@@ -477,31 +478,31 @@ impl App {
         self.handle_input(ctx);
         self.tick_auto_start();
         self.sample_history();
-        egui::TopBottomPanel::top("nav")
-            .exact_height(48.0)
+        egui::Panel::top("nav")
+            .exact_size(48.0)
             .frame(
                 egui::Frame::new()
                     .fill(theme::card())
                     .inner_margin(egui::Margin::symmetric(10, 0)),
             )
-            .show(ctx, |ui| self.nav_bar(ui));
-        egui::TopBottomPanel::bottom("status")
-            .exact_height(32.0)
+            .show(root, |ui| self.nav_bar(ui));
+        egui::Panel::bottom("status")
+            .exact_size(32.0)
             .frame(
                 egui::Frame::new()
                     .fill(theme::card())
                     .inner_margin(egui::Margin::symmetric(10, 4)),
             )
-            .show(ctx, |ui| self.status_bar(ui));
-        egui::TopBottomPanel::bottom("controls")
-            .exact_height(46.0)
+            .show(root, |ui| self.status_bar(ui));
+        egui::Panel::bottom("controls")
+            .exact_size(46.0)
             .frame(
                 egui::Frame::new()
                     .fill(theme::card())
                     .inner_margin(egui::Margin::symmetric(10, 4))
                     .stroke(egui::Stroke::new(1.0_f32, theme::line())),
             )
-            .show(ctx, |ui| {
+            .show(root, |ui| {
                 egui::ScrollArea::horizontal().id_salt("control_strip").show(ui, |ui| self.control_strip(ui));
             });
         egui::CentralPanel::default()
@@ -510,7 +511,7 @@ impl App {
                     .fill(theme::bg())
                     .inner_margin(egui::Margin::same(6)),
             )
-            .show(ctx, |ui| {
+            .show(root, |ui| {
                 if let Some(b) = &self.banner {
                     ui.colored_label(theme::bad(), b);
                 }
@@ -589,19 +590,13 @@ impl App {
         }
         let frames = std::env::var("MOTORSIM_SHOT_FRAMES").ok().and_then(|f| f.parse().ok()).unwrap_or(150u64);
         if frame == frames {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
-        }
-        let shot = ctx.input(|i| {
-            i.events.iter().find_map(|e| match e {
-                egui::Event::Screenshot { image, .. } => Some(image.clone()),
-                _ => None,
-            })
-        });
-        if let Some(img) = shot {
-            let [w, h] = img.size;
-            let bytes: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
-            let _ = image::save_buffer(&path, &bytes, w as u32, h as u32, image::ExtendedColorType::Rgba8);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            let ctx2 = ctx.clone();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
+                let [w, h] = img.resolution();
+                let bytes: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_array()).collect();
+                let _ = image::save_buffer(&path, &bytes, w as u32, h as u32, image::ExtendedColorType::Rgba8);
+                ctx2.send_viewport_cmd(egui::ViewportCommand::Close);
+            })));
         }
     }
 
@@ -737,11 +732,11 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.draw(ctx);
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.draw(ui);
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    fn on_exit(&mut self) {
         if let Some(h) = &mut self.host {
             h.runtime.shutdown();
         }
@@ -758,13 +753,26 @@ fn main() -> eframe::Result<()> {
         eprintln!("{e}");
         std::process::exit(1)
     });
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1500.0, 900.0]),
         // wgpu (Direct3D 12 / Vulkan / Metal): the default OpenGL backend left the window blank on
         // some Windows drivers.
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
+    // One device for the interface and the 3D view, made here to have hardware ray tracing on it.
+    match render3d::gpu::GpuSetup::new() {
+        Ok(s) => {
+            options.wgpu_options.wgpu_setup = eframe::egui_wgpu::WgpuSetup::Existing(eframe::egui_wgpu::WgpuSetupExisting {
+                instance: s.instance,
+                adapter: s.adapter,
+                device: s.gpu.device,
+                queue: s.gpu.queue,
+            });
+        }
+        // eframe then tries by itself and reports what is wrong.
+        Err(e) => eprintln!("{e}"),
+    }
     eframe::run_native(
         "MotorSim",
         options,
@@ -790,21 +798,21 @@ mod tests {
         for w in Workspace::ALL {
             app.workspace = w;
             for _ in 0..2 {
-                let _ = ctx.run(egui::RawInput::default(), |ctx| app.draw(ctx));
+                let _ = ctx.run_ui(egui::RawInput::default(), |ui| app.draw(ui));
                 std::thread::sleep(std::time::Duration::from_millis(30));
             }
         }
         // Every pane draws without panicking.
         for p in layout::Pane::ALL {
-            let _ = ctx.run(egui::RawInput::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| app.pane(ui, p));
+            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| app.pane(ui, p));
             });
         }
         // Every page of the software settings.
         app.workspace = Workspace::Preferences;
         for page in settings::PrefPage::ALL {
             app.pref_page = page;
-            let _ = ctx.run(egui::RawInput::default(), |ctx| app.draw(ctx));
+            let _ = ctx.run_ui(egui::RawInput::default(), |ui| app.draw(ui));
         }
         // A hot change and a rebuild go through without error.
         app.apply_param("controls.throttle", 0.3);
@@ -840,7 +848,7 @@ mod tests {
         };
         let frame = |app: &mut App| {
             let t = Instant::now();
-            let out = ctx.run(input(), |ctx| app.draw(ctx));
+            let out = ctx.run_ui(input(), |ui| app.draw(ui));
             let _ = ctx.tessellate(out.shapes, out.pixels_per_point);
             t.elapsed().as_secs_f64() * 1e3
         };
@@ -861,8 +869,8 @@ mod tests {
             let v: Vec<f64> = (0..30)
                 .map(|_| {
                     let t = Instant::now();
-                    let out = ctx.run(input(), |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| app.pane(ui, p));
+                    let out = ctx.run_ui(input(), |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| app.pane(ui, p));
                     });
                     let _ = ctx.tessellate(out.shapes, out.pixels_per_point);
                     t.elapsed().as_secs_f64() * 1e3

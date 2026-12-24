@@ -769,7 +769,7 @@ impl App {
                             })
                             .response
                             .rect;
-                        let resp = ui.interact(block, ui.id().with("tach_block"), egui::Sense::click());
+                        let resp = ui.interact(block, ui.scope_id().with("tach_block"), egui::Sense::click());
                         if resp.on_hover_text("Cliquer : compte-tours à aiguille ou numérique").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             toggle = true;
                         }
@@ -971,7 +971,7 @@ impl App {
             legend_chip(ui, good(), "g/kWh");
         });
         let h = ui.available_height();
-        let link = ui.id().with("bench_rpm_axis");
+        let link = ui.scope_id().with("bench_rpm_axis");
         let one = |c: Color32, name: &'static str, v: Vec<[f64; 2]>| Line::new(name, PlotPoints::from(v)).color(c).width(2.0_f32);
         Plot::new("curves")
             .height(h * 0.6)

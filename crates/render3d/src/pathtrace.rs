@@ -259,7 +259,7 @@ impl PathTracer {
                 },
             ],
         });
-        let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("pathtrace"), bind_group_layouts: &[&layout], push_constant_ranges: &[] });
+        let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("pathtrace"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
         let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("pathtrace"),
             layout: Some(&pl),
@@ -509,9 +509,9 @@ impl PathTracer {
         slice.map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
         });
-        gpu.device.poll(wgpu::PollType::Wait).map_err(|e| e.to_string())?;
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| e.to_string())?;
         rx.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
-        let data = slice.get_mapped_range();
+        let data = slice.get_mapped_range().map_err(|e| e.to_string())?;
         let v: &[[f32; 4]] = bytemuck::cast_slice(&data);
         let out = v.iter().map(|a| if a[3] > 0.0 { [a[0] / a[3], a[1] / a[3], a[2] / a[3]] } else { [0.0; 3] }).collect();
         drop(data);

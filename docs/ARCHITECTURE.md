@@ -2220,6 +2220,14 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
   l'impact avant proche ; les tubes ouverts semblaient pleins. La première surface du côté conservé décide
   maintenant, quel que soit l'ordre de parcours (test).
 
+### 34.10 RT1 — egui 0.38, wgpu 30, Vulkan (réalisé)
+
+- eframe 0.32 → 0.38, wgpu 25 → 30, egui_plot 0.39, egui-phosphor 0.15 ; Rust 1.95 au minimum. Raison : le ray
+  tracing matériel et DLSS ne sont accessibles que par Vulkan, et DLSS demande wgpu ≥ 26.
+- `gpu::GpuSetup` crée un seul périphérique pour l'interface et la vue 3D : Vulkan avec *ray query* si la machine
+  l'offre, sinon le périphérique habituel de la plateforme. `MOTORSIM_NO_RT` désactive le ray tracing matériel,
+  `WGPU_BACKEND` choisit l'API.
+
 ## 35. Passe d'optimisation de la simulation
 
 Mesures sur Ryzen 5 5600X (6 cœurs, 12 fils) : µs par pas interne, meilleur de trois, exemple `realtime`.

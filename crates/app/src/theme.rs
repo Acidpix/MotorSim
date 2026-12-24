@@ -199,7 +199,7 @@ pub fn set_colors(ctx: &egui::Context, colors: &Colors) {
         // Bit 24 marks the slot as set (black stays distinct from "not set").
         slot.store(1 << 24 | (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32, Ordering::Relaxed);
     }
-    let mut style = (*ctx.style()).clone();
+    let mut style = (*ctx.global_style()).clone();
     let light = bg().intensity() > 0.5;
     let mut v = if light { egui::Visuals::light() } else { egui::Visuals::dark() };
     v.panel_fill = bg();
@@ -242,7 +242,7 @@ pub fn set_colors(ctx: &egui::Context, colors: &Colors) {
         (TextStyle::Small, FontId::new(11.5, FontFamily::Proportional)),
     ]
     .into();
-    ctx.set_style(style);
+    ctx.set_global_style(style);
 }
 
 #[cfg(test)]
@@ -253,10 +253,11 @@ mod tests {
     fn digits_and_figure_space_have_one_width() {
         let ctx = egui::Context::default();
         fonts(&ctx);
-        let _ = ctx.run(egui::RawInput::default(), |_| {});
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let ctx = ui.ctx();
             for font in [FontId::proportional(13.5), strong(26.0)] {
-                let w = |s: &str| ctx.fonts(|f| f.layout_no_wrap(s.into(), font.clone(), Color32::WHITE).size().x);
+                let w = |s: &str| ctx.fonts_mut(|f| f.layout_no_wrap(s.into(), font.clone(), Color32::WHITE).size().x);
                 let w0 = w("0000");
                 for s in ["1111", "7777", "4444", "\u{2007}\u{2007}\u{2007}1"] {
                     assert!((w(s) - w0).abs() < 0.6, "{s:?}: {} vs {w0}", w(s));

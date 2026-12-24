@@ -203,7 +203,7 @@ impl Particles {
         let vf = wgpu::ShaderStages::VERTEX_FRAGMENT;
         let step_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("particle step"), entries: &[entry(0, c, uni), entry(1, c, rw), entry(2, c, ro), entry(3, c, ro), entry(4, c, ro), entry(5, c, uni)] });
         let draw_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("particle draw"), entries: &[entry(0, vf, uni), entry(1, wgpu::ShaderStages::VERTEX, ro), entry(2, vf, uni)] });
-        let layout = |l: &wgpu::BindGroupLayout| d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("particles"), bind_group_layouts: &[l], push_constant_ranges: &[] });
+        let layout = |l: &wgpu::BindGroupLayout| d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("particles"), bind_group_layouts: &[Some(l)], immediate_size: 0 });
         let step = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("particle step"), layout: Some(&layout(&step_layout)), module: &step_m, entry_point: Some("step"), compilation_options: Default::default(), cache: None });
         let draw = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("particle draw"),
@@ -216,9 +216,9 @@ impl Particles {
                 compilation_options: Default::default(),
             }),
             primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: depth.map(|format| wgpu::DepthStencilState { format, depth_write_enabled: false, depth_compare: wgpu::CompareFunction::Less, stencil: Default::default(), bias: Default::default() }),
+            depth_stencil: depth.map(|format| wgpu::DepthStencilState { format, depth_write_enabled: Some(false), depth_compare: Some(wgpu::CompareFunction::Less), stencil: Default::default(), bias: Default::default() }),
             multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
-            multiview: None,
+            multiview_mask: None,
             cache: None,
         });
         let buffer = |label: &str, size: usize| d.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: size as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
@@ -344,7 +344,7 @@ impl Particles {
         enc.copy_buffer_to_buffer(b, 0, &out, 0, size);
         gpu.queue.submit([enc.finish()]);
         out.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("map"));
-        gpu.device.poll(wgpu::PollType::Wait).expect("poll");
-        bytemuck::cast_slice(&out.slice(..).get_mapped_range()).to_vec()
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        bytemuck::cast_slice(&out.slice(..).get_mapped_range().expect("mapped")).to_vec()
     }
 }

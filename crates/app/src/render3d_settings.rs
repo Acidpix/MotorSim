@@ -46,7 +46,7 @@ fn thumbnail(ctx: &egui::Context, e: EnvPreset) -> egui::TextureHandle {
             display(c.map(|v| { let x = v * k; x / (1.0 + x) * 1.2 }))
         })
         .collect();
-    ctx.load_texture(format!("env {e:?}"), egui::ColorImage { size: [w, h], source_size: egui::vec2(w as f32, h as f32), pixels: px }, egui::TextureOptions::LINEAR)
+    ctx.load_texture(format!("env {e:?}"), egui::ColorImage::new([w, h], px), egui::TextureOptions::LINEAR)
 }
 
 impl App {
@@ -86,7 +86,7 @@ impl App {
                 ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                 for (e, t) in thumbs.iter() {
                     let on = p.hdri.is_none() && p.env == *e;
-                    let img = egui::ImageButton::new(egui::load::SizedTexture::new(t.id(), [112.0, 56.0])).selected(on);
+                    let img = egui::Button::image(egui::load::SizedTexture::new(t.id(), [112.0, 56.0])).selected(on);
                     if ui.add(img).on_hover_text(e.label()).clicked() {
                         p.choose_environment(*e);
                     }
@@ -319,11 +319,13 @@ impl App {
             });
             setting(ui, ic::POLYGON, "Finesse des formes", &mut p.detail, &def.detail, |ui, v| {
                 // Rebuilt when the slider is released, not at every step of the drag.
-                let id = ui.id().with("detail drag");
+                let id = ui.scope_id().with("detail drag");
                 let mut x = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(*v);
                 let r = ui.add(egui::Slider::new(&mut x, 0.4..=2.0).step_by(0.1)).on_hover_text("Maillage des conduits et volumes ; la simulation n'est pas touchée");
                 if r.dragged() {
-                    ui.data_mut(|d| d.insert_temp(id, x));
+                    ui.data_mut(|d| {
+                        d.insert_temp(id, x);
+                    });
                 } else {
                     ui.data_mut(|d| d.remove::<f32>(id));
                     if r.changed() || r.drag_stopped() {

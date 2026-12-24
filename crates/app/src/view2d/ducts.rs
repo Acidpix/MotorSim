@@ -218,7 +218,7 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
     let mut clicked = None;
 
     // Every cylinder, or the one shown in detail.
-    let all_id = egui::Id::new(("ducts_all", n_cyl));
+    let all_id = egui::Id::unique(("ducts_all", n_cyl));
     let mut all = ui.data(|d| d.get_temp::<bool>(all_id)).unwrap_or(n_cyl <= ALL_UP_TO);
     if n_cyl > 1 {
         let mut x = rect.center().x - 70.0;

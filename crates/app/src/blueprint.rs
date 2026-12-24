@@ -347,7 +347,7 @@ pub fn sheet(ui: &mut egui::Ui, cfg: &EngineConfig, group: &str, hl: Option<High
         "Deux temps" => (geometry_bounds(cfg), two_stroke),
         _ => ([-140.0, 140.0, -80.0, 90.0], generic),
     };
-    let drag_id = egui::Id::new("sheet_drag");
+    let drag_id = egui::Id::unique("sheet_drag");
     let mut drag: Option<Drag> = ui.data(|d| d.get_temp(drag_id));
     if drag.is_some() && !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
         ui.data_mut(|d| d.remove::<Drag>(drag_id));
@@ -357,7 +357,7 @@ pub fn sheet(ui: &mut egui::Ui, cfg: &EngineConfig, group: &str, hl: Option<High
         bounds = d.bounds;
     }
     // Parameters the drawing does not show (found on the previous frame), listed bottom left.
-    let list_id = egui::Id::new(("sheet_list", group));
+    let list_id = egui::Id::unique(("sheet_list", group));
     let listed: Vec<String> = ui.data(|d| d.get_temp(list_id)).unwrap_or_default();
     let specs = Rc::new(params::registry(cfg));
     let block_w = title_block(&p, rect, group, cylinder.map(|c| format!("cylindre {}", c + 1)));
@@ -396,9 +396,9 @@ pub fn sheet(ui: &mut egui::Ui, cfg: &EngineConfig, group: &str, hl: Option<High
     #[cfg(test)]
     ui.data_mut(|d| {
         let v: Vec<(String, Pos2, bool)> = sh.hits.borrow().iter().map(|h| (h.id.clone(), h.rect.center(), true)).chain(sh.handles.borrow().iter().map(|h| (h.id.clone(), h.pos, false))).collect();
-        d.insert_temp(egui::Id::new("sheet_targets"), v);
+        d.insert_temp(egui::Id::unique("sheet_targets"), v);
         let m: Vec<(String, Pos2, DragMap)> = sh.handles.borrow().iter().map(|h| (h.id.clone(), h.pos, h.map.clone())).collect();
-        d.insert_temp(egui::Id::new("sheet_maps"), m);
+        d.insert_temp(egui::Id::unique("sheet_maps"), m);
     });
     let action = edit(ui, &sh, rect, bounds, drag, drag_id);
     crate::layout::round_corners(&p, rect, 8.0);
@@ -460,7 +460,7 @@ struct Typing {
 /// Values and handles under the pointer: drag, click to type, click to switch.
 fn edit(ui: &mut egui::Ui, sh: &Sheet, rect: Rect, bounds: [f32; 4], drag: Option<Drag>, drag_id: egui::Id) -> Option<SheetAction> {
     let mut action = None;
-    let typing_id = egui::Id::new("sheet_typing");
+    let typing_id = egui::Id::unique("sheet_typing");
     let mut typing: Option<Typing> = ui.data(|d| d.get_temp(typing_id));
     let pointer = ui.input(|i| i.pointer.interact_pos());
     let start = |key: egui::Id, map: DragMap| Drag { key, map, base: Arc::new(sh.cfg.clone()), bounds };
@@ -481,7 +481,7 @@ fn edit(ui: &mut egui::Ui, sh: &Sheet, rect: Rect, bounds: [f32; 4], drag: Optio
         }
     };
     for (n, h) in sh.handles.borrow().iter().enumerate() {
-        let key = egui::Id::new(("sheet_handle", &h.id, n));
+        let key = egui::Id::unique(("sheet_handle", &h.id, n));
         let resp = ui.interact(Rect::from_center_size(h.pos, vec2(2.0, 2.0) * (h.r + 4.0)).intersect(rect), key, egui::Sense::drag());
         let active = drag.as_ref().is_some_and(|d| d.key == key);
         if resp.hovered() || active {
@@ -508,7 +508,7 @@ fn edit(ui: &mut egui::Ui, sh: &Sheet, rect: Rect, bounds: [f32; 4], drag: Optio
     }
     for (i, h) in sh.hits.borrow().iter().enumerate() {
         let Some(s) = sh.specs.iter().find(|s| s.id == h.id) else { continue };
-        let key = egui::Id::new(("sheet_value", &h.id, i));
+        let key = egui::Id::unique(("sheet_value", &h.id, i));
         let r = h.rect.expand2(vec2(3.0, 2.0)).intersect(rect);
         let switch = is_switch(s);
         let resp = ui.interact(r, key, if switch { egui::Sense::click() } else { egui::Sense::click_and_drag() });
@@ -545,7 +545,9 @@ fn edit(ui: &mut egui::Ui, sh: &Sheet, rect: Rect, bounds: [f32; 4], drag: Optio
         }
     }
     match &drag {
-        Some(d) => ui.data_mut(|m| m.insert_temp(drag_id, d.clone())),
+        Some(d) => ui.data_mut(|m| {
+            m.insert_temp(drag_id, d.clone());
+        }),
         None => ui.data_mut(|m| m.remove::<Drag>(drag_id)),
     }
     // Field to type a value: Enter or a click elsewhere applies, Escape cancels.
@@ -554,7 +556,7 @@ fn edit(ui: &mut egui::Ui, sh: &Sheet, rect: Rect, bounds: [f32; 4], drag: Optio
         let mut keep = spec.is_some();
         if let Some(s) = spec {
             let at = pos2(t.at.x.min(rect.max.x - 190.0), t.at.y - 6.0);
-            egui::Area::new(egui::Id::new("sheet_field")).order(egui::Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| {
+            egui::Area::new(egui::Id::unique("sheet_field")).order(egui::Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         let resp = ui.add(egui::TextEdit::singleline(&mut t.text).desired_width(80.0));
@@ -586,7 +588,9 @@ fn edit(ui: &mut egui::Ui, sh: &Sheet, rect: Rect, bounds: [f32; 4], drag: Optio
         }
     }
     match typing {
-        Some(t) => ui.data_mut(|m| m.insert_temp(typing_id, t)),
+        Some(t) => ui.data_mut(|m| {
+            m.insert_temp(typing_id, t);
+        }),
         None => ui.data_mut(|m| m.remove::<Typing>(typing_id)),
     }
     action
@@ -1794,8 +1798,8 @@ mod tests {
 
     fn run(ctx: &egui::Context, cfg: &EngineConfig, g: &str, events: Vec<egui::Event>) -> Option<SheetAction> {
         let mut out = None;
-        let _ = ctx.run(input(events), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| out = sheet(ui, cfg, g, None, 0.4, None));
+        let _ = ctx.run_ui(input(events), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| out = sheet(ui, cfg, g, None, 0.4, None));
         });
         out
     }
@@ -1806,7 +1810,7 @@ mod tests {
         for _ in 0..3 {
             run(&ctx, cfg, g, vec![]);
         }
-        ctx.data(|d| d.get_temp::<Vec<(String, Pos2, bool)>>(egui::Id::new("sheet_targets"))).unwrap_or_default()
+        ctx.data(|d| d.get_temp::<Vec<(String, Pos2, bool)>>(egui::Id::unique("sheet_targets"))).unwrap_or_default()
     }
 
     #[test]
@@ -1876,7 +1880,7 @@ mod tests {
                 for _ in 0..3 {
                     run(&ctx, &cfg, g, vec![]);
                 }
-                let maps = ctx.data(|d| d.get_temp::<Vec<(String, Pos2, DragMap)>>(egui::Id::new("sheet_maps"))).unwrap();
+                let maps = ctx.data(|d| d.get_temp::<Vec<(String, Pos2, DragMap)>>(egui::Id::unique("sheet_maps"))).unwrap();
                 let m = maps.iter().find(|m| m.0 == t.0 && m.1 == t.1).unwrap();
                 let v = (m.2)(m.1)[0].1;
                 assert!((v - v0).abs() < 0.02 * (s.max - s.min), "{}: handle gives {v}, value is {v0}", t.0);

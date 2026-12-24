@@ -311,7 +311,7 @@ impl App {
     pub(crate) fn cards(&mut self, ui: &mut egui::Ui) {
         let rect = ui.available_rect_before_wrap();
         ui.allocate_rect(rect, Sense::hover());
-        let id = egui::Id::new(("cards", self.workspace.label()));
+        let id = egui::Id::unique(("cards", self.workspace.label()));
         self.node(ui, rect, self.workspace.layout(), id);
     }
 
