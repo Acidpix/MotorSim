@@ -185,7 +185,7 @@ impl Chamber {
 
     /// Height of the roof surface above the deck plane at `(x, y)` (m, ≥ 0, zero outside the bore).
     #[inline]
-    fn roof_height(&self, x: f64, y: f64) -> f64 {
+    pub fn roof_height(&self, x: f64, y: f64) -> f64 {
         let r = self.radius();
         match self.roof {
             RoofShape::Flat => 0.0,

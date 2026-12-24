@@ -300,6 +300,15 @@ pub struct DuctSystem {
     pub turbos: Vec<crate::network::Turbocharger>,
 }
 
+/// Length of the core of an added silencer, m (inline-4 preset).
+const SILENCER_CORE: f64 = 0.42;
+/// Unperforated length at each end of the core, m (inline-4 preset).
+const SILENCER_END: f64 = 0.03;
+/// Shell volume of an added silencer, m³ (inline-4 preset).
+const SILENCER_SHELL: f64 = 6e-3;
+/// Fibre of an added silencer: basalt or glass wool, range of Delany & Bazley 1970 (inline-4 preset).
+pub const SILENCER_FIBRE: Absorbent = Absorbent { resistivity: 15_000.0, thickness: 0.04 };
+
 fn invalid(key: &str, msg: impl Into<String>) -> PresetError {
     PresetError::Invalid { key: key.into(), msg: msg.into() }
 }
@@ -630,6 +639,207 @@ impl DuctSystem {
         Ok(())
     }
 
+    /// Exhaust pipes that can carry a silencer, in flow order from the valves, with their downstream
+    /// end: every exhaust pipe outside the cylinder head that is not already perforated.
+    pub fn silencer_sites(&self) -> Vec<(usize, End)> {
+        let mut seen = vec![false; self.pipes.len()];
+        let mut out = Vec::new();
+        // (pipe, end the gas enters by)
+        let mut q: std::collections::VecDeque<PortRef> =
+            self.links.iter().filter_map(|l| if let DuctLink::Valves { kind: ValveKind::Exhaust, port, .. } = l { Some(*port) } else { None }).collect();
+        while let Some(at) = q.pop_front() {
+            if std::mem::replace(&mut seen[at.pipe], true) {
+                continue;
+            }
+            let end = if at.end == End::Left { End::Right } else { End::Left };
+            let used = self.perforates.iter().any(|f| f.pipe == at.pipe || f.target == PerforateTarget::Pipe(at.pipe));
+            if self.pipes[at.pipe].head_port.is_none() && !used {
+                out.push((at.pipe, end));
+            }
+            let far = PortRef { pipe: at.pipe, end };
+            for l in self.links.iter().filter(|l| Self::link_ports(l).contains(&far)) {
+                match l {
+                    DuctLink::Volume { volume, .. } => {
+                        q.extend(self.links.iter().filter_map(|m| match m {
+                            DuctLink::Volume { volume: v, port, .. } if v == volume && *port != far => Some(*port),
+                            _ => None,
+                        }));
+                    }
+                    _ => q.extend(Self::link_ports(l).into_iter().filter(|p| *p != far)),
+                }
+            }
+        }
+        out
+    }
+
+    /// First free name `base`, `base2`, `base3`… among pipes and volumes.
+    fn free_name(&self, base: &str) -> String {
+        let taken = |n: &str| self.pipes.iter().any(|p| p.name == n) || self.volumes.iter().any(|v| v.name == n);
+        (1..).map(|k| if k == 1 { base.to_string() } else { format!("{base}{k}") }).find(|n| !taken(n) && !taken(&format!("{n}_enveloppe"))).unwrap_or_default()
+    }
+
+    /// Makes pipe `pipe` the perforated core of an absorptive silencer: a new shell volume around it,
+    /// packed with fibre. Starting values: the silencer of the inline-4 preset (perforate and fibre
+    /// ranges of Munjal 2014 and Delany & Bazley 1970; typical, to verify).
+    pub fn silence_pipe(&mut self, pipe: usize, cylinders: usize) -> Result<(), PresetError> {
+        if !self.silencer_sites().iter().any(|s| s.0 == pipe) {
+            return Err(invalid("perforate", "this pipe cannot carry a silencer"));
+        }
+        let p = &self.pipes[pipe];
+        let (length, temperature) = (p.length, p.initial_temperature);
+        let name = self.free_name(&format!("{}_enveloppe", p.name));
+        self.volumes.push(DuctVolume { name, volume: SILENCER_SHELL, initial_temperature: temperature, heat_conductance: 0.0 });
+        // Plain ends of 30 mm, as in the preset, at most a tenth of a short pipe.
+        let end = SILENCER_END.min(0.1 * length);
+        self.perforates.push(DuctPerforate {
+            pipe,
+            range: (end, length - end),
+            target: PerforateTarget::Volume(self.volumes.len() - 1),
+            perforate: Perforate { porosity: 0.10, hole_diameter: 3.5e-3, cd: 0.7, absorbent: Some(SILENCER_FIBRE) },
+        });
+        self.validate(cylinders)
+    }
+
+    /// Inserts a silencer after the downstream end of exhaust pipe `after`: a 420 mm core of the same
+    /// diameter and its shell. Returns the index of the core pipe.
+    pub fn insert_silencer(&mut self, after: usize, cylinders: usize) -> Result<usize, PresetError> {
+        let (_, end) = *self.silencer_sites().iter().find(|s| s.0 == after).ok_or_else(|| invalid("perforate", "no silencer can follow this pipe"))?;
+        let old = PortRef { pipe: after, end };
+        let src = &self.pipes[after];
+        let d = if end == End::Right { src.d_right } else { src.d_left };
+        let core = DuctPipe {
+            name: self.free_name("silencieux"),
+            length: SILENCER_CORE,
+            d_left: d,
+            d_right: d,
+            wall: Material::StainlessSteel,
+            wall_thickness: 1.0e-3,
+            emissivity: Material::StainlessSteel.emissivity(),
+            insulation: None,
+            head_port: None,
+            ..src.clone()
+        };
+        let new = self.pipes.len();
+        self.pipes.push(core);
+        // Whatever followed the pipe now follows the core.
+        for l in &mut self.links {
+            for p in Self::link_ports_mut(l) {
+                if *p == old {
+                    *p = PortRef { pipe: new, end: End::Right };
+                }
+            }
+        }
+        self.links.push(DuctLink::Junction { ports: vec![old, PortRef { pipe: new, end: End::Left }] });
+        self.silence_pipe(new, cylinders)?;
+        Ok(new)
+    }
+
+    /// Removes silencer `k` (index in [`DuctSystem::perforates`]). Its core stays as a plain tube of
+    /// the same length, or goes away with `delete_core`, its neighbours being joined.
+    pub fn remove_silencer(&mut self, k: usize, delete_core: bool, cylinders: usize) -> Result<(), PresetError> {
+        if k >= self.perforates.len() {
+            return Err(invalid("perforate", "no such silencer"));
+        }
+        let mut s = self.clone();
+        let f = s.perforates.remove(k);
+        if let PerforateTarget::Volume(v) = f.target {
+            let used = s.perforates.iter().any(|g| g.target == PerforateTarget::Volume(v))
+                || s.links.iter().any(|l| match l {
+                    DuctLink::Volume { volume, .. } => *volume == v,
+                    DuctLink::Valve { sense, reference, .. } => *sense == Sense::Volume(v) || *reference == Some(Sense::Volume(v)),
+                    _ => false,
+                });
+            if !used {
+                s.remove_volume(v);
+            }
+        }
+        if delete_core {
+            s.remove_pipe(f.pipe)?;
+        }
+        s.validate(cylinders)?;
+        *self = s;
+        Ok(())
+    }
+
+    /// Removes a volume that nothing refers to and renumbers the others.
+    fn remove_volume(&mut self, v: usize) {
+        self.volumes.remove(v);
+        let fix = |i: &mut usize| *i -= (*i > v) as usize;
+        for l in &mut self.links {
+            match l {
+                DuctLink::Volume { volume, .. } => fix(volume),
+                DuctLink::Valve { sense, reference, .. } => {
+                    for x in std::iter::once(sense).chain(reference.as_mut()) {
+                        if let Sense::Volume(i) = x {
+                            fix(i);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for f in &mut self.perforates {
+            if let PerforateTarget::Volume(i) = &mut f.target {
+                fix(i);
+            }
+        }
+    }
+
+    /// Removes a pipe held by a plain two-pipe junction on one side at least: the other pipe of the
+    /// junction takes its place in the link of the opposite end.
+    fn remove_pipe(&mut self, pipe: usize) -> Result<(), PresetError> {
+        let mine = |p: &PortRef| p.pipe == pipe;
+        let joint = self.links.iter().position(|l| matches!(l, DuctLink::Junction { ports } if ports.len() == 2 && ports.iter().filter(|p| mine(p)).count() == 1));
+        let j = joint.ok_or_else(|| invalid("pipe", format!("'{}' is not between two pipes: it cannot be removed, only replaced by a plain tube", self.pipes[pipe].name)))?;
+        let senses = |x: &Sense| matches!(x, Sense::Port(p) if mine(p));
+        if self.links.iter().any(|l| matches!(l, DuctLink::Valve { sense, reference, .. } if senses(sense) || reference.as_ref().is_some_and(senses))) {
+            return Err(invalid("pipe", format!("a valve reads the pressure of '{}'", self.pipes[pipe].name)));
+        }
+        let DuctLink::Junction { ports } = self.links.remove(j) else { unreachable!("checked above") };
+        let (gone, stays) = if mine(&ports[0]) { (ports[0], ports[1]) } else { (ports[1], ports[0]) };
+        for l in &mut self.links {
+            for p in Self::link_ports_mut(l) {
+                if p.pipe == pipe && p.end != gone.end {
+                    *p = stays;
+                }
+            }
+        }
+        self.pipes.remove(pipe);
+        let fix = |i: &mut usize| *i -= (*i > pipe) as usize;
+        for l in &mut self.links {
+            for p in Self::link_ports_mut(l) {
+                fix(&mut p.pipe);
+            }
+            if let DuctLink::Valve { sense, reference, .. } = l {
+                for x in std::iter::once(sense).chain(reference.as_mut()) {
+                    if let Sense::Port(p) = x {
+                        fix(&mut p.pipe);
+                    }
+                }
+            }
+        }
+        for f in &mut self.perforates {
+            fix(&mut f.pipe);
+            if let PerforateTarget::Pipe(i) = &mut f.target {
+                fix(i);
+            }
+        }
+        Ok(())
+    }
+
+    fn link_ports_mut(link: &mut DuctLink) -> Vec<&mut PortRef> {
+        match link {
+            DuctLink::Valves { port, .. } | DuctLink::Open { port, .. } | DuctLink::Closed { port } | DuctLink::Volume { port, .. } => vec![port],
+            DuctLink::Junction { ports } => ports.iter_mut().collect(),
+            DuctLink::Throttle { a, b, .. }
+            | DuctLink::Orifice { a, b, .. }
+            | DuctLink::Filter { a, b, .. }
+            | DuctLink::Compressor { a, b, .. }
+            | DuctLink::Turbine { a, b, .. }
+            | DuctLink::Valve { a, b, .. } => vec![a, b],
+        }
+    }
+
     /// Which cylinder each pipe and volume serves (settings per cylinder in the UI).
     ///
     /// Breadth-first from the valve links of every cylinder at once: an element first reached from
@@ -877,5 +1087,59 @@ port = "b:right"
     fn no_pipes_means_reservoirs() {
         let t = Table::parse("name = \"x\"\n").unwrap();
         assert!(DuctSystem::from_table(&t, 298.0, 1).unwrap().is_none());
+    }
+
+    /// Runs a silent, spinning engine for some steps and checks that every pressure stays physical.
+    fn runs(cfg: &crate::engine::EngineConfig) {
+        let mut e = crate::engine::Engine::new(cfg.clone(), 300.0).unwrap();
+        for _ in 0..4000 {
+            e.step().unwrap();
+        }
+        let s = e.snapshot();
+        assert!(s.pipes.iter().flatten().all(|c| c.p.is_finite() && c.p > 1e4 && c.p < 1e7));
+    }
+
+    #[test]
+    fn silencers_can_be_added_replaced_and_deleted() {
+        for preset in [include_str!("../../../../presets/inline4_4t_si.toml"), include_str!("../../../../presets/single_cylinder_4t_si_ducts.toml"), include_str!("../../../../presets/v8_4t_si.toml"), include_str!("../../../../presets/inline4_4t_si_turbo.toml")] {
+            let cfg = crate::engine::EngineConfig::from_toml(preset).unwrap();
+            let n = cfg.cylinders.len();
+            let d0 = cfg.ducts.clone().unwrap();
+            // Added after every possible pipe, then deleted: the network comes back.
+            let sites = d0.silencer_sites();
+            assert!(!sites.is_empty());
+            for &(pipe, _) in &sites {
+                let mut d = d0.clone();
+                let core = d.insert_silencer(pipe, n).unwrap();
+                assert_eq!((d.pipes.len(), d.volumes.len(), d.perforates.len()), (d0.pipes.len() + 1, d0.volumes.len() + 1, d0.perforates.len() + 1));
+                assert_eq!(d.pipes[core].d_left, if sites.iter().find(|s| s.0 == pipe).unwrap().1 == End::Right { d0.pipes[pipe].d_right } else { d0.pipes[pipe].d_left });
+                d.remove_silencer(d.perforates.len() - 1, true, n).unwrap();
+                assert_eq!((&d.pipes, &d.volumes, &d.perforates), (&d0.pipes, &d0.volumes, &d0.perforates));
+                let sorted = |d: &DuctSystem| {
+                    let mut v: Vec<String> = d.links.iter().map(|l| if let DuctLink::Junction { ports } = l { let mut p: Vec<String> = ports.iter().map(|p| format!("{p:?}")).collect(); p.sort(); p.join("+") } else { format!("{l:?}") }).collect();
+                    v.sort();
+                    v
+                };
+                assert_eq!(sorted(&d), sorted(&d0));
+            }
+            // The last pipe gets one and the engine runs.
+            let mut c = cfg.clone();
+            c.ducts.as_mut().unwrap().insert_silencer(sites[sites.len() - 1].0, n).unwrap();
+            runs(&c);
+            // A pipe turned into a silencer, then back to a plain tube.
+            let mut d = d0.clone();
+            d.silence_pipe(sites[0].0, n).unwrap();
+            assert!(d.silence_pipe(sites[0].0, n).is_err(), "already a silencer");
+            d.remove_silencer(d.perforates.len() - 1, false, n).unwrap();
+            assert_eq!(d, d0);
+            // The preset's own silencer goes away.
+            if !d0.perforates.is_empty() {
+                let mut c = cfg.clone();
+                let d = c.ducts.as_mut().unwrap();
+                d.remove_silencer(0, true, n).unwrap();
+                assert_eq!((d.pipes.len(), d.volumes.len()), (d0.pipes.len() - 1, d0.volumes.len() - 1));
+                runs(&c);
+            }
+        }
     }
 }

@@ -1943,6 +1943,42 @@ ces conduits feraient des sous-pas avec des faces de jonction figées.
   (`MOTORSIM_SHOT_WS`, `MOTORSIM_SHOT_GROUP`, `MOTORSIM_SHOT_VIEW=3d`, `MOTORSIM_SHOT_SET=id=valeur;…`,
   `MOTORSIM_SHOT_FRAMES`). Dans ce mode, les dispositions ne sont pas enregistrées.
 
+### 33.1 quinquies Troisième passe (revue du 24/12/2026, remplace les points contraires ci-dessus)
+
+- **Disposition fixe** : `layout.rs` remplace `egui_dock`. Chaque espace est un arbre constant de lignes et
+  de colonnes de cartes arrondies ; une carte porte un volet ou plusieurs onglets. Plus de déplacement ni de
+  `layouts.ron`. La liste des volets et leur aiguillage restent, pour des volets mobiles plus tard.
+- **Chiffres stables** : les chiffres d'Inter ont des largeurs différentes et egui n'applique pas la variante
+  `tnum` ; `tools/tabular_digits.py` l'inscrit dans la table de caractères des deux fichiers (et donne à
+  l'espace U+2007 la largeur d'un chiffre). `ui_kit::fig` complète les nombres avec cet espace. Les axes
+  verticaux des graphiques ont une largeur réservée.
+- **Accueil** : culasse et distribution (carrées) empilées à droite de la vue ; en bas, conduits et ondes (en
+  long), « Banc » (puissance, couple et consommation sur un même axe de régime, avec les chiffres clés) et
+  données en temps réel. Instruments : **pression turbo** au-dessus de l'ambiante, lue dans la maille du
+  conduit à la sortie du compresseur, lissée à 0,15 s pour l'affichage.
+- **Configuration** : réglages à gauche, planche à droite. « Commande et mélange » et « Alimentation »
+  deviennent « Carburant ».
+- **Planches éditables** (`blueprint.rs`) : toute valeur imprimée avec `Sheet::val` se glisse, se tape ou se
+  bascule ; les formes qui portent une valeur ont une poignée (`Sheet::handle` : position → valeur). Une
+  poignée calcule toujours depuis la configuration du début du geste, vue figée, pour qu'un geste ne se
+  réinjecte pas dans lui-même. Les paramètres sans dessin sont listés en bas à gauche ; un test vérifie que
+  chaque paramètre de chaque catégorie de chaque préréglage est accessible. Conduits : réseau entier jusqu'à
+  4 cylindres, sinon le trajet d'un cylindre ; avec « Tous les cylindres », une modification vaut pour tous.
+- **Soupapes** : `valves.intake_diameter`, `valves.exhaust_diameter` et `ignition.plug_hole_diameter`. Tout
+  reste en place si les ponts minimaux tiennent, sinon la culasse est réagencée, sinon le réglage est refusé.
+  La masse des soupapes ne change pas (pas de loi sourcée).
+- **Silencieux** : `DuctSystem::{silencer_sites, insert_silencer, silence_pipe, remove_silencer}` et
+  paramètres `silencer.<conduit>.{porosity, fibre, resistivity, thickness}` (sous-onglet « Silencieux » des
+  conduits). Valeurs de départ : le silencieux du préréglage 4 cylindres. Le diamètre des trous n'est pas
+  proposé : le modèle quasi stationnaire ne dépend que de la surface ouverte. L'enveloppe est dessinée en 2D
+  et en 3D ; en 3D, sa forme (boîte ronde du volume simulé) est inventée **[S]**.
+- **Conduits et ondes** : colonnes selon la distance aux soupapes, une ligne par cylindre, éléments communs
+  centrés sur les lignes qu'ils servent ; « Tous » ou « Cylindre affiché » (par défaut au-delà de 8).
+- **Vue 3D « Métal »** : aucune couleur de données, métaux nus et incandescence des parois chaudes.
+- **Paramètres** : une page à menu latéral (Simulation, Rendu 3D, Général, Commandes, Couleurs). Les couleurs
+  de l'interface sont une palette modifiable (`theme::Colors`, `prefs.json`) avec cinq thèmes ; les échelles de
+  température, de pression et de composition gardent leurs couleurs, car elles portent des valeurs.
+
 ### 33.2 Commandes clavier et manette
 
 - Actions : papillon (monter, descendre, plein gaz), démarreur (maintenu), contact, pause, ralenti, pas de 1°,

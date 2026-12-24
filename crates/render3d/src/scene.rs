@@ -311,6 +311,8 @@ struct Ids {
     valves: Vec<MeshId>,
     /// Per pipe, one mesh per cell.
     cells: Vec<Vec<MeshId>>,
+    /// Silencer shells: mesh and shell volume.
+    shells: Vec<(MeshId, usize)>,
 }
 
 /// The engine scene: meshes built once per geometry, posed per snapshot.
@@ -655,6 +657,23 @@ impl EngineScene {
             }
             scene.ids.cells.push(cells);
         }
+        // Silencer shells around the perforated part of their core. The simulation knows the shell
+        // volume only: drawn as a round can of that volume [S].
+        for sil in &geometry.silencers {
+            let (Some(Some(p)), Some(v), Some(pg)) = (layout.pipes.get(sil.pipe), sil.shell, geometry.pipes.get(sil.pipe)) else { continue };
+            let l = (pg.length as f32).max(1e-3);
+            let ends = sub_path(&p.path, &p.s, (sil.range.0 as f32 / l).clamp(0.0, 1.0), (sil.range.1 as f32 / l).clamp(0.0, 1.0));
+            let (a, z) = (ends[0], ends[ends.len() - 1]);
+            let len = a.distance(z).max(0.02);
+            let rc = 0.5 * p.d[0].max(p.d[1]);
+            let vol = geometry.volumes.get(v).map(|x| x.1 as f32).unwrap_or(1e-3);
+            let rs = (rc * rc + vol / (std::f32::consts::PI * len)).sqrt();
+            let c = (0.12 * rs).min(0.1 * len);
+            let can = Mesh::lathe(&[(rc, 0.0), (rs - c, 0.0), (rs, c), (rs, len - c), (rs - c, len), (rc, len)], 48);
+            let axis = (z - a).normalize_or(Vec3::X);
+            scene.meshes.push(can.transformed(Mat4::from_translation(a) * z_to(axis)));
+            scene.ids.shells.push(((scene.meshes.len() - 1) as MeshId, v));
+        }
         scene.layout = layout;
         scene
     }
@@ -702,6 +721,9 @@ impl EngineScene {
                 for &m in cells {
                     grow(&self.meshes[m as usize], Mat4::IDENTITY);
                 }
+            }
+            for &(m, _) in &self.ids.shells {
+                grow(&self.meshes[m as usize], Mat4::IDENTITY);
             }
         }
         if lo.x > hi.x {
@@ -845,6 +867,17 @@ impl EngineScene {
                 mat.flags |= flags::TWO_SIDED;
                 push(m, Mat4::IDENTITY, mat);
             }
+        }
+        // Silencer shells: cut or see-through like the housings, so that the core shows.
+        for &(mesh, volume) in &ids.shells {
+            let mut m = Material::metal([0.56, 0.55, 0.53], 0.38);
+            if opt.gas
+                && let Some(&(p, t)) = snap.volumes.get(volume)
+            {
+                m = Material::dielectric(pal.gas(p, t, 1.0, 0.0), 0.5);
+            }
+            m.flags |= flags::TWO_SIDED;
+            push(mesh, Mat4::IDENTITY, ghost(m));
         }
         // Elements.
         for el in &self.layout.elements {
@@ -1093,6 +1126,7 @@ pub(crate) mod tests {
         EngineGeometry {
             bore: 0.08,
             dome_height: 0.0,
+            silencers: vec![],
             stroke: 0.086,
             rod_length: 0.14,
             pin_offset: 0.0005,
@@ -1156,6 +1190,26 @@ pub(crate) mod tests {
                 assert!(lo.is_finite() && hi.is_finite() && hi.z > lo.z);
             }
         }
+    }
+
+    #[test]
+    fn silencer_shell_encloses_its_core_with_the_simulated_volume() {
+        use sim_core::engine::snapshot::SilencerGeom;
+        let mut g = geometry(RoofGeom::Flat, 1, 0.0);
+        let pipe = g.pipes.iter().position(|p| p.exhaust).unwrap();
+        g.volumes.push(("shell".into(), 5e-3));
+        g.silencers = vec![SilencerGeom { pipe, shell: Some(g.volumes.len() - 1), range: (0.03, 0.37) }];
+        let s = EngineScene::new(&g);
+        assert_eq!(s.ids.shells.len(), 1);
+        let can = &s.meshes[s.ids.shells[0].0 as usize];
+        let core = s.layout.pipes[pipe].as_ref().unwrap();
+        // Largest distance from the axis: radius of a can of 5 L around the 35 mm core.
+        let ends = sub_path(&core.path, &core.s, 0.03 / 0.4, 0.37 / 0.4);
+        let (a, z) = (ends[0], ends[ends.len() - 1]);
+        let (axis, len) = ((z - a).normalize(), a.distance(z));
+        let rmax = can.positions.iter().map(|p| { let v = *p - a; (v - axis * v.dot(axis)).length() }).fold(0.0, f32::max);
+        let vol = std::f32::consts::PI * (rmax * rmax - 0.0175 * 0.0175) * len;
+        assert!((vol / 5e-3 - 1.0).abs() < 0.02, "volume {vol}");
     }
 
     #[test]

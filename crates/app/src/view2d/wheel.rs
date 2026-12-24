@@ -11,6 +11,7 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot) {
     let side = size.x.min(size.y).min(420.0);
     let (resp, painter) = ui.allocate_painter(Vec2::splat(side), Sense::hover());
     let rect = resp.rect;
+    painter.rect_filled(rect, 8.0, Color32::from_rgb(24, 26, 30));
     let c = rect.center();
     let big = side * 0.5 - 18.0;
     let ev = geom.valve_events_deg.map(|a| finite(a, 0.0));
