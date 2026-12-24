@@ -76,6 +76,11 @@ struct Targets {
 
 /// The path tracer.
 pub struct PathTracer {
+    /// Traversal by the RT cores.
+    hw: bool,
+    /// Hardware structures: one per mesh (`None` when empty), one per pose.
+    hw_blas: Vec<Option<wgpu::Blas>>,
+    hw_tlas: Vec<(wgpu::Tlas, u32)>,
     pipeline: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
     params: wgpu::Buffer,
@@ -84,8 +89,8 @@ pub struct PathTracer {
     geo: Option<wgpu::Buffer>,
     tris: Option<wgpu::Buffer>,
     blas: Option<wgpu::Buffer>,
-    /// Root node and object-space bounds of every mesh.
-    meshes: Vec<(u32, Aabb)>,
+    /// Of every mesh.
+    meshes: Vec<MeshEntry>,
     tlas: Option<(wgpu::Buffer, usize)>,
     insts: Option<(wgpu::Buffer, usize)>,
     cells: Option<(wgpu::Buffer, usize)>,
@@ -163,13 +168,23 @@ pub struct MeshData {
     geo: Vec<[f32; 4]>,
     tris: Vec<[u32; 4]>,
     nodes: Vec<Node>,
-    /// Root node and object-space bounds of every mesh.
-    meshes: Vec<(u32, Aabb)>,
+    meshes: Vec<MeshEntry>,
+}
+
+/// Place of a mesh in the shared buffers.
+#[derive(Debug, Clone, Copy)]
+struct MeshEntry {
+    /// Root node.
+    root: u32,
+    /// Object-space bounds.
+    bounds: Aabb,
+    /// First triangle and triangle count.
+    tris: [u32; 2],
 }
 
 impl MeshData {
-    /// Builds the hierarchies.
-    pub fn new(meshes: &[Mesh]) -> MeshData {
+    /// Builds the hierarchies. `software`: also those of the software traversal.
+    pub fn new(meshes: &[Mesh], software: bool) -> MeshData {
         let mut geo: Vec<[f32; 4]> = Vec::new();
         let mut tris: Vec<[u32; 4]> = Vec::new();
         let mut nodes: Vec<Node> = Vec::new();
@@ -180,15 +195,15 @@ impl MeshData {
                 geo.push([p.x, p.y, p.z, m.coords.get(i).copied().unwrap_or(0.0)]);
                 geo.push([n.x, n.y, n.z, 0.0]);
             }
-            let boxes: Vec<Aabb> = m
+            let boxes: Vec<Aabb> = if !software { Vec::new() } else { m
                 .indices
                 .chunks(3)
                 .map(|t| {
                     let [a, b, c] = [t[0], t[1], t[2]].map(|i| m.positions[i as usize]);
                     Aabb { min: a.min(b).min(c), max: a.max(b).max(c) }
                 })
-                .collect();
-            let (local, order) = bvh::build(&boxes, 4);
+                .collect() };
+            let (local, order) = if software { bvh::build(&boxes, 4) } else { (Vec::new(), (0..m.triangle_count() as u32).collect()) };
             let (node_off, tri_off) = (nodes.len() as u32, tris.len() as u32);
             for &t in &order {
                 let k = t as usize * 3;
@@ -196,7 +211,7 @@ impl MeshData {
             }
             nodes.extend(local.iter().map(|n| Node { a: if n.count == 0 { n.a + node_off } else { n.a + tri_off }, ..*n }));
             let (lo, hi) = m.bounds();
-            roots.push((node_off, Aabb { min: lo, max: hi }));
+            roots.push(MeshEntry { root: node_off, bounds: Aabb { min: lo, max: hi }, tris: [tri_off, order.len() as u32] });
         }
         if geo.is_empty() {
             geo.push([0.0; 4]);
@@ -212,19 +227,23 @@ impl MeshData {
 }
 
 impl PathTracer {
-    /// Builds the pipeline.
+    /// Builds the pipeline, on the RT cores when the device has them.
     pub fn new(gpu: &Gpu) -> PathTracer {
+        PathTracer::with_backend(gpu, gpu.ray_query)
+    }
+
+    /// Same with a choice of the traversal: hardware (needs [`Gpu::ray_query`]) or software.
+    pub fn with_backend(gpu: &Gpu, hardware: bool) -> PathTracer {
+        let hw = hardware && gpu.ray_query;
         let d = &gpu.device;
-        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("pathtrace"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shaders/gas.wgsl"), include_str!("shaders/pathtrace.wgsl")).into()) });
+        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("pathtrace"), source: wgpu::ShaderSource::Wgsl(if hw { concat!("enable wgpu_ray_query;\n", include_str!("shaders/gas.wgsl"), include_str!("shaders/pathtrace.wgsl"), include_str!("shaders/trace_hw.wgsl")) } else { concat!(include_str!("shaders/gas.wgsl"), include_str!("shaders/pathtrace.wgsl"), include_str!("shaders/trace_sw.wgsl")) }.into()) });
         let storage = |binding: u32, read_only: bool| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
             ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only }, has_dynamic_offset: false, min_binding_size: None },
             count: None,
         };
-        let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("pathtrace"),
-            entries: &[
+        let mut entries = vec![
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
                     visibility: wgpu::ShaderStages::COMPUTE,
@@ -233,8 +252,6 @@ impl PathTracer {
                 },
                 storage(1, true),
                 storage(2, true),
-                storage(3, true),
-                storage(4, true),
                 storage(5, true),
                 storage(6, true),
                 storage(7, false),
@@ -257,8 +274,13 @@ impl PathTracer {
                     ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
                     count: None,
                 },
-            ],
-        });
+            ];
+        if hw {
+            entries.push(wgpu::BindGroupLayoutEntry { binding: 12, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::AccelerationStructure { vertex_return: false }, count: None });
+        } else {
+            entries.extend([storage(3, true), storage(4, true)]);
+        }
+        let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("pathtrace"), entries: &entries });
         let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("pathtrace"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
         let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("pathtrace"),
@@ -270,6 +292,9 @@ impl PathTracer {
         });
         let params = d.create_buffer(&wgpu::BufferDescriptor { label: Some("pathtrace params"), size: std::mem::size_of::<Params>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         PathTracer {
+            hw,
+            hw_blas: Vec::new(),
+            hw_tlas: Vec::new(),
             pipeline,
             layout,
             params,
@@ -293,18 +318,76 @@ impl PathTracer {
 
     /// Builds the bottom-level hierarchies of the meshes and uploads them.
     pub fn set_meshes(&mut self, gpu: &Gpu, meshes: &[Mesh]) {
-        self.set_mesh_data(gpu, &MeshData::new(meshes));
+        self.set_mesh_data(gpu, &MeshData::new(meshes, !self.hw));
     }
 
     /// Uploads hierarchies built beforehand (away from the interface thread).
     pub fn set_mesh_data(&mut self, gpu: &Gpu, data: &MeshData) {
         use wgpu::util::DeviceExt;
-        let buf = |label: &str, bytes: &[u8]| gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: bytes, usage: wgpu::BufferUsages::STORAGE });
+        let buf = |label: &str, bytes: &[u8]| gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: bytes, usage: wgpu::BufferUsages::STORAGE | if self.hw { wgpu::BufferUsages::BLAS_INPUT } else { wgpu::BufferUsages::empty() } });
         self.geo = Some(buf("pt geometry", bytemuck::cast_slice(&data.geo)));
         self.tris = Some(buf("pt triangles", bytemuck::cast_slice(&data.tris)));
         self.blas = Some(buf("pt blas", bytemuck::cast_slice(&data.nodes)));
         self.meshes = data.meshes.clone();
         self.samples = 0;
+        if self.hw {
+            self.build_hw_meshes(gpu, data);
+        }
+    }
+
+    /// Bottom-level structures of the RT cores, over the shared vertex buffer.
+    fn build_hw_meshes(&mut self, gpu: &Gpu, data: &MeshData) {
+        use wgpu::util::DeviceExt;
+        let index: Vec<u32> = data.tris.iter().flat_map(|t| [t[0], t[1], t[2]]).collect();
+        let index = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("pt indices"), contents: bytemuck::cast_slice(&index), usage: wgpu::BufferUsages::BLAS_INPUT });
+        let vertices = self.geo.as_ref().unwrap();
+        let sizes: Vec<_> = data
+            .meshes
+            .iter()
+            .map(|m| wgpu::BlasTriangleGeometrySizeDescriptor {
+                vertex_format: wgpu::VertexFormat::Float32x3,
+                vertex_count: (data.geo.len() / 2) as u32,
+                index_format: Some(wgpu::IndexFormat::Uint32),
+                index_count: Some(3 * m.tris[1]),
+                flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
+            })
+            .collect();
+        self.hw_blas = sizes
+            .iter()
+            .map(|s| {
+                (s.index_count != Some(0)).then(|| {
+                    gpu.device.create_blas(
+                        &wgpu::CreateBlasDescriptor { label: Some("pt blas"), flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE, update_mode: wgpu::AccelerationStructureUpdateMode::Build },
+                        wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: vec![s.clone()] },
+                    )
+                })
+            })
+            .collect();
+        let entries: Vec<_> = self
+            .hw_blas
+            .iter()
+            .zip(&sizes)
+            .zip(&data.meshes)
+            .filter_map(|((b, size), m)| {
+                b.as_ref().map(|blas| wgpu::BlasBuildEntry {
+                    blas,
+                    geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
+                        size,
+                        vertex_buffer: vertices,
+                        first_vertex: 0,
+                        vertex_stride: 32,
+                        index_buffer: Some(&index),
+                        first_index: Some(3 * m.tris[0]),
+                        transform_buffer: None,
+                        transform_buffer_offset: None,
+                    }]),
+                })
+            })
+            .collect();
+        let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("pt blas") });
+        enc.build_acceleration_structures(entries.iter(), std::iter::empty());
+        gpu.queue.submit([enc.finish()]);
+        self.hw_tlas.clear();
     }
 
     /// Uploads the environment (resampled to at most 2048 × 1024) and its sampling tables.
@@ -346,13 +429,27 @@ impl PathTracer {
         let mut all_nodes: Vec<Node> = Vec::new();
         let mut all_insts: Vec<PtInstance> = Vec::new();
         let mut cells: Vec<crate::scene::CellSurface> = Vec::new();
+        let mut hw_poses: Vec<Vec<wgpu::TlasInstance>> = Vec::new();
         for (k, f) in frames.iter().enumerate() {
             let mut items: Vec<(PtInstance, Aabb)> = Vec::new();
+            let mut hw: Vec<wgpu::TlasInstance> = Vec::new();
             for i in &f.instances {
-                let Some(&(root, ref mb)) = self.meshes.get(i.mesh as usize) else { continue };
-                if let Some(p) = pt_instance(i, root, cells.len() as u32) {
-                    items.push((p, world_box(mb, i.transform)));
+                let Some(m) = self.meshes.get(i.mesh as usize).copied() else { continue };
+                if let Some(p) = pt_instance(i, if self.hw { m.tris[0] } else { m.root }, cells.len() as u32) {
+                    if self.hw {
+                        let Some(blas) = self.hw_blas.get(i.mesh as usize).and_then(|b| b.as_ref()) else { continue };
+                        let t = i.transform.transpose().to_cols_array();
+                        let mask = if p.flags & F_PASS != 0 { 4 } else if p.flags & F_CUT != 0 { 2 } else { 1 };
+                        hw.push(wgpu::TlasInstance::new(blas, std::array::from_fn(|k| t[k]), (all_insts.len() + items.len()) as u32, mask));
+                    }
+                    items.push((p, world_box(&m.bounds, i.transform)));
                 }
+            }
+            if self.hw {
+                all_insts.extend(items.iter().map(|x| x.0));
+                hw_poses.push(hw);
+                cells.extend_from_slice(&f.cells);
+                continue;
             }
             let boxes: Vec<Aabb> = items.iter().map(|x| x.1).collect();
             let (local, order) = bvh::build(&boxes, 1);
@@ -386,12 +483,38 @@ impl PathTracer {
         gpu.queue.write_buffer(&self.gas, 0, bytemuck::bytes_of(&frames.get(frames.len() / 2).map(|f| f.gas).unwrap_or_default()));
         upload(&mut self.tlas, "pt tlas", bytemuck::cast_slice(&all_nodes));
         upload(&mut self.insts, "pt instances", bytemuck::cast_slice(&all_insts));
+        if self.hw {
+            if hw_poses.is_empty() {
+                hw_poses.push(Vec::new());
+            }
+            let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("pt tlas") });
+            for (k, pose) in hw_poses.into_iter().enumerate() {
+                if self.hw_tlas.get(k).is_none_or(|t| t.1 < pose.len() as u32) {
+                    let cap = (pose.len() as u32).next_power_of_two().max(16);
+                    let t = gpu.device.create_tlas(&wgpu::CreateTlasDescriptor { label: Some("pt tlas"), max_instances: cap, flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE, update_mode: wgpu::AccelerationStructureUpdateMode::Build });
+                    if k < self.hw_tlas.len() { self.hw_tlas[k] = (t, cap) } else { self.hw_tlas.push((t, cap)) }
+                }
+                let (tlas, cap) = &mut self.hw_tlas[k];
+                if let Some(slots) = tlas.get_mut_slice(0..*cap as usize) {
+                    for (s, i) in slots.iter_mut().zip(pose.into_iter().map(Some).chain(std::iter::repeat_with(|| None))) {
+                        *s = i;
+                    }
+                }
+                enc.build_acceleration_structures(std::iter::empty(), [&*tlas]);
+            }
+            gpu.queue.submit([enc.finish()]);
+        }
         self.samples = 0;
     }
 
     /// Restarts the accumulation (after a camera or setting change).
     pub fn reset(&mut self) {
         self.samples = 0;
+    }
+
+    /// Rays are traced by the RT cores.
+    pub fn hardware(&self) -> bool {
+        self.hw
     }
 
     /// Samples per pixel accumulated so far.
@@ -447,24 +570,23 @@ impl PathTracer {
         let fwd = (camera.target - camera.position).normalize_or(Vec3::X);
         let right = fwd.cross(Vec3::Z).normalize_or(Vec3::Y);
         let up = right.cross(fwd);
-        let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("pathtrace"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.params.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: geo.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: tris.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 3, resource: blas.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 4, resource: tlas.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 5, resource: insts.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 6, resource: cdf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 7, resource: t.accum.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(env_view) },
-                wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&t.radiance) },
-                wgpu::BindGroupEntry { binding: 10, resource: cells.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 11, resource: self.gas.as_entire_binding() },
-            ],
-        });
+        // One set of bindings per pose: a hardware sample sees one pose, in turn.
+        let poses = if self.hw { (self.n_slices.max(1) as usize).min(self.hw_tlas.len()) } else { 1 };
+        let binds: Vec<wgpu::BindGroup> = (0..poses)
+            .map(|k| {
+                let buffers = [(0, &self.params), (1, geo), (2, tris), (5, insts), (6, cdf), (7, &t.accum), (10, cells), (11, &self.gas)];
+                let mut e: Vec<wgpu::BindGroupEntry> = buffers.into_iter().map(|(binding, b)| wgpu::BindGroupEntry { binding, resource: b.as_entire_binding() }).collect();
+                e.push(wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(env_view) });
+                e.push(wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&t.radiance) });
+                if self.hw {
+                    e.push(wgpu::BindGroupEntry { binding: 12, resource: self.hw_tlas[k].0.as_binding() });
+                } else {
+                    e.push(wgpu::BindGroupEntry { binding: 3, resource: blas.as_entire_binding() });
+                    e.push(wgpu::BindGroupEntry { binding: 4, resource: tlas.as_entire_binding() });
+                }
+                gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("pathtrace"), layout: &self.layout, entries: &e })
+            })
+            .collect();
         for _ in 0..spp.max(1) {
             let p = Params {
                 cam_pos: camera.position.extend(1.0).to_array(),
@@ -484,7 +606,7 @@ impl PathTracer {
             {
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("pathtrace"), timestamp_writes: None });
                 pass.set_pipeline(&self.pipeline);
-                pass.set_bind_group(0, &bind, &[]);
+                pass.set_bind_group(0, &binds[self.samples as usize % binds.len()], &[]);
                 pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
             }
             gpu.queue.submit([enc.finish()]);

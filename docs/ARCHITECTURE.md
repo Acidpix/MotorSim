@@ -2228,6 +2228,18 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
   l'offre, sinon le périphérique habituel de la plateforme. `MOTORSIM_NO_RT` désactive le ray tracing matériel,
   `WGPU_BACKEND` choisit l'API.
 
+### 34.11 RT2 — cœurs RT (réalisé)
+
+- Le path tracer a deux traversées pour un même transport : `trace_hw.wgsl` (*ray query*, une structure par
+  maillage et une par pose) et `trace_sw.wgsl` (BVH d'origine, sans matériel RTX ou sur demande).
+- **Coupe sans *any-hit*** : les solides coupés ont leur propre masque, et leur rayon est réduit au demi-espace
+  conservé. Une première surface quittée de l'intérieur signifie une entrée par la coupe. Tout reste opaque.
+- **Flou de mouvement** : une structure par pose ; chaque passe voit une pose, à tour de rôle.
+- **Validation** : four blanc sur les deux traversées, et images identiques (moteur en ligne et en V, fermé, coupé,
+  rayons X) : écart moyen inférieur à 5·10⁻⁵ de la plage affichée.
+- **Performance**, RTX 3080, 1280 × 800, 6 rebonds : 5,4 à 5,6 ms par échantillon en coupe, contre 34 à 50 ms par
+  le calcul logiciel. Structures d'un 4 cylindres turbo (1,3 million de triangles) : 45 ms ; V24 : 117 ms.
+
 ## 35. Passe d'optimisation de la simulation
 
 Mesures sur Ryzen 5 5600X (6 cœurs, 12 fils) : µs par pas interne, meilleur de trois, exemple `realtime`.

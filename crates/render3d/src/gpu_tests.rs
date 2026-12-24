@@ -105,6 +105,54 @@ fn background_is_independent_of_the_lighting() {
     }
 }
 
+/// The RT cores and the software traversal give the same image, whole or cut, within the noise.
+#[test]
+fn hardware_and_software_rays_agree() {
+    use crate::pathtrace::{PathTracer, TraceSettings};
+    let Some(gpu) = device() else { return };
+    if !gpu.ray_query {
+        eprintln!("no ray queries on {}, test skipped", gpu.name);
+        return;
+    }
+    for bank in [0.0, std::f64::consts::FRAC_PI_2] {
+        // The V has mirrored instances on one bank.
+        let g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35), 2, bank);
+        let scene = EngineScene::new(&g);
+        let mut orbit = Orbit::default();
+        let (lo, hi) = scene.core_bounds();
+        orbit.frame(lo, hi);
+        let cam = orbit.camera();
+        let snap = crate::scene::tests::snapshot(&g, 30.0);
+        for (section, look) in [(Section::Closed, crate::scene::Look::Realistic), (Section::Longitudinal, crate::scene::Look::Realistic), (Section::Transverse, crate::scene::Look::Data), (Section::XRay, crate::scene::Look::Data)] {
+            let frame = scene.frame(&snap, &SceneOptions { section, look, camera: cam.position, ..SceneOptions::default() }, &Grey);
+            let shoot = |hw: bool| {
+                let mut pt = PathTracer::with_backend(&gpu, hw);
+                assert_eq!(pt.hardware(), hw);
+                pt.set_meshes(&gpu, &scene.meshes);
+                pt.set_frames(&gpu, std::slice::from_ref(&frame));
+                pt.render(&gpu, [96, 60], &cam, &TraceSettings { max_bounces: 3, ..Default::default() }, 192);
+                pt.read_radiance(&gpu).unwrap()
+            };
+            let (a, b) = (shoot(false), shoot(true));
+            // Same random sequence, so the images differ only where rounding changes a path. Seen
+            // in the display range, over 4 × 4 blocks.
+            let tone = |c: [f32; 3]| { let l = crate::blackbody::luminance(c) / 500.0; l / (1.0 + l) };
+            let block = |v: &[[f32; 3]], x: usize, y: usize| (0..16).map(|k| tone(v[(y * 4 + k / 4) * 96 + x * 4 + k % 4])).sum::<f32>() / 16.0;
+            let mut worst = 0.0f32;
+            let mut mean = 0.0f32;
+            for y in 0..15 {
+                for x in 0..24 {
+                    let e = (block(&a, x, y) - block(&b, x, y)).abs();
+                    worst = worst.max(e);
+                    mean += e / 360.0;
+                }
+            }
+            println!("{section:?} {look:?} bank {bank:.1}: mean {mean:.4}, worst {worst:.4}");
+            assert!(mean < 0.004 && worst < 0.05, "{section:?} {look:?}: mean {mean}, worst {worst}");
+        }
+    }
+}
+
 /// Particles stay in their ducts and cylinders, stop with the simulation, and run backwards when
 /// the simulated flow does.
 #[test]
@@ -309,13 +357,20 @@ fn dump_spheres_png() {
 /// sampling, the MIS weights and the BSDF normalisation together.
 #[test]
 fn path_tracer_passes_the_furnace_test() {
-    use crate::scene::{Frame, Instance, Material};
     let Some(gpu) = device() else { return };
     let meshes = vec![crate::mesh::Mesh::sphere(96, 48)];
-    let mut pt = crate::pathtrace::PathTracer::new(&gpu);
-    pt.set_meshes(&gpu, &meshes);
+    furnace(&gpu, crate::pathtrace::PathTracer::with_backend(&gpu, false), &meshes);
+    if gpu.ray_query {
+        furnace(&gpu, crate::pathtrace::PathTracer::new(&gpu), &meshes);
+    }
+}
+
+fn furnace(gpu: &Gpu, mut pt: crate::pathtrace::PathTracer, meshes: &[crate::mesh::Mesh]) {
+    use crate::scene::{Frame, Instance, Material};
+    println!("hardware traversal: {}", pt.hardware());
+    pt.set_meshes(gpu, meshes);
     let level = 1000.0;
-    pt.set_environment(&gpu, &crate::env::EnvMap { width: 64, height: 32, texels: vec![[level; 3]; 64 * 32] });
+    pt.set_environment(gpu, &crate::env::EnvMap { width: 64, height: 32, texels: vec![[level; 3]; 64 * 32] });
     let cam = crate::camera::Camera { position: glam::Vec3::new(3.0, 0.0, 0.0), target: glam::Vec3::ZERO, focal_mm: 200.0, f_number: 0.0, focus: 0.0 };
     let settings = crate::pathtrace::TraceSettings { max_bounces: 8, ..Default::default() };
     // Single-scattering GGX loses the light that would bounce between microfacets [S]: the
@@ -353,9 +408,9 @@ fn path_tracer_passes_the_furnace_test() {
             m.base = [1.0; 3];
         }
         let frame = Frame { instances: vec![Instance { mesh: 0, transform: glam::Mat4::IDENTITY, material: m, clip: None, cells: None, bore: [0.0; 2] }], ..Default::default() };
-        pt.set_frames(&gpu, &[frame]);
-        pt.render(&gpu, [48, 48], &cam, &settings, 256);
-        let rad = pt.read_radiance(&gpu).unwrap();
+        pt.set_frames(gpu, &[frame]);
+        pt.render(gpu, [48, 48], &cam, &settings, 256);
+        let rad = pt.read_radiance(gpu).unwrap();
         // Centre of the image (the sphere seen nearly face-on), averaged over 8 × 8 pixels.
         let mut y = 0.0;
         for j in 20..28 {

@@ -59,6 +59,7 @@ impl App {
         let mut reframe = false;
         let mut save_png: Option<std::path::PathBuf> = None;
         let n_cyl = self.cfg.cylinders.len();
+        let card = self.view3d.as_ref().map(|v| (v.gpu().name.clone(), v.gpu().ray_query));
         let thumbs = &mut self.env_thumbs;
         let p = &mut self.prefs.view3d;
 
@@ -354,6 +355,11 @@ impl App {
         });
 
         group(ui, "Rendu photoréaliste", |ui| {
+            if let Some((_, true)) = &card {
+                setting(ui, ic::CPU, "Cœurs RT", &mut p.rt_cores, &def.rt_cores, |ui, v| {
+                    ui.checkbox(v, "rayons tracés par le matériel RTX (sinon par un calcul équivalent, plus lent)");
+                });
+            }
             row_with(ui, Some(ic::SPARKLE), "Path tracing", |ui| {
                 ui.checkbox(&mut p.path_traced, "actif");
                 ui.checkbox(&mut p.freeze, "figer l'instant");
@@ -369,6 +375,15 @@ impl App {
                     save_png = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("motorsim.png").save_file();
                 }
             });
+        });
+        group(ui, "Diagnostic", |ui| match &card {
+            Some((name, rt)) => {
+                row(ui, Some(ic::GRAPHICS_CARD), "Carte graphique", name, None);
+                row(ui, Some(ic::CPU), "Ray tracing matériel", if *rt { "disponible" } else { "indisponible" }, (!rt).then_some("le path tracer utilise un calcul logiciel"));
+            }
+            None => {
+                ui.label(RichText::new("Ouvrir la vue 3D pour voir l'état de la carte graphique.").color(muted()));
+            }
         });
         if ui.button(format!("{}  Tout remettre par défaut", ic::ARROW_COUNTER_CLOCKWISE)).clicked() {
             *p = View3dPrefs { recent_hdri: std::mem::take(&mut p.recent_hdri), ..def };

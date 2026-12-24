@@ -89,7 +89,8 @@ fn main() {
         let frame = scene.frame(&snap, &opt, &Heat);
         let path = std::path::PathBuf::from(format!("{prefix}_{name}.png"));
         if matches!(v, "traced" | "tcut" | "ttrans") {
-            let mut pt = PathTracer::new(&gpu);
+            let mut pt = PathTracer::with_backend(&gpu, std::env::var_os("GALLERY_SW").is_none());
+            println!("{}: RT cores {}", gpu.name, pt.hardware());
             pt.set_environment(&gpu, &map);
             let t = std::time::Instant::now();
             pt.set_meshes(&gpu, &scene.meshes);

@@ -75,6 +75,8 @@ pub struct View3dPrefs {
     pub detail: f32,
     /// Families of parts shown.
     pub visible: Visible,
+    /// Trace rays on the RT cores when the card has them (otherwise the software traversal).
+    pub rt_cores: bool,
     /// Last HDRI files opened, newest first.
     pub recent_hdri: Vec<String>,
 }
@@ -110,6 +112,7 @@ impl Default for View3dPrefs {
             env_intensity: 1.0,
             detail: 1.0,
             visible: Visible::default(),
+            rt_cores: true,
             recent_hdri: Vec::new(),
         }
     }
@@ -216,6 +219,8 @@ struct Traced {
 struct Built {
     scene: EngineScene,
     detail: f32,
+    /// With the hierarchies of the software traversal.
+    software: bool,
     data: MeshData,
 }
 
@@ -252,6 +257,8 @@ pub struct View3d {
     pub dragged_cut: Option<f32>,
     /// The handle is being dragged.
     dragging_cut: bool,
+    /// The image on screen belongs to a renderer that is gone.
+    texture_stale: bool,
 }
 
 impl View3d {
@@ -283,6 +290,7 @@ impl View3d {
             override_cut: None,
             dragged_cut: None,
             dragging_cut: false,
+            texture_stale: false,
         }
     }
 
@@ -327,7 +335,7 @@ impl View3d {
 
     /// Starts building the scene of `geom` on another thread when it is not the current one, and
     /// takes a finished one. The previous engine stays on screen meanwhile.
-    fn sync_scene(&mut self, ctx: &egui::Context, geom: &EngineGeometry, detail: f32) {
+    fn sync_scene(&mut self, ctx: &egui::Context, geom: &EngineGeometry, detail: f32, software: bool) {
         if let Some(rx) = &self.building {
             match rx.try_recv() {
                 Ok(b) => {
@@ -346,15 +354,15 @@ impl View3d {
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
         }
-        let current = self.scene.as_ref().is_some_and(|s| &s.scene.geometry == geom && s.detail == detail);
+        let current = self.scene.as_ref().is_some_and(|s| &s.scene.geometry == geom && s.detail == detail && (s.software || !software));
         // One build at a time; if the engine changed again meanwhile, the next one follows.
         if !current && self.building.is_none() {
             let (tx, rx) = std::sync::mpsc::channel();
             let (g, ctx) = (geom.clone(), ctx.clone());
             let spawned = std::thread::Builder::new().name("scene 3D".into()).spawn(move || {
                 let scene = EngineScene::with_detail(&g, Detail(detail));
-                let data = MeshData::new(&scene.meshes);
-                let _ = tx.send(Built { scene, detail, data });
+                let data = MeshData::new(&scene.meshes, software);
+                let _ = tx.send(Built { scene, detail, software, data });
                 ctx.request_repaint();
             });
             if spawned.is_ok() {
@@ -378,7 +386,8 @@ impl View3d {
     pub fn show(&mut self, ui: &mut egui::Ui, prefs: &View3dPrefs, geom: &EngineGeometry, snap: &EngineSnapshot, color_by: ColorBy, wall_colors: bool) {
         let rect = ui.available_rect_before_wrap();
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
-        self.sync_scene(ui.ctx(), geom, prefs.detail);
+        let hardware = self.gpu.ray_query && prefs.rt_cores;
+        self.sync_scene(ui.ctx(), geom, prefs.detail, !hardware);
         self.sync_environment(prefs);
         let Some(built) = &self.scene else {
             ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "Construction du modèle 3D…", egui::FontId::proportional(14.0), Color32::from_gray(170));
@@ -431,7 +440,12 @@ impl View3d {
         let snap = self.frozen.as_ref().unwrap_or(snap);
 
         let out: &Output = if prefs.path_traced {
-            let t = self.traced.get_or_insert_with(|| Traced { tracer: PathTracer::new(&self.gpu), scene_gen: 0, env_gen: 0, key: 0 });
+            // Another traversal: start again, once its hierarchies are there.
+            if self.traced.as_ref().is_some_and(|t| t.tracer.hardware() != hardware) && (hardware || built.software) {
+                self.traced = None;
+                self.texture_stale = true;
+            }
+            let t = self.traced.get_or_insert_with(|| Traced { tracer: PathTracer::with_backend(&self.gpu, hardware || !built.software), scene_gen: 0, env_gen: 0, key: 0 });
             if t.scene_gen != self.scene_gen {
                 t.tracer.set_mesh_data(&self.gpu, &built.data);
                 t.scene_gen = self.scene_gen;
@@ -474,10 +488,11 @@ impl View3d {
         };
         let traced = prefs.path_traced;
         let tid = match self.texture {
-            Some((id, s, t)) if s == out.size && t == traced => id,
+            Some((id, s, t)) if s == out.size && t == traced && !self.texture_stale => id,
             Some((id, _, _)) => {
                 self.egui.write().update_egui_texture_from_wgpu_texture(&self.gpu.device, &out.ui_view, eframe::wgpu::FilterMode::Linear, id);
                 self.texture = Some((id, out.size, traced));
+                self.texture_stale = false;
                 id
             }
             None => {
