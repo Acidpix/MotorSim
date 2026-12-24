@@ -48,14 +48,16 @@ jobs:
           mkdir "$RUNNER_TEMP/try"
           ditto -x -k target/macos/*.zip "$RUNNER_TEMP/try"
           mv presets presets.away
-          MOTORSIM_SHOT="$RUNNER_TEMP/try/shot.png" MOTORSIM_SHOT_RUN=3000 "$RUNNER_TEMP/try/MotorSim.app/Contents/MacOS/MotorSim" --mute &
-          pid=$!
-          for _ in $(seq 120); do kill -0 $pid 2>/dev/null || break; sleep 1; done
-          if kill $pid 2>/dev/null; then echo "still running after 120 s"; fi
-          test -s "$RUNNER_TEMP/try/shot.png"
+          for view in 2d 3d; do
+            MOTORSIM_SHOT="$RUNNER_TEMP/try/$view.png" MOTORSIM_SHOT_VIEW=$view MOTORSIM_SHOT_RUN=3000 "$RUNNER_TEMP/try/MotorSim.app/Contents/MacOS/MotorSim" --mute &
+            pid=$!
+            for _ in $(seq 60); do kill -0 $pid 2>/dev/null || break; sleep 1; done
+            if kill $pid 2>/dev/null; then echo "$view: still running after 60 s"; fi
+            test -s "$RUNNER_TEMP/try/$view.png"
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: screenshot
-          path: ${{ runner.temp }}/try/shot.png
+          name: screenshots
+          path: ${{ runner.temp }}/try/*.png
           if-no-files-found: ignore

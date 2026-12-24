@@ -148,8 +148,8 @@ pub struct RasterRenderer {
     globals: wgpu::Buffer,
     vertices: Option<wgpu::Buffer>,
     indices: Option<wgpu::Buffer>,
-    /// First index, index count, base vertex of each mesh.
-    ranges: Vec<(u32, u32, i32)>,
+    /// First index, index count of each mesh.
+    ranges: Vec<(u32, u32)>,
     instances: Option<wgpu::Buffer>,
     instance_cap: usize,
     cells: Option<(wgpu::Buffer, usize)>,
@@ -312,9 +312,12 @@ impl RasterRenderer {
         let mut idx: Vec<u32> = Vec::new();
         self.ranges.clear();
         for m in meshes {
-            self.ranges.push((idx.len() as u32, m.indices.len() as u32, verts.len() as i32));
+            // Indices into the whole vertex buffer, not a base vertex given to the draw call: the
+            // virtual Metal device of GitHub's Macs ignores it.
+            let base = verts.len() as u32;
+            self.ranges.push((idx.len() as u32, m.indices.len() as u32));
             verts.extend(m.positions.iter().zip(&m.normals).enumerate().map(|(i, (p, n))| Vertex { pos: p.to_array(), nrm: n.to_array(), coord: m.coords.get(i).copied().unwrap_or(0.0) }));
-            idx.extend_from_slice(&m.indices);
+            idx.extend(m.indices.iter().map(|i| i + base));
         }
         if verts.is_empty() {
             verts.push(Vertex { pos: [0.0; 3], nrm: [0.0, 0.0, 1.0], coord: 0.0 });
@@ -474,9 +477,9 @@ impl RasterRenderer {
                         transparent = true;
                         pass.set_pipeline(&self.transparent);
                     }
-                    let (first, count, base) = self.ranges[inst.mesh as usize];
+                    let (first, count) = self.ranges[inst.mesh as usize];
                     if count > 0 {
-                        pass.draw_indexed(first..first + count, base, k as u32..k as u32 + 1);
+                        pass.draw_indexed(first..first + count, 0, k as u32..k as u32 + 1);
                     }
                 }
                 if frame.gas.cylinders() > 0 {
