@@ -193,6 +193,19 @@ A ≈ 0,3 à 0,4 bar, B ≈ 0,005, C ≈ 0,09 bar·s/m, D ≈ 0,0009 bar·s²/m�
 `Dyno` (régime imposé ou couple de frein PID) ; `Vehicle` : J_eq = J_moteur + m_v r_roue²/(i_boîte i_pont)²,
 F = m g C_rr + ½ ρ C_x S v² + m g sin α. La vitesse véhicule alimente aussi le débit d'air de refroidissement.
 
+Réalisation (`load.rs`) : le véhicule (`Drive`) a sa propre vitesse. Il est relié au vilebrequin par un ressort
+et un amortisseur (essieu moteur, vus à travers le rapport : k/i², c/i²) en série avec un frottement sec
+(l'embrayage). J_eq en résulte quand l'embrayage est collé (testé). Le couple transmis est borné par ce que
+l'embrayage peut passer ; au-delà il glisse à ce couple.
+- Embrayage automatique : il mord à 20 % du régime limite et est fermé à 40 % **[S]** ; capacité 1,4 × le
+  couple d'un moteur de cette cylindrée à 20 bar de PME (12 bar en deux-temps) **[S]**.
+- Rapports passés sans coupure de couple, comme une boîte à double embrayage **[S]**.
+- Roues sans glissement, transmission sans perte **[S]** ; à l'arrêt, le véhicule ne recule pas (le conducteur le
+  retient) **[S]**. Freins : 0,8 m g au plus.
+- Raideur d'essieu d'une berline : deux arbres d'environ 10 kN·m/rad (Ford Falcon, UTS 10453/7130, sans la
+  souplesse des pneus) ; amortissement et autres catégories : ordres de grandeur, à vérifier.
+- Le frein à couple constant s'oppose à la rotation et s'annule à l'arrêt : il ne lance pas le moteur à l'envers.
+
 ---
 
 ## 5. Combustion à allumage commandé (jalon 1)
@@ -1941,7 +1954,7 @@ ces conduits feraient des sous-pas avec des faces de jonction figées.
   correspondant de chaque cylindre (« ≠ » quand les cylindres diffèrent).
 - **Captures pour la vérification** : `MOTORSIM_SHOT=<fichier.png>` enregistre la fenêtre puis quitte
   (`MOTORSIM_SHOT_WS`, `MOTORSIM_SHOT_GROUP`, `MOTORSIM_SHOT_VIEW=3d`, `MOTORSIM_SHOT_SET=id=valeur;…`,
-  `MOTORSIM_SHOT_FRAMES`). Dans ce mode, les dispositions ne sont pas enregistrées.
+  `MOTORSIM_SHOT_FRAMES`, `MOTORSIM_SHOT_LOAD=Frein|Véhicule`). Dans ce mode, les dispositions ne sont pas enregistrées.
 
 ### 33.1 quinquies Troisième passe (revue du 24/12/2026, remplace les points contraires ci-dessus)
 
@@ -1979,6 +1992,17 @@ ces conduits feraient des sous-pas avec des faces de jonction figées.
   de l'interface sont une palette modifiable (`theme::Colors`, `prefs.json`) avec cinq thèmes ; les échelles de
   température, de pression et de composition gardent leurs couleurs, car elles portent des valeurs.
 
+- **Charge du moteur** (`load_pane.rs`, Accueil et Simulation) : libre, frein (couple constant), banc (régime
+  tenu) ou véhicule (cinq catégories illustratives, masse, S·Cx, roulement et pente réglables, boîte manuelle ou
+  automatique). La boîte automatique est dans l'interface : elle lit la télémétrie et envoie le rapport.
+  Page ↑ / Page ↓ ou gâchettes hautes de la manette : rapport supérieur / inférieur. Après une
+  reconstruction, le véhicule reste, au point mort ; le frein et le banc sont relâchés.
+- **Simulation** : cadrans, thermique et cylindres empilés à droite ; données en temps réel sous la vue et la
+  charge, avec la vitesse du véhicule quand il y en a un.
+- **Barre de commande** : boutons colorés avec leur nom, démarreur allumé tant qu'il entraîne le moteur ; le
+  ralenti s'exprime en « N × plus lent ». « Temps réel » et « Maximum » sont retirés : sans ralenti ni pause, la
+  simulation est en temps réel.
+
 ### 33.2 Commandes clavier et manette
 
 - Actions : papillon (monter, descendre, plein gaz), démarreur (maintenu), contact, pause, ralenti, pas de 1°,
@@ -1997,7 +2021,6 @@ ces conduits feraient des sous-pas avec des faces de jonction figées.
   la vue 3D.
 - La comparaison de configurations superposées et la carte de rendement (balayage régime × charge) ne sont
   pas encore faites.
-- Embrayage et rapports attendront le modèle de véhicule.
 
 ## 34. Rendu 3D, photoréaliste et cinématique
 

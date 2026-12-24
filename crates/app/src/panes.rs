@@ -60,6 +60,8 @@ pub struct HistorySample {
     pub coolant: f64,
     /// Oil temperature, °C.
     pub oil: f64,
+    /// Vehicle speed, km/h, when the load is a vehicle.
+    pub road_speed: Option<f64>,
 }
 
 impl App {
@@ -71,6 +73,7 @@ impl App {
             Pane::View => self.pane_view(ui),
             Pane::Instruments => self.pane_instruments(ui),
             Pane::Dials => self.pane_dials(ui),
+            Pane::Load => self.pane_load(ui),
             Pane::Conditions => self.pane_conditions(ui),
             Pane::BenchSummary => self.pane_bench_summary(ui),
             Pane::RealTime => self.pane_realtime(ui),
@@ -1004,20 +1007,23 @@ impl App {
             return wait(ui);
         }
         let t_end = self.history.back().map(|h| h.t).unwrap_or(0.0);
-        let series: [Series; 5] = [
+        let series: [Series; 6] = [
             ("Régime (×100 tr/min)", accent(), |h| h.rpm / 100.0),
             ("Puissance (kW)", accent2(), |h| h.power),
             ("Couple (N·m)", Color32::from_rgb(190, 120, 255), |h| h.torque),
             ("Temp. liquide (°C)", warn(), |h| h.coolant),
             ("Temp. huile (°C)", good(), |h| h.oil),
+            ("Vitesse (km/h)", crate::theme::soft(), |h| h.road_speed.unwrap_or(f64::NAN)),
         ];
+        // The vehicle speed is listed only while there is one.
+        let shown = if self.history.iter().any(|h| h.road_speed.is_some()) { 6 } else { 5 };
         let legend_w = 170.0;
         let plot_w = (ui.available_width() - legend_w - 8.0).max(100.0);
         let h = ui.available_height();
         ui.horizontal(|ui| {
             ui.allocate_ui(egui::vec2(plot_w, h), |ui| {
                 Plot::new("realtime").x_axis_label("Temps (s)").y_axis_min_width(Y_AXIS_W).show(ui, |pl| {
-                    for (k, (name, col, f)) in series.iter().enumerate() {
+                    for (k, (name, col, f)) in series[..shown].iter().enumerate() {
                         if self.rt_series[k] {
                             let pts: Vec<[f64; 2]> = self.history.iter().map(|s| [s.t - t_end, f(s)]).collect();
                             pl.line(Line::new(*name, PlotPoints::from(pts)).color(*col).width(1.8_f32));
@@ -1026,8 +1032,8 @@ impl App {
                 });
             });
             ui.vertical(|ui| {
-                ui.add_space(16.0);
-                for (k, (name, col, _)) in series.iter().enumerate() {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for (k, (name, col, _)) in series[..shown].iter().enumerate() {
                     ui.horizontal(|ui| {
                         let on = self.rt_series[k];
                         let (r, resp) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::click());

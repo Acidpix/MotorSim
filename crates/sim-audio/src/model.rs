@@ -112,6 +112,8 @@ pub enum ModelCommand {
     Ignition(bool),
     /// Hold the crank at a speed (dynamometer), rad/s; `None` frees the crank.
     HoldSpeed(Option<f64>),
+    /// Load on the crankshaft; a vehicle already rolling keeps its speed.
+    Load(sim_core::load::Load),
     /// Generic named parameter (applied by the model if it knows it).
     Param(String, f64),
 }

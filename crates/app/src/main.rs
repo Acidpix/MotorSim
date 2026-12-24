@@ -14,6 +14,7 @@ mod cinema;
 mod host;
 mod input;
 mod layout;
+mod load_pane;
 mod panels;
 mod panes;
 mod plots;
@@ -115,7 +116,7 @@ struct App {
     muted_all: bool,
     themed: bool,
     /// Series shown in the real-time plot.
-    rt_series: [bool; 5],
+    rt_series: [bool; 6],
     /// Last parameter hovered or edited in the settings, and when (blueprint highlight).
     param_touch: Option<(String, Instant)>,
     /// Start of the session (blueprint animation clock).
@@ -125,8 +126,7 @@ struct App {
     slow_exp: f64,
     // Driver.
     throttle: f64,
-    hold_on: bool,
-    hold_rpm: f64,
+    load: load_pane::LoadState,
     starter_held: bool,
     auto_start: Option<Instant>,
     // Settings.
@@ -167,6 +167,7 @@ struct App {
 
 impl App {
     fn new(cfg: EngineConfig, use_audio: bool) -> Self {
+        let load = load_pane::LoadState::new(&cfg);
         let mut app = App {
             throttle: cfg.throttle,
             cfg,
@@ -191,13 +192,12 @@ impl App {
             frame_ms: 0.0,
             muted_all: std::env::args().any(|a| a == "--mute"), // `--mute`: start silent (tests, screenshots)
             themed: false,
-            rt_series: [true; 5],
+            rt_series: [true; 6],
             param_touch: None,
             started: Instant::now(),
             slow_on: false,
             slow_exp: -3.0,
-            hold_on: false,
-            hold_rpm: 2000.0,
+            load,
             starter_held: false,
             auto_start: None,
             settings_error: None,
@@ -249,7 +249,8 @@ impl App {
             Err(e) => self.banner = Some(format!("Moteur impossible à démarrer : {e}")),
         }
         self.throttle = self.cfg.throttle;
-        self.hold_on = false;
+        self.load.restart();
+        self.send_load();
         self.starter_held = false;
         self.auto_start = None;
         self.slow_on = false;
@@ -287,7 +288,8 @@ impl App {
                 self.settings_error = None;
                 self.rebuild_pending = false;
                 self.throttle = self.cfg.throttle;
-                self.hold_on = false;
+                self.load.restart();
+                self.send_load();
                 self.starter_held = false;
                 self.auto_start = None;
             }
@@ -314,6 +316,10 @@ impl App {
         match host::load_config(path) {
             Ok(cfg) => {
                 self.cfg = cfg;
+                // Vehicle and torques of the size of this engine; the kind of load stays.
+                let mode = self.load.mode;
+                self.load = load_pane::LoadState::new(&self.cfg);
+                self.load.mode = mode;
                 self.settings_error = None;
                 self.rebuild_pending = false;
                 self.history.clear();
@@ -348,6 +354,9 @@ impl App {
     fn do_action(&mut self, a: input::Action) {
         use input::Action;
         use sim_audio::runtime::{ModeKind, SpeedMode, StepAmount};
+        if let Action::GearUp | Action::GearDown = a {
+            return self.shift(a == Action::GearUp);
+        }
         let Some(h) = &mut self.host else { return };
         match a {
             Action::Ignition => {
@@ -414,6 +423,7 @@ impl App {
             torque: last.map(|r| r.torque).unwrap_or(0.0),
             coolant: s.coolant.unwrap_or(s.head) - 273.15,
             oil: s.oil - 273.15,
+            road_speed: s.load.vehicle.map(|v| v.0 * 3.6),
         });
         while self
             .history
@@ -432,6 +442,7 @@ impl App {
             }
         }
         self.update_boost();
+        self.tick_load();
         self.feed_spectrum();
         if let Some(b) = &mut self.bench {
             self.bench_points = b.poll().to_vec();
@@ -583,6 +594,15 @@ impl App {
                 self.send(ModelCommand::Throttle(1.0));
                 self.send(ModelCommand::Ignition(true));
                 self.send(ModelCommand::HoldSpeed(Some(rpm * std::f64::consts::TAU / 60.0)));
+            }
+            // `MOTORSIM_SHOT_LOAD=<Frein|Véhicule>`: that load, engine started wide open.
+            if let Ok(l) = std::env::var("MOTORSIM_SHOT_LOAD") {
+                use sim_audio::model::ModelCommand;
+                self.load.mode = if l == "Frein" { load_pane::LoadMode::Brake } else { load_pane::LoadMode::Vehicle };
+                self.throttle = 1.0;
+                self.send(ModelCommand::Throttle(1.0));
+                self.send(ModelCommand::HoldSpeed(Some(300.0)));
+                self.send_load();
             }
             if std::env::var_os("MOTORSIM_SHOT_METAL").is_some() {
                 self.prefs.view3d.look = render3d::Look::BlackBody;
