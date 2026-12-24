@@ -20,6 +20,10 @@ wide = "0.7"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
 
+# Strict timers (`threads::sleep`).
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false }
 

@@ -3655,6 +3655,7 @@ name = "sim-core"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "libc",
  "serde",
  "thiserror 2.0.21",
  "toml",

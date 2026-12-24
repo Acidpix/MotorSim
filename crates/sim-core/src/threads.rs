@@ -1,4 +1,4 @@
-//! Scheduling priority of the solver threads.
+//! Scheduling priority of the solver threads, and sleeps that end on time.
 //!
 //! The threads of a step wait for each other several times in about ten microseconds, while Windows gives
 //! the processor to a thread for ten milliseconds or more: one solver thread put aside for a normal
@@ -20,6 +20,47 @@ pub fn raise_priority() {
         // is harmless.
         unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
     }
+}
+
+/// Sleeps for `d`, as `std::thread::sleep`, but on time on macOS too.
+///
+/// macOS groups the wake-ups of ordinary timers to save energy. On a GitHub runner (virtual Apple M2 Pro),
+/// sleeps of 8 ms lasted 24 to 40 ms (median of a run), whatever the priority class of the thread: more
+/// than the audio buffer holds. A timer marked critical is left out of the grouping: 9 to 10 ms there.
+pub fn sleep(d: std::time::Duration) {
+    #[cfg(target_os = "macos")]
+    if critical_sleep(d) {
+        return;
+    }
+    std::thread::sleep(d);
+}
+
+/// Waits on a critical kernel timer. False if it could not be set, or was interrupted.
+#[cfg(target_os = "macos")]
+fn critical_sleep(d: std::time::Duration) -> bool {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    thread_local! {
+        static QUEUE: Option<OwnedFd> = {
+            // SAFETY: no argument; the descriptor, when valid, is new and owned here only.
+            let fd = unsafe { libc::kqueue() };
+            (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
+        };
+    }
+    QUEUE.with(|q| {
+        let Some(q) = q else { return false };
+        let set = libc::kevent {
+            ident: 1,
+            filter: libc::EVFILT_TIMER,
+            flags: libc::EV_ADD | libc::EV_ONESHOT,
+            fflags: libc::NOTE_NSECONDS | libc::NOTE_CRITICAL,
+            data: d.as_nanos().min(isize::MAX as u128) as isize,
+            udata: std::ptr::null_mut(),
+        };
+        let mut fired = set;
+        // SAFETY: both pointers are to one live event each, as the counts say; no timeout.
+        let n = unsafe { libc::kevent(q.as_raw_fd(), &set, 1, &mut fired, 1, std::ptr::null()) };
+        n == 1 && fired.flags & libc::EV_ERROR == 0
+    })
 }
 
 /// Priority of a thread, to give to another one.
@@ -69,5 +110,20 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod sleep_tests {
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn sleeps_last_at_least_the_time_asked() {
+        for ms in [0, 1, 8, 8, 8] {
+            let d = Duration::from_millis(ms);
+            let t = Instant::now();
+            super::sleep(d);
+            assert!(t.elapsed() >= d, "{:?} for {d:?}", t.elapsed());
+        }
     }
 }

@@ -317,7 +317,7 @@ impl<M: SimModel> State<M> {
     /// Sleeps, counting the time for the load statistic.
     fn nap(&mut self, d: Duration) {
         let t = Instant::now();
-        std::thread::sleep(d);
+        sim_core::threads::sleep(d);
         self.slept += t.elapsed();
     }
 
@@ -432,7 +432,7 @@ impl<M: SimModel> State<M> {
         let req = sh.flush_req.fetch_add(1, Ordering::AcqRel) + 1;
         let t0 = Instant::now();
         while sh.flush_ack.load(Ordering::Acquire) != req && t0.elapsed() < Duration::from_millis(250) {
-            std::thread::sleep(Duration::from_micros(200));
+            sim_core::threads::sleep(Duration::from_micros(200));
         }
         self.s.sink.reset();
         sh.gate.store(true, Ordering::Release);
@@ -443,7 +443,7 @@ impl<M: SimModel> State<M> {
         let was_rt = matches!(self.mode, Mode::RealTime);
         self.s.mixer.gate.store(false, Ordering::Release);
         if was_rt {
-            std::thread::sleep(Duration::from_secs_f32(FADE_SECONDS * 1.25));
+            sim_core::threads::sleep(Duration::from_secs_f32(FADE_SECONDS * 1.25));
         }
         change(self);
         if was_rt {
