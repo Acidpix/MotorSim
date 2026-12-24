@@ -252,16 +252,24 @@ fn run(inp: Inputs, progress: &Mutex<Progress>, cancel: &AtomicBool) -> Result<S
     }
 }
 
+/// The ffmpeg command. A macOS application started from the Finder does not get the shell's `PATH`, so
+/// the folders of Homebrew (Apple silicon, Intel) and MacPorts are looked at first.
+fn ffmpeg_program() -> &'static str {
+    let known: &[&'static str] = if cfg!(target_os = "macos") { &["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/opt/local/bin/ffmpeg"] } else { &[] };
+    known.iter().copied().find(|p| Path::new(p).is_file()).unwrap_or("ffmpeg")
+}
+
 /// Assembles the PNG sequence (and the sound) into an H.264 MP4 with ffmpeg, if it is installed.
 fn mux(folder: &Path, fps: u32, audio: Option<&Path>) -> Result<PathBuf, String> {
-    let mut probe = std::process::Command::new("ffmpeg");
+    let ffmpeg = ffmpeg_program();
+    let mut probe = std::process::Command::new(ffmpeg);
     probe.arg("-version");
     no_window(&mut probe);
     if !probe.output().map(|o| o.status.success()).unwrap_or(false) {
         return Err(t!("ffmpeg introuvable : pas de MP4", "ffmpeg not found: no MP4").into());
     }
     let film = folder.join("film.mp4");
-    let mut cmd = std::process::Command::new("ffmpeg");
+    let mut cmd = std::process::Command::new(ffmpeg);
     cmd.args(["-y", "-loglevel", "error", "-framerate", &fps.max(1).to_string(), "-i"]).arg(folder.join("frame_%05d.png"));
     if let Some(a) = audio {
         cmd.arg("-i").arg(a).args(["-c:a", "aac", "-b:a", "192k", "-shortest"]);
@@ -296,7 +304,7 @@ mod tests {
             eprintln!("no GPU adapter, test skipped");
             return;
         };
-        let cfg = host::load_config(host::DEFAULT_PRESET).unwrap();
+        let cfg = host::load_config(&host::default_preset()).unwrap();
         let model = host::build_model(&cfg).unwrap();
         let dir = std::env::temp_dir().join(format!("motorsim_film_test_{}", std::process::id()));
         let cam = Camera::default();

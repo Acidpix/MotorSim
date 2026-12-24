@@ -1,0 +1,61 @@
+name: macOS
+
+# On demand or on a version tag only: macOS minutes count ten times on a private repository.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --workspace --release --no-fail-fast
+
+  package:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the application
+        run: tools/package_macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MotorSim-macos
+          path: target/macos/*.zip
+          if-no-files-found: error
+      - name: Start it from its zip, without the source presets
+        run: |
+          mkdir "$RUNNER_TEMP/try"
+          ditto -x -k target/macos/*.zip "$RUNNER_TEMP/try"
+          mv presets presets.away
+          MOTORSIM_SHOT="$RUNNER_TEMP/try/shot.png" MOTORSIM_SHOT_RUN=3000 "$RUNNER_TEMP/try/MotorSim.app/Contents/MacOS/MotorSim" --mute &
+          pid=$!
+          for _ in $(seq 120); do kill -0 $pid 2>/dev/null || break; sleep 1; done
+          if kill $pid 2>/dev/null; then echo "still running after 120 s"; fi
+          test -s "$RUNNER_TEMP/try/shot.png"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshot
+          path: ${{ runner.temp }}/try/shot.png
+          if-no-files-found: ignore

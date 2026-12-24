@@ -18,6 +18,17 @@ cargo run --release -p sim-core --example single_cylinder -- presets/single_cyli
 cargo run --release -p sim-audio --example engine_wav -- 2000 7000 6
 ```
 
+## macOS
+
+On a Mac (macOS 11 or later) with [Rust](https://rustup.rs) and the Xcode command line tools
+(`xcode-select --install`), `cargo run --release -p app` starts the application and
+`tools/package_macos.sh` builds `target/macos/MotorSim.app` and a zip of it, for Apple silicon and Intel
+(2013 processors and later).
+
+Without a Mac: on GitHub, Actions › macOS › Run workflow. The zip is in the artifacts of the run; pushing
+a `v*` tag builds it too. The application is not notarized by Apple: at the first start, macOS refuses to
+open it; allow it in System Settings › Privacy & Security › Open Anyway.
+
 ## Real-time ray tracing (optional, NVIDIA RTX)
 
 The 3D view path-traces on the RT cores of any card with Vulkan ray queries. Real-time path tracing

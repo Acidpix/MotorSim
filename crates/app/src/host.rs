@@ -1,5 +1,7 @@
 //! Simulation host: engine model, renderer and real-time runtime (architecture §8).
 
+use std::path::{Path, PathBuf};
+
 use sim_core::{t, tf};
 use sim_audio::engine_model::EngineModel;
 use sim_audio::model::{SimModel, SourceLayout};
@@ -8,8 +10,27 @@ use sim_audio::runtime::{NullOutput, Runtime, RuntimeConfig};
 use sim_core::engine::snapshot::EngineGeometry;
 use sim_core::engine::{EngineConfig, ThermalStart};
 
-/// Default preset (relative to the workspace root).
-pub const DEFAULT_PRESET: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/single_cylinder_4t_si_ducts.toml");
+/// Presets of the source tree the program was built from.
+const SOURCE_PRESETS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets");
+
+/// Folder of the presets: the one shipped with the program (in the resources of a macOS bundle, or next
+/// to the executable), otherwise the source tree.
+pub fn presets_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| shipped_presets(exe.parent()?))
+        .unwrap_or_else(|| PathBuf::from(SOURCE_PRESETS))
+}
+
+fn shipped_presets(exe_dir: &Path) -> Option<PathBuf> {
+    let bundle = (exe_dir.file_name()? == "MacOS").then(|| exe_dir.with_file_name("Resources").join("presets"));
+    bundle.into_iter().chain([exe_dir.join("presets")]).find(|d| d.is_dir())
+}
+
+/// Preset opened at start.
+pub fn default_preset() -> String {
+    presets_dir().join("single_cylinder_4t_si_ducts.toml").to_string_lossy().into_owned()
+}
 
 /// Pressure mapped to digital full scale when the automatic level is off, Pa (200 Pa = 140 dB SPL:
 /// a loud open exhaust at 1–2 m peaks at a few hundred pascals).
@@ -135,5 +156,26 @@ impl Host {
         runtime.set_pa_per_full_scale(PA_FULL_SCALE);
         let track_names = runtime.track_names().to_vec();
         Ok(Host { runtime, geometry, layout, dt, track_names, audio_error })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presets_are_found_in_a_macos_bundle_and_next_to_the_program() {
+        let root = std::env::temp_dir().join(format!("motorsim_presets_test_{}", std::process::id()));
+        let exe_dir = root.join("MotorSim.app/Contents/MacOS");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        assert_eq!(shipped_presets(&exe_dir), None);
+        let beside = exe_dir.join("presets");
+        std::fs::create_dir_all(&beside).unwrap();
+        assert_eq!(shipped_presets(&exe_dir), Some(beside));
+        let resources = root.join("MotorSim.app/Contents/Resources/presets");
+        std::fs::create_dir_all(&resources).unwrap();
+        assert_eq!(shipped_presets(&exe_dir), Some(resources));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(Path::new(&default_preset()).is_file());
     }
 }

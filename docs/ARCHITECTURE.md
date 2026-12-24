@@ -66,7 +66,10 @@ MotorSim/
 
 Dépendances : `serde`, `toml`, `thiserror` (sim-core) ; `cpal`, `rtrb`, `hound`, `rubato` (sim-audio) ;
 `eframe`, `egui_plot`, `realfft`, `rfd` (app) ; `criterion`. CI GitHub Actions : build + tests sur
-**Linux et Windows** (je développe sous Windows, la CI garantit la priorité Linux).
+**Linux et Windows** (je développe sous Windows, la CI garantit la priorité Linux). **macOS** :
+`.github/workflows/macos.yml`, à la demande ou sur une étiquette `v*` (les minutes macOS coûtent dix fois celles
+de Linux) ; mêmes contrôles, puis `tools/package_macos.sh` assemble `MotorSim.app` (Apple silicon et Intel, avec
+les presets dans `Resources`), et l'application est lancée depuis son paquet pour une capture d'écran.
 
 **Indépendance 2D** : `sim-core` expose un `EngineSnapshot` (angle, position piston, levée de chaque soupape,
 ouvertures de lumières, rayon et centres des fronts de flamme, températures des zones et des parois, cellules
