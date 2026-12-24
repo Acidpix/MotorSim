@@ -15,7 +15,6 @@ use egui_phosphor::regular as ic;
 use crate::theme::{ACCENT, ACCENT2, GOOD, LINE, MUTED, TEXT, WARN, strong};
 use crate::ui_kit::{dial, icon_button, instrument, legend_chip, row, row_with, section};
 use crate::view2d::{self, ColorBy};
-use render3d::env::EnvPreset;
 use render3d::scene::Section;
 use crate::{App, plots};
 
@@ -376,130 +375,6 @@ impl App {
                 });
             });
         });
-    }
-
-    /// Lighting, exposure and display of the 3D view.
-    fn pane_render3d(&mut self, ui: &mut egui::Ui) {
-        let before = self.prefs.view3d.clone();
-        let env_mean = self.view3d.as_ref().map(|v| v.env_mean());
-        let env_error = self.view3d.as_ref().and_then(|v| v.env_error.clone());
-        let mut reframe = false;
-        let mut save_png: Option<std::path::PathBuf> = None;
-        {
-            let p = &mut self.prefs.view3d;
-            section(ui, "Éclairage");
-            row_with(ui, Some(ic::SUN_HORIZON), "Environnement", |ui| {
-                let label = match &p.hdri {
-                    Some(path) => std::path::Path::new(path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(),
-                    None => p.env.label().to_string(),
-                };
-                egui::ComboBox::from_id_salt("env3d").selected_text(label).show_ui(ui, |ui| {
-                    for e in EnvPreset::ALL {
-                        if ui.selectable_label(p.hdri.is_none() && p.env == e, e.label()).clicked() {
-                            p.env = e;
-                            p.hdri = None;
-                        }
-                    }
-                });
-                if ui.button(format!("{} HDRI…", ic::FOLDER_OPEN)).on_hover_text("Image d'environnement .hdr ou .exr (par exemple Poly Haven, libres de droits)").clicked()
-                    && let Some(f) = rfd::FileDialog::new().add_filter("HDRI", &["hdr", "exr"]).pick_file()
-                {
-                    p.hdri = Some(f.to_string_lossy().into_owned());
-                }
-            });
-            if p.hdri.is_some() {
-                row_with(ui, Some(ic::SLIDERS_HORIZONTAL), "Luminance pour 1,0", |ui| {
-                    let speed = p.hdri_scale * 0.01;
-                    ui.add(egui::DragValue::new(&mut p.hdri_scale).range(0.01..=1.0e6).speed(speed).suffix(" cd/m²"))
-                        .on_hover_text("Une HDRI n'est calibrée que si son auteur l'indique : cette valeur fixe la luminance d'un pixel de valeur 1.");
-                });
-            }
-            if let Some(e) = &env_error {
-                ui.colored_label(WARN, e);
-            }
-            row_with(ui, Some(ic::ARROWS_CLOCKWISE), "Rotation", |ui| {
-                ui.add(egui::Slider::new(&mut p.env_yaw_deg, 0.0..=360.0).suffix("°"));
-            });
-            section(ui, "Exposition");
-            row_with(ui, Some(ic::APERTURE), "Mode", |ui| {
-                ui.selectable_value(&mut p.auto_exposure, true, "Mesurée").on_hover_text("EV100 = log2(L·100/12,5) sur la luminance moyenne de l'environnement (ISO 2720)");
-                ui.selectable_value(&mut p.auto_exposure, false, "Manuelle");
-            });
-            if p.auto_exposure {
-                row_with(ui, Some(ic::PLUS), "Correction", |ui| {
-                    ui.add(egui::Slider::new(&mut p.ev_comp, -4.0..=6.0).step_by(0.5).suffix(" IL"));
-                });
-            } else {
-                row_with(ui, Some(ic::APERTURE), "EV100", |ui| {
-                    ui.add(egui::Slider::new(&mut p.ev_manual, -2.0..=18.0).step_by(0.25));
-                });
-            }
-            if let Some(m) = env_mean {
-                row(ui, Some(ic::LIGHTBULB), "EV100 utilisé", &format!("{:.1}", p.ev100(m)), Some(&format!("environnement {m:.0} cd/m²")));
-            }
-            section(ui, "Affichage");
-            row_with(ui, Some(ic::SCISSORS), "Carters", |ui| {
-                for (sec, label) in [(Section::Closed, "Fermés"), (Section::Longitudinal, "Coupe long."), (Section::Transverse, "Coupe trans."), (Section::XRay, "Rayons X")] {
-                    ui.selectable_value(&mut p.section, sec, label);
-                }
-            });
-            row_with(ui, Some(ic::FIRE), "Incandescence", |ui| {
-                ui.checkbox(&mut p.glow, "corps noir à la température simulée");
-            });
-            row_with(ui, Some(ic::THERMOMETER), "Gaz coloré", |ui| {
-                ui.checkbox(&mut p.gas, "cylindres et conduits (palette de la vue)");
-            });
-            row_with(ui, Some(ic::FLAME), "Fronts de flamme", |ui| {
-                ui.checkbox(&mut p.flame, "sphères autour des bougies (illustratif)");
-            });
-            section(ui, "Caméra");
-            row_with(ui, Some(ic::CAMERA), "Focale", |ui| {
-                ui.add(egui::Slider::new(&mut p.focal_mm, 14.0..=200.0).logarithmic(true).suffix(" mm"));
-                if ui.button(format!("{} Recadrer", ic::FRAME_CORNERS)).clicked() {
-                    reframe = true;
-                }
-            });
-            row_with(ui, Some(ic::APERTURE), "Ouverture", |ui| {
-                let mut dof = p.f_number > 0.0;
-                if ui.checkbox(&mut dof, "profondeur de champ").changed() {
-                    p.f_number = if dof { 4.0 } else { 0.0 };
-                }
-                if dof {
-                    ui.add(egui::Slider::new(&mut p.f_number, 1.4..=22.0).logarithmic(true).prefix("f/")).on_hover_text("Pupille de diamètre f/N, mise au point sur le centre de l'orbite (rendu photoréaliste)");
-                }
-            });
-            section(ui, "Rendu photoréaliste");
-            row_with(ui, Some(ic::SPARKLE), "Path tracing", |ui| {
-                ui.checkbox(&mut p.path_traced, "actif");
-                ui.checkbox(&mut p.freeze, "figer l'instant");
-            });
-            row_with(ui, Some(ic::IMAGES), "Échantillons", |ui| {
-                ui.add(egui::Slider::new(&mut p.max_spp, 16..=16384).logarithmic(true).suffix(" /pixel"));
-            });
-            row_with(ui, Some(ic::ARROWS_OUT), "Rebonds", |ui| {
-                ui.add(egui::Slider::new(&mut p.bounces, 1..=16));
-            });
-            row_with(ui, Some(ic::FLOPPY_DISK), "Image", |ui| {
-                if ui.button(format!("{} Enregistrer en PNG…", ic::DOWNLOAD_SIMPLE)).clicked() {
-                    save_png = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("motorsim.png").save_file();
-                }
-            });
-        }
-        if let (Some(path), Some(v)) = (save_png, &mut self.view3d) {
-            v.export_png(&path, &self.prefs.view3d);
-        }
-        if let Some(m) = self.view3d.as_ref().and_then(|v| v.export_msg.clone()) {
-            ui.colored_label(MUTED, m);
-        }
-        if let Some((n, t)) = self.view3d.as_ref().and_then(|v| v.progress) {
-            ui.colored_label(MUTED, format!("{n} / {t} échantillons par pixel"));
-        }
-        if reframe && let Some(v) = &mut self.view3d {
-            v.reframe();
-        }
-        if self.prefs.view3d != before {
-            let _ = self.prefs.save();
-        }
     }
 
     /// Camera shots (keyframes), preview and offline rendering.

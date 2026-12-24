@@ -17,6 +17,7 @@ mod input;
 mod panels;
 mod panes;
 mod plots;
+mod render3d_settings;
 mod settings;
 mod spectrum;
 mod tabs;
@@ -137,6 +138,8 @@ struct App {
     /// eframe's wgpu device (None in headless tests).
     gpu: Option<eframe::egui_wgpu::RenderState>,
     view3d: Option<view3d::View3d>,
+    /// Pictures of the built-in environments (settings page).
+    env_thumbs: Vec<(render3d::EnvPreset, eframe::egui::TextureHandle)>,
     /// Shot preview: film time and the instant it was at, while playing.
     cinema_t: f32,
     cinema_play: Option<(Instant, f32)>,
@@ -195,6 +198,7 @@ impl App {
             monitor_buf: Vec::with_capacity(16_384),
             gpu: None,
             view3d: None,
+            env_thumbs: Vec::new(),
             cinema_t: 0.0,
             cinema_play: None,
             cinema_task: None,

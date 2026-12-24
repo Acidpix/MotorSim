@@ -39,7 +39,7 @@ fn raster_view_draws_the_engine_over_the_background() {
     orbit.frame(lo, hi);
     let cam = orbit.camera();
     let env = crate::env::EnvMap::preset(crate::env::EnvPreset::Studio, 256);
-    let settings = RenderSettings { ev100: crate::env::ev100_for_luminance(env.mean_luminance()), ..RenderSettings::default() };
+    let settings = RenderSettings { ev100: crate::env::ev100_for_illuminance(env.incident_illuminance()), ..RenderSettings::default() };
     let mut means = Vec::new();
     for section in [Section::Closed, Section::Longitudinal, Section::XRay] {
         let frame = scene.frame(&crate::scene::tests::snapshot(&g, 30.0), &SceneOptions { section, camera: cam.position, ..SceneOptions::default() }, &Grey);
@@ -53,6 +53,56 @@ fn raster_view_draws_the_engine_over_the_background() {
     }
     // The three housing modes look different.
     assert!(means[0] != means[1] && means[1] != means[2]);
+}
+
+/// A replaced background is exactly the colour asked for and does not change the lighting of the
+/// engine, in both renderers; without any light a cold engine is black.
+#[test]
+fn background_is_independent_of_the_lighting() {
+    use crate::env::{EnvMap, EnvPreset};
+    use crate::raster::Background;
+    let Some(gpu) = device() else { return };
+    let mut g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35), 1, 0.0);
+    g.pipes.clear();
+    g.links.clear();
+    let scene = EngineScene::new(&g);
+    let mut orbit = Orbit::default();
+    let (lo, hi) = scene.core_bounds();
+    orbit.frame(lo, hi);
+    let cam = orbit.camera();
+    let opt = SceneOptions { section: Section::Closed, gas: false, flame: false, glow: false, camera: cam.position, ..SceneOptions::default() };
+    let frame = scene.frame(&crate::scene::tests::snapshot(&g, 30.0), &opt, &Grey);
+    let size = [160u32, 100];
+    let studio = EnvMap::preset(EnvPreset::Studio, 256);
+    let dark = EnvMap::preset(EnvPreset::Dark, 64);
+    let set = |background| RenderSettings { ev100: 8.0, background, ..Default::default() };
+    let mut raster = RasterRenderer::new(&gpu);
+    raster.set_meshes(&gpu, &scene.meshes);
+    let mut pt = crate::pathtrace::PathTracer::new(&gpu);
+    pt.set_meshes(&gpu, &scene.meshes);
+    pt.set_frames(&gpu, std::slice::from_ref(&frame));
+    let mut shoot = |env: &EnvMap, b: Background, traced: bool| -> Vec<u8> {
+        if traced {
+            pt.set_environment(&gpu, env);
+            pt.render(&gpu, size, &cam, &crate::pathtrace::TraceSettings { render: set(b), max_bounces: 3 }, 8).read(&gpu).unwrap()
+        } else {
+            raster.set_environment(crate::gpu::EnvTexture::new(&gpu, env));
+            raster.render(&gpu, size, &cam, &frame, &set(b)).read(&gpu).unwrap()
+        }
+    };
+    for traced in [false, true] {
+        let seen = shoot(&studio, Background::Environment, traced);
+        let black = shoot(&studio, Background::Black, traced);
+        // Corners: background; the middle of the image: engine.
+        for k in [0, 159, 99 * 160, 99 * 160 + 159] {
+            assert_eq!(&black[k * 4..k * 4 + 3], &[0, 0, 0], "traced {traced}");
+            assert!(seen[k * 4] > 10);
+        }
+        let mid = (50 * 160 + 80) * 4;
+        assert_eq!(seen[mid..mid + 3], black[mid..mid + 3], "traced {traced}");
+        let none = shoot(&dark, Background::Environment, traced);
+        assert!(none.chunks(4).all(|p| p[0] <= 1 && p[1] <= 1 && p[2] <= 1), "traced {traced}: light without a source");
+    }
 }
 
 /// Writes a PNG of the raster view to `MOTORSIM_SHOT` (manual inspection).
@@ -88,12 +138,12 @@ fn dump_spheres_png() {
     let mut r = RasterRenderer::new(&gpu);
     r.set_meshes(&gpu, &meshes);
     let mats = [STEEL, CAST_ALUMINIUM, ALUMINIUM, BLACK, CERAMIC, CAST_IRON, EXHAUST_STEEL];
-    let instances = mats.iter().enumerate().map(|(k, m)| Instance { mesh: 0, transform: glam::Mat4::from_translation(glam::Vec3::new(0.0, (k as f32 - 3.0) * 0.25, 0.0)) * glam::Mat4::from_scale(glam::Vec3::splat(0.1)), material: *m, clip: None }).collect();
-    let frame = Frame { instances, plane: None };
+    let instances = mats.iter().enumerate().map(|(k, m)| Instance { mesh: 0, transform: glam::Mat4::from_translation(glam::Vec3::new(0.0, (k as f32 - 3.0) * 0.25, 0.0)) * glam::Mat4::from_scale(glam::Vec3::splat(0.1)), material: *m, clip: None, cells: None }).collect();
+    let frame = Frame { instances, ..Default::default() };
     let cam = crate::camera::Camera { position: glam::Vec3::new(2.5, 0.0, 0.4), target: glam::Vec3::ZERO, focal_mm: 50.0, f_number: 0.0, focus: 0.0 };
     let env = crate::env::EnvMap::preset(crate::env::EnvPreset::Studio, 1024);
     println!("env mean {} cd/m², E_h {} lx", env.mean_luminance(), env.horizontal_illuminance());
-    let settings = RenderSettings { ev100: crate::env::ev100_for_luminance(env.mean_luminance()) - 2.0, ..RenderSettings::default() };
+    let settings = RenderSettings { ev100: crate::env::ev100_for_illuminance(env.incident_illuminance()), ..RenderSettings::default() };
     let out = r.render(&gpu, [900, 260], &cam, &frame, &settings);
     let px = out.read(&gpu).unwrap();
     for k in 0..7 {
@@ -153,7 +203,7 @@ fn path_tracer_passes_the_furnace_test() {
             // Pure diffuse: no specular layer (F0 = 0.04 would add light).
             m.base = [1.0; 3];
         }
-        let frame = Frame { instances: vec![Instance { mesh: 0, transform: glam::Mat4::IDENTITY, material: m, clip: None }], plane: None };
+        let frame = Frame { instances: vec![Instance { mesh: 0, transform: glam::Mat4::IDENTITY, material: m, clip: None, cells: None }], ..Default::default() };
         pt.set_frames(&gpu, &[frame]);
         pt.render(&gpu, [48, 48], &cam, &settings, 256);
         let rad = pt.read_radiance(&gpu).unwrap();
@@ -185,7 +235,7 @@ fn path_tracer_renders_the_engine() {
         let frame = scene.frame(&crate::scene::tests::snapshot(&g, 30.0), &SceneOptions { section, camera: cam.position, ..SceneOptions::default() }, &Grey);
         pt.set_frames(&gpu, &[frame.clone(), frame]);
         let env = crate::env::EnvMap::preset(crate::env::EnvPreset::Studio, 256);
-        let settings = crate::pathtrace::TraceSettings { render: RenderSettings { ev100: crate::env::ev100_for_luminance(env.mean_luminance()) - 2.0, ..Default::default() }, max_bounces: 4 };
+        let settings = crate::pathtrace::TraceSettings { render: RenderSettings { ev100: crate::env::ev100_for_illuminance(env.incident_illuminance()), ..Default::default() }, max_bounces: 4 };
         let out = pt.render(&gpu, [160, 100], &cam, &settings, 4);
         let px = out.read(&gpu).unwrap();
         let corner = &px[0..4];
@@ -222,7 +272,7 @@ fn dump_pathtrace_png() {
     let cam = crate::camera::Camera { f_number: 5.6, ..orbit.camera() };
     let frame = scene.frame(&crate::scene::tests::snapshot(&g, 30.0), &SceneOptions { section: Section::Longitudinal, camera: cam.position, gas: false, ..SceneOptions::default() }, &Grey);
     pt.set_frames(&gpu, &[frame]);
-    let settings = crate::pathtrace::TraceSettings { render: RenderSettings { ev100: crate::env::ev100_for_luminance(env.mean_luminance()) - 2.0, ..Default::default() }, max_bounces: 6 };
+    let settings = crate::pathtrace::TraceSettings { render: RenderSettings { ev100: crate::env::ev100_for_illuminance(env.incident_illuminance()), ..Default::default() }, max_bounces: 6 };
     let t0 = std::time::Instant::now();
     let out = pt.render(&gpu, [960, 600], &cam, &settings, spp);
     let px = out.read(&gpu).unwrap();

@@ -1,0 +1,308 @@
+//! Smooth solids from signed distance fields: rounded primitives joined by smooth unions (cast and
+//! welded parts have no sharp inner corners), meshed by naive surface nets (S. F. F. Gibson,
+//! "Constrained elastic surface nets", MICCAI 1998). Vertices are projected onto the zero level by
+//! Newton steps and take their normal from the gradient, so shading does not show the grid.
+
+use crate::mesh::Mesh;
+use glam::{Mat4, Vec3};
+
+/// A primitive, in metres.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Prim {
+    /// Cone frustum with flat ends from `a` (radius `ra`) to `b` (radius `rb`).
+    Cone {
+        /// First end.
+        a: Vec3,
+        /// Second end.
+        b: Vec3,
+        /// Radius at `a`.
+        ra: f32,
+        /// Radius at `b`.
+        rb: f32,
+    },
+    /// Capsule-like cone with spherical ends (`ra` at `a`, `rb` at `b`).
+    Round {
+        /// First centre.
+        a: Vec3,
+        /// Second centre.
+        b: Vec3,
+        /// Radius at `a`.
+        ra: f32,
+        /// Radius at `b`.
+        rb: f32,
+    },
+    /// Box with rounded edges: world → local transform, half extents (rounding included), edge radius.
+    Slab {
+        /// World to local.
+        inv: Mat4,
+        /// Half extents.
+        half: Vec3,
+        /// Edge radius.
+        round: f32,
+    },
+}
+
+impl Prim {
+    /// Signed distance (exact or a close lower bound), negative inside.
+    pub fn distance(&self, p: Vec3) -> f32 {
+        match *self {
+            Prim::Cone { a, b, ra, rb } => {
+                // Capped cone (I. Quilez, "Distance functions": sdCappedCone, arbitrary axis).
+                let rba = rb - ra;
+                let baba = (b - a).length_squared().max(1e-12);
+                let papa = (p - a).length_squared();
+                let paba = (p - a).dot(b - a) / baba;
+                let x = (papa - paba * paba * baba).max(0.0).sqrt();
+                let cax = (x - if paba < 0.5 { ra } else { rb }).max(0.0);
+                let cay = (paba - 0.5).abs() - 0.5;
+                let k = rba * rba + baba;
+                let f = ((rba * (x - ra) + paba * baba) / k).clamp(0.0, 1.0);
+                let cbx = x - ra - f * rba;
+                let cby = paba - f;
+                let s = if cbx < 0.0 && cay < 0.0 { -1.0 } else { 1.0 };
+                s * (cax * cax + cay * cay * baba).min(cbx * cbx + cby * cby * baba).sqrt()
+            }
+            Prim::Round { a, b, ra, rb } => {
+                let ba = b - a;
+                let t = ((p - a).dot(ba) / ba.length_squared().max(1e-12)).clamp(0.0, 1.0);
+                (p - a - ba * t).length() - (ra + (rb - ra) * t)
+            }
+            Prim::Slab { inv, half, round } => {
+                let q = inv.transform_point3(p).abs() - half + Vec3::splat(round);
+                q.max(Vec3::ZERO).length() + q.max_element().min(0.0) - round
+            }
+        }
+    }
+
+    /// Bounds `(min, max)`.
+    pub fn bounds(&self) -> (Vec3, Vec3) {
+        match *self {
+            Prim::Cone { a, b, ra, rb } | Prim::Round { a, b, ra, rb } => ((a - Vec3::splat(ra)).min(b - Vec3::splat(rb)), (a + Vec3::splat(ra)).max(b + Vec3::splat(rb))),
+            Prim::Slab { inv, half, .. } => {
+                let m = inv.inverse();
+                let c = m.transform_point3(Vec3::ZERO);
+                let e = m.x_axis.truncate().abs() * half.x + m.y_axis.truncate().abs() * half.y + m.z_axis.truncate().abs() * half.z;
+                (c - e, c + e)
+            }
+        }
+    }
+}
+
+/// Primitives joined with fillets of about `blend` metres, then hollowed by `cut`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Solid {
+    /// Joined primitives.
+    pub add: Vec<Prim>,
+    /// Removed primitives (sharp edges).
+    pub cut: Vec<Prim>,
+    /// Fillet size, m.
+    pub blend: f32,
+}
+
+/// Polynomial smooth minimum (I. Quilez, "Smooth minimum", quadratic form).
+fn smin(a: f32, b: f32, k: f32) -> f32 {
+    if k <= 0.0 {
+        return a.min(b);
+    }
+    let h = (k - (a - b).abs()).max(0.0) / k;
+    a.min(b) - h * h * k * 0.25
+}
+
+impl Solid {
+    /// Signed distance, negative inside.
+    pub fn distance(&self, p: Vec3) -> f32 {
+        let mut d = f32::MAX;
+        for q in &self.add {
+            let e = q.distance(p);
+            d = if d == f32::MAX { e } else { smin(d, e, self.blend) };
+        }
+        for q in &self.cut {
+            d = d.max(-q.distance(p));
+        }
+        d
+    }
+
+    /// The primitives that shape the solid within `r` of `p`: the others are farther than the
+    /// nearest one by more than the fillet and twice the radius.
+    fn near(&self, p: Vec3, r: f32) -> Solid {
+        let d: Vec<f32> = self.add.iter().map(|q| q.distance(p)).collect();
+        let limit = d.iter().copied().fold(f32::MAX, f32::min) + self.blend + 2.0 * r;
+        Solid {
+            add: self.add.iter().zip(&d).filter(|x| *x.1 <= limit).map(|x| *x.0).collect(),
+            cut: self.cut.clone(),
+            blend: self.blend,
+        }
+    }
+
+    fn gradient(&self, p: Vec3, e: f32) -> Vec3 {
+        // Tetrahedral differences: four evaluations.
+        let k = [Vec3::new(1.0, -1.0, -1.0), Vec3::new(-1.0, -1.0, 1.0), Vec3::new(-1.0, 1.0, -1.0), Vec3::new(1.0, 1.0, 1.0)];
+        k.iter().map(|&k| k * self.distance(p + k * e)).sum::<Vec3>() / (4.0 * e)
+    }
+
+    /// Meshes the zero level with cells of about `cell` metres (coarser if the grid would exceed
+    /// four million points). Triangles lying on one of the `open` discs (centre, outward unit
+    /// normal, radius) are left out: that is where pipes connect.
+    pub fn mesh(&self, cell: f32, open: &[(Vec3, Vec3, f32)]) -> Mesh {
+        let mut out = Mesh::default();
+        if self.add.is_empty() {
+            return out;
+        }
+        let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        for q in &self.add {
+            let (a, b) = q.bounds();
+            lo = lo.min(a);
+            hi = hi.max(b);
+        }
+        let ext = hi - lo;
+        if !ext.is_finite() {
+            return out;
+        }
+        let h = cell.max((ext.x * ext.y * ext.z / 4.0e6).cbrt()).max(1e-4);
+        // Offset by an irrational fraction so flat faces do not fall on grid points.
+        let lo = lo - Vec3::splat(2.37 * h) - Vec3::splat(self.blend * 0.25);
+        let n = ((hi + Vec3::splat(2.0 * h + self.blend * 0.25) - lo) / h).ceil().as_uvec3() + glam::UVec3::ONE;
+        let (nx, ny, nz) = (n.x as usize, n.y as usize, n.z as usize);
+        let at = |x: usize, y: usize, z: usize| x + nx * (y + ny * z);
+        let pos = |x: usize, y: usize, z: usize| lo + Vec3::new(x as f32, y as f32, z as f32) * h;
+        // Blocks far from the surface get the distance of their centre.
+        let mut f = vec![f32::MAX; nx * ny * nz];
+        const B: usize = 6;
+        for bz in (0..nz).step_by(B) {
+            for by in (0..ny).step_by(B) {
+                for bx in (0..nx).step_by(B) {
+                    let c = lo + (Vec3::new(bx as f32, by as f32, bz as f32) + Vec3::splat((B - 1) as f32 * 0.5)) * h;
+                    let reach = 1.3 * h * (B + 1) as f32 * 0.5 * 3f32.sqrt();
+                    let near = self.near(c, reach);
+                    let dc = near.distance(c);
+                    let far = dc.abs() > reach;
+                    for z in bz..(bz + B).min(nz) {
+                        for y in by..(by + B).min(ny) {
+                            for x in bx..(bx + B).min(nx) {
+                                f[at(x, y, z)] = if far { dc } else { near.distance(pos(x, y, z)) };
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut vid = vec![u32::MAX; nx * ny * nz];
+        for z in 0..nz - 1 {
+            for y in 0..ny - 1 {
+                for x in 0..nx - 1 {
+                    let mut c = [0.0f32; 8];
+                    let mut inside = 0;
+                    for (k, v) in c.iter_mut().enumerate() {
+                        *v = f[at(x + (k & 1), y + (k >> 1 & 1), z + (k >> 2 & 1))];
+                        inside += (*v < 0.0) as u32;
+                    }
+                    if inside == 0 || inside == 8 {
+                        continue;
+                    }
+                    let (mut s, mut m) = (Vec3::ZERO, 0.0f32);
+                    for a in 0..8usize {
+                        for bit in [1usize, 2, 4] {
+                            let b = a | bit;
+                            if a & bit == 0 && (c[a] < 0.0) != (c[b] < 0.0) {
+                                let corner = |k: usize| Vec3::new((k & 1) as f32, (k >> 1 & 1) as f32, (k >> 2 & 1) as f32);
+                                s += corner(a).lerp(corner(b), c[a] / (c[a] - c[b]));
+                                m += 1.0;
+                            }
+                        }
+                    }
+                    let cell_lo = pos(x, y, z);
+                    let local = self.near(cell_lo + Vec3::splat(0.5 * h), 1.5 * h);
+                    let mut p = cell_lo + s / m * h;
+                    for _ in 0..2 {
+                        let g = local.gradient(p, 0.05 * h);
+                        let q = p - g * (local.distance(p) / g.length_squared().max(0.25));
+                        // Stay in the neighbourhood of the cell, or quads could fold.
+                        p = q.clamp(cell_lo - Vec3::splat(0.2 * h), cell_lo + Vec3::splat(1.2 * h));
+                    }
+                    vid[at(x, y, z)] = out.vertex(p, local.gradient(p, 0.25 * h));
+                }
+            }
+        }
+        let closed = |out: &mut Mesh, q: [u32; 4]| {
+            let p = q.map(|i| out.positions[i as usize]);
+            let c = (p[0] + p[1] + p[2] + p[3]) * 0.25;
+            let on_port = open.iter().any(|&(o, n, r)| {
+                let v = c - o;
+                let axial = v.dot(n);
+                axial.abs() < 0.6 * h && (v - n * axial).length() < r
+            });
+            if !on_port {
+                // Split along the shorter diagonal.
+                if p[0].distance_squared(p[2]) <= p[1].distance_squared(p[3]) {
+                    out.quad(q[0], q[1], q[2], q[3]);
+                } else {
+                    out.quad(q[1], q[2], q[3], q[0]);
+                }
+            }
+        };
+        for z in 1..nz - 1 {
+            for y in 1..ny - 1 {
+                for x in 1..nx - 1 {
+                    let i = at(x, y, z);
+                    let s = f[i] < 0.0;
+                    for (axis, j) in [(0, at(x + 1, y, z)), (1, at(x, y + 1, z)), (2, at(x, y, z + 1))] {
+                        if (f[j] < 0.0) == s {
+                            continue;
+                        }
+                        // The four cells around the edge, counter-clockwise seen from its + end.
+                        let q = match axis {
+                            0 => [vid[at(x, y - 1, z - 1)], vid[at(x, y, z - 1)], vid[i], vid[at(x, y - 1, z)]],
+                            1 => [vid[at(x - 1, y, z - 1)], vid[at(x - 1, y, z)], vid[i], vid[at(x, y, z - 1)]],
+                            _ => [vid[at(x - 1, y - 1, z)], vid[at(x, y - 1, z)], vid[i], vid[at(x - 1, y, z)]],
+                        };
+                        if q.contains(&u32::MAX) {
+                            continue;
+                        }
+                        closed(&mut out, if s { q } else { [q[3], q[2], q[1], q[0]] });
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn volume(m: &Mesh) -> f32 {
+        m.indices.chunks(3).map(|t| m.positions[t[0] as usize].dot(m.positions[t[1] as usize].cross(m.positions[t[2] as usize])) / 6.0).sum()
+    }
+
+    #[test]
+    fn meshes_have_the_volume_of_the_solid() {
+        let pi = std::f32::consts::PI;
+        let ball = Prim::Round { a: Vec3::ZERO, b: Vec3::X * 1e-6, ra: 0.05, rb: 0.05 };
+        let cyl = Prim::Cone { a: Vec3::ZERO, b: Vec3::new(0.06, 0.06, 0.0), ra: 0.03, rb: 0.03 };
+        let cone = Prim::Cone { a: Vec3::ZERO, b: Vec3::new(0.0, 0.0, 0.1), ra: 0.05, rb: 0.02 };
+        for (p, v) in [
+            (ball, 4.0 / 3.0 * pi * 0.05f32.powi(3)),
+            (cyl, pi * 0.03f32.powi(2) * 0.06 * 2f32.sqrt()),
+            (cone, pi * 0.1 / 3.0 * (0.05f32 * 0.05 + 0.05 * 0.02 + 0.02 * 0.02)),
+        ] {
+            let m = Solid { add: vec![p], ..Default::default() }.mesh(0.002, &[]);
+            assert!((volume(&m) / v - 1.0).abs() < 0.02, "{p:?}: {} vs {v}", volume(&m));
+            // Normals point out of the solid, like the winding.
+            let ok = m.indices.chunks(3).filter(|t| {
+                let [a, b, c] = [t[0], t[1], t[2]].map(|i| m.positions[i as usize]);
+                (b - a).cross(c - a).dot(m.normals[t[0] as usize]) >= 0.0
+            }).count();
+            assert!(ok * 100 > m.triangle_count() * 97, "{ok}/{}", m.triangle_count());
+        }
+    }
+
+    #[test]
+    fn open_ports_have_no_cap() {
+        let s = Solid { add: vec![Prim::Cone { a: Vec3::ZERO, b: Vec3::Z * 0.1, ra: 0.02, rb: 0.02 }], ..Default::default() };
+        let closed = s.mesh(0.002, &[]);
+        let open = s.mesh(0.002, &[(Vec3::Z * 0.1, Vec3::Z, 0.019)]);
+        let top = |m: &Mesh| m.indices.chunks(3).filter(|t| t.iter().all(|&i| m.positions[i as usize].z > 0.0999 && m.positions[i as usize].truncate().length() < 0.015)).count();
+        assert!(top(&closed) > 50 && top(&open) == 0);
+    }
+}

@@ -39,8 +39,8 @@ struct Inst {
     clip_c: vec4<f32>,
     root: u32,
     flags: u32,
-    p1: u32,
-    p2: u32,
+    cell_first: u32,
+    cell_count: u32,
 };
 
 struct Params {
@@ -59,6 +59,9 @@ struct Params {
     envp: vec4<f32>,
     // per motion slice: TLAS root
     slices: array<vec4<u32>, 16>,
+    // bottom colour, 1: replaces the environment; top colour, blur of the environment
+    bg0: vec4<f32>,
+    bg1: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -71,6 +74,12 @@ struct Params {
 @group(0) @binding(7) var<storage, read_write> accum: array<vec4<f32>>;
 @group(0) @binding(8) var env_tex: texture_2d<f32>;
 @group(0) @binding(9) var out_tex: texture_storage_2d<rgba16float, write>;
+
+struct Cell {
+    base: vec4<f32>,
+    emission: vec4<f32>,
+};
+@group(0) @binding(10) var<storage, read> cells: array<Cell>;
 
 var<private> rng: u32;
 
@@ -436,12 +445,24 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var radiance = vec3<f32>(0.0);
     var thr = vec3<f32>(1.0);
     var specular = true;
+    // The ray still comes straight from the camera (through glass at most).
+    var direct = true;
     var last_pdf = 1.0;
     var depth = 0u;
     var passes = 0u;
     loop {
         let h = trace(ro, rd, INF, slice, false);
         if (h.inst == NONE) {
+            if (direct && P.bg0.w > 0.5) {
+                radiance += thr * mix(P.bg0.rgb, P.bg1.rgb, 0.5 * (jy + 1.0));
+                break;
+            }
+            if (direct && P.bg1.w > 0.0) {
+                // Blurred environment: directions spread over a cap of up to 35°.
+                let ct = 1.0 - rand() * (1.0 - cos(0.61 * P.bg1.w));
+                let ph = TAU * rand();
+                rd = onb(rd) * vec3<f32>(sqrt(1.0 - ct * ct) * cos(ph), sqrt(1.0 - ct * ct) * sin(ph), ct);
+            }
             let le = env_radiance(rd);
             if (specular) {
                 radiance += thr * le;
@@ -476,6 +497,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         s.metallic = I.mat.x;
         s.rough = I.mat.y;
         var emission = I.emission.rgb;
+        if (I.cell_count > 0u) {
+            let c = geo[2u * tv.x].w * w0 + geo[2u * tv.y].w * h.u + geo[2u * tv.z].w * h.v;
+            let x = clamp(c - 0.5, 0.0, f32(I.cell_count) - 1.0);
+            let a = I.cell_first + u32(x);
+            let b = min(a + 1u, I.cell_first + I.cell_count - 1u);
+            s.base = mix(cells[a].base.rgb, cells[b].base.rgb, fract(x));
+            emission = mix(cells[a].emission.rgb, cells[b].emission.rgb, fract(x));
+        }
         if (h.cap) {
             // Cut face: flat, hatched at 45° every 7 mm in the plane.
             ng = select(P.plane.xyz, -P.plane.xyz, dot(P.plane.xyz, rd) > 0.0);
@@ -510,6 +539,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let fr = fresnel_dielectric(ci, eta);
             if (rand() < fr) {
                 rd = reflect(rd, ng);
+                direct = false;
                 ro = p + ng * eps;
             } else {
                 rd = refract(rd, ng, eta);
@@ -543,6 +573,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         thr *= fb.rgb * dot(ns, nl) / fb.w;
         last_pdf = fb.w;
         specular = false;
+        direct = false;
         ro = po;
         rd = nl;
         // Russian roulette after three bounces.

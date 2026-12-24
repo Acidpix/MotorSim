@@ -34,6 +34,19 @@ impl Gpu {
     }
 }
 
+/// Uploads the pipe-cell surfaces of a frame into `slot`, growing it when needed.
+pub(crate) fn upload_cells(gpu: &Gpu, slot: &mut Option<(wgpu::Buffer, usize)>, cells: &[crate::scene::CellSurface]) {
+    let bytes: &[u8] = bytemuck::cast_slice(cells);
+    if slot.as_ref().is_none_or(|(_, cap)| *cap < bytes.len()) {
+        let cap = bytes.len().next_power_of_two().max(256);
+        let b = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("pipe cells"), size: cap as u64, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        *slot = Some((b, cap));
+    }
+    if !bytes.is_empty() {
+        gpu.queue.write_buffer(&slot.as_ref().unwrap().0, 0, bytes);
+    }
+}
+
 /// Format of the final image: 8-bit sRGB, like egui's own textures.
 pub const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Format of the linear radiance targets.

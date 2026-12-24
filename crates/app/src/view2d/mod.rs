@@ -63,7 +63,7 @@ mod tests {
             vs.push(ValveGeom { exhaust: false, x: -0.015, y: 0.01 * i as f64 - 0.01, head_diameter: 0.03, stem_diameter: 0.006 });
             vs.push(ValveGeom { exhaust: true, x: 0.015, y: 0.01 * i as f64 - 0.01, head_diameter: 0.026, stem_diameter: 0.006 });
         }
-        let pipe = |name: &str, exhaust| PipeGeom { name: name.into(), exhaust, length: 0.3, d_left: 0.03, d_right: 0.04, n_cells: 12, emissivity: 0.8 };
+        let pipe = |name: &str, exhaust| PipeGeom { name: name.into(), exhaust, length: 0.3, d_left: 0.03, d_right: 0.04, n_cells: 12, emissivity: 0.8, ..Default::default() };
         EngineGeometry {
             bore: 0.08,
             dome_height: 0.0,
@@ -89,6 +89,7 @@ mod tests {
             bank_angle: 0.0,
             cycle_angle: 4.0 * std::f64::consts::PI,
             valve_events_deg: [-10.0, 220.0, -250.0, 20.0],
+            ..Default::default()
         }
     }
 

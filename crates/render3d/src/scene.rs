@@ -9,7 +9,8 @@
 
 use crate::blackbody::emission_rgb;
 use crate::mesh::Mesh;
-use crate::route::{self, ElementKind, Layout};
+use crate::parts::{self, Detail, Finish, Group, Source};
+use crate::route::{self, ElementKind, Layout, Obstacle, PortSite, Site};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot, RoofGeom};
 use sim_core::thermal::materials::Material as WallMaterial;
@@ -112,6 +113,19 @@ pub struct Instance {
     pub material: Material,
     /// Optional clipping cylinder.
     pub clip: Option<Clip>,
+    /// Range `(first, count)` of [`Frame::cells`] that colours the surface along its mesh
+    /// coordinates, instead of the uniform base colour and emission.
+    pub cells: Option<(u32, u32)>,
+}
+
+/// Surface of one pipe cell; neighbours are interpolated.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct CellSurface {
+    /// Albedo or F0 reflectance.
+    pub base: [f32; 4],
+    /// Emitted radiance.
+    pub emission: [f32; 4],
 }
 
 /// How the housings are shown.
@@ -126,6 +140,26 @@ pub enum Section {
     Transverse,
     /// Housings as ghosts (raster) or glass (path tracer).
     XRay,
+}
+
+/// Families of parts shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Visible {
+    /// Block, head, liners and sump.
+    pub housings: bool,
+    /// Pipes, volumes and their fittings.
+    pub ducts: bool,
+    /// Turbochargers.
+    pub turbo: bool,
+    /// Screws, clamps and weld beads.
+    pub details: bool,
+}
+
+impl Default for Visible {
+    fn default() -> Self {
+        Visible { housings: true, ducts: true, turbo: true, details: true }
+    }
 }
 
 /// Display options.
@@ -143,6 +177,8 @@ pub struct SceneOptions {
     pub glow: bool,
     /// Draw the flame fronts.
     pub flame: bool,
+    /// Families of parts shown.
+    pub visible: Visible,
     /// Luminance of a white diffuse surface under the current lighting, cd/m², used to make the
     /// data colours of the flame visible whatever the exposure.
     pub reference_luminance: f32,
@@ -150,7 +186,7 @@ pub struct SceneOptions {
 
 impl Default for SceneOptions {
     fn default() -> Self {
-        SceneOptions { section: Section::Longitudinal, camera: Vec3::new(0.5, 1.0, 0.5), gas: true, wall_colors: false, glow: true, flame: true, reference_luminance: 100.0 }
+        SceneOptions { section: Section::Longitudinal, camera: Vec3::new(0.5, 1.0, 0.5), gas: true, wall_colors: false, glow: true, flame: true, visible: Visible::default(), reference_luminance: 100.0 }
     }
 }
 
@@ -167,6 +203,8 @@ pub trait Palette {
 pub struct Frame {
     /// Objects.
     pub instances: Vec<Instance>,
+    /// Surfaces of the pipe cells (see [`Instance::cells`]).
+    pub cells: Vec<CellSurface>,
     /// Section plane `(n, d)`: points with `n·p + d > 0` are removed from [`flags::CUT`] objects.
     pub plane: Option<Vec4>,
 }
@@ -309,8 +347,20 @@ struct Ids {
     head: Vec<MeshId>,
     sump: MeshId,
     valves: Vec<MeshId>,
-    /// Per pipe, one mesh per cell.
-    cells: Vec<Vec<MeshId>>,
+    /// Compressor and turbine wheels of every placed turbocharger, with its element index.
+    wheels: Vec<(usize, MeshId, MeshId)>,
+}
+
+/// A fixed duct part: one or several [`parts::Part`]s of the same surface.
+#[derive(Debug, Clone)]
+struct DuctPart {
+    mesh: MeshId,
+    finish: Finish,
+    source: Source,
+    inside: bool,
+    volume: Option<usize>,
+    in_head: bool,
+    group: Group,
 }
 
 /// The engine scene: meshes built once per geometry, posed per snapshot.
@@ -325,6 +375,7 @@ pub struct EngineScene {
     /// Placed duct system.
     pub layout: Layout,
     ids: Ids,
+    ducts: Vec<DuctPart>,
     /// Crankshaft extent along x.
     crank_x: [f32; 2],
     /// Stem length of each valve, m.
@@ -427,6 +478,11 @@ fn dome_cap(d: &Dims, roof: RoofGeom, dome: f32, rr: f32, z0: f32) -> Mesh {
 impl EngineScene {
     /// Builds the meshes and the duct layout for `geometry`.
     pub fn new(geometry: &EngineGeometry) -> EngineScene {
+        EngineScene::with_detail(geometry, Detail(1.0))
+    }
+
+    /// Same with a mesh fineness.
+    pub fn with_detail(geometry: &EngineGeometry, detail: Detail) -> EngineScene {
         let d = Dims::new(geometry);
         let mut meshes: Vec<Mesh> = Vec::new();
         let mut add = |m: Mesh| -> MeshId {
@@ -621,6 +677,7 @@ impl EngineScene {
             dims: d,
             layout: Layout::default(),
             ids,
+            ducts: Vec::new(),
             crank_x,
             stem,
             spring_len,
@@ -629,31 +686,71 @@ impl EngineScene {
         // Ducts: ports leave the head side at mid-height of the head, outwards.
         let layout = {
             let s = &scene;
-            let port = |c: usize, exhaust: bool| -> (Vec3, Vec3) {
+            let port = |c: usize, exhaust: bool| -> PortSite {
                 let (frame, side) = s.cylinder_frame(c);
-                let w = 0.5 * s.dims.width + 0.002;
+                let d = &s.dims;
+                let w = 0.5 * d.width;
                 let lat = if exhaust { side } else { -side };
-                let ys: Vec<f32> = s.geometry.valves.iter().filter(|v| v.exhaust == exhaust).map(|v| v.y as f32).collect();
-                let y = if ys.is_empty() { 0.0 } else { ys.iter().sum::<f32>() / ys.len() as f32 };
-                let z = s.dims.deck + s.dims.roof_h + 0.22 * s.dims.b;
-                let p = frame.transform_point3(Vec3::new(s.dims.e + lat * w, y, z));
-                let out = frame.transform_vector3(Vec3::new(lat, 0.0, 0.0));
-                (p, out)
+                let v: Vec<_> = s.geometry.valves.iter().filter(|v| v.exhaust == exhaust).collect();
+                let n = v.len().max(1) as f32;
+                let (x, y) = (v.iter().map(|v| v.x as f32).sum::<f32>() / n, v.iter().map(|v| v.y as f32).sum::<f32>() / n);
+                // Piston-ported engines breathe through the barrel, not through the head.
+                let (seat, axis, z) = if v.is_empty() {
+                    let z = d.deck - 0.45 * d.r * 2.0;
+                    (Vec3::new(d.e + lat * 0.5 * d.b, 0.0, z), Vec3::new(lat, 0.0, 0.0), z)
+                } else {
+                    let ax = d.roof_axis(s.geometry.roof, x, y);
+                    (Vec3::new(d.e + side * x, y, d.deck + d.roof_at(s.geometry.roof, x, y)), Vec3::new(side * ax.x, ax.y, ax.z), d.deck + d.roof_h + 0.22 * d.b)
+                };
+                let out = Vec3::new(lat, 0.0, 0.0);
+                PortSite {
+                    seat: (frame.transform_point3(seat), frame.transform_vector3(axis).normalize()),
+                    flange: (frame.transform_point3(Vec3::new(d.e + lat * w, y, z)), frame.transform_vector3(out)),
+                }
             };
-            route::layout(&scene.geometry, &port)
-        };
-        for (pi, p) in layout.pipes.iter().enumerate() {
-            let n = scene.geometry.pipes[pi].n_cells.clamp(1, 4000);
-            let mut cells = Vec::new();
-            if let Some(p) = p {
-                // One sweep of the whole pipe with a ring at every cell boundary, cut into cells:
-                // neighbouring cells share their boundary ring exactly (no seam).
-                for m in split_sweep(&p.path, &p.s, p.d, n, 20) {
-                    scene.meshes.push(m);
-                    cells.push((scene.meshes.len() - 1) as MeshId);
+            let mut obstacles = Vec::new();
+            for (bank, &tau) in s.dims.tilt.iter().enumerate() {
+                let inv = bank_frame(tau, 0.0).inverse();
+                for m in [s.ids.block[bank], s.ids.head[bank]] {
+                    let (lo, hi) = s.meshes[m as usize].bounds();
+                    obstacles.push(Obstacle { inv, lo, hi });
                 }
             }
-            scene.ids.cells.push(cells);
+            // Crankcase and sump, flywheel, front pulley.
+            let (lo, hi) = s.meshes[s.ids.sump as usize].bounds();
+            obstacles.push(Obstacle { inv: Mat4::IDENTITY, lo, hi: hi.with_z(s.dims.bore_bottom.max(hi.z)) });
+            let rf = s.dims.r + 0.9 * s.dims.b;
+            obstacles.push(Obstacle { inv: Mat4::IDENTITY, lo: Vec3::new(s.crank_x[0] - 0.35 * s.dims.b, -rf, -rf), hi: Vec3::new(s.crank_x[0], rf, rf) });
+            let site = Site { port: &port, obstacles, bounds: s.core_bounds() };
+            route::layout(&s.geometry, &site)
+        };
+        // Parts of the same surface share a mesh, so that hundreds of screws cost one draw.
+        let mut merged: Vec<(DuctPart, Mesh)> = Vec::new();
+        for p in parts::build(&scene.geometry, &layout, detail) {
+            if p.mesh.positions.is_empty() {
+                continue;
+            }
+            let same = |q: &DuctPart| q.finish == p.finish && q.source == p.source && q.inside == p.inside && q.volume == p.volume && q.in_head == p.in_head && q.group == p.group;
+            match merged.iter_mut().find(|(q, _)| same(q)) {
+                Some((_, m)) => m.append(&p.mesh),
+                None => merged.push((DuctPart { mesh: 0, finish: p.finish, source: p.source, inside: p.inside, volume: p.volume, in_head: p.in_head, group: p.group }, p.mesh)),
+            }
+        }
+        for (mut p, m) in merged {
+            scene.meshes.push(m);
+            p.mesh = (scene.meshes.len() - 1) as MeshId;
+            scene.ducts.push(p);
+        }
+        for (i, e) in layout.elements.iter().enumerate() {
+            if let ElementKind::Turbo { turbo, .. } = e.kind
+                && let Some(g) = scene.geometry.turbos.get(turbo)
+            {
+                let d = [0, 1, 2, 3].map(|k: usize| e.ports[k].d);
+                scene.meshes.push(parts::compressor_wheel(g, d));
+                scene.meshes.push(parts::turbine_wheel(g));
+                let n = scene.meshes.len() as MeshId;
+                scene.ids.wheels.push((i, n - 2, n - 1));
+            }
         }
         scene.layout = layout;
         scene
@@ -698,10 +795,8 @@ impl EngineScene {
         }
         grow(&self.meshes[self.ids.sump as usize], Mat4::IDENTITY);
         if ducts {
-            for cells in &self.ids.cells {
-                for &m in cells {
-                    grow(&self.meshes[m as usize], Mat4::IDENTITY);
-                }
+            for p in &self.ducts {
+                grow(&self.meshes[p.mesh as usize], Mat4::IDENTITY);
             }
         }
         if lo.x > hi.x {
@@ -722,7 +817,7 @@ impl EngineScene {
         let ids = &self.ids;
         let b = d.b;
         let mut out: Vec<Instance> = Vec::new();
-        let mut push = |mesh: MeshId, transform: Mat4, material: Material| out.push(Instance { mesh, transform, material, clip: None });
+        let mut push = |mesh: MeshId, transform: Mat4, material: Material| out.push(Instance { mesh, transform, material, clip: None, cells: None });
 
         // Wall temperatures (the snapshot carries the cylinder shown in detail; the others are
         // drawn with the same values [S]).
@@ -755,12 +850,15 @@ impl EngineScene {
         };
 
         // Housings.
-        for (bank, &tau) in d.tilt.iter().enumerate() {
+        let housings = opt.visible.housings;
+        for (bank, &tau) in d.tilt.iter().enumerate().filter(|_| housings) {
             let f = bank_frame(tau, 0.0);
             push(ids.block[bank], f, ghost(wall_mat(CAST_ALUMINIUM, Self::wall(snap, "block"), WallMaterial::AluminiumAlloy.emissivity())));
             push(ids.head[bank], f, ghost(wall_mat(CAST_ALUMINIUM, Self::wall(snap, "head_bulk"), WallMaterial::AluminiumAlloy.emissivity())));
         }
-        push(ids.sump, Mat4::IDENTITY, ghost(BLACK));
+        if housings {
+            push(ids.sump, Mat4::IDENTITY, ghost(BLACK));
+        }
 
         // Crankshaft: throws, then flywheel at the rear (−x) and a pulley at the front.
         let mut psi0 = 0.0;
@@ -789,9 +887,13 @@ impl EngineScene {
 
             // Liner and chamber ceiling.
             let bore_axis = frame * Mat4::from_translation(Vec3::new(d.e, 0.0, d.deck));
-            push(ids.bore, bore_axis, ghost(wall_mat(Material::metal([0.45, 0.45, 0.46], 0.35), liner_t, WallMaterial::CastIron.emissivity())));
+            if housings {
+                push(ids.bore, bore_axis, ghost(wall_mat(Material::metal([0.45, 0.45, 0.46], 0.35), liner_t, WallMaterial::CastIron.emissivity())));
+            }
             let mirror = Mat4::from_scale(Vec3::new(side, 1.0, 1.0));
-            push(ids.ceiling, bore_axis * mirror, ghost(wall_mat(CAST_ALUMINIUM, Self::wall(snap, "head_face"), WallMaterial::AluminiumAlloy.emissivity())));
+            if housings {
+                push(ids.ceiling, bore_axis * mirror, ghost(wall_mat(CAST_ALUMINIUM, Self::wall(snap, "head_face"), WallMaterial::AluminiumAlloy.emissivity())));
+            }
 
             // Valves, springs.
             for (i, vg) in self.geometry.valves.iter().enumerate() {
@@ -825,64 +927,94 @@ impl EngineScene {
         push(ids.flywheel, Mat4::from_translation(Vec3::new(ax0, 0.0, 0.0)) * Mat4::from_rotation_x(psi0) * Mat4::from_rotation_y(-FRAC_PI_2), CAST_IRON);
         push(ids.cylinder, Mat4::from_translation(Vec3::new(self.crank_x[1], 0.0, 0.0)) * Mat4::from_rotation_x(psi0) * segment(Vec3::ZERO, Vec3::new(0.25 * b, 0.0, 0.0), 0.45 * b), BLACK);
 
-        // Ducts.
-        for (pi, cells) in ids.cells.iter().enumerate() {
-            let pg = &self.geometry.pipes[pi];
-            let walls = snap.pipe_walls.get(pi);
-            let gas = snap.pipes.get(pi);
-            let base = if pg.exhaust { EXHAUST_STEEL } else { Material::metal([0.913, 0.922, 0.924], 0.4) };
-            for (k, &m) in cells.iter().enumerate() {
-                let n = cells.len();
-                let wt = walls.and_then(|w| if w.is_empty() { None } else { w.get((k * w.len() / n).min(w.len() - 1)) }).copied();
-                let mut mat = wall_mat(base, wt, pg.emissivity);
-                if opt.gas
-                    && let Some(c) = gas.and_then(|g| if g.is_empty() { None } else { g.get((k * g.len() / n).min(g.len() - 1)) })
-                {
-                    mat.base = pal.gas(c.p, c.t, c.y_burned, c.y_fuel);
-                    mat.metallic = 0.0;
-                    mat.roughness = 0.5;
+        // Ducts. A cut across the engine opens them too; a cut along it would remove the whole side
+        // that carries them, so they stay whole there.
+        let mut cells: Vec<CellSurface> = Vec::new();
+        let cut = if opt.section == Section::Transverse { flags::CUT } else { 0 };
+        let wall_at = |pi: usize, f: f32| -> Option<f64> {
+            let w = snap.pipe_walls.get(pi).filter(|w| !w.is_empty())?;
+            Some(w[((f * w.len() as f32) as usize).min(w.len() - 1)])
+        };
+        // Data colours of the gas show where the ducts are open; from outside they are metal.
+        let gas_inside = opt.gas && matches!(opt.section, Section::Transverse | Section::XRay);
+        let shown = |g: Group| match g {
+            Group::Ducts => opt.visible.ducts,
+            Group::Turbo => opt.visible.turbo,
+            Group::Details => opt.visible.details && opt.visible.ducts,
+        };
+        for p in self.ducts.iter().filter(|p| shown(p.group) && (!p.in_head || opt.visible.housings)) {
+            let base = finish_material(p.finish);
+            let wall = |t: Option<f64>, emissivity: f64| {
+                let mut m = base;
+                if let Some(t) = t && matches!(p.finish, Finish::Wall(WallMaterial::StainlessSteel | WallMaterial::CarbonSteel) | Finish::Weld) {
+                    m.base = temper_colour(base.base, t);
                 }
-                mat.flags |= flags::TWO_SIDED;
-                push(m, Mat4::IDENTITY, mat);
+                wall_mat(m, t, emissivity)
+            };
+            let mut mat;
+            let mut range = None;
+            match p.source {
+                Source::Pipe(pi) => {
+                    let pg = &self.geometry.pipes[pi];
+                    let n = pg.n_cells.max(1);
+                    let first = cells.len() as u32;
+                    mat = wall(wall_at(pi, 0.5), pg.emissivity);
+                    let gas = if gas_inside && p.inside { snap.pipes.get(pi).filter(|g| !g.is_empty()) } else { None };
+                    if gas.is_some() {
+                        mat.metallic = 0.0;
+                        mat.roughness = 0.6;
+                    }
+                    for k in 0..n {
+                        let f = (k as f32 + 0.5) / n as f32;
+                        let mut c = wall(wall_at(pi, f), pg.emissivity);
+                        if let Some(g) = gas {
+                            let g = g[(k * g.len() / n).min(g.len() - 1)];
+                            c.base = pal.gas(g.p, g.t, g.y_burned, g.y_fuel);
+                        }
+                        cells.push(CellSurface { base: [c.base[0], c.base[1], c.base[2], 1.0], emission: [c.emission[0], c.emission[1], c.emission[2], 0.0] });
+                    }
+                    range = Some((first, n as u32));
+                }
+                Source::PipeEnd(pi, right) => mat = wall(wall_at(pi, if right { 1.0 } else { 0.0 }), self.geometry.pipes[pi].emissivity),
+                Source::None => mat = base,
+            }
+            if let Some(v) = p.volume
+                && gas_inside
+                && let Some(&(pr, t)) = snap.volumes.get(v)
+            {
+                let ex = matches!(p.source, Source::PipeEnd(q, _) if self.geometry.pipes[q].exhaust);
+                mat = Material::dielectric(pal.gas(pr, t, if ex { 1.0 } else { 0.0 }, 0.0), 0.6);
+            }
+            if p.in_head {
+                // The port is a surface of the head solid.
+                mat = ghost(mat);
+            } else {
+                mat.flags |= cut;
+            }
+            out.push(Instance { mesh: p.mesh, transform: Mat4::IDENTITY, material: mat, clip: None, cells: range });
+        }
+        for el in &self.layout.elements {
+            if el.kind == ElementKind::Throttle && opt.visible.ducts {
+                // Butterfly on its spindle.
+                let rr = el.half.x;
+                let a = (snap.throttle.clamp(0.0, 1.0) as f32) * FRAC_PI_2;
+                let plate = Mat4::from_rotation_x(a) * Mat4::from_translation(Vec3::new(0.0, 0.0, -0.001)) * Mat4::from_scale(Vec3::new(0.985 * rr, 0.985 * rr, 0.002));
+                for (mesh, t, m) in [(ids.cylinder, plate, POLISHED_STEEL), (ids.cylinder_lo, segment(Vec3::new(-rr - 0.012, 0.0, 0.0), Vec3::new(rr + 0.017, 0.0, 0.0), 0.0042), STEEL)] {
+                    out.push(Instance { mesh, transform: el.frame * t, material: m, clip: None, cells: None });
+                }
             }
         }
-        // Elements.
-        for el in &self.layout.elements {
-            let frame = Mat4::from_translation(el.centre) * z_to(el.axis);
-            let (rr, len) = (0.5 * el.diameter, el.length);
-            let body = Mat4::from_translation(Vec3::new(0.0, 0.0, -len / 2.0)) * Mat4::from_scale(Vec3::new(rr, rr, len));
-            match el.kind {
-                ElementKind::Volume { volume } => {
-                    let mut m = if el.exhaust { EXHAUST_STEEL } else { BLACK };
-                    if opt.gas
-                        && let Some(&(p, t)) = snap.volumes.get(volume)
-                    {
-                        m = Material::dielectric(pal.gas(p, t, if el.exhaust { 1.0 } else { 0.0 }, 0.0), 0.5);
-                    }
-                    push(ids.cylinder, frame * body, m);
-                }
-                ElementKind::Throttle => {
-                    push(ids.annulus, frame * body, ALUMINIUM);
-                    let a = (snap.throttle.clamp(0.0, 1.0) as f32) * FRAC_PI_2;
-                    let disc = frame * Mat4::from_rotation_x(a) * Mat4::from_translation(Vec3::new(0.0, 0.0, -0.01 * rr)) * Mat4::from_scale(Vec3::new(0.78 * rr, 0.78 * rr, 0.04 * rr));
-                    push(ids.cylinder, disc, POLISHED_STEEL);
-                    push(ids.cylinder_lo, frame * segment(Vec3::new(-1.15 * rr, 0.0, 0.0), Vec3::new(1.15 * rr, 0.0, 0.0), 0.06 * rr), STEEL);
-                }
-                ElementKind::Filter => push(ids.cylinder, frame * body, Material::dielectric([0.15, 0.12, 0.09], 0.9)),
-                ElementKind::Orifice => push(ids.annulus, frame * body, STEEL),
-                ElementKind::Turbo { turbo, turbine } => {
-                    // Volute as a torus around a short hub; wheel blades turning at the shaft speed.
-                    let housing = if turbine { CAST_IRON } else { CAST_ALUMINIUM };
-                    push(ids.torus, frame * Mat4::from_scale(Vec3::new(rr * 0.65, rr * 0.65, rr * 0.65)), housing);
-                    push(ids.annulus, frame * body, housing);
-                    let speed = snap.turbos.get(turbo).map(|t| t.0).unwrap_or(0.0);
-                    let ang = ((speed * snap.time) % std::f64::consts::TAU) as f32;
-                    for k in 0..8 {
-                        let a = ang + TAU * k as f32 / 8.0;
-                        let blade = frame * Mat4::from_rotation_z(a) * Mat4::from_translation(Vec3::new(0.38 * rr, 0.0, 0.0)) * Mat4::from_scale(Vec3::new(0.7 * rr, 0.03 * rr, 0.6 * len));
-                        push(ids.cuboid, blade, ALUMINIUM);
-                    }
-                }
+        for &(e, compressor, turbine) in ids.wheels.iter().filter(|_| opt.visible.turbo) {
+            let el = &self.layout.elements[e];
+            let ElementKind::Turbo { turbo, .. } = el.kind else { continue };
+            let speed = snap.turbos.get(turbo).map(|t| t.0).unwrap_or(0.0);
+            let spin = el.frame * Mat4::from_rotation_z(((speed * snap.time) % std::f64::consts::TAU) as f32);
+            let hot = match self.ducts.iter().find(|p| p.group == Group::Turbo && p.finish == Finish::CastIron && p.source != Source::None).map(|p| p.source) {
+                Some(Source::PipeEnd(pi, right)) => wall_at(pi, if right { 1.0 } else { 0.0 }),
+                _ => None,
+            };
+            for (mesh, m) in [(compressor, ALUMINIUM), (turbine, wall_mat(STEEL, hot, WallMaterial::StainlessSteel.emissivity()))] {
+                out.push(Instance { mesh, transform: spin, material: m, clip: None, cells: None });
             }
         }
 
@@ -906,6 +1038,7 @@ impl EngineScene {
                     transform: frame * Mat4::from_translation(Vec3::new(d.e, 0.0, crown + 1e-4)) * Mat4::from_scale(Vec3::new(0.5 * b * 0.99, 0.5 * b * 0.99, h - 2e-4)),
                     material: m,
                     clip: None,
+                    cells: None,
                 });
             }
             let rf = s.flame_radius as f32;
@@ -923,6 +1056,7 @@ impl EngineScene {
                         transform: frame * Mat4::from_translation(tip) * Mat4::from_scale(Vec3::splat(rf)),
                         material: m,
                         clip: Some(Clip { origin, axis: frame.transform_vector3(Vec3::Z).normalize(), radius: 0.5 * b, z: [0.0, d.deck + d.roof_h - crown] }),
+                        cells: None,
                     });
                 }
             }
@@ -941,7 +1075,7 @@ impl EngineScene {
             }
             _ => None,
         };
-        Frame { instances: out, plane }
+        Frame { instances: out, cells, plane }
     }
 }
 
@@ -1008,63 +1142,49 @@ fn ceiling(d: &Dims, roof: RoofGeom) -> Mesh {
     }
 }
 
-/// Tube along `path` (arc fractions `s`, end diameters `d`) cut into `n` equal-length cells, each
-/// its own mesh; the cuts are rings of the same sweep, shared by both neighbours.
-fn split_sweep(path: &[Vec3], s: &[f32], d: [f32; 2], n: usize, segments: usize) -> Vec<Mesh> {
-    // Points of the path plus the cell boundaries, in arc order, with the ring index of each boundary.
-    let mut pts: Vec<(f32, Vec3)> = path.iter().zip(s).map(|(&p, &f)| (f, p)).collect();
-    for k in 0..=n {
-        let f = k as f32 / n as f32;
-        pts.push((f, sub_path(path, s, f, f)[0]));
+/// Clean surface of a finish. Metals: measured F0 (see [`materials`]); the rest is typical **[S]**.
+fn finish_material(f: Finish) -> Material {
+    use materials::*;
+    match f {
+        Finish::Wall(WallMaterial::CastIron) | Finish::CastIron => Material::metal([0.34, 0.32, 0.31], 0.58),
+        Finish::Wall(WallMaterial::AluminiumAlloy) => Material::metal([0.913, 0.922, 0.924], 0.34),
+        Finish::Wall(WallMaterial::CarbonSteel) => Material::metal([0.50, 0.50, 0.51], 0.36),
+        Finish::Wall(WallMaterial::StainlessSteel) => Material::metal([0.60, 0.58, 0.55], 0.24),
+        Finish::Plastic => Material::dielectric([0.022, 0.022, 0.024], 0.42),
+        Finish::Rubber => Material::dielectric([0.012, 0.020, 0.055], 0.38),
+        Finish::CastAluminium => CAST_ALUMINIUM,
+        Finish::Machined => ALUMINIUM,
+        Finish::Bolt => Material::metal([0.66, 0.66, 0.64], 0.26),
+        Finish::Weld => Material::metal([0.46, 0.45, 0.44], 0.32),
+        Finish::Paper => Material::dielectric([0.42, 0.10, 0.06], 0.85),
     }
-    pts.sort_by(|a, b| a.0.total_cmp(&b.0));
-    pts.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-7 || a.1.distance(b.1) < 1e-7);
-    let fr: Vec<f32> = pts.iter().map(|p| p.0).collect();
-    let line: Vec<Vec3> = pts.iter().map(|p| p.1).collect();
-    let full = Mesh::sweep(&line, |i| 0.5 * (d[0] + (d[1] - d[0]) * fr[i]), segments);
-    let ring = segments + 1;
-    let ring_at = |f: f32| fr.iter().enumerate().min_by(|a, b| (a.1 - f).abs().total_cmp(&(b.1 - f).abs())).map(|(i, _)| i).unwrap_or(0);
-    (0..n)
-        .map(|k| {
-            let (r0, r1) = (ring_at(k as f32 / n as f32), ring_at((k + 1) as f32 / n as f32).max(ring_at(k as f32 / n as f32) + 1).min(line.len() - 1));
-            let mut m = Mesh::default();
-            if full.positions.is_empty() || r1 <= r0 {
-                return m;
-            }
-            m.positions.extend_from_slice(&full.positions[r0 * ring..(r1 + 1) * ring]);
-            m.normals.extend_from_slice(&full.normals[r0 * ring..(r1 + 1) * ring]);
-            for i in 0..(r1 - r0) as u32 {
-                for j in 0..segments as u32 {
-                    let v00 = i * ring as u32 + j;
-                    let (v01, v10) = (v00 + 1, v00 + ring as u32);
-                    m.quad(v00, v01, v10 + 1, v10);
-                }
-            }
-            m
-        })
-        .collect()
 }
 
-/// Part of a polyline between arc fractions `s0` and `s1`.
-fn sub_path(path: &[Vec3], s: &[f32], s0: f32, s1: f32) -> Vec<Vec3> {
-    let at = |x: f32| -> Vec3 {
-        let i = s.partition_point(|&v| v < x).clamp(1, path.len() - 1);
-        let (a, b) = (s[i - 1], s[i]);
-        let f = if b > a { (x - a) / (b - a) } else { 0.0 };
-        path[i - 1].lerp(path[i], f.clamp(0.0, 1.0))
+/// Reflectance of steel with the oxide film of its temperature: the tempering colours (straw at
+/// 220 °C, purple at 280 °C, blue at 300 °C, grey above 350 °C: metallurgy handbooks), then the
+/// dull brown-grey scale of long service. The tints themselves are matched by eye **[S]**.
+fn temper_colour(clean: [f32; 3], t_k: f64) -> [f32; 3] {
+    const TABLE: [(f64, [f32; 3]); 8] = [
+        (440.0, [1.0, 1.0, 1.0]),
+        (495.0, [1.02, 0.90, 0.62]),
+        (530.0, [0.88, 0.62, 0.36]),
+        (555.0, [0.58, 0.36, 0.52]),
+        (580.0, [0.34, 0.42, 0.78]),
+        (630.0, [0.50, 0.60, 0.72]),
+        (720.0, [0.62, 0.58, 0.54]),
+        (900.0, [0.46, 0.40, 0.36]),
+    ];
+    let k = TABLE.partition_point(|x| x.0 <= t_k);
+    let f = if k == 0 {
+        TABLE[0].1
+    } else if k == TABLE.len() {
+        TABLE[k - 1].1
+    } else {
+        let ((a, x), (b, y)) = (TABLE[k - 1], TABLE[k]);
+        let u = ((t_k - a) / (b - a)) as f32;
+        std::array::from_fn(|i| x[i] + (y[i] - x[i]) * u)
     };
-    let mut pts = vec![at(s0)];
-    for (i, &v) in s.iter().enumerate() {
-        if v > s0 && v < s1 {
-            pts.push(path[i]);
-        }
-    }
-    pts.push(at(s1));
-    pts.dedup_by(|a, b| a.distance(*b) < 1e-7);
-    if pts.len() < 2 {
-        pts.push(pts[0] + Vec3::X * 1e-4);
-    }
-    pts
+    std::array::from_fn(|i| clean[i] * (1.0 + 0.55 * (f[i] - 1.0)))
 }
 
 #[cfg(test)]
@@ -1083,7 +1203,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn geometry(roof: RoofGeom, n_cyl: usize, bank_angle: f64) -> EngineGeometry {
-        let pipe = |name: &str, exhaust| PipeGeom { name: name.into(), exhaust, length: 0.4, d_left: 0.03, d_right: 0.035, n_cells: 10, emissivity: 0.8 };
+        let pipe = |name: &str, exhaust| PipeGeom { name: name.into(), exhaust, length: 0.4, d_left: 0.03, d_right: 0.035, n_cells: 10, emissivity: 0.8, ..Default::default() };
         let mut valves = Vec::new();
         for (ex, x) in [(false, -0.016), (true, 0.016)] {
             for y in [-0.012, 0.012] {
@@ -1114,6 +1234,7 @@ pub(crate) mod tests {
             bank_angle,
             cycle_angle: 4.0 * std::f64::consts::PI,
             valve_events_deg: [-10.0, 220.0, -250.0, 20.0],
+            ..Default::default()
         }
     }
 
@@ -1205,31 +1326,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn pipe_cells_join_without_seams() {
-        let g = geometry(RoofGeom::Flat, 1, 0.0);
-        let s = EngineScene::new(&g);
-        for cells in &s.ids.cells {
-            for w in cells.windows(2) {
-                let (a, b) = (&s.meshes[w[0] as usize], &s.meshes[w[1] as usize]);
-                // Last ring of a cell = first ring of the next one (21 vertices per ring).
-                let ring = 21;
-                let end = &a.positions[a.positions.len() - ring..];
-                let start = &b.positions[..ring];
-                let gap = end.iter().zip(start).map(|(p, q)| p.distance(*q)).fold(0.0f32, f32::max);
-                assert!(gap < 2e-4, "seam of {gap} m");
-            }
-        }
-    }
-
-    #[test]
     fn hot_exhaust_glows_and_cold_parts_do_not() {
         let g = geometry(RoofGeom::PentRoof(0.3), 1, 0.0);
         let s = EngineScene::new(&g);
         let f = s.frame(&snapshot(&g, 10.0), &SceneOptions { gas: false, ..SceneOptions::default() }, &Grey);
-        let header = &s.ids.cells[1];
-        let glow = f.instances.iter().filter(|i| header.contains(&i.mesh)).map(|i| i.material.emission[0]).fold(0.0, f32::max);
-        assert!(glow > 0.0);
-        let runner = &s.ids.cells[0];
-        assert!(f.instances.iter().filter(|i| runner.contains(&i.mesh)).all(|i| i.material.emission == [0.0; 3]));
+        let glow = |pipe: usize| {
+            let d = s.ducts.iter().find(|p| p.source == Source::Pipe(pipe) && !p.inside).unwrap();
+            let (first, n) = f.instances.iter().find(|i| i.mesh == d.mesh).unwrap().cells.unwrap();
+            f.cells[first as usize..(first + n) as usize].iter().map(|c| c.emission[0]).fold(0.0, f32::max)
+        };
+        assert!(glow(1) > 0.0);
+        assert_eq!(glow(0), 0.0);
     }
 }

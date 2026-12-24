@@ -7,6 +7,35 @@ use crate::mesh::Mesh;
 use crate::scene::{Frame, Instance, flags};
 use glam::Mat3;
 
+/// What the camera sees behind the engine. Lighting and reflections always come from the
+/// environment.
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub enum Background {
+    /// The environment itself.
+    #[default]
+    Environment,
+    /// Pure black.
+    Black,
+    /// One colour, linear sRGB, 1 being the display white.
+    Colour([f32; 3]),
+    /// Vertical gradient, bottom and top of the image.
+    Gradient([f32; 3], [f32; 3]),
+}
+
+impl Background {
+    /// Shader form: `(bottom, mode)` and `(top, blur)`, colours scaled to the exposure `ev100`.
+    pub(crate) fn uniform(&self, ev100: f32, blur: f32) -> [[f32; 4]; 2] {
+        let k = 1.0 / exposure_scale(ev100);
+        let (a, b, on) = match *self {
+            Background::Environment => ([0.0; 3], [0.0; 3], 0.0),
+            Background::Black => ([0.0; 3], [0.0; 3], 1.0),
+            Background::Colour(c) => (c, c, 1.0),
+            Background::Gradient(a, b) => (a, b, 1.0),
+        };
+        [[a[0] * k, a[1] * k, a[2] * k, on], [b[0] * k, b[1] * k, b[2] * k, blur.clamp(0.0, 1.0)]]
+    }
+}
+
 /// Per-frame settings shared with the path tracer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RenderSettings {
@@ -16,18 +45,22 @@ pub struct RenderSettings {
     pub env_intensity: f32,
     /// Environment rotation about z, rad.
     pub env_yaw: f32,
+    /// Background.
+    pub background: Background,
+    /// Blur of a visible environment, 0 (sharp) to 1.
+    pub background_blur: f32,
 }
 
 impl Default for RenderSettings {
     fn default() -> Self {
-        RenderSettings { ev100: 9.0, env_intensity: 1.0, env_yaw: 0.0 }
+        RenderSettings { ev100: 9.0, env_intensity: 1.0, env_yaw: 0.0, background: Background::Environment, background_blur: 0.0 }
     }
 }
 
 const MSAA: u32 = 4;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
-/// Per-instance vertex data (15 vec4 attributes).
+/// Per-instance vertex data (13 vec4 attributes).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct GpuInstance {
@@ -49,6 +82,11 @@ impl GpuInstance {
             Some(c) => ([c.origin.x, c.origin.y, c.origin.z, c.radius], [c.axis.x, c.axis.y, c.axis.z, c.z[0]], [c.z[1], 1.0, 0.0, 0.0]),
             None => ([0.0; 4], [0.0; 4], [0.0; 4]),
         };
+        let mut cc = cc;
+        if let Some((first, n)) = i.cells {
+            cc[2] = first as f32;
+            cc[3] = n as f32;
+        }
         GpuInstance {
             model: i.transform.to_cols_array_2d(),
             normal: [n.x_axis.extend(0.0).to_array(), n.y_axis.extend(0.0).to_array(), n.z_axis.extend(0.0).to_array()],
@@ -71,6 +109,7 @@ struct Globals {
     plane: [f32; 4],
     params: [f32; 4],
     viewport: [f32; 4],
+    background: [[f32; 4]; 2],
 }
 
 #[repr(C)]
@@ -78,6 +117,7 @@ struct Globals {
 struct Vertex {
     pos: [f32; 3],
     nrm: [f32; 3],
+    coord: f32,
 }
 
 struct Targets {
@@ -102,6 +142,7 @@ pub struct RasterRenderer {
     ranges: Vec<(u32, u32, i32)>,
     instances: Option<wgpu::Buffer>,
     instance_cap: usize,
+    cells: Option<(wgpu::Buffer, usize)>,
     env: Option<EnvTexture>,
     targets: Option<Targets>,
 }
@@ -127,10 +168,16 @@ impl RasterRenderer {
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry { binding: 2, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
             ],
         });
         let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("raster"), bind_group_layouts: &[&layout], push_constant_ranges: &[] });
-        let vertex_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
+        let vertex_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 15 => Float32];
         let instance_attrs = wgpu::vertex_attr_array![
             2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4,
             6 => Float32x4, 7 => Float32x4, 8 => Float32x4,
@@ -191,6 +238,7 @@ impl RasterRenderer {
             ranges: Vec::new(),
             instances: None,
             instance_cap: 0,
+            cells: None,
             env: None,
             targets: None,
         }
@@ -203,11 +251,11 @@ impl RasterRenderer {
         self.ranges.clear();
         for m in meshes {
             self.ranges.push((idx.len() as u32, m.indices.len() as u32, verts.len() as i32));
-            verts.extend(m.positions.iter().zip(&m.normals).map(|(p, n)| Vertex { pos: p.to_array(), nrm: n.to_array() }));
+            verts.extend(m.positions.iter().zip(&m.normals).enumerate().map(|(i, (p, n))| Vertex { pos: p.to_array(), nrm: n.to_array(), coord: m.coords.get(i).copied().unwrap_or(0.0) }));
             idx.extend_from_slice(&m.indices);
         }
         if verts.is_empty() {
-            verts.push(Vertex { pos: [0.0; 3], nrm: [0.0, 0.0, 1.0] });
+            verts.push(Vertex { pos: [0.0; 3], nrm: [0.0, 0.0, 1.0], coord: 0.0 });
             idx.extend_from_slice(&[0, 0, 0]);
         }
         use wgpu::util::DeviceExt;
@@ -274,6 +322,7 @@ impl RasterRenderer {
             plane: frame.plane.map(|p| p.to_array()).unwrap_or([0.0; 4]),
             params: [if frame.plane.is_some() { 1.0 } else { 0.0 }, settings.env_intensity, settings.env_yaw, (env.mips.saturating_sub(1)) as f32],
             viewport: [size[0] as f32, size[1] as f32, 0.0, 0.0],
+            background: settings.background.uniform(settings.ev100, settings.background_blur),
         };
         gpu.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
 
@@ -307,6 +356,7 @@ impl RasterRenderer {
         if !data.is_empty() {
             gpu.queue.write_buffer(inst_buf, 0, bytemuck::cast_slice(&data));
         }
+        crate::gpu::upload_cells(gpu, &mut self.cells, &frame.cells);
         let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("raster globals"),
             layout: &self.layout,
@@ -314,6 +364,7 @@ impl RasterRenderer {
                 wgpu::BindGroupEntry { binding: 0, resource: self.globals.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&env.view) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&env.sampler) },
+                wgpu::BindGroupEntry { binding: 3, resource: self.cells.as_ref().unwrap().0.as_entire_binding() },
             ],
         });
         let t = self.targets.as_ref().unwrap();
