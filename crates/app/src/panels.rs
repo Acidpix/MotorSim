@@ -1,5 +1,6 @@
 //! Time-control bar, driver controls and gauges (architecture §8.2, §9).
 
+use sim_core::{t, tf};
 use std::f64::consts::TAU;
 
 use eframe::egui::{self, Color32};
@@ -20,7 +21,7 @@ fn fmt_or(v: f64, prec: usize, unit: &str) -> String {
 
 /// Reads back a number padded by [`crate::ui_kit::fig`].
 fn parse_padded(s: &str) -> Option<f64> {
-    s.replace('\u{2007}', "").trim().trim_end_matches("tr/min").trim_end_matches('%').trim().replace(',', ".").parse().ok()
+    s.replace('\u{2007}', "").trim().trim_end_matches(t!("tr/min", "rpm")).trim_end_matches('%').trim().replace(',', ".").parse().ok()
 }
 
 /// Rounded to two significant digits.
@@ -48,9 +49,9 @@ fn thousands(v: f64) -> String {
 /// A duration in words, `s` seconds.
 fn duration(s: f64) -> String {
     match s {
-        s if s < 90.0 => format!("{s:.0} secondes"),
-        s if s < 5400.0 => format!("{:.0} minutes", s / 60.0),
-        s => format!("{:.0} heures", s / 3600.0),
+        s if s < 90.0 => tf!("{s:.0} secondes", "{s:.0} seconds"),
+        s if s < 5400.0 => tf!("{:.0} minutes", "{:.0} minutes", s / 60.0),
+        s => tf!("{:.0} heures", "{:.0} hours", s / 3600.0),
     }
 }
 
@@ -93,7 +94,7 @@ impl App {
             // Driver.
             let (go, halt) = (crate::theme::good(), crate::theme::bad());
             let running = ignition && rpm > 300.0 && !paused;
-            if color_button(ui, ic::PLAY, "Marche", "Lance le moteur tout seul : contact, démarreur jusqu'à 1000 tr/min, reprise du temps réel", go, running).clicked() {
+            if color_button(ui, ic::PLAY, t!("Marche", "Start"), t!("Lance le moteur tout seul : contact, démarreur jusqu'à 1000 tr/min, reprise du temps réel", "Starts the engine on its own: ignition, starter up to 1000 rpm, back to real time"), go, running).clicked() {
                 self.slow_on = false;
                 self.set_mode(SpeedMode::RealTime);
                 self.send(ModelCommand::Ignition(true));
@@ -102,29 +103,29 @@ impl App {
                     self.send(ModelCommand::Starter(true));
                 }
             }
-            if color_button(ui, ic::PAUSE, "Pause", "Fige la simulation, ou la reprend", accent(), paused).clicked() {
+            if color_button(ui, ic::PAUSE, "Pause", t!("Fige la simulation, ou la reprend", "Freezes the simulation, or resumes it"), accent(), paused).clicked() {
                 self.do_action(crate::input::Action::Pause);
             }
-            if color_button(ui, ic::STOP, "Arrêt", "Coupe le contact : le moteur s'arrête", halt, !ignition).clicked() {
+            if color_button(ui, ic::STOP, t!("Arrêt", "Stop"), t!("Coupe le contact : le moteur s'arrête", "Switches the ignition off: the engine stops"), halt, !ignition).clicked() {
                 self.send(ModelCommand::Ignition(false));
             }
             sep(ui);
             // Starter motor: held like a key, lit while it cranks.
-                        let held = color_button(ui, ic::KEY, "Démarreur", "Maintenir : le démarreur électrique entraîne le moteur, comme la clé tournée à fond. Relâcher dès qu'il tourne seul.", STARTER, cranking).is_pointer_button_down_on();
+                        let held = color_button(ui, ic::KEY, t!("Démarreur", "Starter"), t!("Maintenir : le démarreur électrique entraîne le moteur, comme la clé tournée à fond. Relâcher dès qu'il tourne seul.", "Hold: the electric starter turns the engine, like the key turned all the way. Release as soon as it runs on its own."), STARTER, cranking).is_pointer_button_down_on();
             if held != self.starter_held {
                 self.starter_held = held;
                 if self.auto_start.is_none() {
                     self.send(ModelCommand::Starter(held));
                 }
             }
-            if color_button(ui, ic::LIGHTNING, "Contact", "Allumage et injection : marche ou arrêt", go, ignition).clicked() {
+            if color_button(ui, ic::LIGHTNING, t!("Contact", "Ignition"), t!("Allumage et injection : marche ou arrêt", "Spark and injection: on or off"), go, ignition).clicked() {
                 self.send(ModelCommand::Ignition(!ignition));
             }
             sep(ui);
             ui.label(egui::RichText::new(fig(rpm, 5, 0)).font(strong(16.0)));
-            small(ui, "tr/min");
+            small(ui, t!("tr/min", "rpm"));
             sep(ui);
-            small(ui, "Papillon");
+            small(ui, t!("Papillon", "Throttle"));
             let mut thr = self.throttle * 100.0;
             ui.spacing_mut().slider_width = 50.0;
             if ui.add(egui::Slider::new(&mut thr, 0.0..=100.0).suffix(" %").fixed_decimals(0).custom_formatter(|v, _| fig(v, 3, 0)).custom_parser(parse_padded)).changed() {
@@ -133,11 +134,11 @@ impl App {
                 self.send(ModelCommand::Throttle(self.throttle));
             }
             let mut on = self.load.mode == LoadMode::Hold;
-            let mut hold_changed = ui.checkbox(&mut on, "Régime").on_hover_text("Coché : le banc tient ce régime. Voir la carte « Charge du moteur » pour un frein ou un véhicule.").changed();
+            let mut hold_changed = ui.checkbox(&mut on, t!("Régime", "Speed")).on_hover_text(t!("Coché : le banc tient ce régime. Voir la carte « Charge du moteur » pour un frein ou un véhicule.", "Ticked: the dyno holds this speed. See the “Engine load” card for a brake or a vehicle.")).changed();
             if hold_changed {
                 self.load.mode = if on { LoadMode::Hold } else { LoadMode::Free };
             }
-            let target = egui::DragValue::new(&mut self.load.hold_rpm).range(100.0..=20000.0).speed(10.0).suffix(" tr/min");
+            let target = egui::DragValue::new(&mut self.load.hold_rpm).range(100.0..=20000.0).speed(10.0).suffix(t!(" tr/min", " rpm"));
             hold_changed |= ui.add(target.custom_formatter(|v, _| fig(v, 5, 0)).custom_parser(parse_padded)).changed() && on;
             if hold_changed {
                 self.send_load();
@@ -145,7 +146,7 @@ impl App {
             sep(ui);
             // Time: real time unless slowed down.
             let mut changed = false;
-            if color_button(ui, ic::HOURGLASS_MEDIUM, "Ralenti", "Ralentit la simulation pour voir les détails (son coupé)", SLOW, self.slow_on).clicked() {
+            if color_button(ui, ic::HOURGLASS_MEDIUM, t!("Ralenti", "Slow motion"), t!("Ralentit la simulation pour voir les détails (son coupé)", "Slows the simulation down to see the details (sound off)"), SLOW, self.slow_on).clicked() {
                 self.slow_on = !self.slow_on;
                 changed = true;
             }
@@ -153,13 +154,13 @@ impl App {
             // The slider shows how many times slower than reality.
             let mut div = 1.0 / self.slow_k();
             let slider = egui::Slider::new(&mut div, 2.0..=1e5).logarithmic(true).show_value(false);
-            if ui.add(slider).on_hover_text("De 2 fois à 100 000 fois plus lent que la réalité").changed() {
+            if ui.add(slider).on_hover_text(t!("De 2 fois à 100 000 fois plus lent que la réalité", "From 2 times to 100,000 times slower than reality")).changed() {
                 self.slow_exp = -two_digits(div).log10();
                 changed |= self.slow_on;
             }
             let div = two_digits(1.0 / self.slow_k());
-            ui.label(egui::RichText::new(format!("{} × plus lent", thousands(div))).color(if self.slow_on { SLOW } else { muted() }))
-                .on_hover_text(format!("Une seconde du moteur dure {} à l'écran.", duration(div)));
+            ui.label(egui::RichText::new(tf!("{} × plus lent", "{} × slower", thousands(div))).color(if self.slow_on { SLOW } else { muted() }))
+                .on_hover_text(tf!("Une seconde du moteur dure {} à l'écran.", "One second of the engine lasts {} on screen.", duration(div)));
             if changed {
                 let mode = if self.slow_on { SpeedMode::SlowMotion { k: self.slow_k() } } else { SpeedMode::RealTime };
                 self.set_mode(mode);
@@ -167,10 +168,10 @@ impl App {
             sep(ui);
             let mut step = None;
             for (label, tip, amount) in [
-                ("1 pas", "Avance d'un pas de calcul", StepAmount::Steps(1)),
-                ("1°", "Avance d'un degré vilebrequin", StepAmount::CrankDegrees(1.0)),
-                ("10°", "Avance de dix degrés vilebrequin", StepAmount::CrankDegrees(10.0)),
-                ("1 cycle", "Avance d'un cycle complet", StepAmount::Cycles(1)),
+                (t!("1 pas", "1 step"), t!("Avance d'un pas de calcul", "Advances by one computation step"), StepAmount::Steps(1)),
+                ("1°", t!("Avance d'un degré vilebrequin", "Advances by one crank degree"), StepAmount::CrankDegrees(1.0)),
+                ("10°", t!("Avance de dix degrés vilebrequin", "Advances by ten crank degrees"), StepAmount::CrankDegrees(10.0)),
+                ("1 cycle", t!("Avance d'un cycle complet", "Advances by a full cycle"), StepAmount::Cycles(1)),
             ] {
                 if ui.small_button(label).on_hover_text(tip).clicked() {
                     step = Some(amount);
@@ -180,10 +181,10 @@ impl App {
                 let _ = h.runtime.step(s);
             }
             let mut back = None;
-            if ui.small_button(ic::SKIP_BACK).on_hover_text("Retour au début du cycle").clicked() {
+            if ui.small_button(ic::SKIP_BACK).on_hover_text(t!("Retour au début du cycle", "Back to the start of the cycle")).clicked() {
                 back = Some(0);
             }
-            if ui.small_button(ic::REWIND).on_hover_text("Retour au cycle précédent").clicked() {
+            if ui.small_button(ic::REWIND).on_hover_text(t!("Retour au cycle précédent", "Back to the previous cycle")).clicked() {
                 back = Some(1);
             }
             if let (Some(n), Some(h)) = (back, &mut self.host) {
@@ -192,7 +193,7 @@ impl App {
             if let Some(s) = &stats {
                 if s.underruns > 0 {
                     ui.label(egui::RichText::new(format!("{} {}", ic::WARNING, s.underruns)).size(12.0).color(crate::theme::warn()))
-                        .on_hover_text("Coupures du son : la simulation n'a pas fourni les échantillons à temps.");
+                        .on_hover_text(t!("Coupures du son : la simulation n'a pas fourni les échantillons à temps.", "Sound dropouts: the simulation did not deliver the samples in time."));
                 }
             }
         });
@@ -206,7 +207,7 @@ impl App {
 
     pub(crate) fn gauges(&mut self, ui: &mut egui::Ui) {
         let Some(t) = &self.telemetry else {
-            ui.label("En attente de la simulation…");
+            ui.label(t!("En attente de la simulation…", "Waiting for the simulation…"));
             return;
         };
         let s = &t.snapshot;
@@ -217,47 +218,47 @@ impl App {
             ui.end_row();
         };
         egui::Grid::new("gauge_grid").num_columns(2).show(ui, |ui| {
-            ui.label("Régime");
-            ui.label(format!("{:.0} tr/min", s.omega * RPM));
+            ui.label(t!("Régime", "Speed"));
+            ui.label(tf!("{:.0} tr/min", "{:.0} rpm", s.omega * RPM));
             ui.end_row();
-            ui.label("Pression cylindre");
+            ui.label(t!("Pression cylindre", "Cylinder pressure"));
             ui.label(format!("{:.2} bar", s.p / 1e5));
             ui.end_row();
             match s.coolant {
-                Some(c) => temp(ui, "Liquide de refroidissement", Some(c - K_ABS)),
-                None => temp(ui, "Culasse (refroidie par air)", Some(s.head - K_ABS)),
+                Some(c) => temp(ui, t!("Liquide de refroidissement", "Coolant"), Some(c - K_ABS)),
+                None => temp(ui, t!("Culasse (refroidie par air)", "Cylinder head (air-cooled)"), Some(s.head - K_ABS)),
             }
-            temp(ui, "Huile", Some(s.oil - K_ABS));
-            temp(ui, "Soupape d'échappement", wall("valve"));
+            temp(ui, t!("Huile", "Oil"), Some(s.oil - K_ABS));
+            temp(ui, t!("Soupape d'échappement", "Exhaust valve"), wall("valve"));
             temp(ui, "Piston", wall("piston"));
-            temp(ui, "Culasse", wall("head"));
-            temp(ui, "Chemise", wall("liner"));
-            temp(ui, "Conduit d'échappement", wall("exhaust_port"));
+            temp(ui, t!("Culasse", "Cylinder head"), wall("head"));
+            temp(ui, t!("Chemise", "Liner"), wall("liner"));
+            temp(ui, t!("Conduit d'échappement", "Exhaust port"), wall("exhaust_port"));
             if let Some(th) = s.thermostat {
                 ui.label("Thermostat");
-                ui.label(format!("{:.0} %{}", th * 100.0, if s.fan { " · ventilateur" } else { "" }));
+                ui.label(format!("{:.0} %{}", th * 100.0, if s.fan { t!(" · ventilateur", " · fan") } else { "" }));
                 ui.end_row();
             }
-            ui.label("Batterie");
+            ui.label(t!("Batterie", "Battery"));
             ui.label(format!("{:.1} V", s.battery_voltage));
             ui.end_row();
-            ui.label("Démarreur");
-            ui.label(if s.starter { "engagé" } else { "repos" });
+            ui.label(t!("Démarreur", "Starter"));
+            ui.label(if s.starter { t!("engagé", "engaged") } else { t!("repos", "idle") });
             ui.end_row();
-            ui.label("Allumage");
-            ui.label(if s.ignition { "actif" } else { "coupé" });
+            ui.label(t!("Allumage", "Ignition"));
+            ui.label(if s.ignition { t!("actif", "on") } else { t!("coupé", "off") });
             ui.end_row();
-            ui.label("Avance utilisée");
-            ui.label(format!("{:.1}° avant PMH", s.advance_deg));
+            ui.label(t!("Avance utilisée", "Advance used"));
+            ui.label(tf!("{:.1}° avant PMH", "{:.1}° before TDC", s.advance_deg));
             ui.end_row();
             for (k, (w, pr, m, pw)) in s.turbos.iter().enumerate() {
-                ui.label(format!("Turbo {}", k + 1));
-                ui.label(format!("{:.0} tr/min · Π {:.2} · {:.0} g/s · {:.1}/{:.1} kW", w * RPM, pr, m * 1e3, pw[0] / 1e3, pw[1] / 1e3));
+                ui.label(tf!("Turbo {}", "Turbo {}", k + 1));
+                ui.label(tf!("{:.0} tr/min · Π {:.2} · {:.0} g/s · {:.1}/{:.1} kW", "{:.0} rpm · Π {:.2} · {:.0} g/s · {:.1}/{:.1} kW", w * RPM, pr, m * 1e3, pw[0] / 1e3, pw[1] / 1e3));
                 ui.end_row();
             }
             for (name, open) in &s.valves {
-                ui.label(format!("Vanne {name}"));
-                ui.label(format!("{:.0} % ouverte", open * 100.0));
+                ui.label(tf!("Vanne {name}", "Valve {name}"));
+                ui.label(tf!("{:.0} % ouverte", "{:.0} % open", open * 100.0));
                 ui.end_row();
             }
             ui.label("Cycles");
@@ -265,14 +266,14 @@ impl App {
             ui.end_row();
         });
         ui.separator();
-        ui.heading("Dernier cycle");
+        ui.heading(t!("Dernier cycle", "Last cycle"));
         match &s.last_cycle {
             None => {
-                ui.label("Aucun cycle terminé.");
+                ui.label(t!("Aucun cycle terminé.", "No completed cycle."));
             }
             Some(c) => {
-                ui.label("Bilan énergétique du carburant");
-                let names = ["Travail effectif", "Frottement", "Parois", "Échappement"];
+                ui.label(t!("Bilan énergétique du carburant", "Fuel energy balance"));
+                let names = [t!("Travail effectif", "Brake work"), t!("Frottement", "Friction"), t!("Parois", "Walls"), t!("Échappement", "Exhaust")];
                 let colors = [Color32::from_rgb(80, 170, 90), Color32::from_rgb(200, 160, 60), Color32::from_rgb(200, 90, 70), Color32::from_rgb(120, 120, 200)];
                 for ((n, f), col) in names.iter().zip(c.energy_split).zip(colors) {
                     let f = if f.is_finite() { f.clamp(0.0, 1.0) } else { 0.0 };
@@ -285,22 +286,22 @@ impl App {
                         ui.label(v);
                         ui.end_row();
                     };
-                    row("PMI", fmt_or(c.imep / 1e5, 2, "bar"));
-                    row("PME", fmt_or(c.bmep / 1e5, 2, "bar"));
-                    row("Couple", fmt_or(c.torque, 1, "N·m"));
-                    row("Puissance", fmt_or(c.power / 1e3, 2, "kW"));
-                    row("Rend. volumétrique", fmt_or(c.volumetric_efficiency * 100.0, 1, "%"));
-                    row("CSE", fmt_or(c.bsfc, 0, "g/kWh"));
-                    row("Pression max", fmt_or(c.p_max / 1e5, 1, "bar"));
-                    row("Cliquetis", c.knock_angle.map_or("non".into(), |a| format!("oui ({a:.0}° APMH)")));
+                    row(t!("PMI", "IMEP"), fmt_or(c.imep / 1e5, 2, "bar"));
+                    row(t!("PME", "BMEP"), fmt_or(c.bmep / 1e5, 2, "bar"));
+                    row(t!("Couple", "Torque"), fmt_or(c.torque, 1, "N·m"));
+                    row(t!("Puissance", "Power"), fmt_or(c.power / 1e3, 2, "kW"));
+                    row(t!("Rend. volumétrique", "Vol. efficiency"), fmt_or(c.volumetric_efficiency * 100.0, 1, "%"));
+                    row(t!("CSE", "BSFC"), fmt_or(c.bsfc, 0, "g/kWh"));
+                    row(t!("Pression max", "Max pressure"), fmt_or(c.p_max / 1e5, 1, "bar"));
+                    row(t!("Cliquetis", "Knock"), c.knock_angle.map_or(t!("non", "no").into(), |a| tf!("oui ({a:.0}° APMH)", "yes ({a:.0}° ATDC)")));
                     let afr = sim_core::thermo::mixture::GasModel::new(sim_core::thermo::mixture::FuelSpec::isooctane()).afr_st;
                     if c.air_mass > 0.0 {
-                        row("Richesse admise", format!("{:.3}", c.fuel_mass / c.air_mass * afr));
+                        row(t!("Richesse admise", "Trapped equiv. ratio"), format!("{:.3}", c.fuel_mass / c.air_mass * afr));
                     }
-                    row("Ratés", format!("{} / {}", c.misfires, c.cylinders.len()));
+                    row(t!("Ratés", "Misfires"), format!("{} / {}", c.misfires, c.cylinders.len()));
                     row(
-                        "Brûlé dans les conduits",
-                        format!("adm. {:.2} mg, éch. {:.2} mg", c.duct_fuel_burned[0] * 1e6, c.duct_fuel_burned[1] * 1e6),
+                        t!("Brûlé dans les conduits", "Burned in the ducts"),
+                        tf!("adm. {:.2} mg, éch. {:.2} mg", "int. {:.2} mg, exh. {:.2} mg", c.duct_fuel_burned[0] * 1e6, c.duct_fuel_burned[1] * 1e6),
                     );
                 });
             }

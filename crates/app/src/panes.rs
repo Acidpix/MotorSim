@@ -1,6 +1,8 @@
 //! Content of the panes (architecture §25.1). Every value shown is a simulation result or a
 //! configuration value, never manufacturer data.
 
+use sim_core::lang::{Lang, pick};
+use sim_core::{t, tf};
 use std::f64::consts::TAU;
 
 use eframe::egui::{self, Color32, RichText};
@@ -82,7 +84,7 @@ impl App {
                     crate::tabs::cylinder_strip(ui, &t.snapshot)
                 }
                 Some(_) => {
-                    ui.label("Moteur monocylindre.");
+                    ui.label(t!("Moteur monocylindre.", "Single-cylinder engine."));
                 }
                 None => wait(ui),
             },
@@ -188,18 +190,30 @@ impl App {
 
     /// General preferences: instruments display and sound.
     fn pref_general(&mut self, ui: &mut egui::Ui) {
-        section(ui, "Affichage");
+        // In both languages, for who does not read the current one.
+        section(ui, "Langue / Language");
+        row_with(ui, Some(ic::TRANSLATE), t!("Langue de l'interface", "Interface language"), |ui| {
+            for l in Lang::ALL {
+                if ui.selectable_label(Lang::current() == l, l.name()).clicked() {
+                    sim_core::lang::set(l);
+                    self.prefs.language = crate::Language(l);
+                    let _ = self.prefs.save();
+                }
+            }
+        });
+        ui.add_space(8.0);
+        section(ui, t!("Affichage", "Display"));
         let mut analog = self.prefs.analog_tach;
-        row_with(ui, Some(ic::GAUGE), "Compte-tours à aiguille", |ui| {
-            if ui.checkbox(&mut analog, "").on_hover_text("Instruments : compte-tours à aiguille au lieu des chiffres").changed() {
+        row_with(ui, Some(ic::GAUGE), t!("Compte-tours à aiguille", "Needle tachometer"), |ui| {
+            if ui.checkbox(&mut analog, "").on_hover_text(t!("Instruments : compte-tours à aiguille au lieu des chiffres", "Instruments: needle tachometer instead of digits")).changed() {
                 self.prefs.analog_tach = analog;
                 let _ = self.prefs.save();
             }
         });
         ui.add_space(8.0);
-        section(ui, "Son");
+        section(ui, t!("Son", "Sound"));
         let mut muted = self.muted_all;
-        row_with(ui, Some(ic::SPEAKER_SLASH), "Couper le son", |ui| {
+        row_with(ui, Some(ic::SPEAKER_SLASH), t!("Couper le son", "Mute the sound"), |ui| {
             if ui.checkbox(&mut muted, "").changed() {
                 self.do_action(Action::MuteAll);
             }
@@ -211,16 +225,16 @@ impl App {
         use crate::theme::{Colors, Slot, THEMES};
         let before = self.prefs.colors;
         let mut c = before;
-        section(ui, "Thèmes");
+        section(ui, t!("Thèmes", "Themes"));
         ui.horizontal_wrapped(|ui| {
             for (name, set) in THEMES {
-                if crate::ui_kit::theme_swatch(ui, name, &set, c == set).clicked() {
+                if crate::ui_kit::theme_swatch(ui, pick(name), &set, c == set).clicked() {
                     c = set;
                 }
             }
         });
         ui.add_space(10.0);
-        section(ui, "Couleurs");
+        section(ui, t!("Couleurs", "Colours"));
         // Defaults of the per-colour reset: the closest ready-made set (most colours in common).
         let base: Colors = THEMES.iter().map(|t| t.1).max_by_key(|t| t.0.iter().zip(&c.0).filter(|(a, b)| a == b).count()).unwrap_or_default();
         for slot in Slot::ALL {
@@ -229,16 +243,16 @@ impl App {
                 ui.color_edit_button_srgb(&mut c.0[i]);
                 let hex = format!("#{:02X}{:02X}{:02X}", c.0[i][0], c.0[i][1], c.0[i][2]);
                 ui.label(RichText::new(hex).font(egui::FontId::monospace(12.0)).color(muted()));
-                if c.0[i] != base.0[i] && ui.small_button(ic::ARROW_COUNTER_CLOCKWISE).on_hover_text("Reprendre la couleur du thème").clicked() {
+                if c.0[i] != base.0[i] && ui.small_button(ic::ARROW_COUNTER_CLOCKWISE).on_hover_text(t!("Reprendre la couleur du thème", "Back to the colour of the theme")).clicked() {
                     c.0[i] = base.0[i];
                 }
             });
         }
         ui.add_space(8.0);
-        if ui.button(format!("{}  Tout remettre par défaut", ic::ARROW_COUNTER_CLOCKWISE)).clicked() {
+        if ui.button(tf!("{}  Tout remettre par défaut", "{}  Reset everything", ic::ARROW_COUNTER_CLOCKWISE)).clicked() {
             c = Colors::default();
         }
-        ui.small(RichText::new("Les échelles de température, de pression et de composition gardent leurs couleurs : elles représentent des valeurs.").color(muted()));
+        ui.small(RichText::new(t!("Les échelles de température, de pression et de composition gardent leurs couleurs : elles représentent des valeurs.", "The temperature, pressure and composition scales keep their colours: they stand for values.")).color(muted()));
         if c != before {
             self.prefs.colors = c;
             crate::theme::set_colors(ui.ctx(), &c);
@@ -255,9 +269,9 @@ impl App {
         let c = &self.cfg;
         let n = c.cylinders.len();
         let arr = match c.arrangement {
-            sim_core::engine::config::Arrangement::Inline => format!("{n} en ligne"),
+            sim_core::engine::config::Arrangement::Inline => tf!("{n} en ligne", "Inline {n}"),
             sim_core::engine::config::Arrangement::V { bank_angle } => format!("V{n} ({:.0}°)", bank_angle.to_degrees()),
-            sim_core::engine::config::Arrangement::Flat => format!("{n} à plat"),
+            sim_core::engine::config::Arrangement::Flat => tf!("{n} à plat", "Flat {n}"),
         };
         // Header: engine pictogram and name.
         ui.horizontal(|ui| {
@@ -270,39 +284,39 @@ impl App {
         });
         ui.add_space(4.0);
         let disp = c.kin.displacement() * n as f64 * 1e6;
-        row(ui, None, "Cycle", if c.two_stroke.is_some() { "deux temps" } else { "quatre temps" }, None);
-        row(ui, None, "Architecture", &arr, None);
-        row(ui, None, "Cylindrée", &format!("{disp:.0} cm³"), None);
-        row(ui, None, "Alésage", &format!("{:.1} mm", c.kin.bore.si() * 1e3), None);
-        row(ui, None, "Course", &format!("{:.1} mm", c.kin.stroke.si() * 1e3), None);
-        row(ui, None, "Rapport volumétrique", &format!("{:.1} : 1", c.kin.compression_ratio), None);
+        row(ui, None, "Cycle", if c.two_stroke.is_some() { t!("deux temps", "two-stroke") } else { t!("quatre temps", "four-stroke") }, None);
+        row(ui, None, t!("Architecture", "Layout"), &arr, None);
+        row(ui, None, t!("Cylindrée", "Displacement"), &format!("{disp:.0} cm³"), None);
+        row(ui, None, t!("Alésage", "Bore"), &format!("{:.1} mm", c.kin.bore.si() * 1e3), None);
+        row(ui, None, t!("Course", "Stroke"), &format!("{:.1} mm", c.kin.stroke.si() * 1e3), None);
+        row(ui, None, t!("Rapport volumétrique", "Compression ratio"), &format!("{:.1} : 1", c.kin.compression_ratio), None);
         let dist = if c.two_stroke.is_some() {
-            "lumières".to_string()
+            t!("lumières", "ports").to_string()
         } else {
-            format!("{} adm. + {} éch. / cyl.", c.layout.intake_valves().count(), c.layout.exhaust_valves().count())
+            tf!("{} adm. + {} éch. / cyl.", "{} int. + {} exh. / cyl.", c.layout.intake_valves().count(), c.layout.exhaust_valves().count())
         };
-        row(ui, None, "Distribution", &dist, None);
+        row(ui, None, t!("Distribution", "Valve gear"), &dist, None);
         let comb = match c.combustion {
-            CombustionKind::Flame => format!("allumage commandé, {} bougie(s)", c.layout.plugs.len()),
-            CombustionKind::Wiebe => "allumage commandé (Wiebe)".into(),
-            CombustionKind::Motoring => "entraîné".into(),
+            CombustionKind::Flame => tf!("allumage commandé, {} bougie(s)", "spark ignition, {} plug(s)", c.layout.plugs.len()),
+            CombustionKind::Wiebe => t!("allumage commandé (Wiebe)", "spark ignition (Wiebe)").into(),
+            CombustionKind::Motoring => t!("entraîné", "motored").into(),
             CombustionKind::Diesel => "diesel".into(),
         };
         row(ui, None, "Combustion", &comb, None);
         let feed = match &c.fuel_system.kind {
-            FuelSystemKind::Premixed => "mélange préparé",
-            FuelSystemKind::PortInjection => "injection indirecte",
-            FuelSystemKind::DirectInjection => "injection directe",
-            FuelSystemKind::Carburettor(_) => "carburateur",
+            FuelSystemKind::Premixed => t!("mélange préparé", "premixed charge"),
+            FuelSystemKind::PortInjection => t!("injection indirecte", "port injection"),
+            FuelSystemKind::DirectInjection => t!("injection directe", "direct injection"),
+            FuelSystemKind::Carburettor(_) => t!("carburateur", "carburettor"),
         };
-        row(ui, None, "Alimentation", feed, None);
-        row(ui, None, "Carburant", c.fuel.name, None);
+        row(ui, None, t!("Alimentation", "Fuel system"), feed, None);
+        row(ui, None, t!("Carburant", "Fuel"), c.fuel.name, None);
         let turbos = c.ducts.as_ref().map(|d| d.turbos.len()).unwrap_or(0);
-        row(ui, None, "Suralimentation", &if turbos > 0 { format!("{turbos} turbo(s)") } else { "atmosphérique".into() }, None);
+        row(ui, None, t!("Suralimentation", "Aspiration"), &if turbos > 0 { format!("{turbos} turbo(s)") } else { t!("atmosphérique", "natural").into() }, None);
         let air = matches!(c.cooling.cooling, sim_core::thermal::engine_walls::Cooling::Air(_));
-        row(ui, None, "Refroidissement", if air { "air" } else { "liquide" }, None);
+        row(ui, None, t!("Refroidissement", "Cooling"), if air { "air" } else { t!("liquide", "liquid") }, None);
         if c.rev_limit.is_finite() {
-            row(ui, None, "Régime max", &format!("{:.0} tr/min", c.rev_limit * RPM), None);
+            row(ui, None, t!("Régime max", "Max speed"), &tf!("{:.0} tr/min", "{:.0} rpm", c.rev_limit * RPM), None);
         }
     }
 
@@ -361,7 +375,7 @@ impl App {
                         self.view3d = Some(v);
                     }
                     (None, None) => {
-                        ui.centered_and_justified(|ui| ui.colored_label(muted(), "Vue 3D indisponible : pas de rendu wgpu."));
+                        ui.centered_and_justified(|ui| ui.colored_label(muted(), t!("Vue 3D indisponible : pas de rendu wgpu.", "3D view unavailable: no wgpu renderer.")));
                     }
                 },
                 ViewKind::Cross => view2d::cross_section(ui, geom, snap, opts),
@@ -381,8 +395,7 @@ impl App {
             let c = &self.cfg;
             let n = c.cylinders.len();
             let valves = if c.two_stroke.is_some() { 0 } else { c.layout.valves.len() * n };
-            let info = format!(
-                "Cylindres      {n}\nSoupapes       {valves}\nCylindrée      {:.2} L",
+            let info = tf!("Cylindres      {n}\nSoupapes       {valves}\nCylindrée      {:.2} L", "Cylinders      {n}\nValves         {valves}\nDisplacement   {:.2} L",
                 c.kin.displacement() * n as f64 * 1e3
             );
             ui.painter().text(egui::pos2(view_rect.max.x - 120.0, view_rect.min.y + 10.0), egui::Align2::LEFT_TOP, info, egui::FontId::proportional(12.5), Color32::from_rgb(165, 172, 188));
@@ -396,12 +409,12 @@ impl App {
                     let p = &mut self.prefs.view3d;
                     let before = p.clone();
                     for (sec, icon, tip) in [
-                        (Section::Closed, ic::CUBE, "Moteur fermé"),
-                        (Section::Longitudinal, ic::SCISSORS, "Coupe longitudinale (retire le côté qui fait face à la caméra au moment du clic)"),
-                        (Section::Transverse, ic::SQUARE_HALF, "Coupe transversale par le cylindre suivi"),
-                        (Section::Horizontal, ic::SQUARE_HALF_BOTTOM, "Coupe horizontale sous le plan de joint"),
-                        (Section::Free, ic::ANGLE, "Coupe libre (angles dans Paramètres, Rendu 3D ; glisser la poignée orange pour la déplacer)"),
-                        (Section::XRay, ic::CUBE_TRANSPARENT, "Carters transparents (rayons X ; verre en rendu photoréaliste)"),
+                        (Section::Closed, ic::CUBE, t!("Moteur fermé", "Closed engine")),
+                        (Section::Longitudinal, ic::SCISSORS, t!("Coupe longitudinale (retire le côté qui fait face à la caméra au moment du clic)", "Longitudinal section (removes the side facing the camera when clicked)")),
+                        (Section::Transverse, ic::SQUARE_HALF, t!("Coupe transversale par le cylindre suivi", "Transverse section through the followed cylinder")),
+                        (Section::Horizontal, ic::SQUARE_HALF_BOTTOM, t!("Coupe horizontale sous le plan de joint", "Horizontal section below the head joint")),
+                        (Section::Free, ic::ANGLE, t!("Coupe libre (angles dans Paramètres, Rendu 3D ; glisser la poignée orange pour la déplacer)", "Free section (angles in Settings, 3D rendering; drag the orange handle to move it)")),
+                        (Section::XRay, ic::CUBE_TRANSPARENT, t!("Carters transparents (rayons X ; verre en rendu photoréaliste)", "Transparent housings (X-ray; glass in photorealistic rendering)")),
                     ] {
                         if icon_button(ui, icon, tip, p.section == sec).clicked() {
                             p.section = sec;
@@ -410,32 +423,32 @@ impl App {
                             }
                         }
                     }
-                    if p.section.is_cut() && icon_button(ui, ic::SWAP, "Retirer l'autre côté du plan de coupe", false).clicked()
+                    if p.section.is_cut() && icon_button(ui, ic::SWAP, t!("Retirer l'autre côté du plan de coupe", "Remove the other side of the section plane"), false).clicked()
                         && let Some(v) = &self.view3d
                     {
                         p.cut.removed = v.opposite_side(&p.cut);
                     }
                     ui.separator();
-                    if icon_button(ui, ic::SUN, "Incandescence des parois chaudes (corps noir à la température simulée)", p.glow).clicked() {
+                    if icon_button(ui, ic::SUN, t!("Incandescence des parois chaudes (corps noir à la température simulée)", "Incandescence of hot walls (black body at the simulated temperature)"), p.glow).clicked() {
                         p.glow = !p.glow;
                     }
-                    if icon_button(ui, ic::DOTS_NINE, "Particules portées par l'écoulement simulé", p.particles.on).clicked() {
+                    if icon_button(ui, ic::DOTS_NINE, t!("Particules portées par l'écoulement simulé", "Particles carried by the simulated flow"), p.particles.on).clicked() {
                         p.particles.on = !p.particles.on;
                     }
-                    if icon_button(ui, ic::PIPE, "Conduits transparents : le gaz se voit à l'intérieur", p.cut.clear_ducts).clicked() {
+                    if icon_button(ui, ic::PIPE, t!("Conduits transparents : le gaz se voit à l'intérieur", "Transparent ducts: the gas shows inside"), p.cut.clear_ducts).clicked() {
                         p.cut.clear_ducts = !p.cut.clear_ducts;
                     }
                     ui.separator();
                     for (r, icon, tip) in [
-                        (Renderer::Fast, ic::LIGHTNING, "Vue rapide"),
-                        (Renderer::Realtime, ic::FILM_STRIP, "RTX temps réel : rayons tracés à chaque image, reconstruits par DLSS"),
-                        (Renderer::Photo, ic::SPARKLE, "Photoréaliste : l'image s'affine tant que rien ne bouge (figer l'instant)"),
+                        (Renderer::Fast, ic::LIGHTNING, t!("Vue rapide", "Fast view")),
+                        (Renderer::Realtime, ic::FILM_STRIP, t!("RTX temps réel : rayons tracés à chaque image, reconstruits par DLSS", "RTX real time: rays traced at every image, reconstructed by DLSS")),
+                        (Renderer::Photo, ic::SPARKLE, t!("Photoréaliste : l'image s'affine tant que rien ne bouge (figer l'instant)", "Photorealistic: the image refines as long as nothing moves (freeze the moment)")),
                     ] {
                         if icon_button(ui, icon, tip, p.renderer == r).clicked() {
                             p.renderer = r;
                         }
                     }
-                    if icon_button(ui, ic::SNOWFLAKE, "Figer l'instant : la pose ne bouge plus et le rendu photoréaliste s'affine pendant que le moteur tourne", p.freeze).clicked() {
+                    if icon_button(ui, ic::SNOWFLAKE, t!("Figer l'instant : la pose ne bouge plus et le rendu photoréaliste s'affine pendant que le moteur tourne", "Freeze the moment: the pose stops and the photorealistic image refines while the engine runs"), p.freeze).clicked() {
                         p.freeze = !p.freeze;
                     }
                     if *p != before {
@@ -447,12 +460,12 @@ impl App {
         ui.scope_builder(egui::UiBuilder::new().max_rect(bar_rect), |ui| {
             ui.horizontal_centered(|ui| {
                 let tools = [
-                    (ViewKind::Cross, "2D", "Vue 2D : coupe du cylindre"),
-                    (ViewKind::Scene3d, "3D", "Vue 3D (glisser : tourner, clic droit : déplacer, molette : zoom, double clic : recadrer)"),
-                    (ViewKind::Head, ic::CIRCLES_FOUR, "Culasse vue de dessus (soupapes, bougies, fronts de flamme)"),
-                    (ViewKind::Wheel, ic::CLOCK_CLOCKWISE, "Diagramme de distribution"),
-                    (ViewKind::Ducts, ic::PIPE, "Conduits et ondes de pression"),
-                    (ViewKind::All, ic::SQUARES_FOUR, "Toutes les vues"),
+                    (ViewKind::Cross, "2D", t!("Vue 2D : coupe du cylindre", "2D view: section of the cylinder")),
+                    (ViewKind::Scene3d, "3D", t!("Vue 3D (glisser : tourner, clic droit : déplacer, molette : zoom, double clic : recadrer)", "3D view (drag: orbit, right click: pan, wheel: zoom, double click: frame)")),
+                    (ViewKind::Head, ic::CIRCLES_FOUR, t!("Culasse vue de dessus (soupapes, bougies, fronts de flamme)", "Cylinder head from above (valves, plugs, flame fronts)")),
+                    (ViewKind::Wheel, ic::CLOCK_CLOCKWISE, t!("Diagramme de distribution", "Valve timing diagram")),
+                    (ViewKind::Ducts, ic::PIPE, t!("Conduits et ondes de pression", "Ducts and pressure waves")),
+                    (ViewKind::All, ic::SQUARES_FOUR, t!("Toutes les vues", "All views")),
                 ];
                 let in_3d = self.view_kind == ViewKind::Scene3d;
                 // In 3D the data colours are one of three looks.
@@ -469,9 +482,9 @@ impl App {
                     }
                     ui.separator();
                     for (cb, icon, tip) in [
-                        (ColorBy::Temperature, ic::THERMOMETER, "Gaz colorés par la température"),
-                        (ColorBy::Pressure, ic::GAUGE, "Gaz colorés par la pression"),
-                        (ColorBy::Composition, ic::FLASK, "Gaz colorés par la composition"),
+                        (ColorBy::Temperature, ic::THERMOMETER, t!("Gaz colorés par la température", "Gas coloured by temperature")),
+                        (ColorBy::Pressure, ic::GAUGE, t!("Gaz colorés par la pression", "Gas coloured by pressure")),
+                        (ColorBy::Composition, ic::FLASK, t!("Gaz colorés par la composition", "Gas coloured by composition")),
                     ] {
                         if icon_button(ui, icon, tip, !metal && self.view.color_by == cb).clicked() {
                             self.view.color_by = cb;
@@ -483,15 +496,15 @@ impl App {
                             }
                         }
                     }
-                    if icon_button(ui, ic::FIRE, "Parois colorées par leur température", !metal && self.view.wall_temperatures).clicked() {
+                    if icon_button(ui, ic::FIRE, t!("Parois colorées par leur température", "Walls coloured by their temperature"), !metal && self.view.wall_temperatures).clicked() {
                         self.view.wall_temperatures = metal || !self.view.wall_temperatures;
                         leave_metal = true;
                     }
                     if in_3d {
                         ui.separator();
                         for (look, label, tip) in [
-                            (Look::Realistic, "Réaliste", "Matériaux naturels, gaz, flammes et particules"),
-                            (Look::BlackBody, "Corps noir", "Aucune couleur de données ni voile : métaux nus. Seul brille ce qui est chaud, à sa température simulée."),
+                            (Look::Realistic, t!("Réaliste", "Realistic"), t!("Matériaux naturels, gaz, flammes et particules", "Natural materials, gases, flames and particles")),
+                            (Look::BlackBody, t!("Corps noir", "Black body"), t!("Aucune couleur de données ni voile : métaux nus. Seul brille ce qui est chaud, à sa température simulée.", "No data colour and no veil: bare metals. Only what is hot glows, at its simulated temperature.")),
                         ] {
                             if text_button(ui, label, tip, self.prefs.view3d.look == look).clicked() {
                                 self.prefs.view3d.look = look;
@@ -515,11 +528,11 @@ impl App {
         let before = self.prefs.shot.clone();
         let view_cam = self.view3d.as_ref().map(|v| v.orbit_camera(&self.prefs.view3d));
         let mut goto: Option<render3d::Camera> = None;
-        section(ui, "Plan");
+        section(ui, t!("Plan", "Shot"));
         ui.horizontal_wrapped(|ui| {
             if ui
-                .add_enabled(view_cam.is_some(), egui::Button::new(format!("{} Ajouter la vue actuelle", ic::CAMERA_PLUS)))
-                .on_hover_text("Ajoute une image clé avec la caméra et le plan de coupe de la vue 3D, deux secondes après la dernière")
+                .add_enabled(view_cam.is_some(), egui::Button::new(tf!("{} Ajouter la vue actuelle", "{} Add the current view", ic::CAMERA_PLUS)))
+                .on_hover_text(t!("Ajoute une image clé avec la caméra et le plan de coupe de la vue 3D, deux secondes après la dernière", "Adds a keyframe with the camera and section plane of the 3D view, two seconds after the last one"))
                 .clicked()
                 && let Some(cam) = view_cam
             {
@@ -530,8 +543,8 @@ impl App {
                 shot.keys.push(Key { t, camera: cam, throttle: self.throttle as f32, cut });
             }
             let playing = self.cinema_play.is_some();
-            let label = if playing { format!("{} Pause", ic::PAUSE) } else { format!("{} Aperçu", ic::PLAY) };
-            if ui.add_enabled(self.prefs.shot.keys.len() >= 2, egui::Button::new(label)).on_hover_text("La caméra de la vue 3D suit le plan (passer en vue 3D)").clicked() {
+            let label = if playing { format!("{} Pause", ic::PAUSE) } else { tf!("{} Aperçu", "{} Preview", ic::PLAY) };
+            if ui.add_enabled(self.prefs.shot.keys.len() >= 2, egui::Button::new(label)).on_hover_text(t!("La caméra de la vue 3D suit le plan (passer en vue 3D)", "The camera of the 3D view follows the shot (switch to the 3D view)")).clicked() {
                 if playing {
                     self.cinema_play = None;
                 } else {
@@ -540,16 +553,16 @@ impl App {
                     self.view_kind = ViewKind::Scene3d;
                 }
             }
-            if ui.button(format!("{} Ouvrir…", ic::FOLDER_OPEN)).clicked()
-                && let Some(f) = rfd::FileDialog::new().add_filter("Plan MotorSim", &["json"]).pick_file()
+            if ui.button(tf!("{} Ouvrir…", "{} Open…", ic::FOLDER_OPEN)).clicked()
+                && let Some(f) = rfd::FileDialog::new().add_filter(t!("Plan MotorSim", "MotorSim shot"), &["json"]).pick_file()
             {
                 match std::fs::read_to_string(&f).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string())) {
                     Ok(shot) => self.prefs.shot = shot,
                     Err(e) => self.cinema_msg = Some(format!("{}: {e}", f.display())),
                 }
             }
-            if ui.button(format!("{} Enregistrer…", ic::FLOPPY_DISK)).clicked()
-                && let Some(f) = rfd::FileDialog::new().add_filter("Plan MotorSim", &["json"]).set_file_name("plan.json").save_file()
+            if ui.button(tf!("{} Enregistrer…", "{} Save…", ic::FLOPPY_DISK)).clicked()
+                && let Some(f) = rfd::FileDialog::new().add_filter(t!("Plan MotorSim", "MotorSim shot"), &["json"]).set_file_name(t!("plan.json", "shot.json")).save_file()
                 && let Err(e) = serde_json::to_string_pretty(&self.prefs.shot).map_err(|e| e.to_string()).and_then(|t| std::fs::write(&f, t).map_err(|e| e.to_string()))
             {
                 self.cinema_msg = Some(e);
@@ -558,7 +571,7 @@ impl App {
         let dur = self.prefs.shot.duration();
         if dur > 0.0 {
             let mut t = self.cinema_t.min(dur);
-            if ui.add(egui::Slider::new(&mut t, 0.0..=dur).suffix(" s").text("temps du film")).changed() {
+            if ui.add(egui::Slider::new(&mut t, 0.0..=dur).suffix(" s").text(t!("temps du film", "film time"))).changed() {
                 self.cinema_t = t;
                 self.cinema_play = None;
                 goto = self.prefs.shot.camera_at(t);
@@ -567,26 +580,26 @@ impl App {
         let mut remove = None;
         let mut replace = None;
         egui::Grid::new("shot_keys").striped(true).num_columns(6).spacing([8.0, 4.0]).show(ui, |ui| {
-            for h in ["Temps", "Focale", "Ouverture", "Papillon", ""] {
+            for h in [t!("Temps", "Time"), t!("Focale", "Focal length"), t!("Ouverture", "Aperture"), t!("Papillon", "Throttle"), ""] {
                 ui.colored_label(muted(), h);
             }
             ui.end_row();
             for (i, k) in self.prefs.shot.keys.iter_mut().enumerate() {
                 ui.add(egui::DragValue::new(&mut k.t).range(0.0..=3600.0).speed(0.05).suffix(" s"));
                 ui.add(egui::DragValue::new(&mut k.camera.focal_mm).range(10.0..=300.0).speed(0.5).suffix(" mm"));
-                ui.add(egui::DragValue::new(&mut k.camera.f_number).range(0.0..=32.0).speed(0.1).prefix("f/")).on_hover_text("0 : pas de flou de profondeur");
+                ui.add(egui::DragValue::new(&mut k.camera.f_number).range(0.0..=32.0).speed(0.1).prefix("f/")).on_hover_text(t!("0 : pas de flou de profondeur", "0: no depth-of-field blur"));
                 let mut pct = k.throttle * 100.0;
                 if ui.add(egui::DragValue::new(&mut pct).range(0.0..=100.0).speed(0.5).suffix(" %")).changed() {
                     k.throttle = pct / 100.0;
                 }
                 ui.horizontal(|ui| {
-                    if icon_button(ui, ic::EYE, "Voir cette image clé dans la vue 3D", false).clicked() {
+                    if icon_button(ui, ic::EYE, t!("Voir cette image clé dans la vue 3D", "Show this keyframe in the 3D view"), false).clicked() {
                         goto = Some(k.camera);
                     }
-                    if icon_button(ui, ic::CAMERA_ROTATE, "Remplacer par la caméra actuelle", false).clicked() {
+                    if icon_button(ui, ic::CAMERA_ROTATE, t!("Remplacer par la caméra actuelle", "Replace by the current camera"), false).clicked() {
                         replace = Some(i);
                     }
-                    if icon_button(ui, ic::TRASH, "Supprimer", false).clicked() {
+                    if icon_button(ui, ic::TRASH, t!("Supprimer", "Delete"), false).clicked() {
                         remove = Some(i);
                     }
                 });
@@ -607,7 +620,7 @@ impl App {
             self.prefs.view3d.f_number = cam.f_number;
         }
 
-        section(ui, "Rendu du film");
+        section(ui, t!("Rendu du film", "Film rendering"));
         {
             let job = &mut self.prefs.shot.job;
             row_with(ui, Some(ic::FRAME_CORNERS), "Format", |ui| {
@@ -625,22 +638,22 @@ impl App {
                     }
                 });
             });
-            row_with(ui, Some(ic::CLOCK), "Vitesse", |ui| {
-                ui.add(egui::Slider::new(&mut job.speed, 0.001..=1.0).logarithmic(true).custom_formatter(|v, _| if (v - 1.0).abs() < 1e-6 { "temps réel".into() } else { format!("ralenti ×{:.3}", v) }))
-                    .on_hover_text("Secondes simulées par seconde de film. Un ralenti est muet : ralentir le son serait du pitch-shifting.");
+            row_with(ui, Some(ic::CLOCK), t!("Vitesse", "Speed"), |ui| {
+                ui.add(egui::Slider::new(&mut job.speed, 0.001..=1.0).logarithmic(true).custom_formatter(|v, _| if (v - 1.0).abs() < 1e-6 { t!("temps réel", "real time").into() } else { tf!("ralenti ×{:.3}", "slow motion ×{:.3}", v) }))
+                    .on_hover_text(t!("Secondes simulées par seconde de film. Un ralenti est muet : ralentir le son serait du pitch-shifting.", "Simulated seconds per second of film. Slow motion is silent: slowing the sound down would be pitch-shifting."));
             });
-            row_with(ui, Some(ic::APERTURE), "Obturateur", |ui| {
-                ui.add(egui::Slider::new(&mut job.shutter_deg, 0.0..=360.0).suffix("°")).on_hover_text("180° : exposition d'une demi-période d'image");
-                ui.add(egui::DragValue::new(&mut job.motion_samples).range(1..=16).suffix(" poses")).on_hover_text("Poses de la simulation dans l'obturateur (flou de mouvement)");
+            row_with(ui, Some(ic::APERTURE), t!("Obturateur", "Shutter"), |ui| {
+                ui.add(egui::Slider::new(&mut job.shutter_deg, 0.0..=360.0).suffix("°")).on_hover_text(t!("180° : exposition d'une demi-période d'image", "180°: exposure of half an image period"));
+                ui.add(egui::DragValue::new(&mut job.motion_samples).range(1..=16).suffix(" poses")).on_hover_text(t!("Poses de la simulation dans l'obturateur (flou de mouvement)", "Poses of the simulation inside the shutter interval (motion blur)"));
             });
-            row_with(ui, Some(ic::SPARKLE), "Qualité", |ui| {
-                ui.add(egui::Slider::new(&mut job.spp, 0..=4096).logarithmic(true).custom_formatter(|v, _| if v < 0.5 { "temps réel (rapide)".into() } else { format!("{v:.0} éch./pixel") }));
-                ui.add(egui::DragValue::new(&mut job.bounces).range(1..=16).suffix(" rebonds"));
+            row_with(ui, Some(ic::SPARKLE), t!("Qualité", "Quality"), |ui| {
+                ui.add(egui::Slider::new(&mut job.spp, 0..=4096).logarithmic(true).custom_formatter(|v, _| if v < 0.5 { t!("temps réel (rapide)", "real time (fast)").into() } else { tf!("{v:.0} éch./pixel", "{v:.0} samples/pixel") }));
+                ui.add(egui::DragValue::new(&mut job.bounces).range(1..=16).suffix(t!(" rebonds", " bounces")));
             });
-            row_with(ui, Some(ic::FOLDER_OPEN), "Dossier", |ui| {
-                let shown = if job.folder.is_empty() { "(dossier temporaire)".to_string() } else { job.folder.clone() };
+            row_with(ui, Some(ic::FOLDER_OPEN), t!("Dossier", "Folder"), |ui| {
+                let shown = if job.folder.is_empty() { t!("(dossier temporaire)", "(temporary folder)").to_string() } else { job.folder.clone() };
                 ui.label(egui::RichText::new(shown).small());
-                if ui.button("Choisir…").clicked()
+                if ui.button(t!("Choisir…", "Choose…")).clicked()
                     && let Some(d) = rfd::FileDialog::new().pick_folder()
                 {
                     job.folder = d.to_string_lossy().into_owned();
@@ -651,10 +664,9 @@ impl App {
         let frames = job.frames(dur);
         ui.colored_label(
             muted(),
-            format!(
-                "{frames} images, {dur:.1} s de film, {:.2} s simulées. Son : {}.",
+            tf!("{frames} images, {dur:.1} s de film, {:.2} s simulées. Son : {}.", "{frames} images, {dur:.1} s of film, {:.2} s simulated. Sound: {}.",
                 dur * job.speed,
-                if job.has_sound() { "oui, de la même simulation" } else { "aucun (ralenti)" }
+                if job.has_sound() { t!("oui, de la même simulation", "yes, from the same simulation") } else { t!("aucun (ralenti)", "none (slow motion)") }
             ),
         );
         if let Some(m) = &self.cinema_msg {
@@ -671,8 +683,8 @@ impl App {
             } else {
                 let frac = if p.frames > 0 { p.frame as f32 / p.frames as f32 } else { 0.0 };
                 let eta = p.started.filter(|_| frac > 0.0).map(|s| s.elapsed().as_secs_f32() * (1.0 - frac) / frac);
-                ui.add(egui::ProgressBar::new(frac).text(format!("{} / {} · {}{}", p.frame, p.frames, p.stage, eta.map(|e| format!(" · reste {e:.0} s")).unwrap_or_default())));
-                if ui.button(format!("{} Annuler", ic::STOP)).clicked() {
+                ui.add(egui::ProgressBar::new(frac).text(format!("{} / {} · {}{}", p.frame, p.frames, p.stage, eta.map(|e| tf!(" · reste {e:.0} s", " · {e:.0} s left")).unwrap_or_default())));
+                if ui.button(tf!("{} Annuler", "{} Cancel", ic::STOP)).clicked() {
                     task.cancel();
                 }
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
@@ -680,8 +692,8 @@ impl App {
         } else {
             let can = self.prefs.shot.keys.len() >= 2 && self.view3d.is_some() && self.host.is_some();
             if ui
-                .add_enabled(can, egui::Button::new(format!("{} Lancer le rendu", ic::FILM_STRIP)).fill(accent().gamma_multiply(0.35)))
-                .on_hover_text("Rend le plan image par image à partir d'une copie du moteur dans son état actuel ; MP4 si ffmpeg est installé")
+                .add_enabled(can, egui::Button::new(tf!("{} Lancer le rendu", "{} Start rendering", ic::FILM_STRIP)).fill(accent().gamma_multiply(0.35)))
+                .on_hover_text(t!("Rend le plan image par image à partir d'une copie du moteur dans son état actuel ; MP4 si ffmpeg est installé", "Renders the shot image by image from a copy of the engine in its current state; MP4 if ffmpeg is installed"))
                 .clicked()
             {
                 self.start_film();
@@ -699,7 +711,7 @@ impl App {
         let model = match h.runtime.clone_model().map_err(|e| e.to_string()).and_then(|rx| rx.recv_timeout(std::time::Duration::from_secs(3)).map_err(|e| e.to_string())) {
             Ok(m) => m,
             Err(e) => {
-                self.cinema_msg = Some(format!("Copie du moteur impossible : {e}"));
+                self.cinema_msg = Some(tf!("Copie du moteur impossible : {e}", "The engine cannot be copied: {e}"));
                 return;
             }
         };
@@ -732,12 +744,12 @@ impl App {
         // Fuel flow from the last cycle: fuel per cycle × cycles per second, in litres per hour.
         let lph = last.map(|r| r.fuel_mass * (r.rpm / 60.0 / self.cfg.revolutions_per_cycle()) / self.cfg.fuel.rho_liquid * 3.6e6);
         let mut items: Vec<(&str, &str, String, String, Option<f32>)> = vec![
-            (ic::GAUGE, "Régime", fig(rpm, 5, 0), "tr/min".into(), None),
-            (ic::LIGHTNING, "Puissance", fmt(last.map(|r| r.power / 1e3), 1), "kW".into(), None),
-            (ic::SPEEDOMETER, "Couple", fmt(last.map(|r| r.torque), 1), "N·m".into(), None),
-            (ic::DROP, "Temp. huile", format!("{to:.0}"), "°C".into(), Some((to / 150.0) as f32)),
-            (ic::THERMOMETER, if s.coolant.is_some() { "Temp. liquide" } else { "Temp. culasse" }, format!("{tc:.0}"), "°C".into(), Some((tc / 120.0) as f32)),
-            (ic::GAS_PUMP, "Conso. inst.", fmt(lph, 1), "L/h".into(), None),
+            (ic::GAUGE, t!("Régime", "Speed"), fig(rpm, 5, 0), t!("tr/min", "rpm").into(), None),
+            (ic::LIGHTNING, t!("Puissance", "Power"), fmt(last.map(|r| r.power / 1e3), 1), "kW".into(), None),
+            (ic::SPEEDOMETER, t!("Couple", "Torque"), fmt(last.map(|r| r.torque), 1), "N·m".into(), None),
+            (ic::DROP, t!("Temp. huile", "Oil temp."), format!("{to:.0}"), "°C".into(), Some((to / 150.0) as f32)),
+            (ic::THERMOMETER, if s.coolant.is_some() { t!("Temp. liquide", "Coolant temp.") } else { t!("Temp. culasse", "Head temp.") }, format!("{tc:.0}"), "°C".into(), Some((tc / 120.0) as f32)),
+            (ic::GAS_PUMP, t!("Conso. inst.", "Inst. fuel use"), fmt(lph, 1), "L/h".into(), None),
         ];
         // Boost above ambient at the compressor outlet; the bar is full at 1.3 × the pressure that
         // opens the wastegate fully when the engine has one.
@@ -747,9 +759,9 @@ impl App {
             let p = self.boost.get(k).copied().unwrap_or(f64::NAN);
             let v = if p.is_finite() { format!("{:+.2}", p / 1e5) } else { "—".into() };
             let level = target.filter(|_| p.is_finite()).map(|t| (p / (1.3 * t)).max(0.0) as f32);
-            items.push((ic::ARROWS_IN_LINE_VERTICAL, ["Pression turbo", "Pression turbo 2", "Pression turbo 3", "Pression turbo 4"][if many { k.min(3) } else { 0 }], v, "bar".into(), level));
+            items.push((ic::ARROWS_IN_LINE_VERTICAL, [t!("Pression turbo", "Boost"), t!("Pression turbo 2", "Boost 2"), t!("Pression turbo 3", "Boost 3"), t!("Pression turbo 4", "Boost 4")][if many { k.min(3) } else { 0 }], v, "bar".into(), level));
             if k == 0 {
-                items.push((ic::FAN, "Turbo", format!("{:.0}k", w_t * RPM / 1000.0), format!("tr/min · Π {pr:.2}"), None));
+                items.push((ic::FAN, "Turbo", format!("{:.0}k", w_t * RPM / 1000.0), tf!("tr/min · Π {pr:.2}", "rpm · Π {pr:.2}"), None));
             }
         }
         // Speed, then boost, then the rest.
@@ -779,7 +791,7 @@ impl App {
                                     let max = (lim * 1.1 / 1000.0).ceil() * 1000.0;
                                     let size = w.min(crate::ui_kit::INSTRUMENT_H / 1.1);
                                     ui.allocate_ui_with_layout(egui::vec2(w, crate::ui_kit::INSTRUMENT_H), egui::Layout::top_down(egui::Align::Center), |ui| {
-                                        dial(ui, size, rpm, 0.0, max, Some(lim), "tr/min × 1000", &format!("{rpm:.0}"), 1000.0);
+                                        dial(ui, size, rpm, 0.0, max, Some(lim), t!("tr/min × 1000", "rpm × 1000"), &format!("{rpm:.0}"), 1000.0);
                                     });
                                 } else {
                                     instrument(ui, icon, label, &value, &unit, level, w);
@@ -788,7 +800,7 @@ impl App {
                             .response
                             .rect;
                         let resp = ui.interact(block, ui.scope_id().with("tach_block"), egui::Sense::click());
-                        if resp.on_hover_text("Cliquer : compte-tours à aiguille ou numérique").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        if resp.on_hover_text(t!("Cliquer : compte-tours à aiguille ou numérique", "Click: needle or digital tachometer")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             toggle = true;
                         }
                     } else {
@@ -802,7 +814,7 @@ impl App {
             self.prefs.analog_tach = !self.prefs.analog_tach;
             let _ = self.prefs.save();
         }
-        ui.small(RichText::new("Puissance, couple et consommation : moyennes du dernier cycle simulé.").color(muted()));
+        ui.small(RichText::new(t!("Puissance, couple et consommation : moyennes du dernier cycle simulé.", "Power, torque and fuel use: averages of the last simulated cycle.")).color(muted()));
     }
 
     /// Boost at which the wastegate is fully open (valve on the exhaust side against ambient), Pa.
@@ -843,7 +855,7 @@ impl App {
                 0.0,
                 max,
                 Some(lim),
-                "tr/min × 1000",
+                t!("tr/min × 1000", "rpm × 1000"),
                 &format!("{rpm:.0}"),
                 1000.0,
             );
@@ -858,7 +870,7 @@ impl App {
                     0.0,
                     3.0,
                     Some(2.6),
-                    "collecteur (bar abs)",
+                    t!("collecteur (bar abs)", "manifold (bar abs)"),
                     &format!("{:.2} bar", p_man / 1e5),
                     1.0,
                 );
@@ -872,9 +884,9 @@ impl App {
                 140.0,
                 Some(110.0),
                 if s.coolant.is_some() {
-                    "liquide (°C)"
+                    t!("liquide (°C)", "coolant (°C)")
                 } else {
-                    "culasse (°C)"
+                    t!("culasse (°C)", "head (°C)")
                 },
                 &format!("{tc:.0} °C"),
                 1.0,
@@ -887,7 +899,7 @@ impl App {
                     0.0,
                     250_000.0,
                     Some(220_000.0),
-                    "turbo tr/min × 1000",
+                    t!("turbo tr/min × 1000", "turbo rpm × 1000"),
                     &format!("{:.0}k", w_t * RPM / 1000.0),
                     1000.0,
                 );
@@ -897,20 +909,20 @@ impl App {
 
     fn pane_conditions(&mut self, ui: &mut egui::Ui) {
         let mut change = None;
-        row_with(ui, Some(ic::THERMOMETER_SIMPLE), "Temp. air", |ui| {
+        row_with(ui, Some(ic::THERMOMETER_SIMPLE), t!("Temp. air", "Air temp."), |ui| {
             let mut t = self.cfg.ambient_temperature - K_ABS;
             if ui.add(egui::DragValue::new(&mut t).range(-40.0..=50.0).speed(0.5).suffix(" °C")).changed() {
                 change = Some(t + K_ABS);
             }
         });
         if let Some(c) = self.telemetry.as_ref().and_then(|t| t.snapshot.coolant) {
-            row(ui, Some(ic::THERMOMETER_HOT), "Temp. liquide", &format!("{:.0} °C", c - K_ABS), None);
+            row(ui, Some(ic::THERMOMETER_HOT), t!("Temp. liquide", "Coolant temp."), &format!("{:.0} °C", c - K_ABS), None);
         }
-        row(ui, Some(ic::CLOUD), "Pression atmosph.", &format!("{:.0} hPa", self.cfg.ambient_pressure / 100.0), None);
+        row(ui, Some(ic::CLOUD), t!("Pression atmosph.", "Air pressure"), &format!("{:.0} hPa", self.cfg.ambient_pressure / 100.0), None);
         let warm = self.cfg.thermal_start == sim_core::engine::config::ThermalStart::Warm;
-        row(ui, Some(if warm { ic::FIRE } else { ic::SNOWFLAKE }), "Démarrage", if warm { "à chaud (régime établi)" } else { "à froid" }, None);
-        row(ui, Some(ic::CPU), "Fréquence interne", &format!("{:.0} kHz", self.cfg.rate_multiplier * 48.0), None);
-        row(ui, Some(ic::DROP_HALF), "Humidité", "non modélisée", None);
+        row(ui, Some(if warm { ic::FIRE } else { ic::SNOWFLAKE }), t!("Démarrage", "Start"), if warm { t!("à chaud (régime établi)", "warm (settled temperatures)") } else { t!("à froid", "cold") }, None);
+        row(ui, Some(ic::CPU), t!("Fréquence interne", "Internal rate"), &format!("{:.0} kHz", self.cfg.rate_multiplier * 48.0), None);
+        row(ui, Some(ic::DROP_HALF), t!("Humidité", "Humidity"), t!("non modélisée", "not modelled"), None);
         if let Some(v) = change {
             self.apply_param("thermal.ambient_temperature", v);
         }
@@ -922,8 +934,8 @@ impl App {
         if self.bench_points.is_empty() {
             ui.vertical_centered(|ui| {
                 ui.add_space((ui.available_height() * 0.5 - 30.0).max(4.0));
-                ui.label(RichText::new("Aucun point de banc.").color(muted()));
-                if ui.button(format!("{}  Aller au banc de puissance", ic::FLASK)).clicked() {
+                ui.label(RichText::new(t!("Aucun point de banc.", "No dyno point.")).color(muted()));
+                if ui.button(tf!("{}  Aller au banc de puissance", "{}  Go to the power dyno", ic::FLASK)).clicked() {
                     self.workspace = crate::layout::Workspace::Analysis;
                 }
             });
@@ -952,22 +964,22 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(value).font(strong(13.5)).color(text()));
                 if let Some(r) = at {
-                    ui.label(RichText::new(format!("{r:.0} tr/min")).size(11.5).color(muted()));
+                    ui.label(RichText::new(tf!("{r:.0} tr/min", "{r:.0} rpm")).size(11.5).color(muted()));
                 }
             });
         };
         if let Some((p, r)) = best(&|p| p.result.power) {
-            line(ui, "Puissance max", format!("{:.1} kW", p / 1e3), Some(r));
-            line(ui, "Puissance spécifique", format!("{:.1} kW/L", p / 1e3 / disp), None);
+            line(ui, t!("Puissance max", "Max power"), format!("{:.1} kW", p / 1e3), Some(r));
+            line(ui, t!("Puissance spécifique", "Specific power"), format!("{:.1} kW/L", p / 1e3 / disp), None);
         }
         if let Some((t, r)) = best(&|p| p.result.torque) {
-            line(ui, "Couple max", format!("{t:.1} N·m"), Some(r));
+            line(ui, t!("Couple max", "Max torque"), format!("{t:.1} N·m"), Some(r));
         }
         if let Some((b, r)) = best(&|p| -p.result.bsfc) {
-            line(ui, "Conso. spécifique mini", format!("{:.0} g/kWh", -b), Some(r));
+            line(ui, t!("Conso. spécifique mini", "Min specific fuel use"), format!("{:.0} g/kWh", -b), Some(r));
         }
         if let Some((e, r)) = best(&|p| p.result.brake_efficiency) {
-            line(ui, "Rendement effectif max", format!("{:.1} %", e * 100.0), Some(r));
+            line(ui, t!("Rendement effectif max", "Max brake efficiency"), format!("{:.1} %", e * 100.0), Some(r));
         }
     }
 
@@ -1000,14 +1012,14 @@ impl App {
                 AxisHints::new_y().min_thickness(Y_AXIS_W).placement(HPlacement::Right).formatter(move |m, _| format!("{:.0}", m.value / k)),
             ])
             .show(ui, |pl| {
-                pl.line(one(accent(), "Puissance (kW)", power));
-                pl.line(one(accent2(), "Couple (N·m)", torque));
+                pl.line(one(accent(), t!("Puissance (kW)", "Power (kW)"), power));
+                pl.line(one(accent2(), t!("Couple (N·m)", "Torque (N·m)"), torque));
             });
         Plot::new("bsfc")
             .height(h * 0.4 - 2.0)
             .link_axis(link, [true, false])
             .custom_y_axes(vec![AxisHints::new_y().min_thickness(Y_AXIS_W), AxisHints::new_y().min_thickness(Y_AXIS_W).placement(HPlacement::Right).formatter(|_, _| String::new())])
-            .show(ui, |pl| pl.line(one(good(), "Conso. spécifique (g/kWh)", bsfc)));
+            .show(ui, |pl| pl.line(one(good(), t!("Conso. spécifique (g/kWh)", "Specific fuel use (g/kWh)"), bsfc)));
     }
 
     fn pane_realtime(&mut self, ui: &mut egui::Ui) {
@@ -1016,12 +1028,12 @@ impl App {
         }
         let t_end = self.history.back().map(|h| h.t).unwrap_or(0.0);
         let series: [Series; 6] = [
-            ("Régime (×100 tr/min)", accent(), |h| h.rpm / 100.0),
-            ("Puissance (kW)", accent2(), |h| h.power),
-            ("Couple (N·m)", Color32::from_rgb(190, 120, 255), |h| h.torque),
-            ("Temp. liquide (°C)", warn(), |h| h.coolant),
-            ("Temp. huile (°C)", good(), |h| h.oil),
-            ("Vitesse (km/h)", crate::theme::soft(), |h| h.road_speed.unwrap_or(f64::NAN)),
+            (t!("Régime (×100 tr/min)", "Speed (×100 rpm)"), accent(), |h| h.rpm / 100.0),
+            (t!("Puissance (kW)", "Power (kW)"), accent2(), |h| h.power),
+            (t!("Couple (N·m)", "Torque (N·m)"), Color32::from_rgb(190, 120, 255), |h| h.torque),
+            (t!("Temp. liquide (°C)", "Coolant temp. (°C)"), warn(), |h| h.coolant),
+            (t!("Temp. huile (°C)", "Oil temp. (°C)"), good(), |h| h.oil),
+            (t!("Vitesse (km/h)", "Speed (km/h)"), crate::theme::soft(), |h| h.road_speed.unwrap_or(f64::NAN)),
         ];
         // The vehicle speed is listed only while there is one.
         let shown = if self.history.iter().any(|h| h.road_speed.is_some()) { 6 } else { 5 };
@@ -1030,7 +1042,7 @@ impl App {
         let h = ui.available_height();
         ui.horizontal(|ui| {
             ui.allocate_ui(egui::vec2(plot_w, h), |ui| {
-                Plot::new("realtime").x_axis_label("Temps (s)").y_axis_min_width(Y_AXIS_W).show(ui, |pl| {
+                Plot::new("realtime").x_axis_label(t!("Temps (s)", "Time (s)")).y_axis_min_width(Y_AXIS_W).show(ui, |pl| {
                     for (k, (name, col, f)) in series[..shown].iter().enumerate() {
                         if self.rt_series[k] {
                             let pts: Vec<[f64; 2]> = self.history.iter().map(|s| [s.t - t_end, f(s)]).collect();
@@ -1091,16 +1103,16 @@ impl App {
             .as_ref()
             .is_some_and(crate::bench::ConvergenceJob::is_running);
         ui.horizontal(|ui| {
-            ui.label("Régime");
-            ui.add(egui::DragValue::new(&mut self.conv_rpm).range(500.0..=20000.0).speed(50.0).suffix(" tr/min"));
+            ui.label(t!("Régime", "Speed"));
+            ui.add(egui::DragValue::new(&mut self.conv_rpm).range(500.0..=20000.0).speed(50.0).suffix(t!(" tr/min", " rpm")));
             if running {
                 ui.spinner();
-                if ui.button("Annuler").clicked() {
+                if ui.button(t!("Annuler", "Cancel")).clicked() {
                     if let Some(j) = &self.conv {
                         j.cancel();
                     }
                 }
-            } else if ui.button("Lancer").on_hover_text("Trois niveaux de résolution, ordre observé, extrapolation de Richardson et indice GCI.").clicked() {
+            } else if ui.button(t!("Lancer", "Start")).on_hover_text(t!("Trois niveaux de résolution, ordre observé, extrapolation de Richardson et indice GCI.", "Three resolution levels, observed order, Richardson extrapolation and GCI index.")).clicked() {
                 self.conv = Some(crate::bench::ConvergenceJob::start(self.cfg.clone(), self.conv_rpm));
             }
         });
@@ -1118,7 +1130,7 @@ impl App {
     }
 
     fn pane_library(&mut self, ui: &mut egui::Ui) {
-        if ui.button(format!("{}  Ouvrir un fichier…", ic::FOLDER_OPEN)).clicked() {
+        if ui.button(tf!("{}  Ouvrir un fichier…", "{}  Open a file…", ic::FOLDER_OPEN)).clicked() {
             self.open_preset();
         }
         ui.add_space(4.0);
@@ -1158,7 +1170,7 @@ impl App {
                     let fav = self.prefs.favorites.contains(path);
                     if ui
                         .add(egui::Button::new(RichText::new(ic::STAR).size(16.0).color(if fav { warn() } else { muted() })).frame(false))
-                        .on_hover_text("Favori")
+                        .on_hover_text(t!("Favori", "Favourite"))
                         .clicked()
                     {
                         toggle = Some(path.clone());
@@ -1171,7 +1183,7 @@ impl App {
                         ui.label(RichText::new(name).strong());
                         ui.label(RichText::new(file).color(muted()).size(11.5));
                     });
-                    if ui.button(format!("{}  Ouvrir", ic::ARROW_SQUARE_OUT)).clicked() {
+                    if ui.button(tf!("{}  Ouvrir", "{}  Open", ic::ARROW_SQUARE_OUT)).clicked() {
                         open = Some(path.clone());
                     }
                     ui.end_row();
@@ -1193,8 +1205,8 @@ impl App {
     fn pane_controls(&mut self, ui: &mut egui::Ui) {
         let pad = self.input.pad_name.clone();
         ui.label(match &pad {
-            Some(n) => RichText::new(format!("Manette : {n}")).color(good()),
-            None => RichText::new("Aucune manette détectée").color(muted()),
+            Some(n) => RichText::new(tf!("Manette : {n}", "Gamepad: {n}")).color(good()),
+            None => RichText::new(t!("Aucune manette détectée", "No gamepad detected")).color(muted()),
         });
         ui.add_space(4.0);
         let capture = self.input.capture;
@@ -1204,8 +1216,8 @@ impl App {
             .spacing([12.0, 5.0])
             .show(ui, |ui| {
                 ui.label(RichText::new("Action").strong());
-                ui.label(RichText::new("Clavier").strong());
-                ui.label(RichText::new("Manette").strong());
+                ui.label(RichText::new(t!("Clavier", "Keyboard")).strong());
+                ui.label(RichText::new(t!("Manette", "Gamepad")).strong());
                 ui.end_row();
                 for a in Action::ALL {
                     ui.label(a.label());
@@ -1219,7 +1231,7 @@ impl App {
                     let waiting = capture == Some((a, false));
                     if ui
                         .button(if waiting {
-                            "appuyez sur une touche…".into()
+                            t!("appuyez sur une touche…", "press a key…").into()
                         } else {
                             key
                         })
@@ -1237,7 +1249,7 @@ impl App {
                     let waiting = capture == Some((a, true));
                     if ui
                         .button(if waiting {
-                            "appuyez sur un bouton…".into()
+                            t!("appuyez sur un bouton…", "press a button…").into()
                         } else {
                             btn
                         })
@@ -1249,42 +1261,42 @@ impl App {
                 }
             });
         ui.add_space(6.0);
-        section(ui, "Papillon");
+        section(ui, t!("Papillon", "Throttle"));
         let b = &mut self.input.bindings;
         ui.add(
             egui::Slider::new(&mut b.rise_per_s, 0.1..=10.0)
                 .logarithmic(true)
-                .text("ouverture (/s)"),
+                .text(t!("ouverture (/s)", "opening (/s)")),
         );
         ui.add(
             egui::Slider::new(&mut b.fall_per_s, 0.1..=10.0)
                 .logarithmic(true)
-                .text("fermeture (/s)"),
+                .text(t!("fermeture (/s)", "closing (/s)")),
         );
         ui.checkbox(
             &mut b.auto_return,
-            "retour automatique quand aucune touche n'est appuyée",
+            t!("retour automatique quand aucune touche n'est appuyée", "returns by itself when no key is pressed"),
         );
-        section(ui, "Gâchette de la manette");
-        egui::ComboBox::from_label("axe")
+        section(ui, t!("Gâchette de la manette", "Gamepad trigger"));
+        egui::ComboBox::from_label(t!("axe", "axis"))
             .selected_text(b.pad_axis.clone())
             .show_ui(ui, |ui| {
                 for ax in ["RightZ", "LeftZ", "RightStickY", "LeftStickY"] {
                     ui.selectable_value(&mut b.pad_axis, ax.to_string(), ax);
                 }
             });
-        ui.add(egui::Slider::new(&mut b.dead_zone, 0.0..=0.4).text("zone morte"));
-        ui.add(egui::Slider::new(&mut b.curve, 0.3..=4.0).text("courbe (exposant)"));
+        ui.add(egui::Slider::new(&mut b.dead_zone, 0.0..=0.4).text(t!("zone morte", "dead zone")));
+        ui.add(egui::Slider::new(&mut b.curve, 0.3..=4.0).text(t!("courbe (exposant)", "curve (exponent)")));
         ui.horizontal(|ui| {
-            if ui.button("Enregistrer le profil").clicked() {
+            if ui.button(t!("Enregistrer le profil", "Save the profile")).clicked() {
                 self.banner = self
                     .input
                     .bindings
                     .save()
                     .err()
-                    .map(|e| format!("Profil non enregistré : {e}"));
+                    .map(|e| tf!("Profil non enregistré : {e}", "Profile not saved: {e}"));
             }
-            if ui.button("Valeurs par défaut").clicked() {
+            if ui.button(t!("Valeurs par défaut", "Default values")).clicked() {
                 self.input.bindings = crate::input::Bindings::default();
             }
         });
@@ -1296,5 +1308,5 @@ impl App {
 const PAD_HINT: &[&str] = &crate::input::PAD_BUTTONS;
 
 fn wait(ui: &mut egui::Ui) {
-    ui.label(RichText::new("En attente de la simulation…").color(accent()));
+    ui.label(RichText::new(t!("En attente de la simulation…", "Waiting for the simulation…")).color(accent()));
 }

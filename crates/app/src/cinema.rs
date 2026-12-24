@@ -7,6 +7,7 @@
 //! exactly the run that is shown. Slow-motion films are silent: slowing the sound down would be
 //! pitch-shifting.
 
+use sim_core::{t, tf};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -94,7 +95,7 @@ pub struct Inputs {
 
 /// Starts a render on its own thread.
 pub fn start(inputs: Inputs) -> RenderTask {
-    let progress = Arc::new(Mutex::new(Progress { started: Some(Instant::now()), stage: "préparation".into(), ..Default::default() }));
+    let progress = Arc::new(Mutex::new(Progress { started: Some(Instant::now()), stage: t!("préparation", "preparing").into(), ..Default::default() }));
     let cancel = Arc::new(AtomicBool::new(false));
     let (p, c) = (progress.clone(), cancel.clone());
     let handle = std::thread::Builder::new()
@@ -150,7 +151,7 @@ fn run(inp: Inputs, progress: &Mutex<Progress>, cancel: &AtomicBool) -> Result<S
     shot.sort();
     let job = shot.job.clone();
     if shot.keys.is_empty() {
-        return Err("Le plan n'a aucune image clé.".into());
+        return Err(t!("Le plan n'a aucune image clé.", "The shot has no keyframe.").into());
     }
     let folder = if job.folder.is_empty() { std::env::temp_dir().join("motorsim_film") } else { PathBuf::from(&job.folder) };
     std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
@@ -193,7 +194,7 @@ fn run(inp: Inputs, progress: &Mutex<Progress>, cancel: &AtomicBool) -> Result<S
 
     for f in 0..n {
         if cancel.load(Ordering::Relaxed) {
-            return Err(format!("Rendu annulé après {f} images ({}).", folder.display()));
+            return Err(tf!("Rendu annulé après {f} images ({}).", "Render cancelled after {f} images ({}).", folder.display()));
         }
         set_stage(progress, f, "simulation");
         let t_film = f as f32 / job.fps.max(1) as f32;
@@ -201,7 +202,7 @@ fn run(inp: Inputs, progress: &Mutex<Progress>, cancel: &AtomicBool) -> Result<S
             st.model.command(&ModelCommand::Throttle(th as f64));
         }
         // Camera at mid-shutter (the camera itself is not blurred) [S].
-        let cam = shot.camera_at(t_film + 0.5 * exposure).ok_or("plan vide")?;
+        let cam = shot.camera_at(t_film + 0.5 * exposure).ok_or(t!("plan vide", "empty shot"))?;
         let mut frames = Vec::with_capacity(slices as usize);
         for s in 0..slices {
             let ts = t_film + exposure * (s as f32 + 0.5) / slices as f32;
@@ -212,7 +213,7 @@ fn run(inp: Inputs, progress: &Mutex<Progress>, cancel: &AtomicBool) -> Result<S
             }
             frames.push(scene.frame(&st.model.engine.snapshot(), &opts, &palette));
         }
-        set_stage(progress, f, "rendu");
+        set_stage(progress, f, t!("rendu", "rendering"));
         let out = if let Some(t) = &mut tracer {
             t.set_frames(&gpu, &frames);
             let mut done = 0;
@@ -224,18 +225,18 @@ fn run(inp: Inputs, progress: &Mutex<Progress>, cancel: &AtomicBool) -> Result<S
                 t.render(&gpu, size, &cam, &trace, k);
                 done += k;
             }
-            t.output().ok_or("pas d'image")?
+            t.output().ok_or(t!("pas d'image", "no image"))?
         } else {
             raster.as_mut().unwrap().render(&gpu, size, &cam, &frames[0], &settings)
         };
         out.save_png(&gpu, &folder.join(format!("frame_{f:05}.png")))?;
         st.advance_to((t_film + 1.0 / job.fps.max(1) as f32) as f64 * speed);
-        set_stage(progress, f + 1, "rendu");
+        set_stage(progress, f + 1, t!("rendu", "rendering"));
     }
 
     let mut audio = None;
     if !st.sound.is_empty() {
-        set_stage(progress, n, "son");
+        set_stage(progress, n, t!("son", "sound"));
         // One uniform gain to −1 dBFS peak; no other processing.
         let peak = st.sound.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
         let g = if peak > 0.0 { 0.891 / peak } else { 1.0 };
@@ -244,10 +245,10 @@ fn run(inp: Inputs, progress: &Mutex<Progress>, cancel: &AtomicBool) -> Result<S
         sim_audio::wav::write_mono_f32(&wav, &samples).map_err(|e| e.to_string())?;
         audio = Some(wav);
     }
-    set_stage(progress, n, "montage");
+    set_stage(progress, n, t!("montage", "editing"));
     match mux(&folder, job.fps, audio.as_deref()) {
-        Ok(film) => Ok(format!("Film : {}", film.display())),
-        Err(why) => Ok(format!("Images PNG{} dans {} ({why}).", if audio.is_some() { " et son WAV" } else { "" }, folder.display())),
+        Ok(film) => Ok(tf!("Film : {}", "Film: {}", film.display())),
+        Err(why) => Ok(tf!("Images PNG{} dans {} ({why}).", "PNG images{} in {} ({why}).", if audio.is_some() { t!(" et son WAV", " and WAV sound") } else { "" }, folder.display())),
     }
 }
 
@@ -257,7 +258,7 @@ fn mux(folder: &Path, fps: u32, audio: Option<&Path>) -> Result<PathBuf, String>
     probe.arg("-version");
     no_window(&mut probe);
     if !probe.output().map(|o| o.status.success()).unwrap_or(false) {
-        return Err("ffmpeg introuvable : pas de MP4".into());
+        return Err(t!("ffmpeg introuvable : pas de MP4", "ffmpeg not found: no MP4").into());
     }
     let film = folder.join("film.mp4");
     let mut cmd = std::process::Command::new("ffmpeg");
@@ -268,7 +269,7 @@ fn mux(folder: &Path, fps: u32, audio: Option<&Path>) -> Result<PathBuf, String>
     cmd.args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18"]).arg(&film);
     no_window(&mut cmd);
     let o = cmd.output().map_err(|e| e.to_string())?;
-    if o.status.success() { Ok(film) } else { Err(format!("ffmpeg : {}", String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("échec"))) }
+    if o.status.success() { Ok(film) } else { Err(tf!("ffmpeg : {}", "ffmpeg: {}", String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or(t!("échec", "failure")))) }
 }
 
 #[cfg(windows)]

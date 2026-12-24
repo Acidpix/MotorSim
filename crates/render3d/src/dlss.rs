@@ -4,6 +4,8 @@
 //! This software contains source code provided by NVIDIA Corporation only when built with that
 //! feature, under the NVIDIA RTX SDKs License.
 
+use sim_core::t;
+
 /// Share of the display resolution that is traced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum DlssQuality {
@@ -28,8 +30,8 @@ impl DlssQuality {
     pub fn label(self) -> &'static str {
         match self {
             DlssQuality::Native => "Native (DLAA)",
-            DlssQuality::Quality => "Qualité",
-            DlssQuality::Balanced => "Équilibré",
+            DlssQuality::Quality => t!("Qualité", "Quality"),
+            DlssQuality::Balanced => t!("Équilibré", "Balanced"),
             DlssQuality::Performance => "Performance",
             DlssQuality::UltraPerformance => "Ultra performance",
         }
@@ -69,6 +71,7 @@ pub struct Inputs<'a> {
 #[cfg(feature = "dlss")]
 mod imp {
     use super::{DlssQuality, Inputs};
+    use sim_core::{t, tf};
     use crate::gpu::Gpu;
     use dlss_wgpu::ray_reconstruction::{
         DlssRayReconstruction, DlssRayReconstructionDepthMode, DlssRayReconstructionRenderParameters, DlssRayReconstructionRoughnessMode, DlssRayReconstructionSpecularGuide,
@@ -94,9 +97,9 @@ mod imp {
     impl Reconstruction {
         pub fn new(gpu: &Gpu) -> Result<Reconstruction, String> {
             if !gpu.dlss {
-                return Err("DLSS Ray Reconstruction indisponible sur cette carte".into());
+                return Err(t!("DLSS Ray Reconstruction indisponible sur cette carte", "DLSS Ray Reconstruction unavailable on this card").into());
             }
-            Ok(Reconstruction { sdk: DlssSdk::new(PROJECT, gpu.device.clone()).map_err(|e| format!("DLSS : {e}"))?, context: None })
+            Ok(Reconstruction { sdk: DlssSdk::new(PROJECT, gpu.device.clone()).map_err(|e| tf!("DLSS : {e}", "DLSS: {e}"))?, context: None })
         }
 
         /// Resolution to trace for an image of `size`; `true` if the history was lost.
@@ -126,7 +129,7 @@ mod imp {
                 &gpu.device,
                 &gpu.queue,
             )
-            .map_err(|e| format!("DLSS : {e}"))?;
+            .map_err(|e| tf!("DLSS : {e}", "DLSS: {e}"))?;
             let r = c.render_resolution();
             self.context = Some((c, size, quality));
             Ok((r, true))
@@ -137,7 +140,7 @@ mod imp {
         }
 
         pub fn encode(&mut self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder, i: &Inputs) -> Result<wgpu::CommandBuffer, String> {
-            let (Some((c, _, _)), Some(adapter)) = (&mut self.context, &gpu.adapter) else { return Err("DLSS : non préparé".into()) };
+            let (Some((c, _, _)), Some(adapter)) = (&mut self.context, &gpu.adapter) else { return Err(t!("DLSS : non préparé", "DLSS: not prepared").into()) };
             c.render(
                 DlssRayReconstructionRenderParameters {
                     diffuse_albedo: i.diffuse,
@@ -165,7 +168,7 @@ mod imp {
                 enc,
                 adapter,
             )
-            .map_err(|e| format!("DLSS : {e}"))
+            .map_err(|e| tf!("DLSS : {e}", "DLSS: {e}"))
         }
     }
 }
@@ -173,6 +176,7 @@ mod imp {
 #[cfg(not(feature = "dlss"))]
 mod imp {
     use super::{DlssQuality, Inputs};
+    use sim_core::t;
     use crate::gpu::Gpu;
 
     /// Stand-in of a build without the NVIDIA SDK: never available.
@@ -180,7 +184,7 @@ mod imp {
 
     impl Reconstruction {
         pub fn new(_: &Gpu) -> Result<Reconstruction, String> {
-            Err("Compilé sans DLSS".into())
+            Err(t!("Compilé sans DLSS", "Built without DLSS").into())
         }
         pub fn prepare(&mut self, _: &Gpu, _: [u32; 2], _: DlssQuality) -> Result<([u32; 2], bool), String> {
             match *self {}

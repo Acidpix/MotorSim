@@ -1,5 +1,6 @@
 //! Central tabs: engine views, cycle plots, bench, sound (architecture §9).
 
+use sim_core::{t, tf};
 use eframe::egui;
 
 use crate::bench::{self, Bench, ConvergenceJob};
@@ -9,25 +10,25 @@ use crate::{App, plots};
 impl App {
     pub(crate) fn tab_engine(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label("Couleur des gaz :");
-            ui.selectable_value(&mut self.view.color_by, ColorBy::Temperature, "température");
-            ui.selectable_value(&mut self.view.color_by, ColorBy::Pressure, "pression");
+            ui.label(t!("Couleur des gaz :", "Gas colour:"));
+            ui.selectable_value(&mut self.view.color_by, ColorBy::Temperature, t!("température", "temperature"));
+            ui.selectable_value(&mut self.view.color_by, ColorBy::Pressure, t!("pression", "pressure"));
             ui.selectable_value(&mut self.view.color_by, ColorBy::Composition, "composition");
-            ui.checkbox(&mut self.view.wall_temperatures, "parois en température");
+            ui.checkbox(&mut self.view.wall_temperatures, t!("parois en température", "walls by temperature"));
         });
         let (Some(h), Some(t)) = (&self.host, &self.telemetry) else {
-            ui.label("En attente de la simulation…");
+            ui.label(t!("En attente de la simulation…", "Waiting for the simulation…"));
             return;
         };
         let (geom, snap, opts) = (&h.geometry, &t.snapshot, &self.view);
         let mut focus = None;
         if snap.cylinders.len() > 1 {
             ui.horizontal(|ui| {
-                ui.label("Cylindre affiché :");
+                ui.label(t!("Cylindre affiché :", "Displayed cylinder:"));
                 for c in 0..snap.cylinders.len() {
                     if ui
                         .selectable_label(snap.focus == c, format!("{}", c + 1))
-                        .on_hover_text("Coupe, culasse et courbes du cycle de ce cylindre")
+                        .on_hover_text(t!("Coupe, culasse et courbes du cycle de ce cylindre", "Section, head and cycle curves of this cylinder"))
                         .clicked()
                     {
                         focus = Some(c);
@@ -49,7 +50,7 @@ impl App {
     #[allow(dead_code)]
     pub(crate) fn tab_cycle(&mut self, ui: &mut egui::Ui) {
         let Some(t) = &self.telemetry else {
-            ui.label("En attente de la simulation…");
+            ui.label(t!("En attente de la simulation…", "Waiting for the simulation…"));
             return;
         };
         let trace: &[_] = &t.trace;
@@ -71,22 +72,22 @@ impl App {
         let running = self.bench.as_ref().is_some_and(Bench::is_running);
         ui.horizontal_wrapped(|ui| {
             let (a, b, c) = &mut self.bench_rpm;
-            ui.label("De");
-            ui.add(egui::DragValue::new(a).range(500.0..=20000.0).speed(50.0).suffix(" tr/min"));
-            ui.label("à");
-            ui.add(egui::DragValue::new(b).range(500.0..=20000.0).speed(50.0).suffix(" tr/min"));
-            ui.label("pas");
-            ui.add(egui::DragValue::new(c).range(50.0..=5000.0).speed(10.0).suffix(" tr/min"));
-            ui.checkbox(&mut self.bench_best_advance, "avance optimale");
-            ui.checkbox(&mut self.bench_precision, "mode précision (lent)")
-                .on_hover_text("Chaque point est calculé avec le profil précision (192 kHz, mailles × 0,5, parois à 0,1 ms), environ 16 fois plus long.");
+            ui.label(t!("De", "From"));
+            ui.add(egui::DragValue::new(a).range(500.0..=20000.0).speed(50.0).suffix(t!(" tr/min", " rpm")));
+            ui.label(t!("à", "to"));
+            ui.add(egui::DragValue::new(b).range(500.0..=20000.0).speed(50.0).suffix(t!(" tr/min", " rpm")));
+            ui.label(t!("pas", "step"));
+            ui.add(egui::DragValue::new(c).range(50.0..=5000.0).speed(10.0).suffix(t!(" tr/min", " rpm")));
+            ui.checkbox(&mut self.bench_best_advance, t!("avance optimale", "optimal advance"));
+            ui.checkbox(&mut self.bench_precision, t!("mode précision (lent)", "precision mode (slow)"))
+                .on_hover_text(t!("Chaque point est calculé avec le profil précision (192 kHz, mailles × 0,5, parois à 0,1 ms), environ 16 fois plus long.", "Every point is computed with the precision profile (192 kHz, cells × 0.5, walls at 0.1 ms), about 16 times longer."));
             if running {
-                if ui.button("Annuler").clicked() {
+                if ui.button(t!("Annuler", "Cancel")).clicked() {
                     if let Some(bn) = &mut self.bench {
                         bn.cancel();
                     }
                 }
-            } else if ui.button("Lancer le balayage").clicked() {
+            } else if ui.button(t!("Lancer le balayage", "Start the sweep")).clicked() {
                 let (lo, hi, step) = self.bench_rpm;
                 let mut rpms = Vec::new();
                 let mut r = lo.min(hi);
@@ -102,11 +103,11 @@ impl App {
                 self.bench = Some(Bench::start(cfg, rpms, self.bench_best_advance));
                 self.bench_msg = None;
             }
-            if ui.add_enabled(!self.bench_points.is_empty(), egui::Button::new("Exporter CSV")).clicked() {
-                if let (Some(path), Some(bn)) = (rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name("banc.csv").save_file(), &self.bench) {
+            if ui.add_enabled(!self.bench_points.is_empty(), egui::Button::new(t!("Exporter CSV", "Export CSV"))).clicked() {
+                if let (Some(path), Some(bn)) = (rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name(t!("banc.csv", "dyno.csv")).save_file(), &self.bench) {
                     self.bench_msg = Some(match bn.export_csv(&path) {
-                        Ok(()) => format!("Exporté : {}", path.display()),
-                        Err(e) => format!("Échec de l'export : {e}"),
+                        Ok(()) => tf!("Exporté : {}", "Exported: {}", path.display()),
+                        Err(e) => tf!("Échec de l'export : {e}", "Export failed: {e}"),
                     });
                 }
             }
@@ -119,24 +120,24 @@ impl App {
         }
         bench::bench_plots(ui, &self.bench_points);
         ui.separator();
-        egui::CollapsingHeader::new("Étude de convergence (erreur de discrétisation)").default_open(false).show(ui, |ui| {
+        egui::CollapsingHeader::new(t!("Étude de convergence (erreur de discrétisation)", "Convergence study (discretisation error)")).default_open(false).show(ui, |ui| {
             if let Some(job) = &mut self.conv {
                 job.poll();
             }
             let running = self.conv.as_ref().is_some_and(ConvergenceJob::is_running);
             ui.horizontal(|ui| {
-                ui.label("Régime");
-                ui.add(egui::DragValue::new(&mut self.conv_rpm).range(500.0..=20000.0).speed(50.0).suffix(" tr/min"));
+                ui.label(t!("Régime", "Speed"));
+                ui.add(egui::DragValue::new(&mut self.conv_rpm).range(500.0..=20000.0).speed(50.0).suffix(t!(" tr/min", " rpm")));
                 if running {
                     ui.spinner();
-                    if ui.button("Annuler").clicked() {
+                    if ui.button(t!("Annuler", "Cancel")).clicked() {
                         if let Some(j) = &self.conv {
                             j.cancel();
                         }
                     }
                 } else if ui
-                    .button("Lancer")
-                    .on_hover_text("Calcule le point (pleine charge, régime thermique établi) à 192, 96 et 48 kHz avec des mailles × 0,5, × 1 et × 2, et estime l'erreur de discrétisation de chaque grandeur.")
+                    .button(t!("Lancer", "Start"))
+                    .on_hover_text(t!("Calcule le point (pleine charge, régime thermique établi) à 192, 96 et 48 kHz avec des mailles × 0,5, × 1 et × 2, et estime l'erreur de discrétisation de chaque grandeur.", "Computes the point (full load, settled temperatures) at 192, 96 and 48 kHz with cells × 0.5, × 1 and × 2, and estimates the discretisation error of every quantity."))
                     .clicked()
                 {
                     self.conv = Some(ConvergenceJob::start(self.cfg.clone(), self.conv_rpm));
@@ -157,7 +158,7 @@ impl App {
         let mut new_listener = None;
         if let Some(h) = &self.host {
             ui.horizontal(|ui| {
-                ui.label("Point d'écoute");
+                ui.label(t!("Point d'écoute", "Listening point"));
                 egui::ComboBox::from_id_salt("listener").selected_text(self.listener.label()).show_ui(ui, |ui| {
                     for l in crate::host::Listener::ALL {
                         if ui.selectable_label(self.listener == l, l.label()).clicked() && l != self.listener {
@@ -167,22 +168,21 @@ impl App {
                 });
             })
             .response
-            .on_hover_text("Le son est calculé pour ce point : distances, retards de propagation et réflexion sur le sol.");
+            .on_hover_text(t!("Le son est calculé pour ce point : distances, retards de propagation et réflexion sur le sol.", "The sound is computed for this point: distances, propagation delays and reflection on the ground."));
             if ui
-                .checkbox(&mut self.auto_level, "Normalisation automatique (non physique)")
-                .on_hover_text("Gain global lent qui ramène le niveau crête vers −6 dBFS, plus un limiteur doux. L'équilibre entre pistes et le spectre restent ceux de la simulation. Désactivée : niveau étalonné (200 Pa = pleine échelle).")
+                .checkbox(&mut self.auto_level, t!("Normalisation automatique (non physique)", "Automatic normalisation (not physical)"))
+                .on_hover_text(t!("Gain global lent qui ramène le niveau crête vers −6 dBFS, plus un limiteur doux. L'équilibre entre pistes et le spectre restent ceux de la simulation. Désactivée : niveau étalonné (200 Pa = pleine échelle).", "Slow overall gain that brings the peak level to about −6 dBFS, plus a soft limiter. The balance between tracks and the spectrum stay those of the simulation. Off: calibrated level (200 Pa = full scale)."))
                 .changed()
             {
                 h.runtime.set_auto_level(self.auto_level);
             }
             if self.auto_level {
-                ui.label(format!(
-                    "Gain appliqué : {:+.1} dB",
+                ui.label(tf!("Gain appliqué : {:+.1} dB", "Applied gain: {:+.1} dB",
                     h.runtime.auto_gain_db()
                 ));
             }
             if ui
-                .add(egui::Slider::new(&mut self.master, 0.0..=2.0).text("Volume général"))
+                .add(egui::Slider::new(&mut self.master, 0.0..=2.0).text(t!("Volume général", "Master volume")))
                 .changed()
             {
                 h.runtime.set_master_gain(self.master);
@@ -203,7 +203,7 @@ impl App {
                     if ui.add(egui::Slider::new(g, 0.0..=2.0)).changed() {
                         h.runtime.set_track_gain(i, *g);
                     }
-                    if ui.toggle_value(m, "Muet").changed() {
+                    if ui.toggle_value(m, t!("Muet", "Mute")).changed() {
                         h.runtime.set_track_mute(i, *m);
                     }
                     if ui.toggle_value(s, "Solo").changed() {
@@ -266,19 +266,19 @@ pub(crate) fn cylinder_strip(ui: &mut egui::Ui, snap: &sim_core::engine::snapsho
         painter.rect_filled(bar, 2.0, col);
         let a = cy.angle_atdc_deg;
         let stroke = if (-360.0..-180.0).contains(&a) {
-            "admission"
+            t!("admission", "intake")
         } else if (-180.0..0.0).contains(&a) {
             "compression"
         } else if (0.0..180.0).contains(&a) {
-            "détente"
+            t!("détente", "expansion")
         } else {
-            "échappement"
+            t!("échappement", "exhaust")
         };
         let txt = crate::theme::text();
         painter.text(
             r.min + egui::vec2(20.0, 4.0),
             egui::Align2::LEFT_TOP,
-            format!("Cyl. {}", c + 1),
+            tf!("Cyl. {}", "Cyl. {}", c + 1),
             egui::FontId::proportional(13.0),
             txt,
         );

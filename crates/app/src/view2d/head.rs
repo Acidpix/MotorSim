@@ -1,5 +1,6 @@
 //! Head seen from below: valves, plugs and flame fronts.
 
+use sim_core::t;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Sense, Stroke, Vec2};
 
 use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot};
@@ -53,6 +54,6 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot) {
             fill_poly(&painter, clip_convex(&disc, &bore), col, Stroke::new(1.5_f32, Color32::from_rgb(255, 235, 160)));
         }
     }
-    painter.text(rect.left_center() + Vec2::new(4.0, 0.0), Align2::LEFT_CENTER, "ADM", FontId::proportional(11.0), Color32::from_rgb(110, 180, 255));
-    painter.text(rect.right_center() - Vec2::new(4.0, 0.0), Align2::RIGHT_CENTER, "ECH", FontId::proportional(11.0), Color32::from_rgb(255, 120, 90));
+    painter.text(rect.left_center() + Vec2::new(4.0, 0.0), Align2::LEFT_CENTER, t!("ADM", "INT"), FontId::proportional(11.0), Color32::from_rgb(110, 180, 255));
+    painter.text(rect.right_center() - Vec2::new(4.0, 0.0), Align2::RIGHT_CENTER, t!("ECH", "EXH"), FontId::proportional(11.0), Color32::from_rgb(255, 120, 90));
 }

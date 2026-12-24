@@ -3,6 +3,7 @@
 //! (MIT licence, crate `egui-phosphor`). The digits of the bundled Inter files all have the same width
 //! (`tools/tabular_digits.py`), so that live numbers do not move their neighbours.
 
+use sim_core::t;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle};
@@ -84,20 +85,20 @@ impl Slot {
     /// Label on the Couleurs page.
     pub fn label(self) -> &'static str {
         match self {
-            Slot::Bg => "Fond de la fenêtre",
-            Slot::Card => "Cartes",
-            Slot::Raised => "Boutons et champs",
-            Slot::Line => "Bordures et filets",
-            Slot::Accent => "Accent (sélection, puissance)",
-            Slot::Accent2 => "Seconde courbe (couple)",
-            Slot::Text => "Texte",
-            Slot::Muted => "Texte secondaire",
-            Slot::Good => "Marche, troisième courbe",
-            Slot::Warn => "Avertissement",
-            Slot::Bad => "Erreur, zone rouge",
-            Slot::SheetBg => "Planche : fond",
-            Slot::SheetInk => "Planche : tracé",
-            Slot::SheetHot => "Planche : mise en évidence",
+            Slot::Bg => t!("Fond de la fenêtre", "Window background"),
+            Slot::Card => t!("Cartes", "Cards"),
+            Slot::Raised => t!("Boutons et champs", "Buttons and fields"),
+            Slot::Line => t!("Bordures et filets", "Borders and rules"),
+            Slot::Accent => t!("Accent (sélection, puissance)", "Accent (selection, power)"),
+            Slot::Accent2 => t!("Seconde courbe (couple)", "Second curve (torque)"),
+            Slot::Text => t!("Texte", "Text"),
+            Slot::Muted => t!("Texte secondaire", "Secondary text"),
+            Slot::Good => t!("Marche, troisième courbe", "Running, third curve"),
+            Slot::Warn => t!("Avertissement", "Warning"),
+            Slot::Bad => t!("Erreur, zone rouge", "Error, red zone"),
+            Slot::SheetBg => t!("Planche : fond", "Sheet: background"),
+            Slot::SheetInk => t!("Planche : tracé", "Sheet: lines"),
+            Slot::SheetHot => t!("Planche : mise en évidence", "Sheet: highlight"),
         }
     }
 }
@@ -113,12 +114,12 @@ impl Default for Colors {
 }
 
 /// Ready-made colour sets.
-pub const THEMES: [(&str, Colors); 5] = [
-    ("Bleu nuit", Colors([[10, 15, 26], [17, 24, 39], [27, 37, 58], [38, 50, 74], [56, 150, 255], [255, 92, 92], [226, 232, 242], [140, 154, 178], [70, 210, 120], [255, 190, 70], [255, 95, 95], [9, 30, 62], [150, 208, 255], [255, 196, 82]])),
-    ("Graphite", Colors([[18, 18, 20], [28, 28, 31], [42, 42, 47], [58, 58, 64], [92, 168, 255], [255, 110, 90], [232, 232, 235], [156, 156, 164], [95, 205, 125], [250, 190, 80], [255, 95, 95], [24, 28, 34], [196, 206, 220], [255, 196, 82]])),
-    ("Atelier", Colors([[20, 16, 13], [31, 25, 21], [48, 39, 32], [68, 55, 45], [255, 150, 50], [90, 190, 235], [242, 234, 224], [176, 160, 143], [140, 200, 95], [255, 205, 80], [255, 95, 80], [36, 26, 18], [245, 205, 160], [120, 215, 255]])),
-    ("Vert banc d'essai", Colors([[8, 17, 14], [14, 27, 23], [23, 42, 36], [34, 60, 52], [45, 212, 160], [255, 130, 90], [224, 240, 234], [134, 164, 153], [130, 215, 90], [250, 200, 80], [255, 100, 95], [6, 38, 32], [150, 235, 210], [255, 206, 90]])),
-    ("Clair", Colors([[222, 227, 234], [246, 248, 251], [224, 230, 239], [196, 205, 218], [20, 105, 215], [205, 50, 50], [24, 32, 46], [88, 101, 122], [22, 140, 70], [180, 105, 0], [200, 40, 40], [235, 242, 252], [28, 74, 140], [200, 85, 0]])),
+pub const THEMES: [([&str; 2], Colors); 5] = [
+    (["Bleu nuit", "Midnight blue"], Colors([[10, 15, 26], [17, 24, 39], [27, 37, 58], [38, 50, 74], [56, 150, 255], [255, 92, 92], [226, 232, 242], [140, 154, 178], [70, 210, 120], [255, 190, 70], [255, 95, 95], [9, 30, 62], [150, 208, 255], [255, 196, 82]])),
+    (["Graphite", "Graphite"], Colors([[18, 18, 20], [28, 28, 31], [42, 42, 47], [58, 58, 64], [92, 168, 255], [255, 110, 90], [232, 232, 235], [156, 156, 164], [95, 205, 125], [250, 190, 80], [255, 95, 95], [24, 28, 34], [196, 206, 220], [255, 196, 82]])),
+    (["Atelier", "Workshop"], Colors([[20, 16, 13], [31, 25, 21], [48, 39, 32], [68, 55, 45], [255, 150, 50], [90, 190, 235], [242, 234, 224], [176, 160, 143], [140, 200, 95], [255, 205, 80], [255, 95, 80], [36, 26, 18], [245, 205, 160], [120, 215, 255]])),
+    (["Vert banc d'essai", "Test-bench green"], Colors([[8, 17, 14], [14, 27, 23], [23, 42, 36], [34, 60, 52], [45, 212, 160], [255, 130, 90], [224, 240, 234], [134, 164, 153], [130, 215, 90], [250, 200, 80], [255, 100, 95], [6, 38, 32], [150, 235, 210], [255, 206, 90]])),
+    (["Clair", "Light"], Colors([[222, 227, 234], [246, 248, 251], [224, 230, 239], [196, 205, 218], [20, 105, 215], [205, 50, 50], [24, 32, 46], [88, 101, 122], [22, 140, 70], [180, 105, 0], [200, 40, 40], [235, 242, 252], [28, 74, 140], [200, 85, 0]])),
 ];
 
 /// Current colours, read by the accessors below (0x00RRGGBB; set by [`set_colors`]).

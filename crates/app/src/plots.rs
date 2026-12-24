@@ -1,5 +1,6 @@
 //! Cycle plots (architecture §9). Owner: bench/plots agent.
 
+use sim_core::t;
 use std::ops::RangeInclusive;
 
 use eframe::egui::{self, Color32};
@@ -60,7 +61,7 @@ pub fn pv(ui: &mut egui::Ui, trace: &[TracePoint], current: Option<(f64, f64)>) 
         ui.memory_mut(|m| m.data.insert_persisted(id, log));
     }
     if trace.is_empty() {
-        ui.label("no cycle recorded yet");
+        ui.label(t!("aucun cycle enregistré", "no cycle recorded yet"));
         return;
     }
     let map = |v_m3: f64, p_pa: f64| -> [f64; 2] {
@@ -86,7 +87,7 @@ pub fn pv(ui: &mut egui::Ui, trace: &[TracePoint], current: Option<(f64, f64)>) 
         if let Some((v, p)) = current {
             let m = map(v, p);
             pui.points(
-                Points::new("now", PlotPoints::from(vec![m]))
+                Points::new(t!("maintenant", "now"), PlotPoints::from(vec![m]))
                     .color(RED)
                     .radius(5.0_f32)
                     .shape(MarkerShape::Circle),
@@ -98,7 +99,7 @@ pub fn pv(ui: &mut egui::Ui, trace: &[TracePoint], current: Option<(f64, f64)>) 
 /// Pressure versus crank angle, current angle marked.
 pub fn p_theta(ui: &mut egui::Ui, trace: &[TracePoint], current_angle: Option<f64>) {
     if trace.is_empty() {
-        ui.label("no cycle recorded yet");
+        ui.label(t!("aucun cycle enregistré", "no cycle recorded yet"));
         return;
     }
     let total = ui.available_height().max(240.0);
@@ -108,7 +109,7 @@ pub fn p_theta(ui: &mut egui::Ui, trace: &[TracePoint], current_angle: Option<f6
     Plot::new("ptheta_p")
         .y_axis_min_width(42.0)
         .height(total * 0.62)
-        .x_axis_label("° ATDC")
+        .x_axis_label(t!("° ap. PMH", "° ATDC"))
         .y_axis_label("p (bar)")
         .include_x(-360.0)
         .include_x(360.0)
@@ -122,8 +123,8 @@ pub fn p_theta(ui: &mut egui::Ui, trace: &[TracePoint], current_angle: Option<f6
     Plot::new("ptheta_xb")
         .y_axis_min_width(42.0)
         .height(total * 0.3)
-        .x_axis_label("° ATDC")
-        .y_axis_label("burned fraction")
+        .x_axis_label(t!("° ap. PMH", "° ATDC"))
+        .y_axis_label(t!("fraction brûlée", "burned fraction"))
         .include_x(-360.0)
         .include_x(360.0)
         .include_y(0.0)
@@ -140,7 +141,7 @@ pub fn p_theta(ui: &mut egui::Ui, trace: &[TracePoint], current_angle: Option<f6
 /// Valve lifts and mass flows versus crank angle.
 pub fn flows(ui: &mut egui::Ui, trace: &[TracePoint]) {
     if trace.is_empty() {
-        ui.label("no cycle recorded yet");
+        ui.label(t!("aucun cycle enregistré", "no cycle recorded yet"));
         return;
     }
     let total = ui.available_height().max(240.0);
@@ -151,22 +152,22 @@ pub fn flows(ui: &mut egui::Ui, trace: &[TracePoint]) {
     Plot::new("flows_lift")
         .y_axis_min_width(42.0)
         .height(total * 0.45)
-        .y_axis_label("valve lift (mm)")
+        .y_axis_label(t!("levée des soupapes (mm)", "valve lift (mm)"))
         .legend(Legend::default())
         .link_axis(link, [true, false])
         .show(ui, |pui| {
-            pui.line(line("intake", series(&|t| t.lift_intake * 1e3), GREEN));
-            pui.line(line("exhaust", series(&|t| t.lift_exhaust * 1e3), RED));
+            pui.line(line(t!("admission", "intake"), series(&|t| t.lift_intake * 1e3), GREEN));
+            pui.line(line(t!("échappement", "exhaust"), series(&|t| t.lift_exhaust * 1e3), RED));
         });
     Plot::new("flows_mdot")
         .y_axis_min_width(42.0)
         .height(total * 0.45)
-        .x_axis_label("° ATDC")
-        .y_axis_label("mass flow (g/s)")
+        .x_axis_label(t!("° ap. PMH", "° ATDC"))
+        .y_axis_label(t!("débit massique (g/s)", "mass flow (g/s)"))
         .legend(Legend::default())
         .link_axis(link, [true, false])
         .show(ui, |pui| {
-            pui.line(line("intake", series(&|t| t.mdot_intake * 1e3), GREEN));
-            pui.line(line("exhaust", series(&|t| t.mdot_exhaust * 1e3), RED));
+            pui.line(line(t!("admission", "intake"), series(&|t| t.mdot_intake * 1e3), GREEN));
+            pui.line(line(t!("échappement", "exhaust"), series(&|t| t.mdot_exhaust * 1e3), RED));
         });
 }

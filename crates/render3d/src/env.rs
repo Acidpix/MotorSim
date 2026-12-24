@@ -4,6 +4,7 @@
 //! Mapping (z up): texel column `u = φ / 2π` (azimuth from +x towards +y), row `v = θ / π` (polar
 //! angle from +z, row 0 at the zenith).
 
+use sim_core::{t, tf};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::{PI, TAU};
 use std::path::Path;
@@ -73,22 +74,22 @@ impl EnvPreset {
     /// French label.
     pub fn label(self) -> &'static str {
         match self {
-            EnvPreset::Studio => "Studio gris",
-            EnvPreset::DarkCell => "Cellule d'essai sombre",
-            EnvPreset::Overcast => "Ciel couvert",
-            EnvPreset::BlackSoftboxes => "Noir – boîtes à lumière",
-            EnvPreset::BlackRim => "Noir – contre-jour",
-            EnvPreset::BlackNeon => "Noir – néons",
-            EnvPreset::BlackSpot => "Noir – projecteur",
-            EnvPreset::BlackTwoTone => "Noir – bicolore",
-            EnvPreset::Dark => "Noir total (incandescence seule)",
-            EnvPreset::PhotoUmbrella => "Photo – studio noir, parapluie",
-            EnvPreset::PhotoReflector => "Photo – studio noir, réflecteur",
-            EnvPreset::PhotoSingleLamp => "Photo – studio noir, une lampe",
-            EnvPreset::PhotoCanopy => "Photo – studio noir, grand diffuseur",
-            EnvPreset::PhotoWhiteStudio => "Photo – studio blanc",
-            EnvPreset::PhotoStrips => "Photo – studio gris, bandes",
-            EnvPreset::PhotoMachineShop => "Photo – atelier d'usinage",
+            EnvPreset::Studio => t!("Studio gris", "Grey studio"),
+            EnvPreset::DarkCell => t!("Cellule d'essai sombre", "Dark test cell"),
+            EnvPreset::Overcast => t!("Ciel couvert", "Overcast sky"),
+            EnvPreset::BlackSoftboxes => t!("Noir – boîtes à lumière", "Black – softboxes"),
+            EnvPreset::BlackRim => t!("Noir – contre-jour", "Black – backlight"),
+            EnvPreset::BlackNeon => t!("Noir – néons", "Black – neon tubes"),
+            EnvPreset::BlackSpot => t!("Noir – projecteur", "Black – spotlight"),
+            EnvPreset::BlackTwoTone => t!("Noir – bicolore", "Black – two colours"),
+            EnvPreset::Dark => t!("Noir total (incandescence seule)", "Total black (incandescence only)"),
+            EnvPreset::PhotoUmbrella => t!("Photo – studio noir, parapluie", "Photo – black studio, umbrella"),
+            EnvPreset::PhotoReflector => t!("Photo – studio noir, réflecteur", "Photo – black studio, reflector"),
+            EnvPreset::PhotoSingleLamp => t!("Photo – studio noir, une lampe", "Photo – black studio, one lamp"),
+            EnvPreset::PhotoCanopy => t!("Photo – studio noir, grand diffuseur", "Photo – black studio, large diffuser"),
+            EnvPreset::PhotoWhiteStudio => t!("Photo – studio blanc", "Photo – white studio"),
+            EnvPreset::PhotoStrips => t!("Photo – studio gris, bandes", "Photo – grey studio, strips"),
+            EnvPreset::PhotoMachineShop => t!("Photo – atelier d'usinage", "Photo – machine shop"),
             EnvPreset::PhotoGarage => "Photo – garage",
         }
     }
@@ -251,7 +252,7 @@ impl EnvMap {
     pub fn load(path: &Path, scale: f32) -> Result<EnvMap, String> {
         let img = image::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
         if img.width() < 2 || img.height() < 1 {
-            return Err(format!("{}: image vide", path.display()));
+            return Err(tf!("{} : image vide", "{}: image vide", path.display()));
         }
         Ok(EnvMap::from_image(&img, scale))
     }

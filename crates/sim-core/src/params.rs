@@ -10,6 +10,7 @@
 //!   on it, e.g. the slider-crank for the bore, the head layout for valve counts);
 //! - [`apply_hot`] applies a [`ApplyKind::Hot`] parameter to a running engine without rebuilding it.
 
+use crate::{t, tf};
 use crate::engine::config::EngineConfig;
 use crate::engine::Engine;
 use crate::kinematics::SliderCrank;
@@ -30,9 +31,9 @@ pub enum ApplyKind {
 pub struct ParamSpec {
     /// Identifier (dotted path, same as the preset key where one exists).
     pub id: String,
-    /// Group shown as a collapsible section in the UI (user-facing text, French).
+    /// Group of the UI: a stable key, shown through [`group_label`].
     pub group: &'static str,
-    /// Short label (user-facing text, French).
+    /// Short label, in the current language.
     pub label: String,
     /// Display unit.
     pub unit: &'static str,
@@ -46,7 +47,7 @@ pub struct ParamSpec {
     pub max: f64,
     /// Integer-valued parameter (counts).
     pub integer: bool,
-    /// Tooltip.
+    /// Tooltip, in the current language.
     pub tooltip: String,
     /// How a change is applied.
     pub apply: ApplyKind,
@@ -67,6 +68,26 @@ impl ParamSpec {
     /// Display → SI.
     pub fn from_display(&self, d: f64) -> f64 {
         (d - self.display_offset) / self.display_scale
+    }
+}
+
+/// Text shown for a group.
+pub fn group_label(group: &str) -> &str {
+    if crate::lang::Lang::current() == crate::lang::Lang::Fr {
+        return group;
+    }
+    match group {
+        "Carburant" => "Fuel",
+        "Allumage" => "Ignition",
+        "Démarreur" => "Starter",
+        "Géométrie" => "Geometry",
+        "Distribution" => "Valve gear",
+        "Inertie" => "Inertia",
+        "Thermique" => "Thermal",
+        "Conduits" => "Ducts",
+        "Deux temps" => "Two-stroke",
+        // Simulation, Turbo, Diesel.
+        other => other,
     }
 }
 
@@ -98,46 +119,46 @@ fn count(id: &str, group: &'static str, label: &str, min: f64, max: f64, tooltip
 pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
     use ApplyKind::{Hot, Rebuild};
     let mut r = vec![
-        p("controls.throttle", "Carburant", "Papillon", "%", 100.0, 0.0, 1.0, Hot, "Ouverture commandée du papillon."),
-        p("controls.idle_throttle", "Carburant", "Butée de ralenti", "%", 100.0, 0.0, 0.3, Hot, "Ouverture laissée par la vis de butée quand le papillon est relâché."),
-        p("ignition.advance", "Allumage", "Avance", "° av. PMH", DEG, (-10f64).to_radians(), 60f64.to_radians(), Hot, "Avance à l'allumage au-dessus du régime d'avance complète."),
-        p("ignition.cranking_advance", "Allumage", "Avance au démarrage", "° av. PMH", DEG, (-10f64).to_radians(), 30f64.to_radians(), Hot, "Avance pendant le lancement et à bas régime."),
-        p("ignition.rev_limit", "Allumage", "Limiteur de régime", "tr/min", RPM, 1000.0 / RPM, 20_000.0 / RPM, Hot, "L'allumage est coupé au-dessus de ce régime."),
-        count("ignition.n_plugs", "Allumage", "Bougies par cylindre", 1.0, 4.0, "Plus de bougies : plus de fronts de flamme, combustion plus rapide, moins de cliquetis."),
-        p("ignition.cyclic_variability", "Allumage", "Dispersion cycle à cycle", "σ ln u′", 1.0, 0.0, 0.5, Hot, "Variation aléatoire de la turbulence d'un cycle à l'autre [SE]."),
-        p("mixture.octane", "Carburant", "Indice d'octane", "", 1.0, 70.0, 110.0, Hot, "Résistance au cliquetis (délai de Douaud-Eyzat)."),
-        p("mixture.phi", "Carburant", "Richesse", "", 1.0, 0.6, 1.6, Rebuild, "Rapport carburant/air divisé par la stœchiométrie (1 = stœchiométrique, > 1 riche). Mélange préparé : richesse de la charge. Injection : cible du calculateur. Carburateur : sans effet (les gicleurs fixent le mélange)."),
-        ParamSpec { apply: Hot, ..count("mixture.misfire", "Carburant", "Ratés hors limites d'inflammabilité (0/1)", 0.0, 1.0, "Une charge hors des limites d'inflammabilité (iso-octane : 1,1 à 6,0 % en volume, soit une richesse de 0,66 à 3,8 ; fiche ICSC 0496) n'est pas allumée par l'étincelle : raté, la charge part imbrûlée à l'échappement [SE].") },
-        ParamSpec { apply: Hot, ..count("mixture.duct_combustion", "Carburant", "Combustion dans les conduits (0/1)", 0.0, 1.0, "Retours de flamme à l'admission et pétarades à l'échappement : auto-inflammation (délai ajusté sur les mesures de tube à choc de Stanford) et fronts de flamme qui suivent un mélange inflammable dans les conduits [SE].") },
-        p("starter.free_speed", "Démarreur", "Vitesse du démarreur (à vide)", "tr/min", RPM, 50.0 / RPM, 1500.0 / RPM, Hot, "Vitesse de lancement à vide, ramenée au vilebrequin."),
-        p("starter.stall_torque", "Démarreur", "Couple au calage", "N·m", 1.0, 5.0, 400.0, Hot, "Couple du démarreur au vilebrequin à l'arrêt."),
-        p("starter.battery_voltage", "Démarreur", "Tension batterie", "V", 1.0, 6.0, 14.5, Hot, "Tension à vide : une batterie faible lance moins vite."),
-        p("starter.decompressor_lift", "Démarreur", "Levée du décompresseur", "mm", 1e3, 0.0, 3e-3, Hot, "Levée de soupape d'échappement pendant la compression à bas régime (0 = sans décompresseur)."),
-        p("geometry.bore", "Géométrie", "Alésage", "mm", 1e3, 40e-3, 140e-3, Rebuild, "Diamètre du cylindre."),
-        p("geometry.stroke", "Géométrie", "Course", "mm", 1e3, 30e-3, 140e-3, Rebuild, "Course du piston."),
-        p("geometry.rod_length", "Géométrie", "Longueur de bielle", "mm", 1e3, 60e-3, 300e-3, Rebuild, "Entraxe de la bielle."),
-        p("geometry.compression_ratio", "Géométrie", "Taux de compression", "", 1.0, 6.0, 16.0, Rebuild, "(V_d + V_c)/V_c."),
-        count("valves.n_intake", "Distribution", "Soupapes d'admission", 1.0, 5.0, "Soupapes d'admission par cylindre."),
-        count("valves.n_exhaust", "Distribution", "Soupapes d'échappement", 1.0, 4.0, "Soupapes d'échappement par cylindre."),
-        p("valves.intake_diameter", "Distribution", "Diamètre soupape adm.", "mm", 1e3, 10e-3, 70e-3, Rebuild, "Diamètre de tête des soupapes d'admission. Les soupapes et les bougies restent en place tant que les ponts minimaux tiennent, sinon la culasse est réagencée. La masse des soupapes ne change pas."),
-        p("valves.exhaust_diameter", "Distribution", "Diamètre soupape éch.", "mm", 1e3, 10e-3, 70e-3, Rebuild, "Diamètre de tête des soupapes d'échappement. Les soupapes et les bougies restent en place tant que les ponts minimaux tiennent, sinon la culasse est réagencée. La masse des soupapes ne change pas."),
-        p("valves.intake_opening", "Distribution", "Début came admission", "°", DEG, 0.0, 720f64.to_radians(), Hot, "Angle (0 = PMH combustion) où commence la came d'admission, rampes comprises."),
-        p("valves.intake_duration", "Distribution", "Durée admission", "°", DEG, 120f64.to_radians(), 360f64.to_radians(), Hot, "Durée de la came d'admission, rampes comprises."),
-        p("valves.intake_max_lift", "Distribution", "Levée admission", "mm", 1e3, 2e-3, 16e-3, Hot, "Levée maximale des soupapes d'admission."),
-        p("valves.exhaust_opening", "Distribution", "Début came échappement", "°", DEG, 0.0, 720f64.to_radians(), Hot, "Angle (0 = PMH combustion) où commence la came d'échappement."),
-        p("valves.exhaust_duration", "Distribution", "Durée échappement", "°", DEG, 120f64.to_radians(), 360f64.to_radians(), Hot, "Durée de la came d'échappement, rampes comprises."),
-        p("valves.exhaust_max_lift", "Distribution", "Levée échappement", "mm", 1e3, 2e-3, 16e-3, Hot, "Levée maximale des soupapes d'échappement."),
-        p("inertia.flywheel", "Inertie", "Inertie du volant", "kg·cm²", 1e4, 0.005, 1.0, Hot, "Moment d'inertie vilebrequin + volant."),
-        ParamSpec { display_offset: -273.15, ..p("thermal.ambient_temperature", "Thermique", "Température ambiante", "°C", 1.0, 233.15, 323.15, Rebuild, "Température de l'air (admission, refroidissement).") },
-        count("heat.surface_split", "Thermique", "Répartition publiée culasse/piston/chemise (0/1)", 0.0, 1.0, "Ajuste à chaque cycle un multiplicateur de Woschni par paroi pour que la chaleur des gaz se répartisse comme dans la littérature (culasse 38,7 %, piston 34,1 %, chemise 27,2 % ; Broatch et al., SAE 2019-24-0091, repris par Mills et al., SAE 2021-01-1142), au même total. 0 : Woschni d'origine, même coefficient sur toutes les parois."),
-        p("thermal.acceleration", "Thermique", "Accélération thermique", "×", 1.0, 1.0, 1000.0, Hot, "Divise les capacités thermiques pour chauffer plus vite (transitoire non physique si > 1)."),
-        count("simulation.precision", "Simulation", "Mode précision (0 = temps réel, 1 = précision)", 0.0, 1.0, "Profil numérique pour la précision physique au détriment du temps réel (usage scientifique) : 192 kHz, mailles × 0,5 (aucun sous-pas dans les conduits, toutes les faces résolues à chaque pas), parois toutes les 0,1 ms, tables de flamme deux fois plus fines. Environ 16 fois plus coûteux. Le choix règle les paramètres ci-dessous, qui restent ajustables. L'erreur de discrétisation restante se mesure par l'étude de convergence de l'onglet Banc."),
-        count("simulation.double_precision", "Simulation", "Flux des conduits en double précision (0/1)", 0.0, 1.0, "Calcule les flux entre mailles des conduits en double précision au lieu de simple précision. L'état du gaz et sa mise à jour sont toujours en double précision : masse et énergie sont conservées exactement dans les deux cas. L'écart mesuré (architecture §35.4) est environ 10 000 fois plus petit que l'erreur de maillage. Activé par le mode précision."),
-        count("simulation.valve_substeps", "Simulation", "Soupapes recalculées à chaque sous-pas (0/1)", 0.0, 1.0, "Résout les faces de soupape à chaque sous-pas CFL du conduit de culasse (exact en conservation). Sans effet quand les conduits n'ont pas de sous-pas (48 kHz et plus). À 20 kHz : écart de PMI ramené de -6 % à -0,3 % sur le monocylindre."),
-        ParamSpec { display_offset: 0.0, ..p("simulation.thermal_step", "Simulation", "Pas de la thermique des parois", "ms", 1e3, 1e-5, 1e-2, Rebuild, "Intervalle de calcul du réseau thermique (culasse, chemise, piston, soupapes, liquide, huile, parois des conduits). 1 ms en temps réel, 0,1 ms en mode précision.") },
-        p("simulation.cell_scale", "Simulation", "Taille des mailles des conduits", "×", 1.0, crate::engine::config::MIN_CELL_SCALE, crate::engine::config::MAX_CELL_SCALE, Rebuild, "Facteur sur la longueur des mailles de tous les conduits. Le coût des conduits varie comme 1/facteur² : × 1,5 le divise par environ 2,2 (gros moteurs en temps réel), mais les ondes ne sont bien résolues que jusqu'à une fréquence divisée par le facteur (environ 1,2 kHz à l'admission et 1,6 kHz à l'échappement pour les presets à × 1)."),
-        p("simulation.rate_multiplier", "Simulation", "Fréquence interne", "kHz", 48.0, crate::engine::config::MIN_RATE_MULTIPLIER, crate::engine::config::MAX_RATE_MULTIPLIER, Rebuild, "Fréquence du calcul physique, de 20 à 192 kHz. Plus basse : calcul moins coûteux (gros moteurs en temps réel), son limité à 0,45 × la fréquence, précision moindre (PMI à 20 kHz : -0,3 % sur le monocylindre, -3 % sur le 4 cylindres, par rapport à 48 kHz ; 48 kHz lui-même est à environ -1,7 % de la valeur extrapolée sur le 4 cylindres, voir l'étude de convergence). 48 kHz : défaut. Plus haute : plus fin, plus lent (hors ligne). 24, 48, 96 et 192 kHz utilisent des filtres exacts."),
-        ParamSpec { apply: Hot, ..count("simulation.threads", "Simulation", "Fils de calcul (0 = automatique)", 0.0, 16.0, "Nombre de fils qui calculent les conduits et les cylindres en parallèle. Résultats identiques au bit près quel que soit ce nombre ; seule la vitesse change. Automatique : un fil pour 40 cellules, de 3 à 6, en laissant deux fils logiques à l'audio et à l'interface (4 cylindres : 6). Moins de fils libère des cœurs pour l'interface et les autres programmes, mais chaque pas est plus long : surveiller la charge et le facteur temps réel dans la barre d'état.") },
+        p("controls.throttle", "Carburant", t!("Papillon", "Throttle"), "%", 100.0, 0.0, 1.0, Hot, t!("Ouverture commandée du papillon.", "Commanded throttle opening.")),
+        p("controls.idle_throttle", "Carburant", t!("Butée de ralenti", "Idle stop"), "%", 100.0, 0.0, 0.3, Hot, t!("Ouverture laissée par la vis de butée quand le papillon est relâché.", "Opening left by the stop screw when the throttle is released.")),
+        p("ignition.advance", "Allumage", t!("Avance", "Advance"), t!("° av. PMH", "° BTDC"), DEG, (-10f64).to_radians(), 60f64.to_radians(), Hot, t!("Avance à l'allumage au-dessus du régime d'avance complète.", "Ignition advance above the speed of full advance.")),
+        p("ignition.cranking_advance", "Allumage", t!("Avance au démarrage", "Cranking advance"), t!("° av. PMH", "° BTDC"), DEG, (-10f64).to_radians(), 30f64.to_radians(), Hot, t!("Avance pendant le lancement et à bas régime.", "Advance while cranking and at low speed.")),
+        p("ignition.rev_limit", "Allumage", t!("Limiteur de régime", "Rev limiter"), t!("tr/min", "rpm"), RPM, 1000.0 / RPM, 20_000.0 / RPM, Hot, t!("L'allumage est coupé au-dessus de ce régime.", "Ignition is cut above this speed.")),
+        count("ignition.n_plugs", "Allumage", t!("Bougies par cylindre", "Plugs per cylinder"), 1.0, 4.0, t!("Plus de bougies : plus de fronts de flamme, combustion plus rapide, moins de cliquetis.", "More plugs: more flame fronts, faster combustion, less knock.")),
+        p("ignition.cyclic_variability", "Allumage", t!("Dispersion cycle à cycle", "Cycle-to-cycle scatter"), "σ ln u′", 1.0, 0.0, 0.5, Hot, t!("Variation aléatoire de la turbulence d'un cycle à l'autre [SE].", "Random variation of the turbulence from one cycle to the next [SE].")),
+        p("mixture.octane", "Carburant", t!("Indice d'octane", "Octane number"), "", 1.0, 70.0, 110.0, Hot, t!("Résistance au cliquetis (délai de Douaud-Eyzat).", "Knock resistance (Douaud-Eyzat delay).")),
+        p("mixture.phi", "Carburant", t!("Richesse", "Equivalence ratio"), "", 1.0, 0.6, 1.6, Rebuild, t!("Rapport carburant/air divisé par la stœchiométrie (1 = stœchiométrique, > 1 riche). Mélange préparé : richesse de la charge. Injection : cible du calculateur. Carburateur : sans effet (les gicleurs fixent le mélange).", "Fuel/air ratio divided by stoichiometry (1 = stoichiometric, > 1 rich). Premixed: ratio of the charge. Injection: target of the control unit. Carburettor: no effect (the jets set the mixture).")),
+        ParamSpec { apply: Hot, ..count("mixture.misfire", "Carburant", t!("Ratés hors limites d'inflammabilité (0/1)", "Misfires outside the flammability limits (0/1)"), 0.0, 1.0, t!("Une charge hors des limites d'inflammabilité (iso-octane : 1,1 à 6,0 % en volume, soit une richesse de 0,66 à 3,8 ; fiche ICSC 0496) n'est pas allumée par l'étincelle : raté, la charge part imbrûlée à l'échappement [SE].", "A charge outside the flammability limits (iso-octane: 1.1 to 6.0 % by volume, that is an equivalence ratio of 0.66 to 3.8; ICSC card 0496) is not ignited by the spark: misfire, the charge leaves unburned through the exhaust [SE].")) },
+        ParamSpec { apply: Hot, ..count("mixture.duct_combustion", "Carburant", t!("Combustion dans les conduits (0/1)", "Combustion in the ducts (0/1)"), 0.0, 1.0, t!("Retours de flamme à l'admission et pétarades à l'échappement : auto-inflammation (délai ajusté sur les mesures de tube à choc de Stanford) et fronts de flamme qui suivent un mélange inflammable dans les conduits [SE].", "Intake backfires and exhaust pops: auto-ignition (delay fitted to the Stanford shock-tube measurements) and flame fronts that follow a flammable mixture in the ducts [SE].")) },
+        p("starter.free_speed", "Démarreur", t!("Vitesse du démarreur (à vide)", "Starter speed (no load)"), t!("tr/min", "rpm"), RPM, 50.0 / RPM, 1500.0 / RPM, Hot, t!("Vitesse de lancement à vide, ramenée au vilebrequin.", "No-load cranking speed, referred to the crankshaft.")),
+        p("starter.stall_torque", "Démarreur", t!("Couple au calage", "Stall torque"), "N·m", 1.0, 5.0, 400.0, Hot, t!("Couple du démarreur au vilebrequin à l'arrêt.", "Torque of the starter at the crankshaft at standstill.")),
+        p("starter.battery_voltage", "Démarreur", t!("Tension batterie", "Battery voltage"), "V", 1.0, 6.0, 14.5, Hot, t!("Tension à vide : une batterie faible lance moins vite.", "No-load voltage: a weak battery cranks more slowly.")),
+        p("starter.decompressor_lift", "Démarreur", t!("Levée du décompresseur", "Decompressor lift"), "mm", 1e3, 0.0, 3e-3, Hot, t!("Levée de soupape d'échappement pendant la compression à bas régime (0 = sans décompresseur).", "Exhaust valve lift during compression at low speed (0 = no decompressor).")),
+        p("geometry.bore", "Géométrie", t!("Alésage", "Bore"), "mm", 1e3, 40e-3, 140e-3, Rebuild, t!("Diamètre du cylindre.", "Diameter of the cylinder.")),
+        p("geometry.stroke", "Géométrie", t!("Course", "Stroke"), "mm", 1e3, 30e-3, 140e-3, Rebuild, t!("Course du piston.", "Stroke of the piston.")),
+        p("geometry.rod_length", "Géométrie", t!("Longueur de bielle", "Rod length"), "mm", 1e3, 60e-3, 300e-3, Rebuild, t!("Entraxe de la bielle.", "Centre distance of the connecting rod.")),
+        p("geometry.compression_ratio", "Géométrie", t!("Taux de compression", "Compression ratio"), "", 1.0, 6.0, 16.0, Rebuild, "(V_d + V_c)/V_c."),
+        count("valves.n_intake", "Distribution", t!("Soupapes d'admission", "Intake valves"), 1.0, 5.0, t!("Soupapes d'admission par cylindre.", "Intake valves per cylinder.")),
+        count("valves.n_exhaust", "Distribution", t!("Soupapes d'échappement", "Exhaust valves"), 1.0, 4.0, t!("Soupapes d'échappement par cylindre.", "Exhaust valves per cylinder.")),
+        p("valves.intake_diameter", "Distribution", t!("Diamètre soupape adm.", "Intake valve diameter"), "mm", 1e3, 10e-3, 70e-3, Rebuild, t!("Diamètre de tête des soupapes d'admission. Les soupapes et les bougies restent en place tant que les ponts minimaux tiennent, sinon la culasse est réagencée. La masse des soupapes ne change pas.", "Head diameter of the intake valves. Valves and plugs stay in place as long as the minimum bridges hold, otherwise the head is laid out again. The mass of the valves does not change.")),
+        p("valves.exhaust_diameter", "Distribution", t!("Diamètre soupape éch.", "Exhaust valve diameter"), "mm", 1e3, 10e-3, 70e-3, Rebuild, t!("Diamètre de tête des soupapes d'échappement. Les soupapes et les bougies restent en place tant que les ponts minimaux tiennent, sinon la culasse est réagencée. La masse des soupapes ne change pas.", "Head diameter of the exhaust valves. Valves and plugs stay in place as long as the minimum bridges hold, otherwise the head is laid out again. The mass of the valves does not change.")),
+        p("valves.intake_opening", "Distribution", t!("Début came admission", "Intake cam opening"), "°", DEG, 0.0, 720f64.to_radians(), Hot, t!("Angle (0 = PMH combustion) où commence la came d'admission, rampes comprises.", "Angle (0 = firing TDC) at which the intake cam starts, ramps included.")),
+        p("valves.intake_duration", "Distribution", t!("Durée admission", "Intake duration"), "°", DEG, 120f64.to_radians(), 360f64.to_radians(), Hot, t!("Durée de la came d'admission, rampes comprises.", "Duration of the intake cam, ramps included.")),
+        p("valves.intake_max_lift", "Distribution", t!("Levée admission", "Intake lift"), "mm", 1e3, 2e-3, 16e-3, Hot, t!("Levée maximale des soupapes d'admission.", "Maximum lift of the intake valves.")),
+        p("valves.exhaust_opening", "Distribution", t!("Début came échappement", "Exhaust cam opening"), "°", DEG, 0.0, 720f64.to_radians(), Hot, t!("Angle (0 = PMH combustion) où commence la came d'échappement.", "Angle (0 = firing TDC) at which the exhaust cam starts.")),
+        p("valves.exhaust_duration", "Distribution", t!("Durée échappement", "Exhaust duration"), "°", DEG, 120f64.to_radians(), 360f64.to_radians(), Hot, t!("Durée de la came d'échappement, rampes comprises.", "Duration of the exhaust cam, ramps included.")),
+        p("valves.exhaust_max_lift", "Distribution", t!("Levée échappement", "Exhaust lift"), "mm", 1e3, 2e-3, 16e-3, Hot, t!("Levée maximale des soupapes d'échappement.", "Maximum lift of the exhaust valves.")),
+        p("inertia.flywheel", "Inertie", t!("Inertie du volant", "Flywheel inertia"), "kg·cm²", 1e4, 0.005, 1.0, Hot, t!("Moment d'inertie vilebrequin + volant.", "Moment of inertia of crankshaft + flywheel.")),
+        ParamSpec { display_offset: -273.15, ..p("thermal.ambient_temperature", "Thermique", t!("Température ambiante", "Ambient temperature"), "°C", 1.0, 233.15, 323.15, Rebuild, t!("Température de l'air (admission, refroidissement).", "Temperature of the air (intake, cooling).")) },
+        count("heat.surface_split", "Thermique", t!("Répartition publiée culasse/piston/chemise (0/1)", "Published head/piston/liner split (0/1)"), 0.0, 1.0, t!("Ajuste à chaque cycle un multiplicateur de Woschni par paroi pour que la chaleur des gaz se répartisse comme dans la littérature (culasse 38,7 %, piston 34,1 %, chemise 27,2 % ; Broatch et al., SAE 2019-24-0091, repris par Mills et al., SAE 2021-01-1142), au même total. 0 : Woschni d'origine, même coefficient sur toutes les parois.", "Adjusts one Woschni multiplier per wall at every cycle so that the gas heat splits as in the literature (head 38.7 %, piston 34.1 %, liner 27.2 %; Broatch et al., SAE 2019-24-0091, used by Mills et al., SAE 2021-01-1142), with the same total. 0: original Woschni, same coefficient on all walls.")),
+        p("thermal.acceleration", "Thermique", t!("Accélération thermique", "Thermal acceleration"), "×", 1.0, 1.0, 1000.0, Hot, t!("Divise les capacités thermiques pour chauffer plus vite (transitoire non physique si > 1).", "Divides the heat capacities to warm up faster (not a physical transient if > 1).")),
+        count("simulation.precision", "Simulation", t!("Mode précision (0 = temps réel, 1 = précision)", "Precision mode (0 = real time, 1 = precision)"), 0.0, 1.0, t!("Profil numérique pour la précision physique au détriment du temps réel (usage scientifique) : 192 kHz, mailles × 0,5 (aucun sous-pas dans les conduits, toutes les faces résolues à chaque pas), parois toutes les 0,1 ms, tables de flamme deux fois plus fines. Environ 16 fois plus coûteux. Le choix règle les paramètres ci-dessous, qui restent ajustables. L'erreur de discrétisation restante se mesure par l'étude de convergence de l'onglet Banc.", "Numerical profile for physical accuracy at the expense of real time (scientific use): 192 kHz, cells × 0.5 (no substep in the ducts, every face solved at every step), walls every 0.1 ms, flame tables twice as fine. About 16 times more expensive. The choice sets the parameters below, which stay adjustable. The remaining discretisation error is measured by the convergence study of the Dyno tab.")),
+        count("simulation.double_precision", "Simulation", t!("Flux des conduits en double précision (0/1)", "Duct fluxes in double precision (0/1)"), 0.0, 1.0, t!("Calcule les flux entre mailles des conduits en double précision au lieu de simple précision. L'état du gaz et sa mise à jour sont toujours en double précision : masse et énergie sont conservées exactement dans les deux cas. L'écart mesuré (architecture §35.4) est environ 10 000 fois plus petit que l'erreur de maillage. Activé par le mode précision.", "Computes the fluxes between duct cells in double instead of single precision. The gas state and its update are always in double precision: mass and energy are conserved exactly in both cases. The measured difference (architecture §35.4) is about 10,000 times smaller than the mesh error. Enabled by precision mode.")),
+        count("simulation.valve_substeps", "Simulation", t!("Soupapes recalculées à chaque sous-pas (0/1)", "Valves solved again at every substep (0/1)"), 0.0, 1.0, t!("Résout les faces de soupape à chaque sous-pas CFL du conduit de culasse (exact en conservation). Sans effet quand les conduits n'ont pas de sous-pas (48 kHz et plus). À 20 kHz : écart de PMI ramené de -6 % à -0,3 % sur le monocylindre.", "Solves the valve faces at every CFL substep of the head port (exactly conservative). No effect when the ducts have no substep (48 kHz and above). At 20 kHz: IMEP difference reduced from -6 % to -0.3 % on the single cylinder.")),
+        ParamSpec { display_offset: 0.0, ..p("simulation.thermal_step", "Simulation", t!("Pas de la thermique des parois", "Wall temperature step"), "ms", 1e3, 1e-5, 1e-2, Rebuild, t!("Intervalle de calcul du réseau thermique (culasse, chemise, piston, soupapes, liquide, huile, parois des conduits). 1 ms en temps réel, 0,1 ms en mode précision.", "Computation interval of the thermal network (head, liner, piston, valves, coolant, oil, duct walls). 1 ms in real time, 0.1 ms in precision mode.")) },
+        p("simulation.cell_scale", "Simulation", t!("Taille des mailles des conduits", "Duct cell size"), "×", 1.0, crate::engine::config::MIN_CELL_SCALE, crate::engine::config::MAX_CELL_SCALE, Rebuild, t!("Facteur sur la longueur des mailles de tous les conduits. Le coût des conduits varie comme 1/facteur² : × 1,5 le divise par environ 2,2 (gros moteurs en temps réel), mais les ondes ne sont bien résolues que jusqu'à une fréquence divisée par le facteur (environ 1,2 kHz à l'admission et 1,6 kHz à l'échappement pour les presets à × 1).", "Factor on the cell length of all ducts. The cost of the ducts varies as 1/factor²: × 1.5 divides it by about 2.2 (large engines in real time), but the waves are well resolved only up to a frequency divided by the factor (about 1.2 kHz in the intake and 1.6 kHz in the exhaust for the presets at × 1).")),
+        p("simulation.rate_multiplier", "Simulation", t!("Fréquence interne", "Internal rate"), "kHz", 48.0, crate::engine::config::MIN_RATE_MULTIPLIER, crate::engine::config::MAX_RATE_MULTIPLIER, Rebuild, t!("Fréquence du calcul physique, de 20 à 192 kHz. Plus basse : calcul moins coûteux (gros moteurs en temps réel), son limité à 0,45 × la fréquence, précision moindre (PMI à 20 kHz : -0,3 % sur le monocylindre, -3 % sur le 4 cylindres, par rapport à 48 kHz ; 48 kHz lui-même est à environ -1,7 % de la valeur extrapolée sur le 4 cylindres, voir l'étude de convergence). 48 kHz : défaut. Plus haute : plus fin, plus lent (hors ligne). 24, 48, 96 et 192 kHz utilisent des filtres exacts.", "Rate of the physical computation, from 20 to 192 kHz. Lower: cheaper computation (large engines in real time), sound limited to 0.45 × the rate, less accurate (IMEP at 20 kHz: -0.3 % on the single cylinder, -3 % on the four-cylinder, compared with 48 kHz; 48 kHz itself is about -1.7 % from the extrapolated value on the four-cylinder, see the convergence study). 48 kHz: default. Higher: finer, slower (offline). 24, 48, 96 and 192 kHz use exact filters.")),
+        ParamSpec { apply: Hot, ..count("simulation.threads", "Simulation", t!("Fils de calcul (0 = automatique)", "Computing threads (0 = automatic)"), 0.0, 16.0, t!("Nombre de fils qui calculent les conduits et les cylindres en parallèle. Résultats identiques au bit près quel que soit ce nombre ; seule la vitesse change. Automatique : un fil pour 40 cellules, de 3 à 6, en laissant deux fils logiques à l'audio et à l'interface (4 cylindres : 6). Moins de fils libère des cœurs pour l'interface et les autres programmes, mais chaque pas est plus long : surveiller la charge et le facteur temps réel dans la barre d'état.", "Number of threads that compute the ducts and cylinders in parallel. Results are identical to the bit whatever this number; only the speed changes. Automatic: one thread per 40 cells, from 3 to 6, leaving two logical threads to the audio and the interface (4 cylinders: 6). Fewer threads free cores for the interface and other programs, but every step takes longer: watch the load and the real-time factor in the status bar.")) },
     ];
     // Spark plug positions (head plane), moved by dragging them on the ignition sheet.
     if cfg.combustion != crate::engine::config::CombustionKind::Diesel {
@@ -146,88 +167,88 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
         let at = r.iter().position(|q| q.id == "ignition.n_plugs").map_or(r.len(), |i| i + 1);
         let mut plugs = Vec::new();
         for k in 1..=n {
-            let name = if n == 1 { "Bougie".to_string() } else { format!("Bougie {k}") };
-            plugs.push(p(&format!("plug.{k}.x"), "Allumage", &format!("{name} : position x"), "mm", 1e3, -rb, rb, Rebuild, "Position de l'axe de la bougie dans le plan de culasse, vers l'échappement (0 = axe du cylindre). Se règle aussi en faisant glisser la bougie sur la planche. Les soupapes et le bord de l'alésage gardent leur pont minimal."));
-            plugs.push(p(&format!("plug.{k}.y"), "Allumage", &format!("{name} : position y"), "mm", 1e3, -rb, rb, Rebuild, "Position de l'axe de la bougie dans le plan de culasse, le long de l'axe du vilebrequin (0 = axe du cylindre)."));
+            let name = if n == 1 { t!("Bougie", "Plug").to_string() } else { tf!("Bougie {k}", "Plug {k}") };
+            plugs.push(p(&format!("plug.{k}.x"), "Allumage", &tf!("{name} : position x", "{name}: x position"), "mm", 1e3, -rb, rb, Rebuild, t!("Position de l'axe de la bougie dans le plan de culasse, vers l'échappement (0 = axe du cylindre). Se règle aussi en faisant glisser la bougie sur la planche. Les soupapes et le bord de l'alésage gardent leur pont minimal.", "Position of the plug axis in the head plane, towards the exhaust (0 = cylinder axis). Also set by dragging the plug on the sheet. The valves and the edge of the bore keep their minimum bridge.")));
+            plugs.push(p(&format!("plug.{k}.y"), "Allumage", &tf!("{name} : position y", "{name}: y position"), "mm", 1e3, -rb, rb, Rebuild, t!("Position de l'axe de la bougie dans le plan de culasse, le long de l'axe du vilebrequin (0 = axe du cylindre).", "Position of the plug axis in the head plane, along the crankshaft axis (0 = cylinder axis).")));
         }
-        plugs.push(p("ignition.plug_hole_diameter", "Allumage", "Diamètre du trou de bougie", "mm", 1e3, 6e-3, 20e-3, Rebuild, "Encombrement de la bougie dans la culasse (filetage courant : 10, 12 ou 14 mm). Plus petit : plus de place pour les soupapes."));
+        plugs.push(p("ignition.plug_hole_diameter", "Allumage", t!("Diamètre du trou de bougie", "Plug hole diameter"), "mm", 1e3, 6e-3, 20e-3, Rebuild, t!("Encombrement de la bougie dans la culasse (filetage courant : 10, 12 ou 14 mm). Plus petit : plus de place pour les soupapes.", "Room taken by the plug in the head (usual threads: 10, 12 or 14 mm). Smaller: more room for the valves.")));
         r.splice(at..at, plugs);
     }
     // Piston dome: offered when the roof leaves room for one and the crown has no bowl.
     let roof_h = cfg.chamber.max_roof_height();
     if roof_h > 0.0 && !matches!(cfg.chamber.crown, crate::head::chamber::PistonCrown::Bowl { .. }) {
         let at = r.iter().position(|q| q.id == "geometry.compression_ratio").map_or(r.len(), |i| i + 1);
-        r.insert(at, p("chamber.dome_height", "Géométrie", "Hauteur du dôme de piston", "mm", 1e3, 0.0, roof_h, Rebuild, "Hauteur du sommet du dôme au-dessus du plan du piston (0 = piston plat). Le dôme suit la forme du toit de culasse, décalé vers le bas : il remplit le toit pour atteindre les taux de compression élevés des culasses à 4 soupapes [S] (sans encoches de soupapes). Maximum : hauteur du toit."));
+        r.insert(at, p("chamber.dome_height", "Géométrie", t!("Hauteur du dôme de piston", "Piston dome height"), "mm", 1e3, 0.0, roof_h, Rebuild, t!("Hauteur du sommet du dôme au-dessus du plan du piston (0 = piston plat). Le dôme suit la forme du toit de culasse, décalé vers le bas : il remplit le toit pour atteindre les taux de compression élevés des culasses à 4 soupapes [S] (sans encoches de soupapes). Maximum : hauteur du toit.", "Height of the top of the dome above the piston plane (0 = flat piston). The dome follows the shape of the chamber roof, shifted down: it fills the roof to reach the high compression ratios of 4-valve heads [S] (without valve pockets). Maximum: height of the roof.")));
     }
     if let Some(ts) = &cfg.two_stroke {
         use crate::twostroke::PortKind;
         r.retain(|p| !p.id.starts_with("valves."));
-        r.push(p("two_stroke.crankcase_compression_ratio", "Deux temps", "Taux de compression du carter", "", 1.0, 1.1, 2.5, Rebuild, "(V_carter,min + V_d) / V_carter,min. Plus élevé : carter plus « pompant », débit livré plus fort à bas régime."));
-        for (kind, name, label) in [(PortKind::Exhaust, "exhaust", "Ouverture échappement"), (PortKind::Transfer, "transfer", "Ouverture transferts"), (PortKind::Intake, "intake", "Ouverture admission (jupe)")] {
+        r.push(p("two_stroke.crankcase_compression_ratio", "Deux temps", t!("Taux de compression du carter", "Crankcase compression ratio"), "", 1.0, 1.1, 2.5, Rebuild, t!("(V_carter,min + V_d) / V_carter,min. Plus élevé : carter plus « pompant », débit livré plus fort à bas régime.", "(V_crankcase,min + V_d) / V_crankcase,min. Higher: the crankcase “pumps” more, stronger delivery at low speed.")));
+        for (kind, name, label) in [(PortKind::Exhaust, "exhaust", t!("Ouverture échappement", "Exhaust opening")), (PortKind::Transfer, "transfer", t!("Ouverture transferts", "Transfer opening")), (PortKind::Intake, "intake", t!("Ouverture admission (jupe)", "Intake opening (skirt)"))] {
             if ts.ports.iter().any(|q| q.kind == kind) {
                 let (lo, hi) = if kind == PortKind::Intake { (190f64, 350f64) } else { (60f64, 170f64) };
-                r.push(p(&format!("port.{name}.opens"), "Deux temps", label, "° ap. PMH", DEG, lo.to_radians(), hi.to_radians(), Rebuild, "Angle d'ouverture de la lumière par le piston (pleine ouverture au PMB, ou au PMH pour l'admission par la jupe)."));
+                r.push(p(&format!("port.{name}.opens"), "Deux temps", label, t!("° ap. PMH", "° ATDC"), DEG, lo.to_radians(), hi.to_radians(), Rebuild, t!("Angle d'ouverture de la lumière par le piston (pleine ouverture au PMB, ou au PMH pour l'admission par la jupe).", "Angle at which the piston opens the port (fully open at BDC, or at TDC for the skirt-controlled intake).")));
             }
         }
     }
     if cfg.combustion == crate::engine::config::CombustionKind::Diesel {
         r.retain(|p| !matches!(p.id.as_str(), "ignition.advance" | "ignition.cranking_advance" | "ignition.rev_limit" | "ignition.n_plugs" | "mixture.octane"));
-        r.push(p("diesel.cetane", "Diesel", "Indice de cétane", "", 1.0, 30.0, 80.0, Hot, "Délai d'auto-inflammation de Hardenberg et Hase : un indice plus élevé raccourcit le délai (EN 590 : au moins 51)."));
-        r.push(p("diesel.premixed_duration", "Diesel", "Durée de la combustion prémélangée", "°", DEG, 2f64.to_radians(), 40f64.to_radians(), Hot, "Durée de la loi de Wiebe du carburant injecté pendant le délai [SE] (valeur illustrative, sans source vérifiée)."));
-        r.push(p("diesel.mixing_constant", "Diesel", "Constante de mélange", "", 1.0, 0.5, 20.0, Hot, "Constante A du modèle de dissipation des tourbillons (Magnussen et Hjertager 1977 : 4) [SE]."));
+        r.push(p("diesel.cetane", "Diesel", t!("Indice de cétane", "Cetane number"), "", 1.0, 30.0, 80.0, Hot, t!("Délai d'auto-inflammation de Hardenberg et Hase : un indice plus élevé raccourcit le délai (EN 590 : au moins 51).", "Hardenberg and Hase auto-ignition delay: a higher number shortens the delay (EN 590: at least 51).")));
+        r.push(p("diesel.premixed_duration", "Diesel", t!("Durée de la combustion prémélangée", "Premixed combustion duration"), "°", DEG, 2f64.to_radians(), 40f64.to_radians(), Hot, t!("Durée de la loi de Wiebe du carburant injecté pendant le délai [SE] (valeur illustrative, sans source vérifiée).", "Duration of the Wiebe law of the fuel injected during the delay [SE] (illustrative value, no verified source).")));
+        r.push(p("diesel.mixing_constant", "Diesel", t!("Constante de mélange", "Mixing constant"), "", 1.0, 0.5, 20.0, Hot, t!("Constante A du modèle de dissipation des tourbillons (Magnussen et Hjertager 1977 : 4) [SE].", "Constant A of the eddy dissipation model (Magnussen and Hjertager 1977: 4) [SE].")));
         if cfg.fuel_system.quantity.is_some() {
-            r.push(p("fuel_system.full_load_quantity", "Diesel", "Débit de pleine charge", "mg/cycle", 1e6, 1e-6, 200e-6, Hot, "Quantité injectée par cylindre et par cycle pédale à fond, avant la limite de fumée."));
-            r.push(p("fuel_system.smoke_lambda", "Diesel", "Limite de fumée (λ)", "", 1.0, 1.0, 3.0, Hot, "Excès d'air minimal, sur l'air du cycle précédent [SE]."));
+            r.push(p("fuel_system.full_load_quantity", "Diesel", t!("Débit de pleine charge", "Full-load quantity"), "mg/cycle", 1e6, 1e-6, 200e-6, Hot, t!("Quantité injectée par cylindre et par cycle pédale à fond, avant la limite de fumée.", "Quantity injected per cylinder and per cycle at full pedal, before the smoke limit.")));
+            r.push(p("fuel_system.smoke_lambda", "Diesel", t!("Limite de fumée (λ)", "Smoke limit (λ)"), "", 1.0, 1.0, 3.0, Hot, t!("Excès d'air minimal, sur l'air du cycle précédent [SE].", "Minimum excess air, on the air of the previous cycle [SE].")));
         }
     }
     use crate::fuel::FuelSystemKind as K;
     let fs = &cfg.fuel_system;
     if let K::Carburettor(_) = fs.kind {
-        r.push(p("fuel_system.main_jet", "Carburant", "Gicleur principal", "mm", 1e3, 0.3e-3, 4e-3, Hot, "Diamètre du gicleur principal (débouche au col du venturi). Plus gros : plus riche à charge moyenne et forte."));
-        r.push(p("fuel_system.idle_jet", "Carburant", "Gicleur de ralenti", "mm", 1e3, 0.0, 1.5e-3, Hot, "Alimente le circuit de ralenti et les trous de progression (0 = pas de circuit de ralenti)."));
-        r.push(p("fuel_system.idle_screw", "Carburant", "Vis de richesse (diamètre effectif)", "mm", 1e3, 0.0, 0.6e-3, Hot, "Section effective de l'orifice de ralenti réglée par la vis de richesse."));
-        r.push(p("fuel_system.float_head", "Carburant", "Hauteur au-dessus de la cuve", "mm", 1e3, 0.0, 20e-3, Hot, "Hauteur de la sortie des gicleurs au-dessus du niveau de cuve : dépression d'amorçage ρ g h."));
-        r.push(p("fuel_system.pump_volume", "Carburant", "Pompe de reprise", "cm³", 1e6, 0.0, 3e-6, Hot, "Volume injecté pour une ouverture complète du papillon (proportionnel à l'ouverture)."));
+        r.push(p("fuel_system.main_jet", "Carburant", t!("Gicleur principal", "Main jet"), "mm", 1e3, 0.3e-3, 4e-3, Hot, t!("Diamètre du gicleur principal (débouche au col du venturi). Plus gros : plus riche à charge moyenne et forte.", "Diameter of the main jet (opens at the venturi throat). Larger: richer at medium and high load.")));
+        r.push(p("fuel_system.idle_jet", "Carburant", t!("Gicleur de ralenti", "Idle jet"), "mm", 1e3, 0.0, 1.5e-3, Hot, t!("Alimente le circuit de ralenti et les trous de progression (0 = pas de circuit de ralenti).", "Feeds the idle circuit and the progression holes (0 = no idle circuit).")));
+        r.push(p("fuel_system.idle_screw", "Carburant", t!("Vis de richesse (diamètre effectif)", "Mixture screw (effective diameter)"), "mm", 1e3, 0.0, 0.6e-3, Hot, t!("Section effective de l'orifice de ralenti réglée par la vis de richesse.", "Effective area of the idle orifice set by the mixture screw.")));
+        r.push(p("fuel_system.float_head", "Carburant", t!("Hauteur au-dessus de la cuve", "Height above the float bowl"), "mm", 1e3, 0.0, 20e-3, Hot, t!("Hauteur de la sortie des gicleurs au-dessus du niveau de cuve : dépression d'amorçage ρ g h.", "Height of the jet outlet above the fuel level of the bowl: priming depression ρ g h.")));
+        r.push(p("fuel_system.pump_volume", "Carburant", t!("Pompe de reprise", "Accelerator pump"), "cm³", 1e6, 0.0, 3e-6, Hot, t!("Volume injecté pour une ouverture complète du papillon (proportionnel à l'ouverture).", "Volume injected for a full opening of the throttle (proportional to the opening).")));
     }
     if matches!(fs.kind, K::PortInjection | K::DirectInjection) {
         let direct = matches!(fs.kind, K::DirectInjection);
-        r.push(p("fuel_system.start_of_injection", "Carburant", "Début d'injection", "° ap. PMH", DEG, 0.0, 720f64.to_radians(), Hot, "Angle de début d'injection après le PMH combustion du cylindre."));
-        r.push(p("fuel_system.rail_pressure", "Carburant", "Pression d'injection", "bar", 1e-5, if direct { 20e5 } else { 1e5 }, if direct { 350e5 } else { 10e5 }, Hot, if direct { "Pression de la rampe ; la différence avec la pression du cylindre fixe le débit (loi d'orifice)." } else { "Différence de pression aux bornes de l'injecteur (régulateur référencé au collecteur)." }));
-        r.push(p("fuel_system.dead_time", "Carburant", "Temps mort injecteur", "ms", 1e3, 0.0, 3e-3, Hot, "Retard d'ouverture de l'injecteur, compensé par le calculateur."));
+        r.push(p("fuel_system.start_of_injection", "Carburant", t!("Début d'injection", "Start of injection"), t!("° ap. PMH", "° ATDC"), DEG, 0.0, 720f64.to_radians(), Hot, t!("Angle de début d'injection après le PMH combustion du cylindre.", "Angle of the start of injection after the firing TDC of the cylinder.")));
+        r.push(p("fuel_system.rail_pressure", "Carburant", t!("Pression d'injection", "Injection pressure"), "bar", 1e-5, if direct { 20e5 } else { 1e5 }, if direct { 350e5 } else { 10e5 }, Hot, if direct { t!("Pression de la rampe ; la différence avec la pression du cylindre fixe le débit (loi d'orifice).", "Rail pressure; the difference with the cylinder pressure sets the flow (orifice law).") } else { t!("Différence de pression aux bornes de l'injecteur (régulateur référencé au collecteur).", "Pressure difference across the injector (regulator referenced to the manifold).") }));
+        r.push(p("fuel_system.dead_time", "Carburant", t!("Temps mort injecteur", "Injector dead time"), "ms", 1e3, 0.0, 3e-3, Hot, t!("Retard d'ouverture de l'injecteur, compensé par le calculateur.", "Opening delay of the injector, compensated by the control unit.")));
     }
     if matches!(fs.kind, K::PortInjection | K::Carburettor(_)) {
-        r.push(p("fuel_system.film_fraction", "Carburant", "Film pariétal : fraction déposée", "", 1.0, 0.0, 0.95, Hot, "Modèle X-τ d'Aquino (SAE 810494) [SE] : fraction du carburant qui mouille les parois. 0 = sans film (aucune valeur publiée vérifiée)."));
-        r.push(p("fuel_system.film_time_constant", "Carburant", "Film pariétal : constante de temps", "s", 1.0, 0.005, 5.0, Hot, "Constante de temps d'évaporation du film."));
+        r.push(p("fuel_system.film_fraction", "Carburant", t!("Film pariétal : fraction déposée", "Wall film: deposited fraction"), "", 1.0, 0.0, 0.95, Hot, t!("Modèle X-τ d'Aquino (SAE 810494) [SE] : fraction du carburant qui mouille les parois. 0 = sans film (aucune valeur publiée vérifiée).", "Aquino X-τ model (SAE 810494) [SE]: fraction of the fuel that wets the walls. 0 = no film (no verified published value).")));
+        r.push(p("fuel_system.film_time_constant", "Carburant", t!("Film pariétal : constante de temps", "Wall film: time constant"), "s", 1.0, 0.005, 5.0, Hot, t!("Constante de temps d'évaporation du film.", "Evaporation time constant of the film.")));
     }
     if fs.delivers() {
-        r.push(ParamSpec { apply: Hot, ..count("fuel_system.fuel_cut", "Carburant", "Coupure en décélération (0/1)", 0.0, 1.0, "Pas d'injection papillon relâché au-dessus du régime de coupure (supprime les imbrûlés, donc les pétarades).") });
-        r.push(p("fuel_system.fuel_cut_speed", "Carburant", "Régime de coupure", "tr/min", RPM, 500.0 / RPM, 6000.0 / RPM, Hot, "Régime au-dessus duquel la coupure en décélération agit."));
+        r.push(ParamSpec { apply: Hot, ..count("fuel_system.fuel_cut", "Carburant", t!("Coupure en décélération (0/1)", "Overrun fuel cut (0/1)"), 0.0, 1.0, t!("Pas d'injection papillon relâché au-dessus du régime de coupure (supprime les imbrûlés, donc les pétarades).", "No injection with the throttle released above the cut-off speed (removes the unburned fuel, hence the pops).")) });
+        r.push(p("fuel_system.fuel_cut_speed", "Carburant", t!("Régime de coupure", "Cut-off speed"), t!("tr/min", "rpm"), RPM, 500.0 / RPM, 6000.0 / RPM, Hot, t!("Régime au-dessus duquel la coupure en décélération agit.", "Speed above which the overrun fuel cut acts.")));
     }
     if let Some(d) = &cfg.ducts {
         for pp in &d.pipes {
-            r.push(p(&format!("pipe.{}.length", pp.name), "Conduits", &format!("{} : longueur", pp.name), "mm", 1e3, 10e-3, 3.0, Rebuild, "Longueur du conduit."));
-            r.push(p(&format!("pipe.{}.diameter", pp.name), "Conduits", &format!("{} : diamètre", pp.name), "mm", 1e3, 5e-3, 200e-3, Rebuild, "Diamètre moyen (les cônes gardent leur rapport)."));
+            r.push(p(&format!("pipe.{}.length", pp.name), "Conduits", &tf!("{} : longueur", "{}: length", pp.name), "mm", 1e3, 10e-3, 3.0, Rebuild, t!("Longueur du conduit.", "Length of the duct.")));
+            r.push(p(&format!("pipe.{}.diameter", pp.name), "Conduits", &tf!("{} : diamètre", "{}: diameter", pp.name), "mm", 1e3, 5e-3, 200e-3, Rebuild, t!("Diamètre moyen (les cônes gardent leur rapport).", "Mean diameter (cones keep their ratio).")));
         }
         for v in &d.volumes {
-            r.push(p(&format!("volume.{}.volume", v.name), "Conduits", &format!("{} : volume", v.name), "L", 1e3, 0.05e-3, 100e-3, Rebuild, "Volume de la chambre."));
+            r.push(p(&format!("volume.{}.volume", v.name), "Conduits", &tf!("{} : volume", "{}: volume", v.name), "L", 1e3, 0.05e-3, 100e-3, Rebuild, t!("Volume de la chambre.", "Volume of the chamber.")));
         }
         for f in &d.perforates {
             let n = &d.pipes[f.pipe].name;
-            r.push(p(&format!("silencer.{n}.porosity"), "Conduits", &format!("{n} : perforation du silencieux"), "%", 100.0, 0.02, 0.30, Rebuild, "Surface des trous du tube perforé sur sa surface totale (2 à 30 % ; Munjal 2014). Plus élevée : les gaz communiquent mieux avec l'enveloppe, le silencieux agit plus tôt en fréquence."));
-            r.push(count(&format!("silencer.{n}.fibre"), "Conduits", &format!("{n} : laine absorbante (0/1)"), 0.0, 1.0, "Enveloppe garnie de laine de basalte ou de verre (absorption). Sans : simple chambre autour du tube perforé."));
+            r.push(p(&format!("silencer.{n}.porosity"), "Conduits", &tf!("{n} : perforation du silencieux", "{n}: silencer perforation"), "%", 100.0, 0.02, 0.30, Rebuild, t!("Surface des trous du tube perforé sur sa surface totale (2 à 30 % ; Munjal 2014). Plus élevée : les gaz communiquent mieux avec l'enveloppe, le silencieux agit plus tôt en fréquence.", "Area of the holes of the perforated tube over its total area (2 to 30 %; Munjal 2014). Higher: the gas communicates better with the shell, the silencer acts from a lower frequency.")));
+            r.push(count(&format!("silencer.{n}.fibre"), "Conduits", &tf!("{n} : laine absorbante (0/1)", "{n}: absorbing wool (0/1)"), 0.0, 1.0, t!("Enveloppe garnie de laine de basalte ou de verre (absorption). Sans : simple chambre autour du tube perforé.", "Shell packed with basalt or glass wool (absorption). Without: plain chamber around the perforated tube.")));
             if f.perforate.absorbent.is_some() {
-                r.push(p(&format!("silencer.{n}.resistivity"), "Conduits", &format!("{n} : densité de la laine"), "kPa·s/m²", 1e-3, 1e3, 60e3, Rebuild, "Résistivité au passage de l'air de la laine (Delany et Bazley 1970) : plus elle est tassée, plus elle est élevée."));
-                r.push(p(&format!("silencer.{n}.thickness"), "Conduits", &format!("{n} : épaisseur de laine"), "mm", 1e3, 5e-3, 100e-3, Rebuild, "Épaisseur de laine autour du tube perforé."));
+                r.push(p(&format!("silencer.{n}.resistivity"), "Conduits", &tf!("{n} : densité de la laine", "{n}: wool density"), "kPa·s/m²", 1e-3, 1e3, 60e3, Rebuild, t!("Résistivité au passage de l'air de la laine (Delany et Bazley 1970) : plus elle est tassée, plus elle est élevée.", "Air flow resistivity of the wool (Delany and Bazley 1970): the more it is packed, the higher it is.")));
+                r.push(p(&format!("silencer.{n}.thickness"), "Conduits", &tf!("{n} : épaisseur de laine", "{n}: wool thickness"), "mm", 1e3, 5e-3, 100e-3, Rebuild, t!("Épaisseur de laine autour du tube perforé.", "Thickness of the wool around the perforated tube.")));
             }
         }
         for l in &d.links {
             if let crate::engine::ducts::DuctLink::Valve { a, .. } = l {
                 let name = &d.pipes[a.pipe].name;
-                r.push(p(&format!("valve.{name}.threshold"), "Turbo", &format!("Seuil d'ouverture ({name})"), "bar", 1e-5, 0.0, 3e5, Rebuild, "Différence de pression à laquelle la vanne commence à s'ouvrir (wastegate : pression de suralimentation visée ; décharge : écart suralimentation − collecteur)."));
+                r.push(p(&format!("valve.{name}.threshold"), "Turbo", &tf!("Seuil d'ouverture ({name})", "Opening threshold ({name})"), "bar", 1e-5, 0.0, 3e5, Rebuild, t!("Différence de pression à laquelle la vanne commence à s'ouvrir (wastegate : pression de suralimentation visée ; décharge : écart suralimentation − collecteur).", "Pressure difference at which the valve starts to open (wastegate: target boost; blow-off: boost − manifold difference).")));
             }
             if let crate::engine::ducts::DuctLink::Orifice { a, .. } = l {
                 let name = &d.pipes[a.pipe].name;
-                r.push(p(&format!("orifice.{name}.diameter"), "Conduits", &format!("Restriction après {name}"), "mm", 1e3, 2e-3, 200e-3, Rebuild, "Diamètre de la restriction fixe (silencieux, chicane)."));
+                r.push(p(&format!("orifice.{name}.diameter"), "Conduits", &tf!("Restriction après {name}", "Restriction after {name}"), "mm", 1e3, 2e-3, 200e-3, Rebuild, t!("Diamètre de la restriction fixe (silencieux, chicane).", "Diameter of the fixed restriction (silencer, baffle).")));
             }
         }
     }

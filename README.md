@@ -35,6 +35,8 @@ The build copies `nvngx_dlssd.dll`, `nvngx_dlss.dll` and their licence next to t
 code with a proprietary library: do not distribute it without an additional permission of the
 copyright holders (GPL-3.0 section 7) and without meeting NVIDIA's own terms.
 
+The interface is in French or English (Settings › General, « Paramètres › Général »).
+
 Architecture, equations and sources: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (French).
 
 License: GPL-3.0-only.

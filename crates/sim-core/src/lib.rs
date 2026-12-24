@@ -16,6 +16,7 @@ pub mod fuel;
 pub mod head;
 pub mod heat;
 pub mod kinematics;
+pub mod lang;
 pub mod load;
 pub mod network;
 pub mod parallel;

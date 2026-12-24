@@ -5,6 +5,7 @@
 //! (crate `gilrs`) drives the throttle with an analog trigger (dead zone and response curve) and the
 //! other actions with buttons. The profile is saved as TOML in the user configuration folder.
 
+use sim_core::t;
 use std::collections::BTreeMap;
 
 use eframe::egui::{self, Key};
@@ -62,19 +63,19 @@ impl Action {
     /// Label.
     pub fn label(self) -> &'static str {
         match self {
-            Action::ThrottleUp => "Papillon : ouvrir",
-            Action::ThrottleDown => "Papillon : fermer",
-            Action::ThrottleFull => "Papillon à fond (maintenu)",
-            Action::Starter => "Démarreur (maintenu)",
-            Action::Ignition => "Contact",
-            Action::Pause => "Pause / temps réel",
-            Action::Slow => "Ralenti",
-            Action::StepDegree => "Pas d'un degré",
-            Action::StepCycle => "Pas d'un cycle",
-            Action::CycleStart => "Début du cycle",
-            Action::MuteAll => "Couper le son",
-            Action::GearUp => "Rapport supérieur",
-            Action::GearDown => "Rapport inférieur",
+            Action::ThrottleUp => t!("Papillon : ouvrir", "Throttle: open"),
+            Action::ThrottleDown => t!("Papillon : fermer", "Throttle: close"),
+            Action::ThrottleFull => t!("Papillon à fond (maintenu)", "Full throttle (held)"),
+            Action::Starter => t!("Démarreur (maintenu)", "Starter (held)"),
+            Action::Ignition => t!("Contact", "Ignition"),
+            Action::Pause => t!("Pause / temps réel", "Pause / real time"),
+            Action::Slow => t!("Ralenti", "Slow motion"),
+            Action::StepDegree => t!("Pas d'un degré", "Step by one degree"),
+            Action::StepCycle => t!("Pas d'un cycle", "Step by one cycle"),
+            Action::CycleStart => t!("Début du cycle", "Start of the cycle"),
+            Action::MuteAll => t!("Couper le son", "Mute"),
+            Action::GearUp => t!("Rapport supérieur", "Gear up"),
+            Action::GearDown => t!("Rapport inférieur", "Gear down"),
         }
     }
 }
@@ -183,7 +184,7 @@ impl Bindings {
 
     /// Saves the profile.
     pub fn save(&self) -> Result<(), String> {
-        let p = Self::path().ok_or("no configuration folder")?;
+        let p = Self::path().ok_or(t!("aucun dossier de configuration", "no configuration folder"))?;
         if let Some(d) = p.parent() {
             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }

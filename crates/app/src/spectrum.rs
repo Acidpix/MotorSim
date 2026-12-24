@@ -1,5 +1,6 @@
 //! Spectrum and spectrogram of the output sound (architecture §9). Owner: bench/plots agent.
 
+use sim_core::t;
 use std::sync::Arc;
 
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
@@ -214,8 +215,8 @@ impl Spectrum {
     /// Draws the spectrum (dB SPL vs Hz, Hann window) and the spectrogram.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.peak_hold, "peak hold");
-            if ui.button("reset peak").clicked() {
+            ui.checkbox(&mut self.peak_hold, t!("maintien des crêtes", "peak hold"));
+            if ui.button(t!("effacer les crêtes", "reset peak")).clicked() {
                 self.reset_peak();
             }
         });
@@ -234,9 +235,9 @@ impl Spectrum {
             .x_axis_formatter(log_label)
             .legend(Legend::default())
             .show(ui, |pui| {
-                pui.line(Line::new("spectrum", PlotPoints::from(self.line.clone())).color(BLUE).width(1.2_f32));
+                pui.line(Line::new(t!("spectre", "spectrum"), PlotPoints::from(self.line.clone())).color(BLUE).width(1.2_f32));
                 if self.peak_hold {
-                    pui.line(Line::new("peak", PlotPoints::from(self.peak_line.clone())).color(ORANGE).width(1.0_f32));
+                    pui.line(Line::new(t!("crête", "peak"), PlotPoints::from(self.peak_line.clone())).color(ORANGE).width(1.0_f32));
                 }
             });
         self.spectrogram(ui, avail * 0.4);
@@ -274,7 +275,7 @@ impl Spectrum {
             let y = rect.bottom() - rect.height() * t;
             painter.text(egui::pos2(rect.left() + 2.0, y), egui::Align2::LEFT_BOTTOM, label, font.clone(), Color32::WHITE);
         }
-        painter.text(rect.right_top() + egui::vec2(-4.0, 2.0), egui::Align2::RIGHT_TOP, "last 10 s, Hz (log)", font, Color32::WHITE);
+        painter.text(rect.right_top() + egui::vec2(-4.0, 2.0), egui::Align2::RIGHT_TOP, t!("10 dernières secondes, Hz (log)", "last 10 s, Hz (log)"), font, Color32::WHITE);
     }
 }
 

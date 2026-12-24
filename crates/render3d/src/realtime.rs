@@ -3,6 +3,7 @@
 //! accumulating [`PathTracer`] does by adding samples, the reconstruction does by following the
 //! surfaces from image to image.
 
+use sim_core::t;
 use crate::camera::Camera;
 use crate::dlss::{DlssQuality, Inputs, Reconstruction};
 use crate::env::{EnvMap, exposure_scale};
@@ -104,7 +105,7 @@ impl Realtime {
     /// Builds the renderer; an error (in French, for display) says why it is not available.
     pub fn new(gpu: &Gpu) -> Result<Realtime, String> {
         if !gpu.ray_query {
-            return Err("Carte graphique sans ray tracing matériel".into());
+            return Err(t!("Carte graphique sans ray tracing matériel", "Graphics card without hardware ray tracing").into());
         }
         let reconstruction = Reconstruction::new(gpu)?;
         let tracer = PathTracer::new(gpu);
@@ -264,7 +265,7 @@ impl Realtime {
         };
         gpu.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
         let im = self.images.as_ref().unwrap();
-        let binds = self.tracer.binds(gpu, &im.unused, &im.color).ok_or("scène vide")?;
+        let binds = self.tracer.binds(gpu, &im.unused, &im.color).ok_or(t!("scène vide", "empty scene"))?;
         self.tracer.write_params(gpu, traced, &camera, &set.trace, self.index);
         let views = [&im.diffuse, &im.specular, &im.normal, &im.depth, &im.motion, &im.hit];
         let mut entries = vec![wgpu::BindGroupEntry { binding: 0, resource: self.uniform.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: motion.as_entire_binding() }];

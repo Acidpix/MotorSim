@@ -1,5 +1,6 @@
 //! 3D view of the engine in the UI: egui integration of `render3d` (architecture §34).
 
+use sim_core::{t, tf};
 use eframe::egui::{self, Color32, Sense};
 use eframe::egui_wgpu;
 use render3d::camera::{Camera, Orbit};
@@ -491,9 +492,9 @@ impl View3d {
             Renderer::Fast => self.raster.output(),
         };
         self.export_msg = Some(match out.map(|o| o.save_png(&self.gpu, path)) {
-            Some(Ok(())) => format!("Image enregistrée : {}", path.display()),
+            Some(Ok(())) => tf!("Image enregistrée : {}", "Image saved: {}", path.display()),
             Some(Err(e)) => e,
-            None => "Rien à enregistrer.".into(),
+            None => t!("Rien à enregistrer.", "Nothing to save.").into(),
         });
     }
 
@@ -506,7 +507,7 @@ impl View3d {
         self.sync_scene(ui.ctx(), geom, prefs.detail, !hardware);
         self.sync_environment(prefs);
         let Some(built) = &self.scene else {
-            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "Construction du modèle 3D…", egui::FontId::proportional(14.0), Color32::from_gray(170));
+            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, t!("Construction du modèle 3D…", "Building the 3D model…"), egui::FontId::proportional(14.0), Color32::from_gray(170));
             return;
         };
         let scene = &built.scene;
@@ -691,14 +692,14 @@ impl View3d {
             painter.circle(p, 7.0, c, egui::Stroke::new(1.5_f32, Color32::from_black_alpha(160)));
         }
         if let (Renderer::Realtime, Some(Err(e))) = (prefs.renderer, &self.live_info) {
-            ui.painter().text(rect.left_bottom() + egui::vec2(10.0, -8.0), egui::Align2::LEFT_BOTTOM, format!("RTX temps réel indisponible : {e}. Vue rapide affichée."), egui::FontId::proportional(12.0), Color32::from_gray(225));
+            ui.painter().text(rect.left_bottom() + egui::vec2(10.0, -8.0), egui::Align2::LEFT_BOTTOM, tf!("RTX temps réel indisponible : {e}. Vue rapide affichée.", "RTX real time unavailable: {e}. Fast view shown."), egui::FontId::proportional(12.0), Color32::from_gray(225));
         }
         if let Some((n, target)) = self.progress {
-            let hint = if !prefs.freeze && n < 4 { "  ·  figer l'instant pour affiner" } else { "" };
+            let hint = if !prefs.freeze && n < 4 { t!("  ·  figer l'instant pour affiner", "  ·  freeze the moment to refine") } else { "" };
             ui.painter().text(
                 rect.left_bottom() + egui::vec2(10.0, -8.0),
                 egui::Align2::LEFT_BOTTOM,
-                format!("Rendu photoréaliste : {n} / {target} éch./pixel{hint}"),
+                tf!("Rendu photoréaliste : {n} / {target} éch./pixel{hint}", "Photorealistic rendering: {n} / {target} samples/pixel{hint}"),
                 egui::FontId::proportional(12.0),
                 Color32::from_gray(225),
             );

@@ -2,6 +2,7 @@
 //! one pane, or several shown as tabs in its title row. The arrangement is a tree of rows and
 //! columns; movable panes can come back on the same pane list.
 
+use sim_core::t;
 use std::path::PathBuf;
 
 use eframe::egui::{self, Align2, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, UiBuilder, pos2, vec2};
@@ -145,32 +146,32 @@ impl Pane {
     /// Title shown in the tab.
     pub fn title(self) -> &'static str {
         match self {
-            Pane::EngineSheet => "Moteur",
+            Pane::EngineSheet => t!("Moteur", "Engine"),
             Pane::ConfigMenu => "Configuration",
-            Pane::View => "Vue moteur",
+            Pane::View => t!("Vue moteur", "Engine view"),
             Pane::Instruments => "Instruments",
-            Pane::Dials => "Cadrans",
-            Pane::Load => "Charge du moteur",
+            Pane::Dials => t!("Cadrans", "Dials"),
+            Pane::Load => t!("Charge du moteur", "Engine load"),
             Pane::Conditions => "Conditions",
-            Pane::BenchSummary => "Banc",
-            Pane::RealTime => "Données en temps réel",
-            Pane::Cylinders => "Cylindres",
-            Pane::PV => "Diagramme p–V",
-            Pane::PTheta => "Pression p–θ",
-            Pane::Flows => "Débits aux soupapes",
-            Pane::Bench => "Banc de puissance",
-            Pane::Convergence => "Étude de convergence",
-            Pane::Thermal => "Thermique et bilan",
-            Pane::Mixer => "Pistes audio",
-            Pane::Spectrum => "Spectre",
-            Pane::Library => "Bibliothèque",
-            Pane::Blueprint => "Planche technique",
-            Pane::Render3d => "Rendu 3D",
-            Pane::Cinema => "Cinématique",
-            Pane::HeadTop => "Culasse (dessus)",
-            Pane::Timing => "Distribution",
-            Pane::DuctsWaves => "Conduits et ondes",
-            Pane::Preferences => "Paramètres",
+            Pane::BenchSummary => t!("Banc", "Dyno"),
+            Pane::RealTime => t!("Données en temps réel", "Real-time data"),
+            Pane::Cylinders => t!("Cylindres", "Cylinders"),
+            Pane::PV => t!("Diagramme p–V", "p–V diagram"),
+            Pane::PTheta => t!("Pression p–θ", "p–θ pressure"),
+            Pane::Flows => t!("Débits aux soupapes", "Valve flows"),
+            Pane::Bench => t!("Banc de puissance", "Power dyno"),
+            Pane::Convergence => t!("Étude de convergence", "Convergence study"),
+            Pane::Thermal => t!("Thermique et bilan", "Thermal state and balance"),
+            Pane::Mixer => t!("Pistes audio", "Audio tracks"),
+            Pane::Spectrum => t!("Spectre", "Spectrum"),
+            Pane::Library => t!("Bibliothèque", "Library"),
+            Pane::Blueprint => t!("Planche technique", "Technical sheet"),
+            Pane::Render3d => t!("Rendu 3D", "3D rendering"),
+            Pane::Cinema => t!("Cinématique", "Cinematics"),
+            Pane::HeadTop => t!("Culasse (dessus)", "Cylinder head (top)"),
+            Pane::Timing => t!("Distribution", "Valve timing"),
+            Pane::DuctsWaves => t!("Conduits et ondes", "Ducts and waves"),
+            Pane::Preferences => t!("Paramètres", "Settings"),
         }
     }
 }
@@ -212,14 +213,14 @@ impl Workspace {
     /// Label of the top bar.
     pub fn label(self) -> &'static str {
         match self {
-            Workspace::Home => "Accueil",
+            Workspace::Home => t!("Accueil", "Home"),
             Workspace::Config => "Configuration",
             Workspace::Simulation => "Simulation",
-            Workspace::Analysis => "Analyse",
-            Workspace::Sound => "Son",
-            Workspace::Library => "Bibliothèque",
-            Workspace::Cinema => "Cinéma",
-            Workspace::Preferences => "Paramètres",
+            Workspace::Analysis => t!("Analyse", "Analysis"),
+            Workspace::Sound => t!("Son", "Sound"),
+            Workspace::Library => t!("Bibliothèque", "Library"),
+            Workspace::Cinema => t!("Cinéma", "Cinema"),
+            Workspace::Preferences => t!("Paramètres", "Settings"),
         }
     }
 

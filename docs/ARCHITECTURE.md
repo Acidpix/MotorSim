@@ -951,7 +951,7 @@ Au jalon 2, le mélange est supposé fait à la bouche d'admission **[S]** ; cet
 - **Interfaces côté `sim-core`** (aucune dépendance graphique) :
   - `EngineGeometry` et `EngineSnapshot` (`engine::snapshot`) : cinématique, levées, zones et rayon de flamme,
     parois, cellules de chaque conduit, volumes, démarreur, dernier cycle ;
-  - registre de paramètres `params::registry/get/set/apply_hot`, avec des libellés français pour l'interface :
+  - registre de paramètres `params::registry/get/set/apply_hot`, avec des libellés pour l'interface (français et anglais, §33.4) :
     environ 30 réglages fixes, plus la longueur et le diamètre de chaque conduit, les volumes et les
     restrictions ;
   - les réglages « à chaud » s'appliquent au pas suivant, les autres reconstruisent le moteur à froid.
@@ -2021,6 +2021,20 @@ ces conduits feraient des sous-pas avec des faces de jonction figées.
   la vue 3D.
 - La comparaison de configurations superposées et la carte de rendement (balayage régime × charge) ne sont
   pas encore faites.
+
+### 33.4 Langue de l'interface
+
+- **Français ou anglais**, au choix dans Paramètres › Général ; effet immédiat, choix enregistré (`language` dans
+  `prefs.json`). Un nouvel utilisateur commence dans la langue du système (français, sinon anglais) ; un fichier de
+  préférences antérieur reste en français.
+- **Les deux textes sont côte à côte dans le code** (`sim_core::lang`) : `t!("français", "english")` pour un texte,
+  `tf!("{} pièces", "{} parts", n)` pour un motif, `pick([fr, en])` pour une table. Une traduction ne peut donc pas
+  manquer, et les variables des deux motifs sont vérifiées à la compilation.
+- Les **groupes de paramètres** (`ParamSpec::group`) sont des clés stables, en français ; `group_label` donne le texte
+  affiché. Fichiers, identifiants, CSV et résultats ne dépendent pas de la langue.
+- **Test** : toutes les pages, tous les groupes et toutes les vues sont dessinés en anglais sur chaque préréglage ;
+  aucun texte français ne doit y rester, infobulles des paramètres comprises. Les autres infobulles n'y passent pas.
+- Non traduits : noms des préréglages (anglais), erreurs de lecture des préréglages (anglais), ce document (français).
 
 ## 34. Rendu 3D, photoréaliste et cinématique
 

@@ -1,5 +1,6 @@
 //! Small 2D and angle helpers shared by the views.
 
+use sim_core::t;
 use eframe::egui::{self, Color32, Pos2, Shape, Stroke};
 
 /// Replace non-finite values by `default`.
@@ -27,9 +28,9 @@ pub fn stroke_name_in(angle_atdc_deg: f64, cycle_deg: f64) -> &'static str {
     if cycle_deg < 500.0 {
         // Two-stroke: down stroke = expansion then exhaust and scavenging, up stroke = compression.
         return match angle_atdc_deg.rem_euclid(360.0) {
-            a if a < 90.0 => "Combustion-détente",
-            a if a < 180.0 => "Échappement-balayage",
-            a if a < 270.0 => "Balayage-compression",
+            a if a < 90.0 => t!("Combustion-détente", "Combustion-expansion"),
+            a if a < 180.0 => t!("Échappement-balayage", "Exhaust-scavenging"),
+            a if a < 270.0 => t!("Balayage-compression", "Scavenging-compression"),
             _ => "Compression",
         };
     }
@@ -39,9 +40,9 @@ pub fn stroke_name_in(angle_atdc_deg: f64, cycle_deg: f64) -> &'static str {
 /// Stroke name (French) from the crank angle relative to firing TDC (four-stroke).
 pub fn stroke_name(angle_atdc_deg: f64) -> &'static str {
     match norm_cycle_deg(angle_atdc_deg) {
-        a if a < 180.0 => "Combustion-détente",
-        a if a < 360.0 => "Échappement",
-        a if a < 540.0 => "Admission",
+        a if a < 180.0 => t!("Combustion-détente", "Combustion-expansion"),
+        a if a < 360.0 => t!("Échappement", "Exhaust"),
+        a if a < 540.0 => t!("Admission", "Intake"),
         _ => "Compression",
     }
 }
@@ -163,6 +164,7 @@ mod tests {
 
     #[test]
     fn strokes() {
+        let _french = crate::tests::LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(stroke_name(90.0), "Combustion-détente");
         assert_eq!(stroke_name(270.0), "Échappement");
         assert_eq!(stroke_name(-270.0), "Admission");

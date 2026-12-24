@@ -1,6 +1,7 @@
 //! Settings generated from the parameter registry (architecture §9): a vertical list of categories,
 //! per-cylinder sub-tabs for the ducts, and the simulation settings of the Paramètres page.
 
+use sim_core::{t, tf};
 use eframe::egui::{self, Color32};
 use sim_audio::model::ModelCommand;
 use sim_core::engine::ducts::{DuctOwner, DuctRole};
@@ -38,10 +39,10 @@ impl PrefPage {
     pub fn label(self) -> &'static str {
         match self {
             PrefPage::Simulation => "Simulation",
-            PrefPage::Render3d => "Rendu 3D",
-            PrefPage::General => "Général",
-            PrefPage::Controls => "Commandes",
-            PrefPage::Colors => "Couleurs",
+            PrefPage::Render3d => t!("Rendu 3D", "3D rendering"),
+            PrefPage::General => t!("Général", "General"),
+            PrefPage::Controls => t!("Commandes", "Controls"),
+            PrefPage::Colors => t!("Couleurs", "Colours"),
         }
     }
 
@@ -109,12 +110,12 @@ impl App {
         let mut done = Vec::new();
         for (id, si) in values {
             let Some(s) = specs.iter().find(|s| s.id == id) else {
-                self.settings_error = Some(format!("paramètre inconnu : {id}"));
+                self.settings_error = Some(tf!("paramètre inconnu : {id}", "unknown parameter: {id}"));
                 return;
             };
             let v = s.clamp(si);
             if let Err(e) = params::set(&mut trial, &id, v) {
-                self.settings_error = Some(format!("{} : {e}", s.label));
+                self.settings_error = Some(tf!("{} : {e}", "{}: {e}", s.label));
                 return;
             }
             if params::get(&self.cfg, &id) != Some(v) {
@@ -179,14 +180,14 @@ impl App {
         if ui
             .add_enabled(
                 self.rebuild_pending,
-                egui::Button::new(egui::RichText::new(format!("{}  Appliquer", ic::ARROWS_CLOCKWISE)).color(if self.rebuild_pending { warn() } else { muted() })),
+                egui::Button::new(egui::RichText::new(tf!("{}  Appliquer", "{}  Apply", ic::ARROWS_CLOCKWISE)).color(if self.rebuild_pending { warn() } else { muted() })),
             )
-            .on_hover_text("Reconstruit le moteur (démarrage à froid) pour les réglages marqués ⟳.")
+            .on_hover_text(t!("Reconstruit le moteur (démarrage à froid) pour les réglages marqués ⟳.", "Rebuilds the engine (cold start) for the settings marked ⟳."))
             .clicked()
         {
             self.rebuild();
         }
-        ui.add(egui::TextEdit::singleline(&mut self.settings_search).hint_text(format!("{}  rechercher un réglage", ic::MAGNIFYING_GLASS)).desired_width(search_w));
+        ui.add(egui::TextEdit::singleline(&mut self.settings_search).hint_text(tf!("{}  rechercher un réglage", "{}  search a setting", ic::MAGNIFYING_GLASS)).desired_width(search_w));
     }
 
     /// Error and precision notices above the rows.
@@ -197,8 +198,8 @@ impl App {
         if self.cfg.precision {
             ui.colored_label(
                 Color32::LIGHT_BLUE,
-                "Mode précision : environ 16 fois plus coûteux, le calcul n'est pas en temps réel et le son est haché. \
-                 Pour des résultats, utilisez le banc ou l'étude de convergence ; pour observer, le ralenti ou la vitesse maximale.",
+                t!("Mode précision : environ 16 fois plus coûteux, le calcul n'est pas en temps réel et le son est haché. \
+                 Pour des résultats, utilisez le banc ou l'étude de convergence ; pour observer, le ralenti ou la vitesse maximale.", "Precision mode: about 16 times more expensive, the computation is not real time and the sound breaks up. For results, use the dyno or the convergence study; to observe, use slow motion or maximum speed."),
             );
         }
     }
@@ -223,7 +224,7 @@ impl App {
             for g in groups {
                 let open = self.settings_filter == Some(g);
                 let n = all.iter().filter(|s| s.group == g).count();
-                if category_row(ui, group_icon(g), g, n, open).clicked() {
+                if category_row(ui, group_icon(g), params::group_label(g), n, open).clicked() {
                     self.settings_filter = Some(g);
                 }
                 if open {
@@ -240,11 +241,11 @@ impl App {
     pub(crate) fn pane_sim_settings(&mut self, ui: &mut egui::Ui) {
         let all: Vec<ParamSpec> = params::registry(&self.cfg);
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Calcul de la simulation").font(strong(14.0)).color(text()));
+            ui.label(egui::RichText::new(t!("Calcul de la simulation", "Simulation computing")).font(strong(14.0)).color(text()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 use egui_phosphor::regular as ic;
                 if ui
-                    .add_enabled(self.rebuild_pending, egui::Button::new(egui::RichText::new(format!("{}  Appliquer", ic::ARROWS_CLOCKWISE)).color(if self.rebuild_pending { warn() } else { muted() })))
+                    .add_enabled(self.rebuild_pending, egui::Button::new(egui::RichText::new(tf!("{}  Appliquer", "{}  Apply", ic::ARROWS_CLOCKWISE)).color(if self.rebuild_pending { warn() } else { muted() })))
                     .clicked()
                 {
                     self.rebuild();
@@ -280,10 +281,10 @@ impl App {
         let specs: Vec<&ParamSpec> = all
             .iter()
             .filter(|s| s.group != SIMULATION_GROUP)
-            .filter(|s| s.label.to_lowercase().contains(query) || s.tooltip.to_lowercase().contains(query) || s.group.to_lowercase().contains(query))
+            .filter(|s| s.label.to_lowercase().contains(query) || s.tooltip.to_lowercase().contains(query) || params::group_label(s.group).to_lowercase().contains(query))
             .collect();
         if specs.is_empty() {
-            ui.label(egui::RichText::new("Aucun réglage ne correspond.").color(muted()));
+            ui.label(egui::RichText::new(t!("Aucun réglage ne correspond.", "No matching setting.")).color(muted()));
             return;
         }
         self.rows(ui, &specs, cols, true);
@@ -350,24 +351,24 @@ impl App {
                 }
             };
             if n_cyl == 1 {
-                tab(ui, DuctTab::All, "Conduits".into());
+                tab(ui, DuctTab::All, t!("Conduits", "Ducts").into());
             } else {
-                tab(ui, DuctTab::All, "Tous les cylindres".into());
+                tab(ui, DuctTab::All, t!("Tous les cylindres", "All cylinders").into());
                 for c in 0..n_cyl {
-                    tab(ui, DuctTab::Cylinder(c), format!("Cyl. {}", c + 1));
+                    tab(ui, DuctTab::Cylinder(c), tf!("Cyl. {}", "Cyl. {}", c + 1));
                 }
                 if has_shared {
-                    tab(ui, DuctTab::Shared, "Commun".into());
+                    tab(ui, DuctTab::Shared, t!("Commun", "Shared").into());
                 }
             }
-            tab(ui, DuctTab::Silencers, format!("Silencieux ({})", d.perforates.len()));
+            tab(ui, DuctTab::Silencers, tf!("Silencieux ({})", "Silencers ({})", d.perforates.len()));
         });
         ui.add_space(2.0);
         match self.duct_tab {
             DuctTab::Cylinder(c) => {
                 let specs: Vec<&ParamSpec> = items.iter().filter(|i| matches!(i.owner, DuctOwner::Cylinder { cylinder, .. } if cylinder == c)).map(|i| i.spec).collect();
                 if specs.is_empty() {
-                    ui.label(egui::RichText::new("Aucun conduit propre à ce cylindre.").color(muted()));
+                    ui.label(egui::RichText::new(t!("Aucun conduit propre à ce cylindre.", "No duct belongs to this cylinder alone.")).color(muted()));
                 }
                 self.rows(ui, &specs, cols, false);
             }
@@ -406,16 +407,16 @@ impl App {
             .collect();
         let sites: Vec<String> = d.silencer_sites().iter().map(|s| d.pipes[s.0].name.clone()).collect();
         let names = |id: &str| match id.rsplit('.').next().unwrap_or_default() {
-            "length" => "Longueur",
-            "diameter" => "Diamètre du tube",
-            "volume" => "Volume de l'enveloppe",
-            "porosity" => "Perforation du tube",
-            "fibre" => "Laine absorbante",
-            "resistivity" => "Densité de la laine",
-            _ => "Épaisseur de laine",
+            "length" => t!("Longueur", "Length"),
+            "diameter" => t!("Diamètre du tube", "Tube diameter"),
+            "volume" => t!("Volume de l'enveloppe", "Shell volume"),
+            "porosity" => t!("Perforation du tube", "Tube perforation"),
+            "fibre" => t!("Laine absorbante", "Absorbing wool"),
+            "resistivity" => t!("Densité de la laine", "Wool density"),
+            _ => t!("Épaisseur de laine", "Wool thickness"),
         };
         if blocks.is_empty() {
-            ui.label(egui::RichText::new("Aucun silencieux : l'échappement est libre.").color(muted()));
+            ui.label(egui::RichText::new(t!("Aucun silencieux : l'échappement est libre.", "No silencer: the exhaust is open.")).color(muted()));
         }
         for (k, (name, ids)) in blocks.iter().enumerate() {
             egui::Frame::new().stroke(egui::Stroke::new(1.0_f32, line())).corner_radius(crate::theme::BUTTON_RADIUS).inner_margin(8).show(ui, |ui| {
@@ -424,10 +425,10 @@ impl App {
                 self.rows(ui, &specs.iter().collect::<Vec<_>>(), 1, false);
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Remplacer par un tube").on_hover_text("Le silencieux devient un tube lisse de la même longueur : l'accord de l'échappement ne change pas.").clicked() {
+                    if ui.button(t!("Remplacer par un tube", "Replace by a tube")).on_hover_text(t!("Le silencieux devient un tube lisse de la même longueur : l'accord de l'échappement ne change pas.", "The silencer becomes a plain tube of the same length: the exhaust tuning does not change.")).clicked() {
                         self.edit_ducts(|d, n| d.remove_silencer(k, false, n));
                     }
-                    if ui.button(format!("{}  Supprimer", ic::TRASH)).on_hover_text("Enlève aussi le tube : l'échappement raccourcit d'autant.").clicked() {
+                    if ui.button(tf!("{}  Supprimer", "{}  Remove", ic::TRASH)).on_hover_text(t!("Enlève aussi le tube : l'échappement raccourcit d'autant.", "Removes the tube too: the exhaust gets shorter by as much.")).clicked() {
                         self.edit_ducts(|d, n| d.remove_silencer(k, true, n));
                     }
                 });
@@ -435,9 +436,9 @@ impl App {
             ui.add_space(4.0);
         }
         ui.add_space(4.0);
-        ui.label(egui::RichText::new("Ajouter un silencieux").font(strong(13.5)).color(text()));
+        ui.label(egui::RichText::new(t!("Ajouter un silencieux", "Add a silencer")).font(strong(13.5)).color(text()));
         let Some(last) = sites.last() else {
-            ui.label(egui::RichText::new("Aucun conduit d'échappement libre hors de la culasse.").color(muted()));
+            ui.label(egui::RichText::new(t!("Aucun conduit d'échappement libre hors de la culasse.", "No free exhaust pipe outside the cylinder head.")).color(muted()));
             return;
         };
         let mut site = self.silencer_site.clone().filter(|s| sites.contains(s)).unwrap_or_else(|| last.clone());
@@ -449,11 +450,11 @@ impl App {
         let pipe = |d: &sim_core::engine::ducts::DuctSystem| d.pipes.iter().position(|p| p.name == site).unwrap_or(usize::MAX);
         let mut done = false;
         ui.horizontal_wrapped(|ui| {
-            if ui.button(format!("{}  Insérer après", ic::PLUS)).on_hover_text("Ajoute un silencieux de 420 mm et 6 L à la sortie de ce conduit.").clicked() {
+            if ui.button(tf!("{}  Insérer après", "{}  Insert after", ic::PLUS)).on_hover_text(t!("Ajoute un silencieux de 420 mm et 6 L à la sortie de ce conduit.", "Adds a silencer of 420 mm and 6 L at the end of this pipe.")).clicked() {
                 self.edit_ducts(|d, n| d.insert_silencer(pipe(d), n).map(|_| ()));
                 done = true;
             }
-            if ui.button("Transformer ce conduit").on_hover_text("Ce conduit est perforé et entouré d'une enveloppe : la longueur de l'échappement ne change pas.").clicked() {
+            if ui.button(t!("Transformer ce conduit", "Convert this pipe")).on_hover_text(t!("Ce conduit est perforé et entouré d'une enveloppe : la longueur de l'échappement ne change pas.", "This pipe is perforated and wrapped in a shell: the length of the exhaust does not change.")).clicked() {
                 self.edit_ducts(|d, n| d.silence_pipe(pipe(d), n));
                 done = true;
             }
@@ -487,7 +488,7 @@ impl App {
             }
         }
         if keys.is_empty() {
-            ui.label(egui::RichText::new("Aucun conduit propre aux cylindres : voir « Commun ».").color(muted()));
+            ui.label(egui::RichText::new(t!("Aucun conduit propre aux cylindres : voir « Commun ».", "No duct belongs to a single cylinder: see “Shared”.")).color(muted()));
             return;
         }
         let cols = cols.clamp(1, keys.len());
@@ -511,22 +512,22 @@ impl App {
                     let values: Vec<(usize, f64)> = members.iter().filter_map(|(c, i)| params::get(cfg, &i.spec.id).map(|v| (*c, v))).collect();
                     let v0 = values.first().map(|v| v.1).unwrap_or(0.0);
                     let differ = values.iter().any(|(_, v)| (v - v0).abs() > 1e-9 * v0.abs().max(1e-9));
-                    let side = if role.exhaust { "Éch." } else { "Adm." };
-                    let field_label = s.label.rsplit_once(" : ").map(|x| x.1).unwrap_or(&s.label);
+                    let side = if role.exhaust { t!("Éch.", "Exh.") } else { t!("Adm.", "Int.") };
+                    let field_label = s.label.rsplit_once(t!(" : ", ": ")).map(|x| x.1).unwrap_or(&s.label);
                     let base = trim_cylinder_number(&first.element);
-                    let mut label = format!("{side} {base} : {field_label}");
+                    let mut label = tf!("{side} {base} : {field_label}", "{side} {base}: {field_label}");
                     if differ {
                         label.push_str("  ≠");
                     }
-                    let mut tip = format!("{} cylindres. ", members.len());
+                    let mut tip = tf!("{} cylindres. ", "{} cylinders. ", members.len());
                     if differ {
-                        tip.push_str("Valeurs différentes : ");
+                        tip.push_str(t!("Valeurs différentes : ", "Different values: "));
                         for (c, v) in &values {
-                            tip.push_str(&format!("cyl. {} = {:.1} {}  ", c + 1, s.to_display(*v), s.unit));
+                            tip.push_str(&tf!("cyl. {} = {:.1} {}  ", "cyl. {} = {:.1} {}  ", c + 1, s.to_display(*v), s.unit));
                         }
-                        tip.push_str("\nUne modification donne la même valeur à tous.");
+                        tip.push_str(t!("\nUne modification donne la même valeur à tous.", "\nA change gives the same value to all."));
                     } else {
-                        tip.push_str("Une modification s'applique à tous.");
+                        tip.push_str(t!("Une modification s'applique à tous.", "A change applies to all."));
                     }
                     let (v, touched) = value_row(ui, s, v0, &label, &tip);
                     if let Some(v) = v {
@@ -607,7 +608,7 @@ fn param_row(ui: &mut egui::Ui, cfg: &sim_core::engine::config::EngineConfig, s:
     let Some(si) = params::get(cfg, &s.id) else {
         return (None, false);
     };
-    let label = if show_group { format!("{} · {}", s.group, s.label) } else { s.label.clone() };
+    let label = if show_group { format!("{} · {}", params::group_label(s.group), s.label) } else { s.label.clone() };
     value_row(ui, s, si, &label, &s.tooltip)
 }
 
@@ -641,7 +642,7 @@ fn value_row(ui: &mut egui::Ui, s: &ParamSpec, si: f64, label: &str, tooltip: &s
             egui::DragValue::new(&mut d).range(lo..=hi).speed(((hi - lo) / 400.0).max(1e-9)).max_decimals(3)
         }
         .suffix(if s.unit.is_empty() { String::new() } else { format!(" {}", s.unit) });
-        let resp = ui.add_sized([w, 22.0], drag).on_hover_text(format!("{tooltip}\nIntervalle : {lo:.3} à {hi:.3} {}", s.unit));
+        let resp = ui.add_sized([w, 22.0], drag).on_hover_text(tf!("{tooltip}\nIntervalle : {lo:.3} à {hi:.3} {}", "{tooltip}\nRange: {lo:.3} to {hi:.3} {}", s.unit));
         active = resp.hovered() || resp.dragged() || resp.has_focus();
         if resp.changed() {
             out = Some(s.clamp(s.from_display(d)));
