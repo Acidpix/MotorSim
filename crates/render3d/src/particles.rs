@@ -168,6 +168,7 @@ struct ViewUniform {
     camera: [f32; 4],
     plane: [f32; 4],
     opts: [f32; 4],
+    fwd: [f32; 4],
 }
 
 /// The particle system.
@@ -193,16 +194,30 @@ pub struct Particles {
 impl Particles {
     /// Builds the pipelines for a colour target `format` with depth `depth` and `samples` samples.
     pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, depth: Option<wgpu::TextureFormat>, samples: u32) -> Particles {
+        Particles::build(gpu, format, depth, samples, false)
+    }
+
+    /// For an image whose depth is in a texture (distance along the view axis) instead of a depth
+    /// buffer; see [`Particles::view_over`].
+    pub fn over_depth(gpu: &Gpu, format: wgpu::TextureFormat) -> Particles {
+        Particles::build(gpu, format, None, 1, true)
+    }
+
+    fn build(gpu: &Gpu, format: wgpu::TextureFormat, depth: Option<wgpu::TextureFormat>, samples: u32, over: bool) -> Particles {
         let d = &gpu.device;
         let module = |label: &str, src: &str| d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(src.into()) });
         let step_m = module("particle step", concat!(include_str!("shaders/gas.wgsl"), include_str!("shaders/particles.wgsl"), include_str!("shaders/particles_step.wgsl")));
-        let draw_m = module("particle draw", concat!(include_str!("shaders/particles.wgsl"), include_str!("shaders/particles_draw.wgsl")));
+        let draw_m = module("particle draw", if over { concat!(include_str!("shaders/particles.wgsl"), include_str!("shaders/particles_draw.wgsl"), include_str!("shaders/particles_over.wgsl")) } else { concat!(include_str!("shaders/particles.wgsl"), include_str!("shaders/particles_draw.wgsl")) });
         let entry = |binding: u32, visibility: wgpu::ShaderStages, ty: wgpu::BufferBindingType| wgpu::BindGroupLayoutEntry { binding, visibility, ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None }, count: None };
         let (uni, ro, rw) = (wgpu::BufferBindingType::Uniform, wgpu::BufferBindingType::Storage { read_only: true }, wgpu::BufferBindingType::Storage { read_only: false });
         let c = wgpu::ShaderStages::COMPUTE;
         let vf = wgpu::ShaderStages::VERTEX_FRAGMENT;
         let step_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("particle step"), entries: &[entry(0, c, uni), entry(1, c, rw), entry(2, c, ro), entry(3, c, ro), entry(4, c, ro), entry(5, c, uni)] });
-        let draw_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("particle draw"), entries: &[entry(0, vf, uni), entry(1, wgpu::ShaderStages::VERTEX, ro), entry(2, vf, uni)] });
+        let mut draw_entries = vec![entry(0, vf, uni), entry(1, wgpu::ShaderStages::VERTEX, ro), entry(2, vf, uni)];
+        if over {
+            draw_entries.push(wgpu::BindGroupLayoutEntry { binding: 3, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None });
+        }
+        let draw_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("particle draw"), entries: &draw_entries });
         let layout = |l: &wgpu::BindGroupLayout| d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("particles"), bind_group_layouts: &[Some(l)], immediate_size: 0 });
         let step = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("particle step"), layout: Some(&layout(&step_layout)), module: &step_m, entry_point: Some("step"), compilation_options: Default::default(), cache: None });
         let draw = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -211,7 +226,7 @@ impl Particles {
             vertex: wgpu::VertexState { module: &draw_m, entry_point: Some("vs"), buffers: &[], compilation_options: Default::default() },
             fragment: Some(wgpu::FragmentState {
                 module: &draw_m,
-                entry_point: Some("fs"),
+                entry_point: Some(if over { "fs_over" } else { "fs" }),
                 targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
                 compilation_options: Default::default(),
             }),
@@ -317,13 +332,27 @@ impl Particles {
 
     /// Prepares the drawing for a camera; `None` when there is nothing to draw.
     pub fn view(&self, gpu: &Gpu, view_proj: Mat4, camera: Vec3, plane: Option<Vec4>, height: f32) -> Option<wgpu::BindGroup> {
+        self.bind_view(gpu, view_proj, camera, plane, height, 1.0, Vec3::X, None)
+    }
+
+    /// Same for [`Particles::over_depth`]: `depth` holds distances along `fwd`; the colours are
+    /// multiplied by `exposure`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn view_over(&self, gpu: &Gpu, view_proj: Mat4, camera: Vec3, plane: Option<Vec4>, height: f32, exposure: f32, fwd: Vec3, depth: &wgpu::TextureView) -> Option<wgpu::BindGroup> {
+        self.bind_view(gpu, view_proj, camera, plane, height, exposure, fwd, Some(depth))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bind_view(&self, gpu: &Gpu, view_proj: Mat4, camera: Vec3, plane: Option<Vec4>, height: f32, exposure: f32, fwd: Vec3, depth: Option<&wgpu::TextureView>) -> Option<wgpu::BindGroup> {
         let parts = &self.parts.as_ref().filter(|_| self.count > 0)?.0;
-        let v = ViewUniform { view_proj: view_proj.to_cols_array_2d(), camera: camera.extend(1.0).to_array(), plane: plane.unwrap_or(Vec4::ZERO).to_array(), opts: [f32::from(plane.is_some()), 0.0, height, 0.0] };
+        let v = ViewUniform { view_proj: view_proj.to_cols_array_2d(), camera: camera.extend(1.0).to_array(), plane: plane.unwrap_or(Vec4::ZERO).to_array(), opts: [f32::from(plane.is_some()), exposure, height, 0.0], fwd: fwd.extend(0.0).to_array() };
         gpu.queue.write_buffer(&self.view, 0, bytemuck::bytes_of(&v));
+        let mut entries: Vec<wgpu::BindGroupEntry> = [&self.flow, parts, &self.view].into_iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
+        entries.extend(depth.map(|d| wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(d) }));
         Some(gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("particle draw"),
             layout: &self.draw_layout,
-            entries: &[&self.flow, parts, &self.view].into_iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect::<Vec<_>>(),
+            entries: &entries,
         }))
     }
 

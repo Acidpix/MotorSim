@@ -76,6 +76,7 @@ struct Targets {
 
 /// The path tracer.
 pub struct PathTracer {
+    placed: Vec<(crate::scene::MeshId, Mat4)>,
     /// Traversal by the RT cores.
     hw: bool,
     /// Hardware structures: one per mesh (`None` when empty), one per pose.
@@ -292,6 +293,7 @@ impl PathTracer {
         });
         let params = d.create_buffer(&wgpu::BufferDescriptor { label: Some("pathtrace params"), size: std::mem::size_of::<Params>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         PathTracer {
+            placed: Vec::new(),
             hw,
             hw_blas: Vec::new(),
             hw_tlas: Vec::new(),
@@ -429,6 +431,7 @@ impl PathTracer {
         let mut all_nodes: Vec<Node> = Vec::new();
         let mut all_insts: Vec<PtInstance> = Vec::new();
         let mut cells: Vec<crate::scene::CellSurface> = Vec::new();
+        let mut placed = Vec::new();
         let mut hw_poses: Vec<Vec<wgpu::TlasInstance>> = Vec::new();
         for (k, f) in frames.iter().enumerate() {
             let mut items: Vec<(PtInstance, Aabb)> = Vec::new();
@@ -441,6 +444,9 @@ impl PathTracer {
                         let t = i.transform.transpose().to_cols_array();
                         let mask = if p.flags & F_PASS != 0 { 4 } else if p.flags & F_CUT != 0 { 2 } else { 1 };
                         hw.push(wgpu::TlasInstance::new(blas, std::array::from_fn(|k| t[k]), (all_insts.len() + items.len()) as u32, mask));
+                    }
+                    if k == 0 {
+                        placed.push((i.mesh, i.transform));
                     }
                     items.push((p, world_box(&m.bounds, i.transform)));
                 }
@@ -462,6 +468,7 @@ impl PathTracer {
         if all_insts.is_empty() {
             all_insts.push(PtInstance::zeroed());
         }
+        self.placed = placed;
         self.n_slices = frames.len().max(1) as u32;
         if frames.is_empty() {
             all_nodes.push(Node { min: [1.0; 3], a: 0, max: [-1.0; 3], count: 0 });
@@ -512,6 +519,28 @@ impl PathTracer {
         self.samples = 0;
     }
 
+    /// Pipeline of the real-time entry and the layout of its second group (hardware rays only).
+    pub(crate) fn realtime_pipeline(&self, gpu: &Gpu) -> (wgpu::ComputePipeline, wgpu::BindGroupLayout) {
+        let d = &gpu.device;
+        let src = concat!("enable wgpu_ray_query;\n", include_str!("shaders/gas.wgsl"), include_str!("shaders/pathtrace.wgsl"), include_str!("shaders/trace_hw.wgsl"), include_str!("shaders/realtime.wgsl"));
+        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("realtime"), source: wgpu::ShaderSource::Wgsl(src.into()) });
+        let buffer = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None }, count: None };
+        let mut entries = vec![buffer(0, wgpu::BufferBindingType::Uniform), buffer(1, wgpu::BufferBindingType::Storage { read_only: true })];
+        use wgpu::TextureFormat::{R32Float, Rg32Float, Rgba16Float};
+        for (k, format) in [Rgba16Float, Rgba16Float, Rgba16Float, R32Float, Rg32Float, R32Float].into_iter().enumerate() {
+            entries.push(wgpu::BindGroupLayoutEntry { binding: 2 + k as u32, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format, view_dimension: wgpu::TextureViewDimension::D2 }, count: None });
+        }
+        let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("realtime"), entries: &entries });
+        let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("realtime"), bind_group_layouts: &[Some(&self.layout), Some(&layout)], immediate_size: 0 });
+        let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("realtime"), layout: Some(&pl), module: &shader, entry_point: Some("realtime"), compilation_options: Default::default(), cache: None });
+        (pipeline, layout)
+    }
+
+    /// Mesh and pose of every traced instance of the first frame, in the order of the shader.
+    pub(crate) fn placed(&self) -> &[(crate::scene::MeshId, Mat4)] {
+        &self.placed
+    }
+
     /// Rays are traced by the RT cores.
     pub fn hardware(&self) -> bool {
         self.hw
@@ -554,30 +583,22 @@ impl PathTracer {
         self.targets.as_ref().map(|t| &t.output)
     }
 
-    /// Adds `spp` samples per pixel at `size` and tone-maps the running mean.
-    pub fn render(&mut self, gpu: &Gpu, size: [u32; 2], camera: &Camera, settings: &TraceSettings, spp: u32) -> &Output {
-        let size = [size[0].clamp(1, 8192), size[1].clamp(1, 8192)];
-        self.targets(gpu, size);
-        if self.env.is_none() {
-            self.set_environment(gpu, &EnvMap::preset(crate::env::EnvPreset::Studio, 512));
-        }
-        let (Some(geo), Some(tris), Some(blas), Some((tlas, _)), Some((insts, _)), Some((cells, _)), Some((_, env_view, cdf, env_size, mean))) =
+    /// Bindings of the first group, one set per pose; `None` before a scene and an environment are
+    /// set.
+    pub(crate) fn binds(&self, gpu: &Gpu, accum: &wgpu::Buffer, radiance: &wgpu::TextureView) -> Option<Vec<wgpu::BindGroup>> {
+        let (Some(geo), Some(tris), Some(blas), Some((tlas, _)), Some((insts, _)), Some((cells, _)), Some((_, env_view, cdf, _, _))) =
             (&self.geo, &self.tris, &self.blas, &self.tlas, &self.insts, &self.cells, &self.env)
         else {
-            return &self.targets.as_ref().unwrap().output;
+            return None;
         };
-        let t = self.targets.as_ref().unwrap();
-        let fwd = (camera.target - camera.position).normalize_or(Vec3::X);
-        let right = fwd.cross(Vec3::Z).normalize_or(Vec3::Y);
-        let up = right.cross(fwd);
         // One set of bindings per pose: a hardware sample sees one pose, in turn.
         let poses = if self.hw { (self.n_slices.max(1) as usize).min(self.hw_tlas.len()) } else { 1 };
-        let binds: Vec<wgpu::BindGroup> = (0..poses)
+        let binds = (0..poses)
             .map(|k| {
-                let buffers = [(0, &self.params), (1, geo), (2, tris), (5, insts), (6, cdf), (7, &t.accum), (10, cells), (11, &self.gas)];
+                let buffers = [(0, &self.params), (1, geo), (2, tris), (5, insts), (6, cdf), (7, accum), (10, cells), (11, &self.gas)];
                 let mut e: Vec<wgpu::BindGroupEntry> = buffers.into_iter().map(|(binding, b)| wgpu::BindGroupEntry { binding, resource: b.as_entire_binding() }).collect();
                 e.push(wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(env_view) });
-                e.push(wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&t.radiance) });
+                e.push(wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(radiance) });
                 if self.hw {
                     e.push(wgpu::BindGroupEntry { binding: 12, resource: self.hw_tlas[k].0.as_binding() });
                 } else {
@@ -587,7 +608,13 @@ impl PathTracer {
                 gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("pathtrace"), layout: &self.layout, entries: &e })
             })
             .collect();
-        for _ in 0..spp.max(1) {
+        Some(binds)
+    }
+
+    /// Camera, environment and options of sample `sample`.
+    pub(crate) fn write_params(&self, gpu: &Gpu, size: [u32; 2], camera: &Camera, settings: &TraceSettings, sample: u32) {
+        let (right, up, fwd) = crate::realtime::camera_axes(camera);
+        let (env_size, mean) = self.env.as_ref().map_or(([1, 1], &1.0), |e| (e.3, &e.4));
             let p = Params {
                 cam_pos: camera.position.extend(1.0).to_array(),
                 cam_right: right.extend(0.0).to_array(),
@@ -595,13 +622,28 @@ impl PathTracer {
                 cam_fwd: fwd.extend(0.0).to_array(),
                 lens: [camera.aperture_radius(), camera.focus_distance(), (0.5 * camera.vfov()).tan(), size[0] as f32 / size[1] as f32],
                 plane: self.plane.unwrap_or([0.0; 4]),
-                info: [size[0], size[1], self.samples, self.n_slices.max(1)],
+                info: [size[0], size[1], sample, self.n_slices.max(1)],
                 opts: [settings.max_bounces.clamp(1, 64), self.plane.is_some() as u32, env_size[0], env_size[1]],
                 envp: [settings.render.env_intensity, settings.render.env_yaw, *mean, 0.0],
                 slices: self.slices,
                 background: settings.render.background.uniform(settings.render.ev100, settings.render.background_blur),
             };
             gpu.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&p));
+    }
+
+    /// Adds `spp` samples per pixel at `size` and tone-maps the running mean.
+    pub fn render(&mut self, gpu: &Gpu, size: [u32; 2], camera: &Camera, settings: &TraceSettings, spp: u32) -> &Output {
+        let size = [size[0].clamp(1, 8192), size[1].clamp(1, 8192)];
+        self.targets(gpu, size);
+        if self.env.is_none() {
+            self.set_environment(gpu, &EnvMap::preset(crate::env::EnvPreset::Studio, 512));
+        }
+        let t = self.targets.as_ref().unwrap();
+        let Some(binds) = self.binds(gpu, &t.accum, &t.radiance) else {
+            return &self.targets.as_ref().unwrap().output;
+        };
+        for _ in 0..spp.max(1) {
+            self.write_params(gpu, size, camera, settings, self.samples);
             let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("pathtrace") });
             {
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("pathtrace"), timestamp_writes: None });

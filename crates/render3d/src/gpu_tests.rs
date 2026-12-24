@@ -17,9 +17,33 @@ impl Palette for Grey {
     }
 }
 
-pub(crate) fn device() -> Option<Gpu> {
+/// Device of one test. NVIDIA's library keeps one state per process: with it, tests that each
+/// open a device run one after the other.
+pub(crate) struct TestGpu {
+    gpu: Gpu,
+    #[cfg(feature = "dlss")]
+    _alone: std::sync::MutexGuard<'static, ()>,
+}
+
+impl std::ops::Deref for TestGpu {
+    type Target = Gpu;
+    fn deref(&self) -> &Gpu {
+        &self.gpu
+    }
+}
+
+pub(crate) fn device() -> Option<TestGpu> {
+    #[cfg(feature = "dlss")]
+    static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // A test that failed leaves nothing behind to protect.
+    #[cfg(feature = "dlss")]
+    let alone = ALONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     match Gpu::headless() {
-        Ok(g) => Some(g),
+        Ok(gpu) => Some(TestGpu {
+            gpu,
+            #[cfg(feature = "dlss")]
+            _alone: alone,
+        }),
         Err(e) => {
             eprintln!("no GPU adapter, test skipped: {e}");
             None
@@ -482,4 +506,101 @@ fn dump_pathtrace_png() {
     let px = out.read(&gpu).unwrap();
     println!("{spp} spp in {:?}", t0.elapsed());
     image::save_buffer(&path, &px, 960, 600, image::ExtendedColorType::Rgba8).unwrap();
+}
+
+/// Real-time path tracing with DLSS (feature `dlss`, RTX card): motion vectors reproject the
+/// surfaces, and a still image converges to the reference.
+#[cfg(feature = "dlss")]
+#[test]
+fn realtime_follows_the_scene_and_converges() {
+    use crate::pathtrace::{MeshData, PathTracer, TraceSettings};
+    use crate::realtime::{Realtime, RealtimeSettings};
+    let Some(gpu) = device() else { return };
+    let mut rt = match Realtime::new(&gpu) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("{e}, test skipped");
+            return;
+        }
+    };
+    let g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35), 2, 0.0);
+    let scene = EngineScene::new(&g);
+    let env = crate::env::EnvMap::preset(crate::env::EnvPreset::Studio, 256);
+    let render = RenderSettings { ev100: crate::env::ev100_for_illuminance(env.incident_illuminance()), ..Default::default() };
+    let set = RealtimeSettings { trace: TraceSettings { render, max_bounces: 3 }, quality: crate::dlss::DlssQuality::Quality, samples: 1 };
+    rt.set_environment(&gpu, &env);
+    rt.set_scene(&gpu, &MeshData::new(&scene.meshes, false), &scene.flow_paths());
+    let mut orbit = Orbit::default();
+    let (lo, hi) = scene.core_bounds();
+    orbit.frame(lo, hi);
+    let opt = |cam: &crate::camera::Camera| { let mut o = SceneOptions { section: Section::Longitudinal, look: crate::scene::Look::Realistic, camera: cam.position, ..SceneOptions::default() }; o.particles.on = false; o };
+    let size = [480, 300];
+    let snap = |a: f64| crate::scene::tests::snapshot(&g, a);
+
+    // The camera turns around a still engine: every vector is where the projection of the surface
+    // point goes, computed here with the camera matrices.
+    let cam0 = orbit.camera();
+    let still = scene.frame(&snap(30.0), &opt(&cam0), &Grey);
+    rt.render(&gpu, size, &cam0, &still, &set).unwrap();
+    orbit.rotate(14.0, 7.0);
+    let cam1 = orbit.camera();
+    rt.render(&gpu, size, &cam1, &still, &set).unwrap();
+    let (motion, depth) = rt.read_guides(&gpu);
+    let [w, h] = rt.traced_size();
+    let aspect = w as f32 / h as f32;
+    let (vp0, vp1) = (cam0.projection(aspect) * cam0.view(), cam1.projection(aspect) * cam1.view());
+    let pixel = |vp: glam::Mat4, p: glam::Vec3| { let c = vp * p.extend(1.0); glam::Vec2::new((c.x / c.w * 0.5 + 0.5) * w as f32, (0.5 - c.y / c.w * 0.5) * h as f32) };
+    let (mut all, mut good, mut moved) = (0, 0, 0.0f32);
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) as usize;
+            if depth[i] > 900.0 {
+                continue;
+            }
+            // Point of the pixel centre at the traced depth; the jitter moves it by half a pixel at
+            // most, which hardly changes the vector.
+            let n = glam::Vec2::new((x as f32 + 0.5) / w as f32 * 2.0 - 1.0, 1.0 - (y as f32 + 0.5) / h as f32 * 2.0);
+            let (r, u, f) = crate::realtime::camera_axes(&cam1);
+            let th = (0.5 * cam1.vfov()).tan();
+            let p = cam1.position + (f + r * n.x * th * aspect + u * n.y * th) * depth[i];
+            let expect = pixel(vp0, p) - pixel(vp1, p);
+            let got = glam::Vec2::from(motion[i]);
+            all += 1;
+            moved += expect.length();
+            good += i32::from(got.distance(expect) < 0.12);
+        }
+    }
+    println!("camera motion: {good}/{all}, mean {:.1} px", moved / all as f32);
+    assert!(moved / all as f32 > 2.0 && good as f32 > 0.985 * all as f32, "{good}/{all}");
+
+    // The crankshaft turns in front of a still camera: housings keep still, moving parts move.
+    let turned = scene.frame(&snap(36.0), &opt(&cam1), &Grey);
+    rt.render(&gpu, size, &cam1, &turned, &set).unwrap();
+    let (motion, _) = rt.read_guides(&gpu);
+    let still_px = motion.iter().filter(|m| m[0].hypot(m[1]) < 1e-2).count();
+    let moving_px = motion.iter().filter(|m| m[0].hypot(m[1]) > 0.5).count();
+    println!("engine motion: {still_px} still, {moving_px} moving");
+    assert!(still_px > motion.len() / 2 && moving_px > 300);
+
+    // A still scene against the accumulated reference.
+    let frame = scene.frame(&snap(36.0), &opt(&cam1), &Grey);
+    for _ in 0..80 {
+        rt.render(&gpu, size, &cam1, &frame, &set).unwrap();
+    }
+    let a = rt.output().unwrap().read(&gpu).unwrap();
+    let mut pt = PathTracer::new(&gpu);
+    pt.set_environment(&gpu, &env);
+    pt.set_meshes(&gpu, &scene.meshes);
+    pt.set_frames(&gpu, &[frame]);
+    let b = pt.render(&gpu, size, &cam1, &set.trace, 512).read(&gpu).unwrap();
+    // 4 × 4 blocks: tones, not the sharpness of single pixels.
+    let block = |v: &[u8], x: usize, y: usize| (0..16).map(|k| { let i = ((y * 4 + k / 4) * 480 + x * 4 + k % 4) * 4; (v[i] as f32 + v[i + 1] as f32 + v[i + 2] as f32) / 3.0 }).sum::<f32>() / 16.0;
+    let mut sq = 0.0;
+    for y in 0..75 {
+        for x in 0..120 {
+            sq += (block(&a, x, y) - block(&b, x, y)).powi(2) / 9000.0;
+        }
+    }
+    println!("still image: rms error {:.2} of 255", sq.sqrt());
+    assert!(sq.sqrt() < 9.0, "{}", sq.sqrt());
 }
