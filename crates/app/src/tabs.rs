@@ -231,19 +231,21 @@ impl App {
 /// in orange, the stroke it is in and its local crank angle.
 pub(crate) fn cylinder_strip(ui: &mut egui::Ui, snap: &sim_core::engine::snapshot::EngineSnapshot) {
     let n = snap.cylinders.len();
-    let w = (ui.available_width() / n as f32).clamp(60.0, 140.0);
-    let h = 70.0;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(w * n as f32, h), egui::Sense::hover());
+    // As many as fit in a row (at least 84 px each), on several rows in a narrow pane.
+    let avail = ui.available_width();
+    let cols = ((avail / 84.0) as usize).clamp(1, n);
+    let (w, h) = ((avail / cols as f32).min(140.0), 70.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(w * cols as f32, (h + 6.0) * n.div_ceil(cols) as f32 - 6.0), egui::Sense::hover());
     let painter = ui.painter_at(rect);
     for (c, cy) in snap.cylinders.iter().enumerate() {
         let r = egui::Rect::from_min_size(
-            rect.min + egui::vec2(c as f32 * w, 0.0),
+            rect.min + egui::vec2((c % cols) as f32 * w, (c / cols) as f32 * (h + 6.0)),
             egui::vec2(w - 6.0, h),
         );
         let frame = if c == snap.focus {
-            egui::Color32::from_rgb(90, 160, 255)
+            crate::theme::accent()
         } else {
-            egui::Color32::from_gray(80)
+            crate::theme::line()
         };
         painter.rect_stroke(
             r,
@@ -272,7 +274,7 @@ pub(crate) fn cylinder_strip(ui: &mut egui::Ui, snap: &sim_core::engine::snapsho
         } else {
             "échappement"
         };
-        let txt = egui::Color32::from_gray(220);
+        let txt = crate::theme::text();
         painter.text(
             r.min + egui::vec2(20.0, 4.0),
             egui::Align2::LEFT_TOP,
@@ -299,7 +301,7 @@ pub(crate) fn cylinder_strip(ui: &mut egui::Ui, snap: &sim_core::engine::snapsho
             egui::Align2::LEFT_TOP,
             stroke,
             egui::FontId::proportional(11.0),
-            egui::Color32::from_gray(160),
+            crate::theme::muted(),
         );
     }
 }

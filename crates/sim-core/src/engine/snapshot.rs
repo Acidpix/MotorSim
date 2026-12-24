@@ -286,6 +286,15 @@ pub struct CellSample {
     pub y_fuel: f64,
 }
 
+/// Load on the crankshaft.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct LoadSample {
+    /// Torque taken by the load, N·m (0 at imposed speed: see the torque of the last cycle).
+    pub torque: f64,
+    /// Vehicle speed, m/s, and engine speed without clutch slip, rad/s (`None` in neutral).
+    pub vehicle: Option<(f64, Option<f64>)>,
+}
+
 /// Instantaneous state for display.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct EngineSnapshot {
@@ -352,6 +361,8 @@ pub struct EngineSnapshot {
     pub turbos: Vec<(f64, f64, f64, [f64; 2])>,
     /// Opening fraction of the pressure-actuated valves (wastegate, blow-off), with their pipe name.
     pub valves: Vec<(String, f64)>,
+    /// Load on the crankshaft.
+    pub load: LoadSample,
     /// Last completed cycle.
     pub last_cycle: Option<CycleResult>,
 }
@@ -595,6 +606,13 @@ impl Engine {
                         .collect()
                 })
                 .unwrap_or_default(),
+            load: LoadSample {
+                torque: self.load.torque_peek(self.omega()),
+                vehicle: match &self.load {
+                    crate::load::Load::Vehicle(d) => Some((d.speed(), d.synchronous_speed())),
+                    _ => None,
+                },
+            },
             last_cycle: self.last_cycle.clone(),
         }
     }
