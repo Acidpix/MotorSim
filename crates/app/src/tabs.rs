@@ -4,25 +4,10 @@ use eframe::egui;
 
 use crate::bench::{self, Bench, ConvergenceJob};
 use crate::view2d::{self, ColorBy};
-use crate::{plots, App, Tab};
+use crate::{App, plots};
 
 impl App {
-    pub(crate) fn central(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            for (t, name) in [(Tab::Engine, "Moteur"), (Tab::Cycle, "Cycle"), (Tab::Bench, "Banc"), (Tab::Sound, "Son")] {
-                ui.selectable_value(&mut self.tab, t, name);
-            }
-        });
-        ui.separator();
-        egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| match self.tab {
-            Tab::Engine => self.tab_engine(ui),
-            Tab::Cycle => self.tab_cycle(ui),
-            Tab::Bench => self.tab_bench(ui),
-            Tab::Sound => self.tab_sound(ui),
-        });
-    }
-
-    fn tab_engine(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn tab_engine(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label("Couleur des gaz :");
             ui.selectable_value(&mut self.view.color_by, ColorBy::Temperature, "température");
@@ -40,7 +25,11 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label("Cylindre affiché :");
                 for c in 0..snap.cylinders.len() {
-                    if ui.selectable_label(snap.focus == c, format!("{}", c + 1)).on_hover_text("Coupe, culasse et courbes du cycle de ce cylindre").clicked() {
+                    if ui
+                        .selectable_label(snap.focus == c, format!("{}", c + 1))
+                        .on_hover_text("Coupe, culasse et courbes du cycle de ce cylindre")
+                        .clicked()
+                    {
                         focus = Some(c);
                     }
                 }
@@ -55,11 +44,15 @@ impl App {
         ui.separator();
         view2d::ducts(ui, geom, snap, opts);
         if let Some(c) = focus {
-            self.send(sim_audio::model::ModelCommand::Param(sim_audio::engine_model::FOCUS_CYLINDER.into(), c as f64));
+            self.send(sim_audio::model::ModelCommand::Param(
+                sim_audio::engine_model::FOCUS_CYLINDER.into(),
+                c as f64,
+            ));
         }
     }
 
-    fn tab_cycle(&mut self, ui: &mut egui::Ui) {
+    #[allow(dead_code)]
+    pub(crate) fn tab_cycle(&mut self, ui: &mut egui::Ui) {
         let Some(t) = &self.telemetry else {
             ui.label("En attente de la simulation…");
             return;
@@ -67,7 +60,10 @@ impl App {
         let trace: &[_] = &t.trace;
         let snap = &t.snapshot;
         // Point of the traced (focus) cylinder, at its local crank angle.
-        let current = Some((self.cfg.kin.volume(snap.angle_atdc_deg.to_radians()), snap.p));
+        let current = Some((
+            self.cfg.kin.volume(snap.angle_atdc_deg.to_radians()),
+            snap.p,
+        ));
         ui.columns(2, |cols| {
             plots::pv(&mut cols[0], trace, current);
             plots::p_theta(&mut cols[1], trace, Some(snap.angle_atdc_deg));
@@ -76,7 +72,7 @@ impl App {
         plots::flows(ui, trace);
     }
 
-    fn tab_bench(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn tab_bench(&mut self, ui: &mut egui::Ui) {
         let running = self.bench.as_ref().is_some_and(Bench::is_running);
         ui.horizontal_wrapped(|ui| {
             let (a, b, c) = &mut self.bench_rpm;
@@ -161,7 +157,8 @@ impl App {
         });
     }
 
-    fn tab_sound(&mut self, ui: &mut egui::Ui) {
+    /// Listening point, levels and track gains (the spectrum is its own pane).
+    pub(crate) fn tab_sound_tracks(&mut self, ui: &mut egui::Ui) {
         let mut new_listener = None;
         if let Some(h) = &self.host {
             ui.horizontal(|ui| {
@@ -184,16 +181,28 @@ impl App {
                 h.runtime.set_auto_level(self.auto_level);
             }
             if self.auto_level {
-                ui.label(format!("Gain appliqué : {:+.1} dB", h.runtime.auto_gain_db()));
+                ui.label(format!(
+                    "Gain appliqué : {:+.1} dB",
+                    h.runtime.auto_gain_db()
+                ));
             }
-            if ui.add(egui::Slider::new(&mut self.master, 0.0..=2.0).text("Volume général")).changed() {
+            if ui
+                .add(egui::Slider::new(&mut self.master, 0.0..=2.0).text("Volume général"))
+                .changed()
+            {
                 h.runtime.set_master_gain(self.master);
             }
             ui.separator();
             let any_solo = self.solos.iter().any(|&s| s);
             let _ = any_solo;
             for (i, name) in h.track_names.iter().enumerate() {
-                let (Some(g), Some(m), Some(s)) = (self.gains.get_mut(i), self.mutes.get_mut(i), self.solos.get_mut(i)) else { continue };
+                let (Some(g), Some(m), Some(s)) = (
+                    self.gains.get_mut(i),
+                    self.mutes.get_mut(i),
+                    self.solos.get_mut(i),
+                ) else {
+                    continue;
+                };
                 ui.horizontal(|ui| {
                     ui.label(format!("{name:<12}"));
                     if ui.add(egui::Slider::new(g, 0.0..=2.0)).changed() {
@@ -211,7 +220,8 @@ impl App {
         if let Some(l) = new_listener {
             self.listener = l;
             if let Some(h) = &mut self.host {
-                let made = crate::host::build_model(&self.cfg).and_then(|m| crate::host::renderer(&m, &self.cfg, l));
+                let made = crate::host::build_model(&self.cfg)
+                    .and_then(|m| crate::host::renderer(&m, &self.cfg, l));
                 match made {
                     Ok(r) => {
                         let _ = h.runtime.set_renderer(Box::new(r));
@@ -220,26 +230,43 @@ impl App {
                 }
             }
         }
-        ui.separator();
-        self.spectrum.ui(ui);
     }
 }
 
 /// One small panel per cylinder, in numbering order: pressure bar (log scale, 0.5–100 bar), combustion
 /// in orange, the stroke it is in and its local crank angle.
-fn cylinder_strip(ui: &mut egui::Ui, snap: &sim_core::engine::snapshot::EngineSnapshot) {
+pub(crate) fn cylinder_strip(ui: &mut egui::Ui, snap: &sim_core::engine::snapshot::EngineSnapshot) {
     let n = snap.cylinders.len();
     let w = (ui.available_width() / n as f32).clamp(60.0, 140.0);
     let h = 70.0;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(w * n as f32, h), egui::Sense::hover());
     let painter = ui.painter_at(rect);
     for (c, cy) in snap.cylinders.iter().enumerate() {
-        let r = egui::Rect::from_min_size(rect.min + egui::vec2(c as f32 * w, 0.0), egui::vec2(w - 6.0, h));
-        let frame = if c == snap.focus { egui::Color32::from_rgb(90, 160, 255) } else { egui::Color32::from_gray(80) };
-        painter.rect_stroke(r, 4.0, egui::Stroke::new(1.5_f32, frame), egui::StrokeKind::Inside);
+        let r = egui::Rect::from_min_size(
+            rect.min + egui::vec2(c as f32 * w, 0.0),
+            egui::vec2(w - 6.0, h),
+        );
+        let frame = if c == snap.focus {
+            egui::Color32::from_rgb(90, 160, 255)
+        } else {
+            egui::Color32::from_gray(80)
+        };
+        painter.rect_stroke(
+            r,
+            4.0,
+            egui::Stroke::new(1.5_f32, frame),
+            egui::StrokeKind::Inside,
+        );
         let x = ((cy.p / 0.5e5).max(1.0).ln() / (100.0f64 / 0.5).ln()).clamp(0.0, 1.0) as f32;
-        let bar = egui::Rect::from_min_max(egui::pos2(r.min.x + 4.0, r.max.y - 4.0 - x * (h - 26.0)), egui::pos2(r.min.x + 14.0, r.max.y - 4.0));
-        let col = if cy.burning { egui::Color32::from_rgb(255, 140, 30) } else { egui::Color32::from_rgb(110, 170, 230) };
+        let bar = egui::Rect::from_min_max(
+            egui::pos2(r.min.x + 4.0, r.max.y - 4.0 - x * (h - 26.0)),
+            egui::pos2(r.min.x + 14.0, r.max.y - 4.0),
+        );
+        let col = if cy.burning {
+            egui::Color32::from_rgb(255, 140, 30)
+        } else {
+            egui::Color32::from_rgb(110, 170, 230)
+        };
         painter.rect_filled(bar, 2.0, col);
         let a = cy.angle_atdc_deg;
         let stroke = if (-360.0..-180.0).contains(&a) {
@@ -252,9 +279,33 @@ fn cylinder_strip(ui: &mut egui::Ui, snap: &sim_core::engine::snapshot::EngineSn
             "échappement"
         };
         let txt = egui::Color32::from_gray(220);
-        painter.text(r.min + egui::vec2(20.0, 4.0), egui::Align2::LEFT_TOP, format!("Cyl. {}", c + 1), egui::FontId::proportional(13.0), txt);
-        painter.text(r.min + egui::vec2(20.0, 22.0), egui::Align2::LEFT_TOP, format!("{:.1} bar", cy.p / 1e5), egui::FontId::proportional(12.0), txt);
-        painter.text(r.min + egui::vec2(20.0, 38.0), egui::Align2::LEFT_TOP, format!("{a:+.0}°"), egui::FontId::proportional(12.0), txt);
-        painter.text(r.min + egui::vec2(20.0, 53.0), egui::Align2::LEFT_TOP, stroke, egui::FontId::proportional(11.0), egui::Color32::from_gray(160));
+        painter.text(
+            r.min + egui::vec2(20.0, 4.0),
+            egui::Align2::LEFT_TOP,
+            format!("Cyl. {}", c + 1),
+            egui::FontId::proportional(13.0),
+            txt,
+        );
+        painter.text(
+            r.min + egui::vec2(20.0, 22.0),
+            egui::Align2::LEFT_TOP,
+            format!("{:.1} bar", cy.p / 1e5),
+            egui::FontId::proportional(12.0),
+            txt,
+        );
+        painter.text(
+            r.min + egui::vec2(20.0, 38.0),
+            egui::Align2::LEFT_TOP,
+            format!("{a:+.0}°"),
+            egui::FontId::proportional(12.0),
+            txt,
+        );
+        painter.text(
+            r.min + egui::vec2(20.0, 53.0),
+            egui::Align2::LEFT_TOP,
+            stroke,
+            egui::FontId::proportional(11.0),
+            egui::Color32::from_gray(160),
+        );
     }
 }

@@ -973,7 +973,7 @@ Au jalon 2, le mélange est supposé fait à la bouche d'admission **[S]** ; cet
 - Le « ralenti visuel » (rejouer le dernier cycle pendant que la simulation reste en temps réel, §8.2) n'est
   pas encore fait : seule la simulation ralentie l'est.
 
-### 25.1 Refonte de l'interface (demande du 23/12/2026, à planifier)
+### 25.1 Refonte de l'interface (demande du 23/12/2026, réalisée : voir §33)
 
 L'interface du jalon 4 est fonctionnelle mais brute. Une refonte est demandée :
 - **Disposition personnalisable** en widgets ancrables, redimensionnables, détachables et empilables en onglets
@@ -1841,3 +1841,44 @@ ces conduits feraient des sous-pas avec des faces de jonction figées.
 - Turbine à géométrie variable.
 - Masses thermiques des carters de turbo et du faisceau d'intercooler.
 - Décrochage tournant.
+
+## 33. Notes d'implémentation — refonte de l'interface (§25.1)
+
+### 33.1 Structure
+
+- **Espaces de travail** (barre supérieure) : Accueil, Configuration, Simulation, Analyse, Son, Bibliothèque.
+  Chacun est une disposition `egui_dock` (0.17, compatible egui 0.32) de **panneaux ancrables** :
+  redimensionnables, empilables en onglets, déplaçables, fermables ; le bouton « + » d'un groupe ajoute
+  n'importe quel panneau. La disposition de chaque espace est sauvegardée à la fermeture (ou par le menu)
+  dans `layouts.ron` du dossier de configuration de l'utilisateur ; « Disposition par défaut » la
+  réinitialise. Format RON et non JSON : `egui_dock` stocke des rectangles non initialisés à l'infini, que
+  JSON ne sait pas représenter.
+- **Panneaux** (24) : fiche moteur, menu de configuration, réglages (recherche plein texte et filtre par
+  groupe), vue moteur (coupe, culasse, distribution, conduits, ou tout), cadrans analogiques (compte-tours,
+  pression collecteur, liquide, turbo), instruments numériques, conditions ambiantes, conduite, contrôle du
+  temps, cylindres, thermique et bilan, courbes principales (couple et puissance sur deux axes),
+  consommation spécifique, performances du banc, données en temps réel (60 s glissantes), P-V, P-θ, débits,
+  banc, convergence, mixage, spectre, bibliothèque de préréglages (favoris), commandes.
+- **Barre d'état** : état de la simulation, moteur, manette détectée, liquide, air, pression, facteur temps
+  réel atteint, temps simulé.
+- **Thème** : palette sombre unique (`theme.rs`), widgets communs (`ui_kit.rs` : sections, couples
+  clé-valeur, grandes valeurs, cadrans à 270° avec zone rouge, barres de niveau).
+
+### 33.2 Commandes clavier et manette
+
+- Actions : papillon (monter, descendre, plein gaz), démarreur (maintenu), contact, pause, ralenti, pas de 1°,
+  pas d'un cycle, retour au début du cycle, coupure du son.
+- Touches par défaut : ↑/↓ papillon progressif, W plein gaz, S démarreur, I contact, Espace pause, L ralenti,
+  « . » pas de 1°, N un cycle, Origine début de cycle, M coupure. Montée et descente du papillon en %/s,
+  retour automatique optionnel au relâchement.
+- Manette (`gilrs`) : gâchette droite analogique pour le papillon, avec zone morte et courbe de réponse
+  (exposant) ; boutons assignables (A démarreur, Y contact, Start pause, B un cycle par défaut).
+- Panneau « Commandes » : assignation « appuyez sur une touche » ; profil sauvegardé dans `controls.toml`.
+- Les touches sont ignorées pendant la saisie dans un champ de texte.
+
+### 33.3 Limites
+
+- La coupe 2D garde le dessin du jalon 4 (pas encore de dégradés ni de textures).
+- La comparaison de configurations superposées et la carte de rendement (balayage régime × charge) ne sont
+  pas encore faites.
+- Embrayage et rapports attendront le modèle de véhicule.
