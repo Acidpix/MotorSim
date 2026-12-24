@@ -1762,7 +1762,7 @@ impl Engine {
             None => {
                 // Friction opposes the motion; tanh smooths the sign change at standstill (1 rad/s) [S].
                 let net = torque_gas - self.friction_torque() * omega.tanh() + self.starter.torque(omega) - self.load.torque_peek(omega);
-                self.cfg.crank.acceleration(&self.cfg.kin, theta, omega, net, &self.phases, self.load.extra_inertia())
+                self.cfg.crank.acceleration(&self.cfg.kin, theta, omega, net, &self.phases, 0.0)
             }
         }
     }
@@ -2114,7 +2114,7 @@ impl Engine {
             let span = self.thermal_counter as f64 * dt;
             self.flush_wall_heat();
             self.port_heat_exchange();
-            let air = self.load.air_speed(self.omega);
+            let air = self.load.air_speed();
             self.walls.step(span, self.omega, air);
             self.sync_port_walls();
             self.thermal_counter = 0;
@@ -2753,7 +2753,7 @@ impl Engine {
                 }
             }
             let p_fric = self.friction_energy / span;
-            let air = self.load.air_speed(self.omega);
+            let air = self.load.air_speed();
             let omega = self.omega;
             // Seat contact averaged over the cycle (fraction of the time each valve is seated).
             for c in 0..self.cyl.len() {

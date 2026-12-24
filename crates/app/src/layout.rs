@@ -33,6 +33,8 @@ pub enum Pane {
     Instruments,
     /// Analog dials.
     Dials,
+    /// Load on the crankshaft: brake, bench, vehicle.
+    Load,
     /// Ambient conditions.
     Conditions,
     /// Bench curves (power, torque, consumption) and key figures.
@@ -78,12 +80,13 @@ pub enum Pane {
 impl Pane {
     /// Every pane (checks).
     #[cfg(test)]
-    pub const ALL: [Pane; 25] = [
+    pub const ALL: [Pane; 26] = [
         Pane::EngineSheet,
         Pane::ConfigMenu,
         Pane::View,
         Pane::Instruments,
         Pane::Dials,
+        Pane::Load,
         Pane::Conditions,
         Pane::BenchSummary,
         Pane::RealTime,
@@ -115,6 +118,7 @@ impl Pane {
             Pane::View => ic::CUBE,
             Pane::Instruments => ic::GAUGE,
             Pane::Dials => ic::SPEEDOMETER,
+            Pane::Load => ic::CAR_PROFILE,
             Pane::Conditions => ic::THERMOMETER_SIMPLE,
             Pane::BenchSummary => ic::CHART_LINE,
             Pane::RealTime => ic::PULSE,
@@ -146,6 +150,7 @@ impl Pane {
             Pane::View => "Vue moteur",
             Pane::Instruments => "Instruments",
             Pane::Dials => "Cadrans",
+            Pane::Load => "Charge du moteur",
             Pane::Conditions => "Conditions",
             Pane::BenchSummary => "Banc",
             Pane::RealTime => "Données en temps réel",
@@ -246,15 +251,16 @@ impl Workspace {
                         (0.175, Col(&[(0.4, Card(&[Pane::EngineSheet, Pane::Conditions])), (0.6, Card(&[Pane::Instruments]))])),
                         (0.415, Card(&[Pane::View])),
                         (0.18, Col(&[(0.5, Card(&[Pane::HeadTop])), (0.5, Card(&[Pane::Timing]))])),
-                        (0.23, Card(&[Pane::ConfigMenu])),
+                        (0.23, Col(&[(0.52, Card(&[Pane::ConfigMenu])), (0.48, Card(&[Pane::Load]))])),
                     ]),
                 ),
                 (0.29, Row(&[(0.42, Card(&[Pane::DuctsWaves])), (0.32, Card(&[Pane::BenchSummary])), (0.26, Card(&[Pane::RealTime]))])),
             ]),
             Workspace::Config => Row(&[(0.27, Card(&[Pane::ConfigMenu])), (0.73, Card(&[Pane::Blueprint]))]),
-            Workspace::Simulation => Col(&[
-                (0.68, Row(&[(0.7, Card(&[Pane::View])), (0.3, Col(&[(0.55, Card(&[Pane::Dials])), (0.45, Card(&[Pane::Thermal]))]))])),
-                (0.32, Row(&[(0.5, Card(&[Pane::Cylinders])), (0.5, Card(&[Pane::RealTime]))])),
+            // The history is long: it runs under the view and the load.
+            Workspace::Simulation => Row(&[
+                (0.72, Col(&[(0.68, Row(&[(0.74, Card(&[Pane::View])), (0.26, Card(&[Pane::Load]))])), (0.32, Card(&[Pane::RealTime]))])),
+                (0.28, Col(&[(0.26, Card(&[Pane::Dials])), (0.46, Card(&[Pane::Thermal])), (0.28, Card(&[Pane::Cylinders]))])),
             ]),
             Workspace::Analysis => Col(&[
                 (0.5, Row(&[(0.5, Card(&[Pane::PV])), (0.5, Card(&[Pane::PTheta, Pane::Flows]))])),

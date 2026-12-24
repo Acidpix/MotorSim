@@ -35,11 +35,15 @@ pub enum Action {
     CycleStart,
     /// Mute all tracks / restore.
     MuteAll,
+    /// Next gear of the vehicle.
+    GearUp,
+    /// Previous gear of the vehicle.
+    GearDown,
 }
 
 impl Action {
     /// In display order.
-    pub const ALL: [Action; 11] = [
+    pub const ALL: [Action; 13] = [
         Action::ThrottleUp,
         Action::ThrottleDown,
         Action::ThrottleFull,
@@ -51,6 +55,8 @@ impl Action {
         Action::StepCycle,
         Action::CycleStart,
         Action::MuteAll,
+        Action::GearUp,
+        Action::GearDown,
     ];
 
     /// Label.
@@ -67,6 +73,8 @@ impl Action {
             Action::StepCycle => "Pas d'un cycle",
             Action::CycleStart => "Début du cycle",
             Action::MuteAll => "Couper le son",
+            Action::GearUp => "Rapport supérieur",
+            Action::GearDown => "Rapport inférieur",
         }
     }
 }
@@ -120,6 +128,8 @@ impl Default for Bindings {
             (Action::StepCycle, "N"),
             (Action::CycleStart, "Home"),
             (Action::MuteAll, "M"),
+            (Action::GearUp, "PageUp"),
+            (Action::GearDown, "PageDown"),
         ]
         .into_iter()
         .map(|(a, k)| (a, k.to_string()))
@@ -129,6 +139,8 @@ impl Default for Bindings {
             (Action::Ignition, "North"),
             (Action::Pause, "Start"),
             (Action::StepCycle, "East"),
+            (Action::GearUp, "RightTrigger"),
+            (Action::GearDown, "LeftTrigger"),
         ]
         .into_iter()
         .map(|(a, k)| (a, k.to_string()))
@@ -153,10 +165,20 @@ impl Bindings {
 
     /// Loads the saved profile or the defaults.
     pub fn load() -> Self {
-        Self::path()
+        let mut b: Self = Self::path()
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|s| toml::from_str(&s).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // Profiles saved before the vehicle: default gear controls, where they are free.
+        let def = Self::default();
+        for a in [Action::GearUp, Action::GearDown] {
+            for (mine, def) in [(&mut b.keys, &def.keys), (&mut b.pad, &def.pad)] {
+                if !mine.contains_key(&a) && !mine.values().any(|k| *k == def[&a]) {
+                    mine.insert(a, def[&a].clone());
+                }
+            }
+        }
+        b
     }
 
     /// Saves the profile.

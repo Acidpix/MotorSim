@@ -10,6 +10,9 @@ use crate::App;
 
 const RPM: f64 = 60.0 / TAU;
 const K_ABS: f64 = 273.15;
+/// Starter and slow-motion buttons: colours used by no other control.
+const STARTER: Color32 = Color32::from_rgb(245, 140, 50);
+const SLOW: Color32 = Color32::from_rgb(175, 125, 250);
 
 fn fmt_or(v: f64, prec: usize, unit: &str) -> String {
     if v.is_finite() { format!("{v:.prec$} {unit}") } else { format!("— {unit}") }
@@ -18,6 +21,37 @@ fn fmt_or(v: f64, prec: usize, unit: &str) -> String {
 /// Reads back a number padded by [`crate::ui_kit::fig`].
 fn parse_padded(s: &str) -> Option<f64> {
     s.replace('\u{2007}', "").trim().trim_end_matches("tr/min").trim_end_matches('%').trim().replace(',', ".").parse().ok()
+}
+
+/// Rounded to two significant digits.
+fn two_digits(v: f64) -> f64 {
+    let p = 10f64.powf(v.max(1e-9).log10().floor() - 1.0);
+    (v / p).round() * p
+}
+
+/// Whole number with a thin space every three digits; one decimal under 10.
+fn thousands(v: f64) -> String {
+    if v < 9.95 {
+        return format!("{v:.1}").replace('.', ",");
+    }
+    let d = format!("{v:.0}");
+    let mut out = String::new();
+    for (i, c) in d.chars().enumerate() {
+        if i > 0 && (d.len() - i) % 3 == 0 {
+            out.push('\u{202f}');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// A duration in words, `s` seconds.
+fn duration(s: f64) -> String {
+    match s {
+        s if s < 90.0 => format!("{s:.0} secondes"),
+        s if s < 5400.0 => format!("{:.0} minutes", s / 60.0),
+        s => format!("{:.0} heures", s / 3600.0),
+    }
 }
 
 impl App {
@@ -32,15 +66,16 @@ impl App {
     }
 
     /// Control strip shown under every workspace: driver controls (start, pause, stop, throttle,
-    /// starter, ignition, speed hold) and time control (real time, pause, maximum, slow motion,
-    /// steps, rewind).
+    /// starter, ignition, speed hold) and time control (slow motion, steps, rewind).
     pub(crate) fn control_strip(&mut self, ui: &mut egui::Ui) {
-        use crate::theme::{muted, strong};
-        use crate::ui_kit::{command_button, fig};
+        use crate::load_pane::LoadMode;
+        use crate::theme::{accent, muted, strong};
+        use crate::ui_kit::{color_button, fig};
         use egui_phosphor::regular as ic;
         let snap = self.telemetry.as_ref().map(|t| &t.snapshot);
         let rpm = snap.map(|s| s.omega * RPM).unwrap_or(0.0);
         let ignition = snap.map(|s| s.ignition).unwrap_or(true);
+        let cranking = snap.is_some_and(|s| s.starter);
         let stats = self.host.as_ref().map(|h| h.runtime.stats());
         let mode = stats.as_ref().map(|s| s.mode);
         let paused = mode == Some(ModeKind::Pause);
@@ -56,7 +91,9 @@ impl App {
             ui.spacing_mut().item_spacing.x = 5.0;
             ui.spacing_mut().button_padding.x = 7.0;
             // Driver.
-            if command_button(ui, ic::PLAY, "Démarrer : contact, démarreur jusqu'à 1000 tr/min, reprise du temps réel", true, false).clicked() {
+            let (go, halt) = (crate::theme::good(), crate::theme::bad());
+            let running = ignition && rpm > 300.0 && !paused;
+            if color_button(ui, ic::PLAY, "Marche", "Lance le moteur tout seul : contact, démarreur jusqu'à 1000 tr/min, reprise du temps réel", go, running).clicked() {
                 self.slow_on = false;
                 self.set_mode(SpeedMode::RealTime);
                 self.send(ModelCommand::Ignition(true));
@@ -65,11 +102,23 @@ impl App {
                     self.send(ModelCommand::Starter(true));
                 }
             }
-            if command_button(ui, ic::PAUSE, "Pause / reprise", false, paused).clicked() {
+            if color_button(ui, ic::PAUSE, "Pause", "Fige la simulation, ou la reprend", accent(), paused).clicked() {
                 self.do_action(crate::input::Action::Pause);
             }
-            if command_button(ui, ic::STOP, "Arrêt : coupe le contact", false, !ignition).clicked() {
+            if color_button(ui, ic::STOP, "Arrêt", "Coupe le contact : le moteur s'arrête", halt, !ignition).clicked() {
                 self.send(ModelCommand::Ignition(false));
+            }
+            sep(ui);
+            // Starter motor: held like a key, lit while it cranks.
+                        let held = color_button(ui, ic::KEY, "Démarreur", "Maintenir : le démarreur électrique entraîne le moteur, comme la clé tournée à fond. Relâcher dès qu'il tourne seul.", STARTER, cranking).is_pointer_button_down_on();
+            if held != self.starter_held {
+                self.starter_held = held;
+                if self.auto_start.is_none() {
+                    self.send(ModelCommand::Starter(held));
+                }
+            }
+            if color_button(ui, ic::LIGHTNING, "Contact", "Allumage et injection : marche ou arrêt", go, ignition).clicked() {
+                self.send(ModelCommand::Ignition(!ignition));
             }
             sep(ui);
             ui.label(egui::RichText::new(fig(rpm, 5, 0)).font(strong(16.0)));
@@ -77,50 +126,40 @@ impl App {
             sep(ui);
             small(ui, "Papillon");
             let mut thr = self.throttle * 100.0;
-            ui.spacing_mut().slider_width = 70.0;
+            ui.spacing_mut().slider_width = 50.0;
             if ui.add(egui::Slider::new(&mut thr, 0.0..=100.0).suffix(" %").fixed_decimals(0).custom_formatter(|v, _| fig(v, 3, 0)).custom_parser(parse_padded)).changed() {
                 self.throttle = thr / 100.0;
                 self.cfg.throttle = self.throttle;
                 self.send(ModelCommand::Throttle(self.throttle));
             }
-            let held = ui
-                .add(egui::Button::new("Démarreur"))
-                .on_hover_text("Maintenir pour lancer le moteur")
-                .is_pointer_button_down_on();
-            if held != self.starter_held {
-                self.starter_held = held;
-                if self.auto_start.is_none() {
-                    self.send(ModelCommand::Starter(held));
-                }
-            }
-            let mut ign = ignition;
-            if ui.checkbox(&mut ign, "Contact").changed() {
-                self.send(ModelCommand::Ignition(ign));
-            }
-            let (mut on, mut target) = (self.hold_on, self.hold_rpm);
-            let mut hold_changed = ui.checkbox(&mut on, "Régime").on_hover_text("Coché : régime imposé (banc). Décoché : vilebrequin libre.").changed();
-            hold_changed |= ui.add(egui::DragValue::new(&mut target).range(100.0..=20000.0).speed(10.0).suffix(" tr/min").custom_formatter(|v, _| fig(v, 5, 0)).custom_parser(parse_padded)).changed();
+            let mut on = self.load.mode == LoadMode::Hold;
+            let mut hold_changed = ui.checkbox(&mut on, "Régime").on_hover_text("Coché : le banc tient ce régime. Voir la carte « Charge du moteur » pour un frein ou un véhicule.").changed();
             if hold_changed {
-                self.hold_on = on;
-                self.hold_rpm = target;
-                self.send(ModelCommand::HoldSpeed(if on { Some(target / RPM) } else { None }));
+                self.load.mode = if on { LoadMode::Hold } else { LoadMode::Free };
+            }
+            let target = egui::DragValue::new(&mut self.load.hold_rpm).range(100.0..=20000.0).speed(10.0).suffix(" tr/min");
+            hold_changed |= ui.add(target.custom_formatter(|v, _| fig(v, 5, 0)).custom_parser(parse_padded)).changed() && on;
+            if hold_changed {
+                self.send_load();
             }
             sep(ui);
-            // Time.
-            if ui.selectable_label(mode == Some(ModeKind::RealTime) && !self.slow_on, "Temps réel").clicked() {
-                self.slow_on = false;
-                self.set_mode(SpeedMode::RealTime);
+            // Time: real time unless slowed down.
+            let mut changed = false;
+            if color_button(ui, ic::HOURGLASS_MEDIUM, "Ralenti", "Ralentit la simulation pour voir les détails (son coupé)", SLOW, self.slow_on).clicked() {
+                self.slow_on = !self.slow_on;
+                changed = true;
             }
-            if ui.selectable_label(mode == Some(ModeKind::Maximum), "Maximum").on_hover_text("Aussi vite que possible (son coupé)").clicked() {
-                self.slow_on = false;
-                self.set_mode(SpeedMode::Maximum);
+            ui.spacing_mut().slider_width = 60.0;
+            // The slider shows how many times slower than reality.
+            let mut div = 1.0 / self.slow_k();
+            let slider = egui::Slider::new(&mut div, 2.0..=1e5).logarithmic(true).show_value(false);
+            if ui.add(slider).on_hover_text("De 2 fois à 100 000 fois plus lent que la réalité").changed() {
+                self.slow_exp = -two_digits(div).log10();
+                changed |= self.slow_on;
             }
-            let mut changed = ui.checkbox(&mut self.slow_on, "Ralenti").changed();
-            ui.spacing_mut().slider_width = 50.0;
-            changed |= ui
-                .add(egui::Slider::new(&mut self.slow_exp, -5.0..=-0.001).custom_formatter(|x, _| format!("× {:.1e}", 10f64.powf(x))).custom_parser(|s| s.trim_start_matches("k =").trim_start_matches('×').trim().parse::<f64>().ok().map(|k| k.max(1e-5).log10())))
-                .on_hover_text("Facteur de ralenti k (échelle logarithmique) : la simulation tourne à k × temps réel, le son est coupé.")
-                .changed();
+            let div = two_digits(1.0 / self.slow_k());
+            ui.label(egui::RichText::new(format!("{} × plus lent", thousands(div))).color(if self.slow_on { SLOW } else { muted() }))
+                .on_hover_text(format!("Une seconde du moteur dure {} à l'écran.", duration(div)));
             if changed {
                 let mode = if self.slow_on { SpeedMode::SlowMotion { k: self.slow_k() } } else { SpeedMode::RealTime };
                 self.set_mode(mode);
@@ -266,5 +305,18 @@ impl App {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slow_motion_wording() {
+        assert_eq!(thousands(two_digits(99_870.0)), "100\u{202f}000");
+        assert_eq!(thousands(two_digits(1234.0)), "1\u{202f}200");
+        assert_eq!(thousands(2.0), "2,0");
+        assert_eq!(duration(1000.0), "17 minutes");
     }
 }

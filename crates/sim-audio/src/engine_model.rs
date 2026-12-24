@@ -153,6 +153,13 @@ impl SimModel for EngineModel {
             ModelCommand::Ignition(on) => e.ignition = *on,
             ModelCommand::HoldSpeed(Some(w)) => e.set_speed(*w),
             ModelCommand::HoldSpeed(None) => e.load = Load::Free,
+            ModelCommand::Load(new) => {
+                let mut new = *new;
+                if let (Load::Vehicle(d), Load::Vehicle(old)) = (&mut new, &e.load) {
+                    d.resume(old);
+                }
+                e.load = new;
+            }
             ModelCommand::Param(id, v) if id == FOCUS_CYLINDER => {
                 e.trace_cylinder = (v.max(0.0) as usize).min(e.n_cylinders() - 1);
             }
