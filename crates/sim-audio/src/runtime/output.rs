@@ -88,7 +88,7 @@ impl OutputBackend for NullOutput {
                         }
                         done += n as u64;
                     }
-                    std::thread::sleep(Duration::from_micros(500));
+                    sim_core::threads::sleep(Duration::from_micros(500));
                 }
             })
             .map_err(|e| RuntimeError::Device(e.to_string()))?;
