@@ -27,10 +27,6 @@ pub enum Pane {
     Dials,
     /// Ambient conditions.
     Conditions,
-    /// Driver controls (throttle, starter, ignition, speed hold).
-    SimControl,
-    /// Time control (real time, pause, slow motion, steps, rewind).
-    TimeControl,
     /// Bench results summary.
     Performance,
     /// Torque and power curves of the bench.
@@ -67,11 +63,21 @@ pub enum Pane {
     Render3d,
     /// Camera shots and offline rendering.
     Cinema,
+    /// Head seen from above (valves, plugs, flame fronts).
+    HeadTop,
+    /// Valve timing diagram.
+    Timing,
+    /// Ducts with their pressure waves.
+    DuctsWaves,
+    /// Simulation settings (software side: rates, cells, precision).
+    SimSettings,
+    /// General preferences of the application.
+    Preferences,
 }
 
 impl Pane {
     /// Every pane, for the "add a pane" menu.
-    pub const ALL: [Pane; 27] = [
+    pub const ALL: [Pane; 30] = [
         Pane::EngineSheet,
         Pane::ConfigMenu,
         Pane::Settings,
@@ -79,8 +85,6 @@ impl Pane {
         Pane::Instruments,
         Pane::Dials,
         Pane::Conditions,
-        Pane::SimControl,
-        Pane::TimeControl,
         Pane::Performance,
         Pane::Curves,
         Pane::Bsfc,
@@ -99,6 +103,11 @@ impl Pane {
         Pane::Blueprint,
         Pane::Render3d,
         Pane::Cinema,
+        Pane::HeadTop,
+        Pane::Timing,
+        Pane::DuctsWaves,
+        Pane::SimSettings,
+        Pane::Preferences,
     ];
 
     /// Line icon of the pane (Phosphor).
@@ -112,8 +121,6 @@ impl Pane {
             Pane::Instruments => ic::GAUGE,
             Pane::Dials => ic::SPEEDOMETER,
             Pane::Conditions => ic::THERMOMETER_SIMPLE,
-            Pane::SimControl => ic::STEERING_WHEEL,
-            Pane::TimeControl => ic::TIMER,
             Pane::Performance => ic::LIGHTNING,
             Pane::Curves => ic::CHART_LINE,
             Pane::Bsfc => ic::GAS_PUMP,
@@ -132,6 +139,11 @@ impl Pane {
             Pane::Blueprint => ic::BLUEPRINT,
             Pane::Render3d => ic::APERTURE,
             Pane::Cinema => ic::FILM_SLATE,
+            Pane::HeadTop => ic::CIRCLES_FOUR,
+            Pane::Timing => ic::CLOCK_CLOCKWISE,
+            Pane::DuctsWaves => ic::PIPE,
+            Pane::SimSettings => ic::CPU,
+            Pane::Preferences => ic::GEAR_SIX,
         }
     }
 
@@ -145,8 +157,6 @@ impl Pane {
             Pane::Instruments => "Instruments",
             Pane::Dials => "Cadrans",
             Pane::Conditions => "Conditions",
-            Pane::SimControl => "Contrôle de simulation",
-            Pane::TimeControl => "Contrôle du temps",
             Pane::Performance => "Performances (banc)",
             Pane::Curves => "Courbes principales",
             Pane::Bsfc => "Consommation spécifique",
@@ -165,6 +175,11 @@ impl Pane {
             Pane::Blueprint => "Planche technique",
             Pane::Render3d => "Rendu 3D",
             Pane::Cinema => "Cinématique",
+            Pane::HeadTop => "Culasse (dessus)",
+            Pane::Timing => "Distribution",
+            Pane::DuctsWaves => "Conduits et ondes",
+            Pane::SimSettings => "Simulation",
+            Pane::Preferences => "Général",
         }
     }
 }
@@ -186,11 +201,13 @@ pub enum Workspace {
     Library,
     /// 3D view, camera shots and films.
     Cinema,
+    /// Settings of the software itself (simulation, graphics, controls).
+    Preferences,
 }
 
 impl Workspace {
     /// In top-bar order.
-    pub const ALL: [Workspace; 7] = [
+    pub const ALL: [Workspace; 8] = [
         Workspace::Home,
         Workspace::Config,
         Workspace::Simulation,
@@ -198,6 +215,7 @@ impl Workspace {
         Workspace::Sound,
         Workspace::Cinema,
         Workspace::Library,
+        Workspace::Preferences,
     ];
 
     /// Label of the top bar.
@@ -210,6 +228,7 @@ impl Workspace {
             Workspace::Sound => "Son",
             Workspace::Library => "Bibliothèque",
             Workspace::Cinema => "Cinéma",
+            Workspace::Preferences => "Paramètres",
         }
     }
 
@@ -224,6 +243,7 @@ impl Workspace {
             Workspace::Sound => ic::SPEAKER_HIGH,
             Workspace::Library => ic::BOOKS,
             Workspace::Cinema => ic::FILM_STRIP,
+            Workspace::Preferences => ic::GEAR_SIX,
         }
     }
 
@@ -231,35 +251,34 @@ impl Workspace {
     pub fn default_layout(self) -> DockState<Pane> {
         match self {
             Workspace::Home => {
-                // Overview, then instruments, then the configuration across the whole width.
+                // Engine view in the middle with the head, timing and duct views under it; engine
+                // sheet and instruments on the left; vertical configuration on the right; the
+                // bench and real-time curves side by side across the bottom.
                 let mut s = DockState::new(vec![Pane::View]);
                 let t = s.main_surface_mut();
-                let [top, _] = t.split_below(NodeIndex::root(), 0.72, vec![Pane::ConfigMenu]);
-                let [upper, middle] = t.split_below(top, 0.57, vec![Pane::Instruments]);
-                let [m_mid, _] = t.split_left(middle, 0.24, vec![Pane::SimControl, Pane::TimeControl]);
-                t.split_right(m_mid, 0.70, vec![Pane::Conditions, Pane::Render3d]);
-                let [center, _] = t.split_left(upper, 0.22, vec![Pane::EngineSheet]);
-                t.split_right(center, 0.62, vec![Pane::Curves, Pane::Performance, Pane::RealTime, Pane::Bsfc]);
+                let [upper, bottom] = t.split_below(NodeIndex::root(), 0.76, vec![Pane::Curves]);
+                let [_, b2] = t.split_right(bottom, 0.25, vec![Pane::Performance]);
+                let [_, b3] = t.split_right(b2, 0.333, vec![Pane::RealTime]);
+                t.split_right(b3, 0.5, vec![Pane::Bsfc]);
+                let [mid, _] = t.split_right(upper, 0.76, vec![Pane::ConfigMenu]);
+                let [center, left] = t.split_left(mid, 0.2, vec![Pane::EngineSheet, Pane::Conditions]);
+                t.split_below(left, 0.42, vec![Pane::Instruments]);
+                let [_, small] = t.split_below(center, 0.64, vec![Pane::HeadTop]);
+                let [_, s2] = t.split_right(small, 0.28, vec![Pane::Timing]);
+                t.split_right(s2, 0.4, vec![Pane::DuctsWaves]);
                 s
             }
             Workspace::Config => {
-                // Large blueprint of the selected category above the settings tabs.
+                // Large blueprint of the selected category above the full settings table.
                 let mut s = DockState::new(vec![Pane::Blueprint]);
-                let t = s.main_surface_mut();
-                let [top, _] = t.split_below(NodeIndex::root(), 0.60, vec![Pane::Settings]);
-                let [center, _] = t.split_left(top, 0.22, vec![Pane::EngineSheet, Pane::Library]);
-                t.split_right(center, 0.74, vec![Pane::View]);
+                s.main_surface_mut().split_below(NodeIndex::root(), 0.68, vec![Pane::Settings]);
                 s
             }
             Workspace::Simulation => {
                 let mut s = DockState::new(vec![Pane::View]);
                 let t = s.main_surface_mut();
-                let [top, bottom] = t.split_below(
-                    NodeIndex::root(),
-                    0.66,
-                    vec![Pane::Cylinders, Pane::RealTime],
-                );
-                t.split_left(bottom, 0.32, vec![Pane::TimeControl, Pane::SimControl]);
+                let [top, bottom] = t.split_below(NodeIndex::root(), 0.66, vec![Pane::Cylinders]);
+                t.split_right(bottom, 0.5, vec![Pane::RealTime]);
                 let [_, right] = t.split_right(top, 0.72, vec![Pane::Dials]);
                 t.split_below(right, 0.55, vec![Pane::Thermal]);
                 s
@@ -280,11 +299,7 @@ impl Workspace {
             }
             Workspace::Sound => {
                 let mut s = DockState::new(vec![Pane::Spectrum]);
-                s.main_surface_mut().split_left(
-                    NodeIndex::root(),
-                    0.32,
-                    vec![Pane::Mixer, Pane::Controls],
-                );
+                s.main_surface_mut().split_left(NodeIndex::root(), 0.32, vec![Pane::Mixer]);
                 s
             }
             Workspace::Cinema => {
@@ -293,7 +308,7 @@ impl Workspace {
                 let t = s.main_surface_mut();
                 let [left, right] = t.split_right(NodeIndex::root(), 0.70, vec![Pane::Cinema]);
                 t.split_below(right, 0.58, vec![Pane::Render3d]);
-                t.split_below(left, 0.80, vec![Pane::SimControl, Pane::Instruments]);
+                t.split_below(left, 0.80, vec![Pane::Instruments]);
                 s
             }
             Workspace::Library => {
@@ -302,12 +317,20 @@ impl Workspace {
                     .split_right(NodeIndex::root(), 0.62, vec![Pane::EngineSheet]);
                 s
             }
+            Workspace::Preferences => {
+                // Simulation settings, graphics engine, general preferences and controls.
+                let mut s = DockState::new(vec![Pane::SimSettings]);
+                let t = s.main_surface_mut();
+                let [_, right] = t.split_right(NodeIndex::root(), 0.32, vec![Pane::Render3d]);
+                t.split_right(right, 0.62, vec![Pane::Preferences, Pane::Controls]);
+                s
+            }
         }
     }
 }
 
 /// Version of the default layouts: saved layouts of another version are replaced by the defaults.
-const LAYOUT_VERSION: u32 = 6;
+const LAYOUT_VERSION: u32 = 8;
 
 /// All workspaces with their layouts.
 #[derive(Serialize, Deserialize)]
@@ -417,7 +440,6 @@ impl TabViewer for Viewer<'_> {
         match tab {
             Pane::View
             | Pane::Blueprint
-            | Pane::Instruments
             | Pane::Dials
             | Pane::Curves
             | Pane::Bsfc
@@ -425,6 +447,9 @@ impl TabViewer for Viewer<'_> {
             | Pane::PV
             | Pane::PTheta
             | Pane::Flows
+            | Pane::HeadTop
+            | Pane::Timing
+            | Pane::DuctsWaves
             | Pane::Spectrum => [false, false],
             _ => [false, true],
         }

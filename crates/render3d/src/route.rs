@@ -355,6 +355,7 @@ mod tests {
         let pipe = |name: &str, exhaust, length| PipeGeom { name: name.into(), exhaust, length, d_left: 0.03, d_right: 0.04, n_cells: 12, emissivity: 0.8 };
         EngineGeometry {
             bore: 0.08,
+            dome_height: 0.0,
             stroke: 0.09,
             rod_length: 0.15,
             pin_offset: 0.0,

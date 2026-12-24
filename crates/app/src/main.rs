@@ -88,6 +88,8 @@ struct App {
     input: input::InputState,
     settings_filter: Option<&'static str>,
     settings_search: String,
+    /// Sub-tab of the ducts settings.
+    duct_tab: settings::DuctTab,
     history: VecDeque<HistorySample>,
     prefs: Prefs,
     last_frame: Instant,
@@ -150,11 +152,12 @@ impl App {
             banner: None,
             telemetry: None,
             view: ViewOptions::default(),
-            view_kind: ViewKind::Scene3d,
+            view_kind: ViewKind::Cross,
             workspaces: Workspaces::load(),
             input: input::InputState::new(),
             settings_filter: None,
             settings_search: String::new(),
+            duct_tab: settings::DuctTab::default(),
             history: VecDeque::new(),
             prefs: Prefs::load(),
             last_frame: Instant::now(),
@@ -400,6 +403,7 @@ impl App {
             ctx.request_repaint();
             return;
         }
+        self.dev_shot(ctx);
         self.poll();
         self.handle_input(ctx);
         self.tick_auto_start();
@@ -420,6 +424,17 @@ impl App {
                     .inner_margin(egui::Margin::symmetric(10, 4)),
             )
             .show(ctx, |ui| self.status_bar(ui));
+        egui::TopBottomPanel::bottom("controls")
+            .exact_height(46.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::CARD)
+                    .inner_margin(egui::Margin::symmetric(10, 4))
+                    .stroke(egui::Stroke::new(1.0_f32, theme::LINE)),
+            )
+            .show(ctx, |ui| {
+                egui::ScrollArea::horizontal().id_salt("control_strip").show(ui, |ui| self.control_strip(ui));
+            });
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -436,6 +451,56 @@ impl App {
                 self.dock(ui);
             });
         ctx.request_repaint();
+    }
+
+    /// Development screenshots for interface checks: `MOTORSIM_SHOT=<file.png>` saves the window
+    /// after `MOTORSIM_SHOT_FRAMES` frames (default 150) and quits. `MOTORSIM_SHOT_WS` selects the
+    /// workspace by its label, `MOTORSIM_SHOT_GROUP` the settings category, `MOTORSIM_SHOT_VIEW=3d`
+    /// the 3D engine view, `MOTORSIM_SHOT_SET=id=value;…` parameters (SI) applied with a rebuild.
+    fn dev_shot(&mut self, ctx: &egui::Context) {
+        let Ok(path) = std::env::var("MOTORSIM_SHOT") else { return };
+        let frame = ctx.cumulative_frame_nr();
+        if frame == 2 {
+            if let Ok(ws) = std::env::var("MOTORSIM_SHOT_WS") {
+                if let Some(w) = Workspace::ALL.iter().find(|w| w.label() == ws) {
+                    self.workspaces.current = *w;
+                }
+            }
+            if let Ok(g) = std::env::var("MOTORSIM_SHOT_GROUP") {
+                let groups = settings::config_groups(&sim_core::params::registry(&self.cfg));
+                self.settings_filter = groups.into_iter().find(|x| *x == g);
+            }
+            if std::env::var("MOTORSIM_SHOT_VIEW").is_ok_and(|v| v == "3d") {
+                self.view_kind = ViewKind::Scene3d;
+            }
+            // `id=value;id=value` in SI, then a rebuild.
+            if let Ok(set) = std::env::var("MOTORSIM_SHOT_SET") {
+                for kv in set.split(';').filter(|x| !x.is_empty()) {
+                    if let Some((id, v)) = kv.split_once('=') {
+                        if let Ok(v) = v.trim().parse::<f64>() {
+                            self.apply_param(id.trim(), v);
+                        }
+                    }
+                }
+                self.rebuild();
+            }
+        }
+        let frames = std::env::var("MOTORSIM_SHOT_FRAMES").ok().and_then(|f| f.parse().ok()).unwrap_or(150u64);
+        if frame == frames {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+        }
+        let shot = ctx.input(|i| {
+            i.events.iter().find_map(|e| match e {
+                egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                _ => None,
+            })
+        });
+        if let Some(img) = shot {
+            let [w, h] = img.size;
+            let bytes: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
+            let _ = image::save_buffer(&path, &bytes, w as u32, h as u32, image::ExtendedColorType::Rgba8);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
     }
 
     fn nav_bar(&mut self, ui: &mut egui::Ui) {
@@ -569,7 +634,10 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        let _ = self.workspaces.save();
+        // Development screenshots leave the user's layouts alone.
+        if std::env::var_os("MOTORSIM_SHOT").is_none() {
+            let _ = self.workspaces.save();
+        }
         if let Some(h) = &mut self.host {
             h.runtime.shutdown();
         }

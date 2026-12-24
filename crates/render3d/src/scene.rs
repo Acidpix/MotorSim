@@ -372,6 +372,58 @@ fn hull(mut pts: Vec<Vec2>) -> Vec<Vec2> {
     lower
 }
 
+/// Piston dome on the crown (piston frame, crown plane at `z0`): the roof surface lowered by
+/// `roof_h − dome` and clipped at the crown plane, as in sim-core `Chamber::dome_height`. A polar
+/// height field over the crown disc of radius `rr`, plus a vertical wall at the rim where the dome
+/// reaches the edge.
+fn dome_cap(d: &Dims, roof: RoofGeom, dome: f32, rr: f32, z0: f32) -> Mesh {
+    let lowered = d.roof_h - dome;
+    let h = |x: f32, y: f32| (d.roof_at(roof, x, y) - lowered).max(0.0);
+    let (rings, segs) = (36usize, 96usize);
+    let mut m = Mesh::default();
+    let e = 1e-4 * d.b;
+    let normal = |x: f32, y: f32| {
+        let hx = (h(x + e, y) - h(x - e, y)) / (2.0 * e);
+        let hy = (h(x, y + e) - h(x, y - e)) / (2.0 * e);
+        Vec3::new(-hx, -hy, 1.0).normalize()
+    };
+    // Top surface: centre vertex, then rings.
+    let c = m.vertex(Vec3::new(0.0, 0.0, z0 + h(0.0, 0.0)), Vec3::Z);
+    let mut idx = vec![vec![0u32; segs]; rings];
+    for (i, row) in idx.iter_mut().enumerate() {
+        let r = rr * (i + 1) as f32 / rings as f32;
+        for (j, v) in row.iter_mut().enumerate() {
+            let a = j as f32 / segs as f32 * std::f32::consts::TAU;
+            let (x, y) = (r * a.cos(), r * a.sin());
+            *v = m.vertex(Vec3::new(x, y, z0 + h(x, y) + 1e-5 * d.b), normal(x, y));
+        }
+    }
+    for j in 0..segs {
+        let k = (j + 1) % segs;
+        m.tri(c, idx[0][j], idx[0][k]);
+        for i in 0..rings - 1 {
+            m.quad(idx[i][j], idx[i + 1][j], idx[i + 1][k], idx[i][k]);
+        }
+    }
+    // Rim wall where the dome meets the edge of the crown.
+    for j in 0..segs {
+        let k = (j + 1) % segs;
+        let (a0, a1) = (j as f32 / segs as f32 * std::f32::consts::TAU, k as f32 / segs as f32 * std::f32::consts::TAU);
+        let (x0, y0, x1, y1) = (rr * a0.cos(), rr * a0.sin(), rr * a1.cos(), rr * a1.sin());
+        let (h0, h1) = (h(x0, y0), h(x1, y1));
+        if h0 <= 0.0 && h1 <= 0.0 {
+            continue;
+        }
+        let (n0, n1) = (Vec3::new(a0.cos(), a0.sin(), 0.0), Vec3::new(a1.cos(), a1.sin(), 0.0));
+        let b0 = m.vertex(Vec3::new(x0, y0, z0), n0);
+        let b1 = m.vertex(Vec3::new(x1, y1, z0), n1);
+        let t1 = m.vertex(Vec3::new(x1, y1, z0 + h1), n1);
+        let t0 = m.vertex(Vec3::new(x0, y0, z0 + h0), n0);
+        m.quad(b0, b1, t1, t0);
+    }
+    m
+}
+
 impl EngineScene {
     /// Builds the meshes and the duct layout for `geometry`.
     pub fn new(geometry: &EngineGeometry) -> EngineScene {
@@ -405,7 +457,12 @@ impl EngineScene {
             prof.push((rr, next));
         }
         prof.extend_from_slice(&[(rr - 0.012 * b, pc), (0.0, pc)]);
-        ids.piston = add(Mesh::lathe(&prof, 72));
+        let mut piston = Mesh::lathe(&prof, 72);
+        let dome = (geometry.dome_height as f32).clamp(0.0, d.roof_h);
+        if dome.is_finite() && dome > 0.0 {
+            piston.append(&dome_cap(&d, geometry.roof, dome, rr - 0.012 * b, pc));
+        }
+        ids.piston = add(piston);
         let mut rings = Mesh::default();
         for &gz in &grooves {
             rings.append(&Mesh::lathe(&[(rr - g * 0.9, gz + 0.002 * b), (rr * 1.001, gz + 0.002 * b), (rr * 1.001, gz + gw - 0.002 * b), (rr - g * 0.9, gz + gw - 0.002 * b), (rr - g * 0.9, gz + 0.002 * b)], 72));
@@ -1035,6 +1092,7 @@ pub(crate) mod tests {
         }
         EngineGeometry {
             bore: 0.08,
+            dome_height: 0.0,
             stroke: 0.086,
             rod_length: 0.14,
             pin_offset: 0.0005,
@@ -1096,6 +1154,31 @@ pub(crate) mod tests {
                 }
                 let (lo, hi) = s.bounds();
                 assert!(lo.is_finite() && hi.is_finite() && hi.z > lo.z);
+            }
+        }
+    }
+
+    #[test]
+    fn piston_dome_follows_the_roof_without_crossing_it() {
+        for roof in [RoofGeom::PentRoof(0.35), RoofGeom::Hemispherical] {
+            for frac in [0.5f64, 1.0] {
+                let mut g = geometry(roof, 1, 0.0);
+                let flat = EngineScene::new(&g);
+                let d = flat.dims.clone();
+                g.dome_height = frac * d.roof_h as f64;
+                let s = EngineScene::new(&g);
+                let m = &s.meshes[s.ids.piston as usize];
+                let top = m.positions.iter().map(|p| p.z).fold(f32::MIN, f32::max);
+                let dome = g.dome_height as f32;
+                assert!((top - (d.pin_to_crown + dome)).abs() < 1e-3 * d.b, "{roof:?} {frac}: top {top}");
+                // At TDC the gap over every dome point is the deck gap plus the lowering, never less.
+                for p in &m.positions {
+                    if p.z > d.pin_to_crown + 1e-6 {
+                        let allowed = d.pin_to_crown + d.roof_at(roof, p.x, p.y) - (d.roof_h - dome);
+                        assert!(p.z <= allowed + 1e-4 * d.b, "{roof:?} {frac}: {p:?} above {allowed}");
+                    }
+                }
+                assert!(m.positions.len() > flat.meshes[flat.ids.piston as usize].positions.len());
             }
         }
     }

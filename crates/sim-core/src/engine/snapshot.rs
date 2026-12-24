@@ -136,6 +136,10 @@ pub struct EngineGeometry {
     pub deck_clearance: f64,
     /// Roof shape.
     pub roof: RoofGeom,
+    /// Height of the piston dome top above the crown plane, m (0: flat crown or bowl). The dome
+    /// surface is the roof surface lowered by `max roof height − dome_height` and clipped at the
+    /// crown plane (`Chamber::dome_height`).
+    pub dome_height: f64,
     /// Valves.
     pub valves: Vec<ValveGeom>,
     /// Spark plug positions in the head plane, m.
@@ -298,6 +302,7 @@ impl Engine {
                 RoofShape::PentRoof { roof_angle } => RoofGeom::PentRoof(roof_angle.si()),
                 RoofShape::Hemispherical => RoofGeom::Hemispherical,
             },
+            dome_height: cfg.chamber.dome_top(),
             valves: cfg
                 .layout
                 .valves

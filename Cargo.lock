@@ -219,6 +219,7 @@ dependencies = [
  "egui_plot",
  "gilrs",
  "hound",
+ "image",
  "realfft",
  "render3d",
  "rfd",

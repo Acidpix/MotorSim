@@ -13,7 +13,7 @@ use crate::input::Action;
 use egui_phosphor::regular as ic;
 
 use crate::theme::{ACCENT, ACCENT2, GOOD, LINE, MUTED, TEXT, WARN, strong};
-use crate::ui_kit::{command_button, dial, icon_button, instrument, legend_chip, row, row_with, section};
+use crate::ui_kit::{dial, icon_button, instrument, legend_chip, row, row_with, section};
 use crate::view2d::{self, ColorBy};
 use render3d::env::EnvPreset;
 use render3d::scene::Section;
@@ -64,13 +64,12 @@ impl App {
     pub(crate) fn pane(&mut self, ui: &mut egui::Ui, pane: Pane) {
         match pane {
             Pane::EngineSheet => self.pane_engine_sheet(ui),
-            Pane::ConfigMenu | Pane::Settings => self.settings_panel(ui),
+            Pane::ConfigMenu => self.settings_vertical(ui),
+            Pane::Settings => self.settings_panel(ui),
             Pane::View => self.pane_view(ui),
             Pane::Instruments => self.pane_instruments(ui),
             Pane::Dials => self.pane_dials(ui),
             Pane::Conditions => self.pane_conditions(ui),
-            Pane::SimControl => self.pane_sim_control(ui),
-            Pane::TimeControl => self.time_bar(ui),
             Pane::Performance => self.pane_performance(ui),
             Pane::Curves => self.pane_curves(ui),
             Pane::Bsfc => self.pane_bsfc(ui),
@@ -95,28 +94,90 @@ impl App {
             Pane::Blueprint => self.pane_blueprint(ui),
             Pane::Render3d => self.pane_render3d(ui),
             Pane::Cinema => self.pane_cinema(ui),
+            Pane::HeadTop | Pane::Timing | Pane::DuctsWaves => {
+                let (Some(h), Some(t)) = (&self.host, &self.telemetry) else {
+                    return wait(ui);
+                };
+                let (geom, snap) = (&h.geometry, &t.snapshot);
+                match pane {
+                    Pane::HeadTop => view2d::head_top(ui, geom, snap),
+                    Pane::Timing => view2d::timing_wheel(ui, geom, snap),
+                    _ => view2d::ducts(ui, geom, snap, &self.view),
+                }
+            }
+            Pane::SimSettings => self.pane_sim_settings(ui),
+            Pane::Preferences => self.pane_preferences(ui),
         }
     }
 
     /// Blueprint of the selected settings category, highlighting the zone of the last parameter
-    /// hovered or edited (full strength while touched, then fading over 1.5 s).
+    /// hovered or edited (full strength while touched, then fading over 1.5 s). Spark plugs dragged
+    /// on the ignition sheet are moved here.
     fn pane_blueprint(&mut self, ui: &mut egui::Ui) {
         let specs = sim_core::params::registry(&self.cfg);
-        let touched = self.param_touch.as_ref().map(|(id, at)| (id.clone(), at.elapsed().as_secs_f32()));
-        let touched_group = touched.as_ref().and_then(|(id, _)| specs.iter().find(|s| s.id == *id).map(|s| s.group));
+        let groups = crate::settings::config_groups(&specs);
+        let hl = self.highlight();
+        let touched_group = hl.as_ref().and_then(|(id, _)| specs.iter().find(|s| s.id == *id).map(|s| s.group)).filter(|g| groups.contains(g));
         // While searching, follow the group of the touched parameter; otherwise the selected tab.
         let group = if !self.settings_search.is_empty() {
             touched_group.or(self.settings_filter)
         } else {
             self.settings_filter.or(touched_group)
         }
-        .or_else(|| specs.first().map(|s| s.group))
+        .or_else(|| groups.first().copied())
         .unwrap_or("Géométrie");
-        let hl = touched.as_ref().map(|(id, age)| crate::blueprint::Highlight {
-            id: id.as_str(),
-            strength: (1.0 - (age - 0.25).max(0.0) / 1.5).clamp(0.0, 1.0),
+        let action = crate::blueprint::sheet(ui, &self.cfg, group, hl.as_ref().map(|(id, s)| crate::blueprint::Highlight { id, strength: *s }), self.started.elapsed().as_secs_f64());
+        match action {
+            Some(crate::blueprint::SheetAction::Touch(id)) => self.param_touch = Some((id, std::time::Instant::now())),
+            Some(crate::blueprint::SheetAction::PlugMoved { index, x, y }) => {
+                // Both coordinates on a trial copy: a move is kept only if the final position is valid.
+                let mut trial = self.cfg.clone();
+                let k = index + 1;
+                let r = sim_core::params::set(&mut trial, &format!("plug.{k}.x"), x).and_then(|_| sim_core::params::set(&mut trial, &format!("plug.{k}.y"), y));
+                match r {
+                    Ok(()) => {
+                        self.cfg = trial;
+                        self.settings_error = None;
+                        self.rebuild_pending = true;
+                    }
+                    Err(e) => self.settings_error = Some(format!("Bougie {k} : {e}")),
+                }
+                self.param_touch = Some((format!("plug.{k}.x"), std::time::Instant::now()));
+            }
+            None => {}
+        }
+    }
+
+    /// General preferences: instruments display and layouts.
+    fn pane_preferences(&mut self, ui: &mut egui::Ui) {
+        section(ui, "Affichage");
+        let mut analog = self.prefs.analog_tach;
+        row_with(ui, Some(ic::GAUGE), "Compte-tours à aiguille", |ui| {
+            if ui.checkbox(&mut analog, "").on_hover_text("Instruments : compte-tours à aiguille au lieu des chiffres").changed() {
+                self.prefs.analog_tach = analog;
+                let _ = self.prefs.save();
+            }
         });
-        crate::blueprint::sheet(ui, &self.cfg, group, hl, self.started.elapsed().as_secs_f64());
+        ui.add_space(8.0);
+        section(ui, "Son");
+        let mut muted = self.muted_all;
+        row_with(ui, Some(ic::SPEAKER_SLASH), "Couper le son", |ui| {
+            if ui.checkbox(&mut muted, "").changed() {
+                self.do_action(Action::MuteAll);
+            }
+        });
+        ui.add_space(8.0);
+        section(ui, "Dispositions des onglets");
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(format!("{}  Enregistrer", ic::FLOPPY_DISK)).clicked() {
+                self.banner = self.workspaces.save().err().map(|e| format!("Disposition non enregistrée : {e}"));
+            }
+            if ui.button(format!("{}  Toutes par défaut", ic::LAYOUT)).on_hover_text("Remet chaque onglet dans sa disposition d'origine").clicked() {
+                let current = self.workspaces.current;
+                self.workspaces = crate::dock::Workspaces::default();
+                self.workspaces.current = current;
+            }
+        });
     }
 
     fn pane_engine_sheet(&mut self, ui: &mut egui::Ui) {
@@ -171,80 +232,6 @@ impl App {
         row(ui, None, "Refroidissement", if air { "air" } else { "liquide" }, None);
         if c.rev_limit.is_finite() {
             row(ui, None, "Régime max", &format!("{:.0} tr/min", c.rev_limit * RPM), None);
-        }
-    }
-
-    /// Simulation control (reference mock-up): start, pause, stop, throttle, starter, ignition, speed hold.
-    fn pane_sim_control(&mut self, ui: &mut egui::Ui) {
-        use sim_audio::model::ModelCommand;
-        use sim_audio::runtime::{ModeKind, SpeedMode};
-        let snap = self.telemetry.as_ref().map(|t| &t.snapshot);
-        let rpm = snap.map(|s| s.omega * RPM).unwrap_or(0.0);
-        let ignition = snap.map(|s| s.ignition).unwrap_or(true);
-        let paused = self.host.as_ref().is_some_and(|h| h.runtime.stats().mode == ModeKind::Pause);
-        ui.horizontal(|ui| {
-            if command_button(ui, ic::PLAY, "Démarrer : contact, démarreur jusqu'à 1000 tr/min, reprise du temps réel", true, false).clicked() {
-                if let Some(h) = &mut self.host {
-                    let _ = h.runtime.set_mode(SpeedMode::RealTime);
-                }
-                self.send(ModelCommand::Ignition(true));
-                if rpm < 500.0 {
-                    self.auto_start = Some(std::time::Instant::now());
-                    self.send(ModelCommand::Starter(true));
-                }
-            }
-            if command_button(ui, ic::PAUSE, "Pause / reprise", false, paused).clicked() {
-                self.do_action(Action::Pause);
-            }
-            if command_button(ui, ic::STOP, "Arrêt : coupe le contact", false, !ignition).clicked() {
-                self.send(ModelCommand::Ignition(false));
-            }
-        });
-        ui.add_space(6.0);
-        row_with(ui, Some(ic::GAUGE), "Régime", |ui| {
-            ui.label(RichText::new(format!("{rpm:.0} tr/min")).font(strong(15.0)));
-        });
-        let mut thr = self.throttle * 100.0;
-        let mut thr_changed = false;
-        row_with(ui, Some(ic::SLIDERS_HORIZONTAL), "Ouverture papillon", |ui| {
-            ui.spacing_mut().slider_width = (ui.available_width() - 60.0).max(60.0);
-            thr_changed = ui.add(egui::Slider::new(&mut thr, 0.0..=100.0).suffix(" %").fixed_decimals(0)).changed();
-        });
-        if thr_changed {
-            self.throttle = thr / 100.0;
-            self.cfg.throttle = self.throttle;
-            self.send(ModelCommand::Throttle(self.throttle));
-        }
-        let mut held = self.starter_held;
-        row_with(ui, Some(ic::BATTERY_FULL), "Démarreur", |ui| {
-            held = ui.add(egui::Button::new(format!("{}  maintenir", ic::HAND_GRABBING))).is_pointer_button_down_on();
-        });
-        if held != self.starter_held {
-            self.starter_held = held;
-            if self.auto_start.is_none() {
-                self.send(ModelCommand::Starter(held));
-            }
-        }
-        let mut ign = ignition;
-        let mut ign_changed = false;
-        row_with(ui, Some(ic::KEY), "Contact", |ui| {
-            let label = if ign { "mis" } else { "coupé" };
-            ign_changed = ui.checkbox(&mut ign, label).changed();
-        });
-        if ign_changed {
-            self.send(ModelCommand::Ignition(ign));
-        }
-        let mut hold_changed = false;
-        let (mut on, mut target) = (self.hold_on, self.hold_rpm);
-        row_with(ui, Some(ic::LOCK_SIMPLE), "Régime imposé (banc)", |ui| {
-            hold_changed |= ui.checkbox(&mut on, "").on_hover_text("Coché : régime imposé. Décoché : vilebrequin libre.").changed();
-            hold_changed |= ui.add(egui::DragValue::new(&mut target).range(100.0..=20000.0).speed(10.0).suffix(" tr/min")).changed();
-        });
-        if hold_changed {
-            self.hold_on = on;
-            self.hold_rpm = target;
-            let cmd = if on { Some(target / RPM) } else { None };
-            self.send(ModelCommand::HoldSpeed(cmd));
         }
     }
 
@@ -356,8 +343,8 @@ impl App {
         ui.scope_builder(egui::UiBuilder::new().max_rect(bar_rect), |ui| {
             ui.horizontal_centered(|ui| {
                 let tools = [
-                    (ViewKind::Scene3d, ic::CUBE_FOCUS, "Vue 3D (glisser : tourner, clic droit : déplacer, molette : zoom, double clic : recadrer)"),
-                    (ViewKind::Cross, ic::CUBE, "Coupe du cylindre"),
+                    (ViewKind::Cross, "2D", "Vue 2D : coupe du cylindre"),
+                    (ViewKind::Scene3d, "3D", "Vue 3D (glisser : tourner, clic droit : déplacer, molette : zoom, double clic : recadrer)"),
                     (ViewKind::Head, ic::CIRCLES_FOUR, "Culasse vue de dessus (soupapes, bougies, fronts de flamme)"),
                     (ViewKind::Wheel, ic::CLOCK_CLOCKWISE, "Diagramme de distribution"),
                     (ViewKind::Ducts, ic::PIPE, "Conduits et ondes de pression"),
@@ -745,42 +732,50 @@ impl App {
         if let Some((w_t, pr, _, _)) = s.turbos.first() {
             items.push((ic::FAN, "Turbo", format!("{:.0}k", w_t * RPM / 1000.0), format!("tr/min · Π {pr:.2}"), None));
         }
+        // As many columns as fit (at least 90 px each), wrapping into rows in a narrow pane.
         let n = items.len();
-        let w = ((ui.available_width() - (n as f32 - 1.0) * 9.0) / n as f32).max(70.0);
+        let avail = ui.available_width();
+        let cols = (((avail + 10.0) / 100.0).floor() as usize).clamp(1, n);
+        let w = ((avail - (cols as f32 - 1.0) * 10.0) / cols as f32).max(70.0);
         let analog = self.prefs.analog_tach;
         let mut toggle = false;
-        ui.horizontal(|ui| {
-            for (k, (icon, label, value, unit, level)) in items.into_iter().enumerate() {
-                if k > 0 {
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(1.0, 100.0), egui::Sense::hover());
-                    ui.painter().rect_filled(r, 0.0, LINE);
-                }
-                if k == 0 {
-                    // Tachometer: needle dial or digits, switched by a click.
-                    let block = ui
-                        .scope(|ui| {
-                            if analog {
-                                let lim = max_rpm;
-                                let max = (lim * 1.1 / 1000.0).ceil() * 1000.0;
-                                let size = w.min(118.0);
-                                ui.allocate_ui_with_layout(egui::vec2(w, 118.0), egui::Layout::top_down(egui::Align::Center), |ui| {
-                                    dial(ui, size, rpm, 0.0, max, Some(lim), "tr/min × 1000", &format!("{rpm:.0}"), 1000.0);
-                                });
-                            } else {
-                                instrument(ui, icon, label, &value, &unit, level, w);
-                            }
-                        })
-                        .response
-                        .rect;
-                    let resp = ui.interact(block, ui.id().with("tach_block"), egui::Sense::click());
-                    if resp.on_hover_text("Cliquer : compte-tours à aiguille ou numérique").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                        toggle = true;
+        let mut it = items.into_iter().enumerate().peekable();
+        while it.peek().is_some() {
+            ui.horizontal(|ui| {
+                for c in 0..cols {
+                    let Some((k, (icon, label, value, unit, level))) = it.next() else { break };
+                    if c > 0 {
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(1.0, 100.0), egui::Sense::hover());
+                        ui.painter().rect_filled(r, 0.0, LINE);
                     }
-                } else {
-                    instrument(ui, icon, label, &value, &unit, level, w);
+                    if k == 0 {
+                        // Tachometer: needle dial or digits, switched by a click.
+                        let block = ui
+                            .scope(|ui| {
+                                if analog {
+                                    let lim = max_rpm;
+                                    let max = (lim * 1.1 / 1000.0).ceil() * 1000.0;
+                                    let size = w.min(118.0);
+                                    ui.allocate_ui_with_layout(egui::vec2(w, 118.0), egui::Layout::top_down(egui::Align::Center), |ui| {
+                                        dial(ui, size, rpm, 0.0, max, Some(lim), "tr/min × 1000", &format!("{rpm:.0}"), 1000.0);
+                                    });
+                                } else {
+                                    instrument(ui, icon, label, &value, &unit, level, w);
+                                }
+                            })
+                            .response
+                            .rect;
+                        let resp = ui.interact(block, ui.id().with("tach_block"), egui::Sense::click());
+                        if resp.on_hover_text("Cliquer : compte-tours à aiguille ou numérique").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            toggle = true;
+                        }
+                    } else {
+                        instrument(ui, icon, label, &value, &unit, level, w);
+                    }
                 }
-            }
-        });
+            });
+            ui.add_space(4.0);
+        }
         if toggle {
             self.prefs.analog_tach = !self.prefs.analog_tach;
             let _ = self.prefs.save();

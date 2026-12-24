@@ -629,6 +629,156 @@ impl DuctSystem {
         }
         Ok(())
     }
+
+    /// Which cylinder each pipe and volume serves (settings per cylinder in the UI).
+    ///
+    /// Breadth-first from the valve links of every cylinder at once: an element first reached from
+    /// one cylinder only belongs to it, with a role (intake or exhaust side, distance from the valves,
+    /// slot among the elements of that distance); an element first reached from several cylinders at
+    /// the same distance is shared, and so is everything beyond it. Cylinders built from the same
+    /// template give equal roles to their matching elements.
+    pub fn ownership(&self, cylinders: usize) -> DuctOwnership {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Node {
+            Pipe(usize),
+            Vol(usize),
+        }
+        let np = self.pipes.len();
+        let idx = |n: Node| match n {
+            Node::Pipe(i) => i,
+            Node::Vol(j) => np + j,
+        };
+        let total = np + self.volumes.len();
+        // Neighbours of every node, in link order (deterministic traversal).
+        let mut adj: Vec<Vec<Node>> = vec![Vec::new(); total];
+        let join = |a: Node, b: Node, adj: &mut Vec<Vec<Node>>| {
+            if a != b {
+                if !adj[idx(a)].contains(&b) {
+                    adj[idx(a)].push(b);
+                }
+                if !adj[idx(b)].contains(&a) {
+                    adj[idx(b)].push(a);
+                }
+            }
+        };
+        for l in &self.links {
+            match l {
+                DuctLink::Junction { ports } => {
+                    for (k, a) in ports.iter().enumerate() {
+                        for b in &ports[k + 1..] {
+                            join(Node::Pipe(a.pipe), Node::Pipe(b.pipe), &mut adj);
+                        }
+                    }
+                }
+                DuctLink::Volume { volume, port, .. } => join(Node::Pipe(port.pipe), Node::Vol(*volume), &mut adj),
+                DuctLink::Throttle { a, b, .. }
+                | DuctLink::Orifice { a, b, .. }
+                | DuctLink::Filter { a, b, .. }
+                | DuctLink::Compressor { a, b, .. }
+                | DuctLink::Turbine { a, b, .. }
+                | DuctLink::Valve { a, b, .. } => join(Node::Pipe(a.pipe), Node::Pipe(b.pipe), &mut adj),
+                DuctLink::Valves { .. } | DuctLink::Open { .. } | DuctLink::Closed { .. } => {}
+            }
+        }
+        for pf in &self.perforates {
+            let t = match pf.target {
+                PerforateTarget::Volume(v) => Node::Vol(v),
+                PerforateTarget::Pipe(q) => Node::Pipe(q),
+            };
+            join(Node::Pipe(pf.pipe), t, &mut adj);
+        }
+        // Owner, side and depth of the visited nodes; frontier of (node, cylinder, exhaust).
+        let mut owner: Vec<Option<DuctOwner>> = vec![None; total];
+        let mut frontier: Vec<(Node, usize, bool)> = Vec::new();
+        for c in 0..cylinders {
+            for kind in [ValveKind::Intake, ValveKind::Exhaust] {
+                for l in &self.links {
+                    if let DuctLink::Valves { cylinder, kind: k, port } = l {
+                        if *cylinder == c && *k == kind {
+                            frontier.push((Node::Pipe(port.pipe), c, kind == ValveKind::Exhaust));
+                        }
+                    }
+                }
+            }
+        }
+        let mut depth = 0;
+        let mut slots: std::collections::HashMap<(usize, bool, usize, bool), usize> = std::collections::HashMap::new();
+        while !frontier.is_empty() {
+            // Cylinders reaching each new node at this depth, in frontier order.
+            let mut reached: Vec<(Node, Vec<usize>, bool)> = Vec::new();
+            for &(n, c, ex) in &frontier {
+                if owner[idx(n)].is_some() {
+                    continue;
+                }
+                match reached.iter_mut().find(|r| r.0 == n) {
+                    Some(r) => {
+                        if !r.1.contains(&c) {
+                            r.1.push(c);
+                        }
+                    }
+                    None => reached.push((n, vec![c], ex)),
+                }
+            }
+            let mut next = Vec::new();
+            for (n, cyls, ex) in reached {
+                if cyls.len() > 1 {
+                    owner[idx(n)] = Some(DuctOwner::Shared);
+                    continue;
+                }
+                let c = cyls[0];
+                let volume = matches!(n, Node::Vol(_));
+                let slot = slots.entry((c, ex, depth, volume)).or_insert(0);
+                owner[idx(n)] = Some(DuctOwner::Cylinder { cylinder: c, role: DuctRole { exhaust: ex, depth, slot: *slot, volume } });
+                *slot += 1;
+                for &m in &adj[idx(n)] {
+                    if owner[idx(m)].is_none() {
+                        next.push((m, c, ex));
+                    }
+                }
+            }
+            frontier = next;
+            depth += 1;
+        }
+        let owner: Vec<DuctOwner> = owner.into_iter().map(|o| o.unwrap_or(DuctOwner::Shared)).collect();
+        DuctOwnership { pipes: owner[..np].to_vec(), volumes: owner[np..].to_vec() }
+    }
+}
+
+/// Position of a duct element in the network of its cylinder: equal roles on two cylinders mean
+/// "the same element" of each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DuctRole {
+    /// Exhaust side (false: intake).
+    pub exhaust: bool,
+    /// Distance from the valves in elements (0: the port itself).
+    pub depth: usize,
+    /// Order among the elements of the same cylinder, side, depth and kind.
+    pub slot: usize,
+    /// A 0D volume (false: a pipe).
+    pub volume: bool,
+}
+
+/// Cylinder served by a duct element.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DuctOwner {
+    /// Serves this cylinder only.
+    Cylinder {
+        /// Cylinder, 0-based.
+        cylinder: usize,
+        /// Role in that cylinder's network.
+        role: DuctRole,
+    },
+    /// Shared by several cylinders (plenum, collector, silencer…).
+    Shared,
+}
+
+/// Owner of every pipe and volume, in [`DuctSystem`] order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DuctOwnership {
+    /// Owner of each pipe.
+    pub pipes: Vec<DuctOwner>,
+    /// Owner of each volume.
+    pub volumes: Vec<DuctOwner>,
 }
 
 #[cfg(test)]
@@ -691,6 +841,36 @@ port = "b:right"
         assert_eq!(d.pipes.len(), 7);
         assert_eq!(d.volumes.len(), 1);
         assert!(d.links.iter().any(|l| matches!(l, DuctLink::Throttle { .. })));
+    }
+
+    #[test]
+    fn ownership_splits_runners_from_shared_parts() {
+        let cfg = crate::engine::EngineConfig::from_toml(include_str!("../../../../presets/inline4_4t_si.toml")).unwrap();
+        let d = cfg.ducts.as_ref().unwrap();
+        let own = d.ownership(4);
+        let of = |name: &str| own.pipes[d.pipes.iter().position(|p| p.name == name).unwrap()];
+        let role = |name: &str, c: usize| match of(name) {
+            DuctOwner::Cylinder { cylinder, role } => {
+                assert_eq!(cylinder, c, "{name}");
+                role
+            }
+            DuctOwner::Shared => panic!("{name} should belong to cylinder {}", c + 1),
+        };
+        for c in 0..4 {
+            let k = c + 1;
+            assert_eq!(role(&format!("intake_port{k}"), c), role("intake_port1", 0));
+            assert_eq!(role(&format!("runner{k}"), c), role("runner1", 0));
+            assert_eq!(role(&format!("primary{k}"), c), role("primary1", 0));
+            assert!(!role(&format!("intake_port{k}"), c).exhaust && role(&format!("primary{k}"), c).exhaust);
+        }
+        assert_eq!(role("runner1", 0).depth, 1);
+        for vol in ["plenum", "merge14", "collector"] {
+            let j = d.volumes.iter().position(|v| v.name == vol).unwrap();
+            assert_eq!(own.volumes[j], DuctOwner::Shared, "{vol}");
+        }
+        for name in ["secondary14", "front_pipe", "tailpipe", "snorkel"] {
+            assert_eq!(of(name), DuctOwner::Shared, "{name}");
+        }
     }
 
     #[test]

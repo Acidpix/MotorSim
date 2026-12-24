@@ -1849,7 +1849,7 @@ ces conduits feraient des sous-pas avec des faces de jonction figées.
 
 ### 33.1 Structure
 
-- **Espaces de travail** (barre supérieure) : Accueil, Configuration, Simulation, Analyse, Son, Bibliothèque.
+- **Espaces de travail** (barre supérieure) : Accueil, Configuration, Simulation, Analyse, Son, Cinéma, Bibliothèque, Paramètres.
   Chacun est une disposition `egui_dock` (0.17, compatible egui 0.32) de **panneaux ancrables** :
   redimensionnables, empilables en onglets, déplaçables, fermables ; le bouton « + » d'un groupe ajoute
   n'importe quel panneau. La disposition de chaque espace est sauvegardée à la fermeture (ou par le menu)
@@ -1898,6 +1898,50 @@ ces conduits feraient des sous-pas avec des faces de jonction figées.
   pas de la configuration, seules les valeurs affichées en viennent.
 - **Surbrillance** : la zone que change le paramètre survolé ou en cours de modification s'allume en
   orange pulsé, puis s'éteint en 1,5 s.
+
+### 33.1 quater Deuxième passe (revue du 24/12/2026)
+
+- **Bandeau de commande** en bas de chaque espace de travail, au-dessus de la barre d'état : démarrer,
+  pause, arrêt, régime, papillon, démarreur, contact, régime imposé, puis temps réel, maximum, ralenti
+  (facteur k), pas (1 pas, 1°, 10°, 1 cycle) et retours (début de cycle, cycle précédent). Les volets
+  « Contrôle de simulation » et « Contrôle du temps » disparaissent.
+- **Accueil** : vue moteur au centre avec, dessous, trois volets rendus indépendants (culasse vue de
+  dessus, diagramme de distribution, conduits et ondes de pression) ; fiche moteur (plus étroite, avec les
+  conditions en onglet) et instrumentation à gauche ; configuration verticale à droite (catégories en
+  liste, celle qui est ouverte déroule ses réglages sur une colonne) ; courbes principales, performances,
+  données en temps réel et consommation spécifique côte à côte en bas. Le volet « Rendu 3D » quitte
+  l'Accueil.
+- **Configuration** : seulement la planche technique en grand et le tableau des réglages.
+- **Paramètres** (nouvel onglet) : réglages du logiciel. On y trouve la catégorie « Simulation »
+  (retirée de la Configuration, avec sa planche), le rendu 3D, les préférences générales (compte-tours,
+  son, dispositions) et les commandes clavier et manette.
+- **Vue moteur** : boutons « 2D » (coupe du cylindre, vue par défaut, placée en premier) et « 3D ». La
+  coupe 2D dessine un vilebrequin (tourillon, bras, contrepoids, maneton) et une bielle (tête avec
+  chapeau et boulons, corps en I, pied et axe de piston). Le **dôme de piston** est dessiné en 2D et en
+  3D (`EngineGeometry::dome_height`) : surface du toit abaissée de `hauteur du toit − dôme` et coupée au
+  plan du piston, comme dans `Chamber::dome_height`.
+- **Catégories** : « Commandes » et « Mélange » fusionnent en « Commande et mélange ». La planche suit le
+  chemin de l'air : boîtier papillon avec levier solidaire de l'axe et vis de butée de ralenti (le papillon
+  s'ouvre au moins de la butée ; le levier repose sur la vis tant que la commande est sous la butée),
+  injecteur dessiné (ou gicleur au col du venturi pour carburateur et mélange préparé), soupapes et piston
+  sur une même horloge, cliquetis, combustion dans l'échappement, échelle de richesse.
+- **Allumage** : disque du PMH avec PMB, sens de rotation, avance et avance au démarrage repérées par des
+  lignes de rappel, bras de manivelle, étincelle et fronts de flamme sur la même horloge (une étincelle
+  tous les deux tours en quatre temps), jauge du limiteur sous le disque. Les **bougies se déplacent à la
+  souris** sur la vue de dessus ; un fantôme vert ou rouge indique si la position respecte les ponts
+  minimaux avec les soupapes et l'alésage (`HeadLayout::validate`) et le dôme au PMH. Paramètres
+  `plug.<k>.x` et `plug.<k>.y` (à reconstruction).
+- **Démarreur** : couronne et pignon engrenés au rapport des dentures, moteur (nez, carcasse et inducteurs,
+  induit, flasque), solénoïde avec bornes et fourchette, batterie avec ses éléments et son câble.
+- **Conduits** : sous-onglets « Tous les cylindres », « Cyl. 1… N » et « Commun ». Chaque élément est
+  rattaché à un cylindre par `DuctSystem::ownership` : parcours en largeur depuis les soupapes de tous les
+  cylindres à la fois. Un élément atteint par un seul cylindre lui appartient, avec un rôle (côté, distance
+  aux soupapes, rang). Un élément atteint par plusieurs cylindres est commun, et tout ce qui est au-delà
+  aussi. « Tous les cylindres » affiche une ligne par rôle et donne la même valeur à l'élément
+  correspondant de chaque cylindre (« ≠ » quand les cylindres diffèrent).
+- **Captures pour la vérification** : `MOTORSIM_SHOT=<fichier.png>` enregistre la fenêtre puis quitte
+  (`MOTORSIM_SHOT_WS`, `MOTORSIM_SHOT_GROUP`, `MOTORSIM_SHOT_VIEW=3d`, `MOTORSIM_SHOT_SET=id=valeur;…`,
+  `MOTORSIM_SHOT_FRAMES`). Dans ce mode, les dispositions ne sont pas enregistrées.
 
 ### 33.2 Commandes clavier et manette
 

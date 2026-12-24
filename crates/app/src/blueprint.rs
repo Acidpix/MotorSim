@@ -196,8 +196,24 @@ impl<'a> Sheet<'a> {
     }
 }
 
+/// Something the user did on a sheet.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SheetAction {
+    /// A parameter zone is hovered (highlight it like a hovered settings row).
+    Touch(String),
+    /// Spark plug `index` (0-based) was dropped at head-plane position (x, y), m.
+    PlugMoved {
+        /// Plug index.
+        index: usize,
+        /// Position, m.
+        x: f64,
+        /// Position, m.
+        y: f64,
+    },
+}
+
 /// Draws the sheet of a settings category into the remaining space of `ui`.
-pub fn sheet(ui: &mut egui::Ui, cfg: &EngineConfig, group: &str, hl: Option<Highlight>, time: f64) {
+pub fn sheet(ui: &mut egui::Ui, cfg: &EngineConfig, group: &str, hl: Option<Highlight>, time: f64) -> Option<SheetAction> {
     let rect = ui.available_rect_before_wrap();
     ui.allocate_rect(rect, egui::Sense::hover());
     let p = ui.painter_at(rect);
@@ -207,14 +223,13 @@ pub fn sheet(ui: &mut egui::Ui, cfg: &EngineConfig, group: &str, hl: Option<High
     let (bounds, draw): ([f32; 4], fn(&Sheet)) = match group {
         "Géométrie" => (geometry_bounds(cfg), geometry),
         "Distribution" => (two_panel_bounds(cfg), distribution),
-        "Allumage" => (two_panel_bounds(cfg), ignition),
-        "Mélange" => ([-160.0, 160.0, -70.0, 110.0], mixture),
+        "Allumage" => (ignition_bounds(cfg), ignition),
+        "Commande et mélange" => ([-200.0, 200.0, -100.0, 128.0], intake),
         "Alimentation" | "Diesel" => ([-160.0, 160.0, -70.0, 110.0], if group == "Diesel" { diesel } else { fuel }),
-        "Démarreur" => ([-160.0, 160.0, -90.0, 100.0], starter),
+        "Démarreur" => ([-150.0, 235.0, -95.0, 100.0], starter),
         "Inertie" => ([-140.0, 140.0, -90.0, 90.0], inertia),
         "Thermique" => ([-170.0, 170.0, -90.0, 110.0], thermal),
         "Simulation" => ([-170.0, 170.0, -80.0, 90.0], simulation),
-        "Commandes" => ([-140.0, 140.0, -80.0, 90.0], controls),
         "Deux temps" => (geometry_bounds(cfg), two_stroke),
         _ => ([-140.0, 140.0, -80.0, 90.0], generic),
     };
@@ -231,7 +246,46 @@ pub fn sheet(ui: &mut egui::Ui, cfg: &EngineConfig, group: &str, hl: Option<High
     } else {
         draw(&sh);
     }
+    let action = if group == "Allumage" { drag_plugs(ui, &sh) } else { None };
     title_block(&p, rect, group, k);
+    action
+}
+
+/// Spark plugs of the ignition sheet can be dragged across the head: a ghost follows the pointer,
+/// green where the position keeps every bridge to the valves and the bore, red elsewhere; the move
+/// is returned when the plug is dropped.
+fn drag_plugs(ui: &mut egui::Ui, sh: &Sheet) -> Option<SheetAction> {
+    let cfg = sh.cfg;
+    let mut action = None;
+    let r_hole = (cfg.layout.plug_hole_diameter.si() as f32 * 0.5e3).max(3.0);
+    for (i, pl) in cfg.layout.plugs.iter().enumerate() {
+        let (x, y) = (pl.x.si() as f32 * 1e3, pl.y.si() as f32 * 1e3);
+        let c = sh.s(x, y);
+        let rad = (r_hole * sh.k).max(9.0);
+        let id = ui.id().with(("plug_drag", i));
+        let resp = ui.interact(Rect::from_center_size(c, vec2(2.0 * rad, 2.0 * rad)), id, egui::Sense::drag());
+        let resp = resp.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Glisser pour déplacer la bougie");
+        if resp.hovered() || resp.dragged() {
+            action = Some(SheetAction::Touch(format!("plug.{}.x", i + 1)));
+        }
+        if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.drag_stopped()) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            // Pointer → head plane (mm, y up).
+            let wx = (pos.x - sh.origin.x) / sh.k;
+            let wy = (sh.origin.y - pos.y) / sh.k;
+            let (xs, ys) = (wx as f64 * 1e-3, wy as f64 * 1e-3);
+            let mut trial = cfg.clone();
+            let ok = params::set(&mut trial, &format!("plug.{}.x", i + 1), xs).and_then(|_| params::set(&mut trial, &format!("plug.{}.y", i + 1), ys)).is_ok();
+            let col = if ok { Color32::from_rgb(110, 230, 140) } else { Color32::from_rgb(255, 95, 80) };
+            sh.p.circle_stroke(sh.s(wx, wy), r_hole * sh.k, Stroke::new(2.0_f32, col));
+            sh.p.line_segment([c, sh.s(wx, wy)], Stroke::new(1.0_f32, col.gamma_multiply(0.6)));
+            sh.p.text(sh.s(wx, wy) + vec2(0.0, -r_hole * sh.k - 4.0), Align2::CENTER_BOTTOM, format!("x {wx:.1} · y {wy:.1} mm"), FontId::monospace(11.0), col);
+            if resp.drag_stopped() {
+                action = Some(SheetAction::PlugMoved { index: i, x: xs, y: ys });
+            }
+        }
+    }
+    action
 }
 
 fn background(p: &egui::Painter, r: Rect) {
@@ -257,14 +311,18 @@ fn background(p: &egui::Painter, r: Rect) {
 }
 
 fn title_block(p: &egui::Painter, r: Rect, group: &str, k: f32) {
-    let b = Rect::from_min_max(pos2(r.max.x - 330.0, r.max.y - 44.0), pos2(r.max.x - 10.0, r.max.y - 10.0));
+    // Width from the title so that long category names stay inside their cell.
+    let title = format!("MOTORSIM · {}", group.to_uppercase());
+    let tw = p.layout_no_wrap(title.clone(), FontId::monospace(12.0), INK).size().x;
+    let left_w = (tw + 16.0).max(190.0);
+    let b = Rect::from_min_max(pos2(r.max.x - left_w - 140.0, r.max.y - 44.0), pos2(r.max.x - 10.0, r.max.y - 10.0));
     p.rect_filled(b, 0.0, BG);
     p.rect_stroke(b, 0.0, Stroke::new(1.0_f32, INK.gamma_multiply(0.6)), egui::StrokeKind::Inside);
-    p.line_segment([pos2(b.min.x + 190.0, b.min.y), pos2(b.min.x + 190.0, b.max.y)], Stroke::new(1.0_f32, INK.gamma_multiply(0.6)));
-    p.text(b.min + vec2(8.0, 6.0), Align2::LEFT_TOP, format!("MOTORSIM · {}", group.to_uppercase()), FontId::monospace(12.0), INK);
+    p.line_segment([pos2(b.min.x + left_w, b.min.y), pos2(b.min.x + left_w, b.max.y)], Stroke::new(1.0_f32, INK.gamma_multiply(0.6)));
+    p.text(b.min + vec2(8.0, 6.0), Align2::LEFT_TOP, title, FontId::monospace(12.0), INK);
     p.text(b.min + vec2(8.0, 21.0), Align2::LEFT_TOP, "planche explicative", FontId::monospace(10.0), DIM);
-    p.text(pos2(b.min.x + 198.0, b.min.y + 6.0), Align2::LEFT_TOP, "cotes en mm", FontId::monospace(10.5), DIM);
-    p.text(pos2(b.min.x + 198.0, b.min.y + 21.0), Align2::LEFT_TOP, format!("{k:.2} px/mm"), FontId::monospace(10.0), DIM);
+    p.text(pos2(b.min.x + left_w + 8.0, b.min.y + 6.0), Align2::LEFT_TOP, "cotes en mm", FontId::monospace(10.5), DIM);
+    p.text(pos2(b.min.x + left_w + 8.0, b.min.y + 21.0), Align2::LEFT_TOP, format!("{k:.2} px/mm"), FontId::monospace(10.0), DIM);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -458,97 +516,334 @@ fn distribution(sh: &Sheet) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Allumage: plugs and flame kernels (left), timing disc with the advance (right).
+// Allumage: plugs and flame kernels (left), timing disc with the advance (right), rev limiter
+// gauge under the disc. One sheet clock drives the crank arm, the spark and the flame kernels.
+
+fn ignition_bounds(cfg: &EngineConfig) -> [f32; 4] {
+    let b = cfg.kin.bore.si() as f32 * 1e3;
+    [-0.78 * b, 3.05 * b, -1.62 * b, 1.08 * b]
+}
+
+/// Crank angle of the sheet clock (rad, growing; the disc turns clockwise).
+const SHEET_OMEGA: f32 = 1.4;
 
 fn ignition(sh: &Sheet) {
     let cfg = sh.cfg;
     let b = cfg.kin.bore.si() as f32 * 1e3;
-    head_top(sh, 0.0, &["ignition.n_plugs"], &|_| vec![]);
-    // Flame kernels growing from each plug, with cycle-to-cycle dispersion.
-    let phase = (sh.t * 0.8).fract();
+    let four_stroke = cfg.two_stroke.is_none();
+    let cycle = if four_stroke { 2.0 * TAU } else { TAU };
+    let adv = cfg.advance as f32;
+    let crank_adv = cfg.cranking_advance as f32;
+    let theta = sh.t * SHEET_OMEGA;
+    // Crank angle since the last spark (the spark fires `adv` before the firing TDC, θ ≡ 0 mod cycle).
+    let since = (theta + adv).rem_euclid(cycle);
+    let spark = since < 0.25;
+    head_top(sh, 0.0, &["ignition.n_plugs", "plug."], &|_| vec![]);
+    // Flame kernels growing from each plug after the spark, with cycle-to-cycle dispersion.
+    let burn = 1.6; // crank angle of the drawn growth, rad (drawing proportion)
     let disp = sh.num("ignition.cyclic_variability") as f32;
+    let n_cycle = (theta + adv).div_euclid(cycle) as i32;
     for (i, pl) in cfg.layout.plugs.iter().enumerate() {
         let (x, y) = (pl.x.si() as f32 * 1e3, pl.y.si() as f32 * 1e3);
-        for k in 0..3 {
-            let jitter = 1.0 + disp * ((i * 7 + k * 13) as f32).sin() * 3.0;
-            let r = (phase * b * 0.42 * jitter).max(1.0);
-            let ids: &[&str] = if k == 0 { &["ignition.n_plugs", "ignition.cyclic_variability"] } else { &["ignition.cyclic_variability"] };
-            sh.arc(x, y, r, 0.0, TAU, ids);
+        if spark {
+            star(sh, x, y, 0.09 * b, &["ignition.advance"]);
+        }
+        if since < burn {
+            let f = since / burn;
+            for k in 0..3 {
+                let jitter = 1.0 + disp * (((n_cycle * 17 + (i * 7 + k * 13) as i32) as f32).sin()) * 1.5;
+                let r = (f * b * 0.42 * jitter * (1.0 - 0.18 * k as f32)).max(1.0);
+                let ids: &[&str] = if k == 0 { &["ignition.n_plugs", "ignition.cyclic_variability"] } else { &["ignition.cyclic_variability"] };
+                sh.arc(x, y, r, 0.0, TAU, ids);
+            }
         }
     }
     sh.text(0.0, b * 0.75, Align2::CENTER_BOTTOM, format!("{} bougie(s) · fronts de flamme", cfg.layout.plugs.len()), &["ignition.n_plugs"], 11.0);
-    // Timing disc.
-    let (cx, r) = (b * 2.0, b * 0.55);
-    sh.circle(cx, 0.0, r, &[], 0.04);
+    sh.text(0.0, -b * 0.74, Align2::CENTER_TOP, "glisser une bougie pour la déplacer", &["plug."], 10.0);
+    // Timing disc: crank angle θ drawn at (sin θ, cos θ), so θ grows clockwise from the top.
+    let (cx, cy, r) = (2.05 * b, 0.12 * b, 0.58 * b);
+    let at = |a: f32, rr: f32| [cx + rr * a.sin(), cy + rr * a.cos()];
+    sh.circle(cx, cy, r, &[], 0.04);
     for k in 0..36 {
         let a = k as f32 / 36.0 * TAU;
-        let rr = if k % 3 == 0 { 0.88 } else { 0.93 };
-        sh.poly(&[[cx + r * rr * a.sin(), r * rr * a.cos()], [cx + r * a.sin(), r * a.cos()]], false, &[]);
+        let rr = if k % 9 == 0 { 0.84 } else if k % 3 == 0 { 0.89 } else { 0.93 };
+        sh.poly(&[at(a, r * rr), at(a, r)], false, &[]);
     }
-    sh.text(cx, r + 4.0, Align2::CENTER_BOTTOM, "PMH", &[], 11.0);
-    let adv = (cfg.advance as f32).abs();
-    let crank_adv = (cfg.cranking_advance as f32).abs();
-    sh.arc(cx, 0.0, r * 0.72, FRAC_PI_2, FRAC_PI_2 + adv, &["ignition.advance"]);
-    let a = FRAC_PI_2 + adv;
-    sh.poly(&[[cx, 0.0], [cx + r * a.cos(), r * a.sin()]], false, &["ignition.advance"]);
-    sh.text(cx + r * 1.08 * a.cos(), r * 1.08 * a.sin(), Align2::RIGHT_CENTER, format!("avance {}", sh.val("ignition.advance")), &["ignition.advance"], 11.0);
-    sh.arc(cx, 0.0, r * 0.5, FRAC_PI_2, FRAC_PI_2 + crank_adv, &["ignition.cranking_advance"]);
-    sh.text(cx, -r * 0.2, Align2::CENTER_CENTER, format!("démarrage {}", sh.val("ignition.cranking_advance")), &["ignition.cranking_advance"], 10.0);
-    // Crank arm turning.
-    let th = sh.t * 1.2;
-    sh.poly(&[[cx, 0.0], [cx + r * 0.85 * th.sin(), r * 0.85 * th.cos()]], false, &[]);
-    // Rev limiter scale.
-    let (tx, ty, tr) = (cx, -r * 1.25, r * 0.5);
+    sh.text(cx, cy + r + 5.0, Align2::CENTER_BOTTOM, "PMH", &[], 11.0);
+    sh.text(cx, cy - r - 4.0, Align2::CENTER_TOP, "PMB", &[], 11.0);
+    sh.text(cx + r + 5.0, cy, Align2::LEFT_CENTER, "90°", &[], 9.5);
+    // Rotation arrow (clockwise) outside the disc, upper right.
+    let (a0, a1) = (0.35f32, 1.05f32);
+    let arrow: Vec<[f32; 2]> = (0..=16).map(|i| a0 + (a1 - a0) * i as f32 / 16.0).map(|a| at(a, r * 1.12)).collect();
+    sh.poly(&arrow, false, &[]);
+    let tip = at(a1, r * 1.12);
+    let back = at(a1 - 0.12, r * 1.12);
+    let (dx, dy) = (tip[0] - back[0], tip[1] - back[1]);
+    let n = (dx * dx + dy * dy).sqrt().max(1e-3);
+    let (ux, uy) = (dx / n, dy / n);
+    let hl = 0.05 * b;
+    sh.poly(&[[tip[0] - ux * hl - uy * hl * 0.6, tip[1] - uy * hl + ux * hl * 0.6], tip, [tip[0] - ux * hl + uy * hl * 0.6, tip[1] - uy * hl - ux * hl * 0.6]], false, &[]);
+    sh.text(at(0.7, r * 1.2)[0], at(0.7, r * 1.2)[1], Align2::LEFT_BOTTOM, "sens", &[], 9.5);
+    // Advance (before TDC: on the side the arm comes from, left of the top) and cranking advance.
+    let adv_ids: &[&str] = &["ignition.advance"];
+    let crank_ids: &[&str] = &["ignition.cranking_advance"];
+    let arc_on = |rr: f32, from: f32, ids: &[&str]| {
+        let n = ((from.abs() / 0.04).ceil() as usize).max(2);
+        let pts: Vec<[f32; 2]> = (0..=n).map(|i| -from + from * i as f32 / n as f32).map(|a| at(a, rr)).collect();
+        sh.poly(&pts, false, ids);
+    };
+    arc_on(r * 0.74, adv, adv_ids);
+    sh.poly(&[at(-adv, r * 0.55), at(-adv, r * 1.02)], false, adv_ids);
+    arc_on(r * 0.5, crank_adv, crank_ids);
+    sh.poly(&[at(-crank_adv, r * 0.38), at(-crank_adv, r * 0.6)], false, crank_ids);
+    sh.leader([cx - r * 1.2, cy + r * 0.62], at(-adv * 0.5, r * 0.74), &format!("avance {:.0}°", adv.to_degrees()), adv_ids);
+    sh.leader([cx - r * 1.2, cy + r * 0.18], at(-crank_adv * 0.5, r * 0.5), &format!("démarrage {:.0}°", crank_adv.to_degrees()), crank_ids);
+    // Crank arm and the spark at the advance mark.
+    let arm = at(theta, r * 0.82);
+    sh.poly(&[[cx, cy], arm], false, &[]);
+    sh.circle(arm[0], arm[1], 0.035 * b, &[], 0.5);
+    sh.circle(cx, cy, 0.04 * b, &[], 0.5);
+    if spark {
+        let m = at(-adv, r * 1.02);
+        star(sh, m[0], m[1], 0.07 * b, adv_ids);
+    }
+    if four_stroke {
+        sh.text(cx, cy - r - 0.2 * b, Align2::CENTER_TOP, "étincelle : 1 tour sur 2", &[], 9.5);
+    }
+    // Rev limiter gauge, clear of the disc.
+    let (tx, ty, tr) = (cx, -1.32 * b, 0.4 * b);
     let lim = if cfg.rev_limit.is_finite() { cfg.rev_limit as f32 * 60.0 / TAU } else { 8000.0 };
     let max = (lim * 1.25 / 1000.0).ceil() * 1000.0;
     let ang = |rpm: f32| PI * (1.0 - rpm / max);
-    sh.arc(tx, ty, tr, ang(0.0), ang(lim), &[]);
-    sh.arc(tx, ty, tr, ang(lim), ang(max), &["ignition.rev_limit"]);
-    sh.text(tx, ty - 6.0, Align2::CENTER_TOP, format!("limiteur {}", sh.val("ignition.rev_limit")), &["ignition.rev_limit"], 10.5);
+    sh.arc(tx, ty, tr, ang(lim), ang(0.0), &[]);
+    sh.arc(tx, ty, tr, ang(max), ang(lim), &["ignition.rev_limit"]);
+    sh.arc(tx, ty, tr * 0.93, ang(max), ang(lim), &["ignition.rev_limit"]);
+    for k in 0..=(max / 1000.0) as i32 {
+        let a = ang(k as f32 * 1000.0);
+        sh.poly(&[[tx + tr * 0.86 * a.cos(), ty + tr * 0.86 * a.sin()], [tx + tr * a.cos(), ty + tr * a.sin()]], false, &[]);
+    }
+    sh.poly(&[[tx - tr, ty], [tx + tr, ty]], false, &[]);
+    sh.text(tx, ty - 3.0, Align2::CENTER_TOP, format!("limiteur {}", sh.val("ignition.rev_limit")), &["ignition.rev_limit"], 10.5);
+}
+
+/// Small spark star at a world point.
+fn star(sh: &Sheet, x: f32, y: f32, r: f32, ids: &[&str]) {
+    for k in 0..4 {
+        let a = k as f32 * PI / 4.0;
+        sh.poly(&[[x - r * a.cos(), y - r * a.sin()], [x + r * a.cos(), y + r * a.sin()]], false, ids);
+    }
+    sh.p.circle_filled(sh.s(x, y), (0.35 * r * sh.k).max(2.0), Color32::from_rgb(255, 240, 150));
 }
 
 // ---------------------------------------------------------------------------------------------
-// Mélange: intake port with spray, richness scale and flammability limits, knock, duct flame.
+// Commande et mélange: the intake path from left to right. Throttle body with its idle stop, fuel
+// delivery (injector or carburettor jet), intake port and valve, cylinder with knock waves in the
+// end gas, exhaust with duct combustion; richness scale with the flammability band below.
 
-fn mixture(sh: &Sheet) {
-    // Intake port leading into a cylinder.
-    sh.rect(-40.0, -40.0, 40.0, 60.0, &[], 0.04);
-    sh.poly(&[[-150.0, 85.0], [-60.0, 85.0], [-25.0, 60.0]], false, &[]);
-    sh.poly(&[[-150.0, 55.0], [-70.0, 55.0], [-40.0, 40.0]], false, &[]);
-    // Spray droplets moving toward the valve.
-    for i in 0..40 {
-        let f = ((i as f32 * 0.137) + sh.t * 0.6).fract();
-        let x = -120.0 + f * 85.0;
-        let y = 70.0 - f * 18.0 + ((i * 31) as f32).sin() * 6.0 * f;
-        sh.circle(x, y, 1.1, &["mixture.phi"], 0.6);
+/// Width, normal and length frame of an injector body drawn along `dir` from its nozzle tip.
+fn injector(sh: &Sheet, tip: [f32; 2], dir: [f32; 2], ids: &[&str]) {
+    // dir points from the nozzle back to the connector.
+    let n = [-dir[1], dir[0]];
+    let pt = |s: f32, w: f32| [tip[0] + dir[0] * s + n[0] * w, tip[1] + dir[1] * s + n[1] * w];
+    let seg = |s0: f32, s1: f32, w0: f32, w1: f32, d: f32| {
+        sh.fill(&[pt(s0, -w0), pt(s0, w0), pt(s1, w1), pt(s1, -w1)], ids, d);
+        sh.poly(&[pt(s0, -w0), pt(s0, w0), pt(s1, w1), pt(s1, -w1)], true, ids);
+    };
+    seg(0.0, 7.0, 1.6, 2.4, 0.25); // nozzle
+    seg(7.0, 9.5, 4.8, 4.8, 0.30); // O-ring
+    seg(9.5, 32.0, 5.5, 6.0, 0.12); // body (solenoid)
+    seg(32.0, 36.0, 4.0, 4.0, 0.20); // upper O-ring seat
+    seg(36.0, 48.0, 5.0, 5.0, 0.10); // connector
+    // Connector plug stub on the side and the solenoid winding lines.
+    sh.poly(&[pt(39.0, 5.0), pt(39.0, 11.0), pt(45.0, 11.0), pt(45.0, 5.0)], false, ids);
+    for k in 0..5 {
+        let s = 13.0 + k as f32 * 4.0;
+        sh.poly(&[pt(s, -5.5), pt(s + 2.0, 5.5)], false, ids);
     }
-    sh.text(-120.0, 92.0, Align2::LEFT_BOTTOM, "mélange air + carburant", &["mixture.phi"], 11.0);
-    // End-gas pressure waves (knock), depends on octane.
+}
+
+fn intake(sh: &Sheet) {
+    use sim_core::fuel::FuelSystemKind as K;
+    let cfg = sh.cfg;
+    let thr: &[&str] = &["controls.throttle"];
+    let idle_ids: &[&str] = &["controls.idle_throttle"];
+    let phi_ids: &[&str] = &["mixture.phi"];
+    let theta = sh.t * SHEET_OMEGA; // crank angle of the sheet clock
+    let c4 = theta.rem_euclid(2.0 * TAU); // 0: TDC at the start of the intake stroke
+    // --- Throttle body (duct centre y = 55, half height 18) ---
+    let (yc, hh) = (55.0f32, 18.0f32);
+    sh.poly(&[[-198.0, yc + hh], [-110.0, yc + hh]], false, &[]);
+    sh.poly(&[[-198.0, yc - hh], [-110.0, yc - hh]], false, &[]);
+    sh.text(-198.0, yc + hh + 3.0, Align2::LEFT_BOTTOM, "air →", &[], 11.0);
+    let closed = 0.12f32;
+    let open_frac = |f: f32| closed + (FRAC_PI_2 - closed) * f.clamp(0.0, 1.0);
+    let throttle = cfg.throttle as f32;
+    let idle = cfg.idle_throttle as f32;
+    // The idle stop screw holds the plate at least at the idle opening.
+    let a = open_frac(throttle.max(idle));
+    let a_idle = open_frac(idle);
+    let a_closed = open_frac(0.0);
+    let (sx, sy, pr) = (-150.0f32, yc, hh - 1.0);
+    sh.poly(&[[sx - pr * a.sin(), sy - pr * a.cos()], [sx + pr * a.sin(), sy + pr * a.cos()]], false, thr);
+    sh.circle(sx, sy, 2.5, &[], 0.5);
+    // Lever on the shaft end, rigidly fixed to the plate (δ from the plate direction).
+    let delta = 0.5f32;
+    let ll = 34.0f32;
+    let lev = |a: f32| [sx + ll * (a + delta).sin(), sy + ll * (a + delta).cos()];
+    let tip = lev(a);
+    sh.poly(&[[sx, sy], tip], false, thr);
+    sh.circle(tip[0], tip[1], 2.2, thr, 0.4);
+    // Stop screw: fixed axis tangent to the lever tip path at the closed position, pointing the way
+    // the lever closes; its tip sits where the lever rests at the idle opening.
+    let t0 = lev(a_closed);
+    let u = [-(a_closed + delta).cos(), (a_closed + delta).sin()]; // closing direction at t0
+    let ti = lev(a_idle);
+    let proj = (ti[0] - t0[0]) * u[0] + (ti[1] - t0[1]) * u[1] - 2.4;
+    let on = |s: f32, w: f32| [t0[0] + u[0] * s - u[1] * w, t0[1] + u[1] * s + u[0] * w];
+    let bracket = 16.0f32;
+    sh.fill(&[on(proj, -1.6), on(proj, 1.6), on(bracket + 6.0, 1.6), on(bracket + 6.0, -1.6)], idle_ids, 0.25);
+    sh.poly(&[on(proj, -1.6), on(proj, 1.6), on(bracket + 6.0, 1.6), on(bracket + 6.0, -1.6)], true, idle_ids);
+    let mut st = proj + 2.0;
+    while st < bracket + 5.0 {
+        sh.poly(&[on(st, -1.6), on(st + 1.2, 1.6)], false, idle_ids);
+        st += 2.0;
+    }
+    sh.poly(&[on(bracket + 6.0, -3.5), on(bracket + 6.0, 3.5), on(bracket + 10.0, 3.5), on(bracket + 10.0, -3.5)], true, idle_ids);
+    // Bracket on the throttle body holding the screw.
+    sh.poly(&[on(bracket - 1.0, -5.0), on(bracket - 1.0, 5.0)], false, &[]);
+    sh.poly(&[on(bracket - 1.0, -5.0), [on(bracket - 1.0, -5.0)[0], yc + hh]], false, &[]);
+    // Return spring from the lever to an anchor on the body (pulls the lever closed).
+    let mid = [sx + 0.6 * (tip[0] - sx), sy + 0.6 * (tip[1] - sy)];
+    let anchor = [sx + 34.0, yc + hh + 1.0];
+    let zig: Vec<[f32; 2]> = (0..=12)
+        .map(|i| {
+            let f = i as f32 / 12.0;
+            let (dx, dy) = (anchor[0] - mid[0], anchor[1] - mid[1]);
+            let n = (dx * dx + dy * dy).sqrt().max(1e-3);
+            let w = if i == 0 || i == 12 { 0.0 } else if i % 2 == 0 { 2.5 } else { -2.5 };
+            [mid[0] + dx * f - dy / n * w, mid[1] + dy * f + dx / n * w]
+        })
+        .collect();
+    sh.poly(&zig, false, &[]);
+    let rest = if throttle <= idle { "en appui sur la butée" } else { "décollé de la butée" };
+    sh.leader([-160.0, 120.0], on(bracket + 8.0, 0.0), &format!("butée de ralenti {}", sh.val("controls.idle_throttle")), idle_ids);
+    sh.text(-156.0, 110.0, Align2::LEFT_CENTER, format!("levier {rest}"), &[], 9.5);
+    sh.text(sx + 22.0, yc - hh - 4.0, Align2::LEFT_TOP, format!("papillon {}", sh.val("controls.throttle")), thr, 11.0);
+    // Face-on view of the plate under the body.
+    let (fx, fy, fr) = (-150.0f32, -2.0f32, 17.0f32);
+    sh.circle(fx, fy, fr, &[], 0.03);
+    let ell: Vec<[f32; 2]> = (0..64).map(|i| i as f32 / 64.0 * TAU).map(|q| [fx + fr * 0.96 * a.cos() * q.cos(), fy + fr * 0.96 * q.sin()]).collect();
+    sh.fill(&ell, thr, 0.12);
+    sh.poly(&ell, true, thr);
+    sh.poly(&[[fx, fy - fr], [fx, fy + fr]], false, &[]);
+    sh.text(fx, fy - fr - 3.0, Align2::CENTER_TOP, "vue de face", &[], 9.5);
+    // --- Runner and port down to the intake valve ---
+    let (bx0, bx1, deck) = (-5.0f32, 65.0f32, 30.0f32);
+    let iv = [12.0f32, deck];
+    let ev = [48.0f32, deck];
+    sh.poly(&[[-110.0, yc + hh], [-40.0, yc + hh], [iv[0] + 10.0, deck]], false, &[]);
+    sh.poly(&[[-110.0, yc - hh], [-50.0, yc - hh], [iv[0] - 10.0, deck]], false, &[]);
+    // Fuel delivery.
+    let inj_on = c4 > TAU * 0.92 || c4 < PI * 0.8; // pulse just before and during the intake stroke
+    let spray = |sh: &Sheet, from: [f32; 2], to: [f32; 2], half: f32, n: usize, ids: &[&str]| {
+        let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+        for i in 0..n {
+            let f = ((i as f32 * 0.137) + sh.t * 0.9).fract();
+            let side = ((i * 37) as f32).sin() * half * f;
+            let (px, py) = (from[0] + dx * f - dy * side, from[1] + dy * f + dx * side);
+            sh.circle(px, py, 0.9 + 0.5 * f, ids, 0.6);
+        }
+    };
+    match &cfg.fuel_system.kind {
+        K::PortInjection => {
+            let ntip = [-40.0f32, yc + hh + 2.0];
+            let dir = [-0.42f32, 0.91f32];
+            injector(sh, ntip, dir, phi_ids);
+            if inj_on {
+                spray(sh, ntip, [iv[0] - 6.0, deck + 12.0], 0.22, 36, phi_ids);
+            }
+            sh.leader([14.0, 118.0], [ntip[0] - 0.42 * 22.0, ntip[1] + 0.91 * 22.0], "injecteur", phi_ids);
+        }
+        K::DirectInjection => {
+            let ntip = [bx0 + 8.0, deck - 1.0];
+            injector(sh, ntip, [-0.5, 0.866], phi_ids);
+            if inj_on {
+                spray(sh, ntip, [bx0 + 40.0, deck - 30.0], 0.25, 30, phi_ids);
+            }
+            sh.leader([30.0, 118.0], [ntip[0] - 0.5 * 22.0, ntip[1] + 0.866 * 22.0], "injecteur direct", phi_ids);
+        }
+        K::Carburettor(_) | K::Premixed => {
+            // Venturi throat upstream of the throttle with the main jet nozzle.
+            let (vx, vw) = (-182.0f32, 7.0f32);
+            sh.poly(&[[vx - 14.0, yc + hh], [vx, yc + hh - vw], [vx + 14.0, yc + hh]], false, &[]);
+            sh.poly(&[[vx - 14.0, yc - hh], [vx, yc - hh + vw], [vx + 14.0, yc - hh]], false, &[]);
+            sh.rect(vx - 1.5, yc - hh - 14.0, vx + 1.5, yc - 2.0, phi_ids, 0.3);
+            spray(sh, [vx, yc - 2.0], [-115.0, yc + 2.0], 0.06, 26, phi_ids);
+            let label = if matches!(cfg.fuel_system.kind, K::Premixed) { "mélange préparé en amont" } else { "gicleur au col du venturi" };
+            sh.leader([-60.0, -8.0], [vx + 1.5, yc - hh - 10.0], label, phi_ids);
+        }
+    }
+    sh.text(-104.0, yc - hh - 16.0, Align2::LEFT_TOP, "mélange air + carburant", phi_ids, 10.0);
+    // --- Cylinder section ---
+    let hd = deck + 46.0;
+    sh.rect(bx0 - 7.0, -62.0, bx0, deck, &[], 0.10);
+    sh.rect(bx1, -62.0, bx1 + 7.0, deck, &[], 0.10);
+    sh.poly(&[[bx0 - 7.0, deck], [iv[0] - 10.0, deck]], false, &[]);
+    sh.poly(&[[iv[0] + 10.0, deck], [ev[0] - 10.0, deck]], false, &[]);
+    sh.poly(&[[ev[0] + 10.0, deck], [bx1 + 7.0, deck]], false, &[]);
+    let _ = hd;
+    // Valve timing on the sheet clock: intake opens over the intake stroke, exhaust over the last.
+    let lift_in = if c4 < PI { 7.0 * c4.sin() } else { 0.0 };
+    let lift_ex = if c4 > 3.0 * PI { 7.0 * (c4 - 3.0 * PI).sin() } else { 0.0 };
+    for (v, lift, axis, ids) in [(iv, lift_in, [-0.45f32, 0.89f32], phi_ids), (ev, lift_ex, [0.45, 0.89], &[][..])] {
+        let c = [v[0] - axis[0] * lift, v[1] - axis[1] * lift];
+        let n = [axis[1], -axis[0]];
+        let w = 9.0;
+        sh.fill(&[[c[0] - n[0] * w, c[1] - n[1] * w], [c[0] + n[0] * w, c[1] + n[1] * w], [c[0] + n[0] * 2.0 + axis[0] * 5.0, c[1] + n[1] * 2.0 + axis[1] * 5.0], [c[0] - n[0] * 2.0 + axis[0] * 5.0, c[1] - n[1] * 2.0 + axis[1] * 5.0]], ids, 0.25);
+        sh.poly(&[[c[0] + axis[0] * 5.0, c[1] + axis[1] * 5.0], [c[0] + axis[0] * 40.0, c[1] + axis[1] * 40.0]], false, ids);
+    }
+    // Piston on the same clock (exact slider-crank proportions are on the geometry sheet).
+    let crank = 18.0f32;
+    let rod = 55.0f32;
+    let pin_y = crank * theta.cos() + (rod * rod - (crank * theta.sin()).powi(2)).sqrt() - 65.0;
+    let top = pin_y + 18.0;
+    sh.rect(bx0 + 1.0, top - 30.0, bx1 - 1.0, top, &[], 0.14);
+    for k in 1..=2 {
+        sh.poly(&[[bx0 + 1.0, top - 4.0 * k as f32], [bx1 - 1.0, top - 4.0 * k as f32]], false, &[]);
+    }
+    sh.circle((bx0 + bx1) / 2.0, pin_y, 4.0, &[], 0.3);
+    let cp = [(bx0 + bx1) / 2.0 + crank * theta.sin(), -65.0 + crank * theta.cos()];
+    sh.poly(&[[(bx0 + bx1) / 2.0, pin_y], [cp[0], cp[1].max(-62.0)]], false, &[]);
+    // End-gas pressure waves (knock), set by the octane number.
     let ph = (sh.t * 1.5).fract();
     for k in 0..3 {
-        let r = 8.0 + (ph + k as f32 / 3.0).fract() * 28.0;
-        sh.arc(28.0, 40.0, r, PI * 0.6, PI * 1.4, &["mixture.octane"]);
+        let r = 4.0 + (ph + k as f32 / 3.0).fract() * 16.0;
+        sh.arc(bx1 - 4.0, deck - 6.0, r, PI * 0.55, PI * 1.25, &["mixture.octane"]);
     }
-    sh.text(0.0, -46.0, Align2::CENTER_TOP, format!("indice d'octane {}", sh.val("mixture.octane")), &["mixture.octane"], 11.0);
-    // Duct combustion: flame in the exhaust pipe.
-    sh.poly(&[[40.0, 50.0], [150.0, 50.0]], false, &["mixture.duct_combustion"]);
-    sh.poly(&[[40.0, 30.0], [150.0, 30.0]], false, &["mixture.duct_combustion"]);
-    let fx = 70.0 + (sh.t * 30.0) % 70.0;
-    sh.poly(&[[fx, 32.0], [fx + 6.0, 40.0], [fx + 2.0, 48.0], [fx + 12.0, 40.0]], false, &["mixture.duct_combustion"]);
-    sh.text(95.0, 56.0, Align2::CENTER_BOTTOM, "combustion dans l'échappement", &["mixture.duct_combustion"], 10.5);
-    // Richness scale with the flammability band.
-    let (x0, x1, y) = (-150.0, 150.0, -62.0);
+    sh.text(bx1 + 12.0, deck - 12.0, Align2::LEFT_CENTER, format!("cliquetis : indice d'octane {}", sh.val("mixture.octane")), &["mixture.octane"], 10.5);
+    // --- Exhaust with duct combustion ---
+    let dc: &[&str] = &["mixture.duct_combustion"];
+    sh.poly(&[[ev[0] - 10.0, deck], [80.0, 78.0], [198.0, 78.0]], false, dc);
+    sh.poly(&[[ev[0] + 10.0, deck], [92.0, 52.0], [198.0, 52.0]], false, dc);
+    if cfg.duct_combustion {
+        let fx = 110.0 + (sh.t * 30.0) % 70.0;
+        sh.poly(&[[fx, 55.0], [fx + 6.0, 64.0], [fx + 2.0, 74.0], [fx + 13.0, 64.0], [fx + 9.0, 55.0]], false, dc);
+    }
+    sh.text(150.0, 82.0, Align2::CENTER_BOTTOM, if cfg.duct_combustion { "combustion dans l'échappement" } else { "combustion dans l'échappement : coupée" }, dc, 10.5);
+    sh.text(196.0, 47.0, Align2::RIGHT_TOP, "→ échappement", &[], 10.0);
+    // --- Richness scale with the flammability band ---
+    let (x0, x1, y) = (-190.0f32, 190.0f32, -84.0f32);
     let gx = |phi: f32| x0 + (x1 - x0) * ((phi - 0.4) / 1.6);
     sh.poly(&[[x0, y], [x1, y]], false, &[]);
-    sh.fill(&[[gx(0.55), y - 3.0], [gx(1.6), y - 3.0], [gx(1.6), y + 3.0], [gx(0.55), y + 3.0]], &["mixture.misfire"], 0.12);
+    sh.fill(&[[gx(0.66), y - 3.0], [gx(1.6), y - 3.0], [gx(1.6), y + 3.0], [gx(0.66), y + 3.0]], &["mixture.misfire"], 0.12);
     for phi in [0.5f32, 1.0, 1.5, 2.0] {
         sh.poly(&[[gx(phi), y - 4.0], [gx(phi), y + 4.0]], false, &[]);
         sh.text(gx(phi), y - 6.0, Align2::CENTER_TOP, format!("{phi:.1}"), &[], 9.5);
     }
-    let phi = sh.cfg.phi as f32;
-    sh.poly(&[[gx(phi), y - 9.0], [gx(phi) - 5.0, y - 17.0], [gx(phi) + 5.0, y - 17.0]], true, &["mixture.phi"]);
-    sh.text(gx(phi), y + 8.0, Align2::CENTER_BOTTOM, format!("richesse φ = {}", sh.val("mixture.phi")), &["mixture.phi"], 11.0);
-    sh.text(gx(1.07), y - 20.0, Align2::CENTER_TOP, "zone inflammable", &["mixture.misfire"], 9.5);
+    let phi = cfg.phi as f32;
+    sh.poly(&[[gx(phi), y + 5.0], [gx(phi) - 5.0, y + 13.0], [gx(phi) + 5.0, y + 13.0]], true, phi_ids);
+    sh.text(gx(phi) + 8.0, y + 10.0, Align2::LEFT_CENTER, format!("richesse φ = {}", sh.val("mixture.phi")), phi_ids, 11.0);
+    sh.text(gx(1.13), y - 17.0, Align2::CENTER_TOP, "zone inflammable", &["mixture.misfire"], 9.5);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -641,38 +936,92 @@ fn diesel(sh: &Sheet) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Démarreur: ring gear, pinion, motor, battery, torque–speed line.
+// Démarreur: ring gear and pinion in mesh, starter motor with its solenoid and shift fork, battery,
+// torque–speed line.
 
-fn starter(sh: &Sheet) {
-    let th = sh.t * 0.9;
-    let (cx, r) = (-60.0, 70.0);
-    sh.circle(cx, 0.0, r, &["inertia.flywheel"], 0.05);
-    let teeth: Vec<[f32; 2]> = (0..=240)
+/// Spur gear outline: `teeth` teeth between radii `r_root` and `r_tip`, turned by `rot`.
+#[allow(clippy::too_many_arguments)]
+fn gear(sh: &Sheet, cx: f32, cy: f32, r_root: f32, r_tip: f32, teeth: usize, rot: f32, ids: &[&str], density: f32) {
+    let n = teeth * 4;
+    let pts: Vec<[f32; 2]> = (0..n)
         .map(|i| {
-            let a = i as f32 / 240.0 * TAU + th;
-            let rr = if (i / 2) % 2 == 0 { r + 4.0 } else { r };
-            [cx + rr * a.cos(), rr * a.sin()]
+            let a = rot + i as f32 / n as f32 * TAU;
+            let r = if matches!(i % 4, 1 | 2) { r_tip } else { r_root };
+            [cx + r * a.cos(), cy + r * a.sin()]
         })
         .collect();
-    sh.poly(&teeth, false, &[]);
+    if density > 0.0 {
+        sh.fill(&pts, ids, density);
+    }
+    sh.poly(&pts, true, ids);
+}
+
+fn starter(sh: &Sheet) {
+    let motor: &[&str] = &["starter.free_speed", "starter.stall_torque"];
+    let batt: &[&str] = &["starter.battery_voltage"];
+    let (zr, zp) = (60usize, 10usize);
+    let (cx, r) = (-55.0f32, 70.0f32);
+    let rp = r * zp as f32 / zr as f32;
+    let rot = sh.t * 0.35;
+    // Ring gear on the flywheel, pinion meshing on its right.
+    sh.circle(cx, 0.0, r - 6.0, &["inertia.flywheel"], 0.05);
+    gear(sh, cx, 0.0, r, r + 4.0, zr, -rot, &[], 0.0);
     sh.circle(cx, 0.0, 14.0, &[], 0.2);
-    // Pinion and motor.
-    let (px, pr) = (cx + r + 16.0, 12.0);
-    sh.circle(px, 0.0, pr, &["starter.free_speed", "starter.stall_torque"], 0.2);
-    sh.rect(px - 10.0, 14.0, px + 60.0, 50.0, &["starter.free_speed", "starter.stall_torque"], 0.08);
-    sh.text(px + 25.0, 54.0, Align2::CENTER_BOTTOM, "moteur de démarreur", &[], 10.5);
-    // Battery.
-    sh.rect(px + 10.0, -70.0, px + 70.0, -36.0, &["starter.battery_voltage"], 0.08);
-    sh.text(px + 40.0, -53.0, Align2::CENTER_CENTER, format!("+ {} −", sh.val("starter.battery_voltage")), &["starter.battery_voltage"], 11.0);
-    sh.poly(&[[px + 20.0, -36.0], [px + 20.0, 14.0]], false, &["starter.battery_voltage"]);
-    // Torque–speed characteristic.
-    let (x0, y0, w, h) = (-150.0, -85.0, 60.0, 50.0);
-    sh.poly(&[[x0, y0], [x0 + w, y0]], false, &[]);
-    sh.poly(&[[x0, y0], [x0, y0 + h]], false, &[]);
-    sh.poly(&[[x0, y0 + h * 0.9], [x0 + w * 0.9, y0]], false, &["starter.stall_torque", "starter.free_speed"]);
-    sh.text(x0 + 3.0, y0 + h * 0.95, Align2::LEFT_BOTTOM, format!("calage {}", sh.val("starter.stall_torque")), &["starter.stall_torque"], 9.5);
-    sh.text(x0 + w, y0 - 3.0, Align2::RIGHT_TOP, format!("à vide {}", sh.val("starter.free_speed")), &["starter.free_speed"], 9.5);
-    sh.text(cx, 82.0, Align2::CENTER_BOTTOM, format!("décompresseur : levée {}", sh.val("starter.decompressor_lift")), &["starter.decompressor_lift"], 10.5);
+    for k in 0..6 {
+        let a = k as f32 / 6.0 * TAU - rot;
+        sh.circle(cx + 32.0 * a.cos(), 32.0 * a.sin(), 3.0, &[], 0.15);
+    }
+    let px = cx + r + 2.0 + rp;
+    let half_tooth = PI / zp as f32;
+    gear(sh, px, 0.0, rp, rp + 4.0, zp, rot * zr as f32 / zp as f32 + half_tooth, motor, 0.15);
+    sh.circle(px, 0.0, 2.5, &[], 0.5);
+    // Motor: drive housing (nose), yoke with field coils, end cap with brushes; shaft to the pinion.
+    let (x0, x1, x2, x3) = (px + 14.0, px + 30.0, px + 95.0, px + 106.0);
+    sh.poly(&[[px, 2.5], [x0, 2.5]], false, motor);
+    sh.poly(&[[px, -2.5], [x0, -2.5]], false, motor);
+    sh.fill(&[[x0, -12.0], [x0, 12.0], [x1, 19.0], [x1, -19.0]], motor, 0.06);
+    sh.poly(&[[x0, -12.0], [x0, 12.0], [x1, 19.0], [x1, -19.0]], true, motor);
+    sh.rect(x1, -22.0, x2, 22.0, motor, 0.08);
+    for k in 0..6 {
+        let x = x1 + 8.0 + k as f32 * 10.0;
+        sh.poly(&[[x, -22.0], [x, -14.0]], false, motor);
+        sh.poly(&[[x, 22.0], [x, 14.0]], false, motor);
+    }
+    sh.rect(x1 + 6.0, -7.0, x2 - 6.0, 7.0, motor, 0.12); // armature
+    sh.fill(&[[x2, -17.0], [x2, 17.0], [x3, 12.0], [x3, -12.0]], motor, 0.10);
+    sh.poly(&[[x2, -17.0], [x2, 17.0], [x3, 12.0], [x3, -12.0]], true, motor);
+    // Solenoid on top with its two terminals, plunger and shift fork down to the pinion.
+    let (sx0, sx1, sy0, sy1) = (x1 + 4.0, x2 - 6.0, 24.0, 44.0);
+    sh.rect(sx0, sy0, sx1, sy1, motor, 0.08);
+    for tx in [sx1 - 22.0, sx1 - 8.0] {
+        sh.rect(tx - 3.0, sy1, tx + 3.0, sy1 + 6.0, batt, 0.3);
+    }
+    sh.rect(sx0 - 12.0, 31.0, sx0, 37.0, motor, 0.2);
+    sh.poly(&[[sx0 - 12.0, 34.0], [px + 10.0, 30.0], [px + 4.0, rp + 5.0]], false, motor);
+    sh.circle(px + 10.0, 30.0, 2.0, &[], 0.4);
+    sh.text((x1 + x2) / 2.0, -26.0, Align2::CENTER_TOP, "moteur de démarreur · solénoïde", motor, 10.5);
+    // Battery: case, cells, terminals, cable to the solenoid.
+    let (bx0, bx1, by0, by1) = (px + 20.0, px + 100.0, -80.0, -48.0);
+    sh.rect(bx0, by0, bx1, by1, batt, 0.08);
+    for k in 1..6 {
+        let x = bx0 + k as f32 * (bx1 - bx0) / 6.0;
+        sh.poly(&[[x, by0 + 4.0], [x, by1 - 4.0]], false, batt);
+    }
+    sh.rect(bx0 + 8.0, by1, bx0 + 18.0, by1 + 5.0, batt, 0.3);
+    sh.rect(bx1 - 18.0, by1, bx1 - 8.0, by1 + 5.0, batt, 0.3);
+    sh.text(bx0 + 13.0, by1 + 7.0, Align2::CENTER_BOTTOM, "+", batt, 11.0);
+    sh.text(bx1 - 13.0, by1 + 7.0, Align2::CENTER_BOTTOM, "−", batt, 11.0);
+    sh.poly(&[[bx0 + 13.0, by1 + 5.0], [bx0 + 13.0, -36.0], [x3 + 14.0, -36.0], [x3 + 14.0, sy1 + 14.0], [sx1 - 8.0, sy1 + 14.0], [sx1 - 8.0, sy1 + 6.0]], false, batt);
+    sh.text((bx0 + bx1) / 2.0, by0 - 3.0, Align2::CENTER_TOP, format!("batterie {}", sh.val("starter.battery_voltage")), batt, 11.0);
+    // Torque–speed characteristic, upper right.
+    let (gx0, gy0, w, h) = (px + 125.0, 38.0, 70.0, 50.0);
+    sh.poly(&[[gx0, gy0], [gx0 + w, gy0]], false, &[]);
+    sh.poly(&[[gx0, gy0], [gx0, gy0 + h]], false, &[]);
+    sh.poly(&[[gx0, gy0 + h * 0.9], [gx0 + w * 0.9, gy0]], false, motor);
+    sh.text(gx0 + 3.0, gy0 + h * 0.95, Align2::LEFT_BOTTOM, format!("calage {}", sh.val("starter.stall_torque")), &["starter.stall_torque"], 9.5);
+    sh.text(gx0 + w, gy0 - 3.0, Align2::RIGHT_TOP, format!("à vide {}", sh.val("starter.free_speed")), &["starter.free_speed"], 9.5);
+    sh.text(gx0 + w / 2.0, gy0 + h + 4.0, Align2::CENTER_BOTTOM, "couple / vitesse", &[], 9.5);
+    sh.text(cx, r + 10.0, Align2::CENTER_BOTTOM, format!("couronne du volant · décompresseur : levée {}", sh.val("starter.decompressor_lift")), &["starter.decompressor_lift"], 10.5);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -758,35 +1107,6 @@ fn simulation(sh: &Sheet) {
     }
     sh.text(x0, y - 22.0, Align2::LEFT_TOP, format!("thermique des parois toutes les {}", sh.val("simulation.thermal_step")), &["simulation.thermal_step"], 10.0);
     sh.text(x1, y - 22.0, Align2::RIGHT_TOP, "soupapes à chaque sous-pas", &["simulation.valve_substeps"], 10.0);
-}
-
-// ---------------------------------------------------------------------------------------------
-// Commandes: throttle body.
-
-fn controls(sh: &Sheet) {
-    let r = 50.0;
-    sh.poly(&[[-140.0, r], [60.0, r]], false, &[]);
-    sh.poly(&[[-140.0, -r], [60.0, -r]], false, &[]);
-    // Face-on view: the plate seen along the flow covers the bore according to its angle.
-    let closed0 = 0.12;
-    let a0 = closed0 + (FRAC_PI_2 - closed0) * sh.cfg.throttle as f32;
-    sh.circle(115.0, 0.0, r * 0.9, &[], 0.03);
-    let ell: Vec<[f32; 2]> = (0..64).map(|i| i as f32 / 64.0 * TAU).map(|t| [115.0 + r * 0.88 * a0.cos() * t.cos(), r * 0.88 * t.sin()]).collect();
-    sh.fill(&ell, &["controls.throttle"], 0.12);
-    sh.poly(&ell, true, &["controls.throttle"]);
-    sh.poly(&[[115.0, -r], [115.0, r]], false, &[]);
-    sh.text(115.0, -r - 8.0, Align2::CENTER_TOP, "vue de face", &[], 10.0);
-    let closed = 0.12;
-    let a = closed + (FRAC_PI_2 - closed) * sh.cfg.throttle as f32;
-    sh.poly(&[[-r * a.sin(), -r * a.cos()], [r * a.sin(), r * a.cos()]], false, &["controls.throttle"]);
-    sh.circle(0.0, 0.0, 4.0, &[], 0.4);
-    // Lever and idle stop screw.
-    let idle = closed + (FRAC_PI_2 - closed) * sh.num("controls.idle_throttle") as f32;
-    sh.poly(&[[0.0, 0.0], [40.0 * idle.cos(), 75.0 + 20.0 * idle.sin()]], false, &["controls.idle_throttle"]);
-    sh.rect(48.0, 68.0, 90.0, 76.0, &["controls.idle_throttle"], 0.1);
-    sh.text(-140.0, r + 8.0, Align2::LEFT_BOTTOM, "air →", &[], 11.0);
-    sh.text(0.0, -r - 8.0, Align2::CENTER_TOP, format!("papillon {}", sh.val("controls.throttle")), &["controls.throttle"], 11.5);
-    sh.text(92.0, 80.0, Align2::LEFT_BOTTOM, format!("butée de ralenti {}", sh.val("controls.idle_throttle")), &["controls.idle_throttle"], 10.5);
 }
 
 // ---------------------------------------------------------------------------------------------

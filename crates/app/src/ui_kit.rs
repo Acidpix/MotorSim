@@ -64,13 +64,15 @@ pub fn icon_button(ui: &mut egui::Ui, icon: &str, tooltip: &str, selected: bool)
         (Color32::TRANSPARENT, Stroke::NONE, Color32::from_rgb(190, 200, 215))
     };
     p.rect(r.shrink(1.0), 5.0, fill, stroke, egui::StrokeKind::Inside);
-    p.text(r.center(), Align2::CENTER_CENTER, icon, FontId::proportional(19.0), col);
+    // Plain text labels ("3D", "2D") in the bold face, icons in the icon font size.
+    let font = if icon.is_ascii() { strong(14.5) } else { FontId::proportional(19.0) };
+    p.text(r.center(), Align2::CENTER_CENTER, icon, font, col);
     resp.on_hover_text(tooltip).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Large filled command button (play, pause, stop).
 pub fn command_button(ui: &mut egui::Ui, icon: &str, tooltip: &str, primary: bool, active: bool) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(egui::vec2(70.0, 34.0), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(48.0, 32.0), Sense::click());
     let p = ui.painter_at(r);
     let fill = match (primary, active || resp.hovered()) {
         (true, _) => if resp.hovered() { Color32::from_rgb(80, 165, 255) } else { ACCENT },

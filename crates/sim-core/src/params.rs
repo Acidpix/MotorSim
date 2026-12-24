@@ -98,17 +98,17 @@ fn count(id: &str, group: &'static str, label: &str, min: f64, max: f64, tooltip
 pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
     use ApplyKind::{Hot, Rebuild};
     let mut r = vec![
-        p("controls.throttle", "Commandes", "Papillon", "%", 100.0, 0.0, 1.0, Hot, "Ouverture commandée du papillon."),
-        p("controls.idle_throttle", "Commandes", "Butée de ralenti", "%", 100.0, 0.0, 0.3, Hot, "Ouverture laissée par la vis de butée quand le papillon est relâché."),
+        p("controls.throttle", "Commande et mélange", "Papillon", "%", 100.0, 0.0, 1.0, Hot, "Ouverture commandée du papillon."),
+        p("controls.idle_throttle", "Commande et mélange", "Butée de ralenti", "%", 100.0, 0.0, 0.3, Hot, "Ouverture laissée par la vis de butée quand le papillon est relâché."),
         p("ignition.advance", "Allumage", "Avance", "° av. PMH", DEG, (-10f64).to_radians(), 60f64.to_radians(), Hot, "Avance à l'allumage au-dessus du régime d'avance complète."),
         p("ignition.cranking_advance", "Allumage", "Avance au démarrage", "° av. PMH", DEG, (-10f64).to_radians(), 30f64.to_radians(), Hot, "Avance pendant le lancement et à bas régime."),
         p("ignition.rev_limit", "Allumage", "Limiteur de régime", "tr/min", RPM, 1000.0 / RPM, 20_000.0 / RPM, Hot, "L'allumage est coupé au-dessus de ce régime."),
         count("ignition.n_plugs", "Allumage", "Bougies par cylindre", 1.0, 4.0, "Plus de bougies : plus de fronts de flamme, combustion plus rapide, moins de cliquetis."),
         p("ignition.cyclic_variability", "Allumage", "Dispersion cycle à cycle", "σ ln u′", 1.0, 0.0, 0.5, Hot, "Variation aléatoire de la turbulence d'un cycle à l'autre [SE]."),
-        p("mixture.octane", "Mélange", "Indice d'octane", "", 1.0, 70.0, 110.0, Hot, "Résistance au cliquetis (délai de Douaud-Eyzat)."),
-        p("mixture.phi", "Mélange", "Richesse", "", 1.0, 0.6, 1.6, Rebuild, "Rapport carburant/air divisé par la stœchiométrie (1 = stœchiométrique, > 1 riche). Mélange préparé : richesse de la charge. Injection : cible du calculateur. Carburateur : sans effet (les gicleurs fixent le mélange)."),
-        ParamSpec { apply: Hot, ..count("mixture.misfire", "Mélange", "Ratés hors limites d'inflammabilité (0/1)", 0.0, 1.0, "Une charge hors des limites d'inflammabilité (iso-octane : 1,1 à 6,0 % en volume, soit une richesse de 0,66 à 3,8 ; fiche ICSC 0496) n'est pas allumée par l'étincelle : raté, la charge part imbrûlée à l'échappement [SE].") },
-        ParamSpec { apply: Hot, ..count("mixture.duct_combustion", "Mélange", "Combustion dans les conduits (0/1)", 0.0, 1.0, "Retours de flamme à l'admission et pétarades à l'échappement : auto-inflammation (délai ajusté sur les mesures de tube à choc de Stanford) et fronts de flamme qui suivent un mélange inflammable dans les conduits [SE].") },
+        p("mixture.octane", "Commande et mélange", "Indice d'octane", "", 1.0, 70.0, 110.0, Hot, "Résistance au cliquetis (délai de Douaud-Eyzat)."),
+        p("mixture.phi", "Commande et mélange", "Richesse", "", 1.0, 0.6, 1.6, Rebuild, "Rapport carburant/air divisé par la stœchiométrie (1 = stœchiométrique, > 1 riche). Mélange préparé : richesse de la charge. Injection : cible du calculateur. Carburateur : sans effet (les gicleurs fixent le mélange)."),
+        ParamSpec { apply: Hot, ..count("mixture.misfire", "Commande et mélange", "Ratés hors limites d'inflammabilité (0/1)", 0.0, 1.0, "Une charge hors des limites d'inflammabilité (iso-octane : 1,1 à 6,0 % en volume, soit une richesse de 0,66 à 3,8 ; fiche ICSC 0496) n'est pas allumée par l'étincelle : raté, la charge part imbrûlée à l'échappement [SE].") },
+        ParamSpec { apply: Hot, ..count("mixture.duct_combustion", "Commande et mélange", "Combustion dans les conduits (0/1)", 0.0, 1.0, "Retours de flamme à l'admission et pétarades à l'échappement : auto-inflammation (délai ajusté sur les mesures de tube à choc de Stanford) et fronts de flamme qui suivent un mélange inflammable dans les conduits [SE].") },
         p("starter.free_speed", "Démarreur", "Vitesse du démarreur (à vide)", "tr/min", RPM, 50.0 / RPM, 1500.0 / RPM, Hot, "Vitesse de lancement à vide, ramenée au vilebrequin."),
         p("starter.stall_torque", "Démarreur", "Couple au calage", "N·m", 1.0, 5.0, 400.0, Hot, "Couple du démarreur au vilebrequin à l'arrêt."),
         p("starter.battery_voltage", "Démarreur", "Tension batterie", "V", 1.0, 6.0, 14.5, Hot, "Tension à vide : une batterie faible lance moins vite."),
@@ -135,6 +135,19 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
         p("simulation.cell_scale", "Simulation", "Taille des mailles des conduits", "×", 1.0, crate::engine::config::MIN_CELL_SCALE, crate::engine::config::MAX_CELL_SCALE, Rebuild, "Facteur sur la longueur des mailles de tous les conduits. Le coût des conduits varie comme 1/facteur² : × 1,5 le divise par environ 2,2 (gros moteurs en temps réel), mais les ondes ne sont bien résolues que jusqu'à une fréquence divisée par le facteur (environ 1,2 kHz à l'admission et 1,6 kHz à l'échappement pour les presets à × 1)."),
         p("simulation.rate_multiplier", "Simulation", "Fréquence interne", "kHz", 48.0, crate::engine::config::MIN_RATE_MULTIPLIER, crate::engine::config::MAX_RATE_MULTIPLIER, Rebuild, "Fréquence du calcul physique, de 20 à 192 kHz. Plus basse : calcul moins coûteux (gros moteurs en temps réel), son limité à 0,45 × la fréquence, précision moindre (PMI à 20 kHz : -0,3 % sur le monocylindre, -3 % sur le 4 cylindres, par rapport à 48 kHz ; 48 kHz lui-même est à environ -1,7 % de la valeur extrapolée sur le 4 cylindres, voir l'étude de convergence). 48 kHz : défaut. Plus haute : plus fin, plus lent (hors ligne). 24, 48, 96 et 192 kHz utilisent des filtres exacts."),
     ];
+    // Spark plug positions (head plane), moved by dragging them on the ignition sheet.
+    if cfg.combustion != crate::engine::config::CombustionKind::Diesel {
+        let rb = 0.5 * cfg.kin.bore.si();
+        let n = cfg.layout.plugs.len();
+        let at = r.iter().position(|q| q.id == "ignition.n_plugs").map_or(r.len(), |i| i + 1);
+        let mut plugs = Vec::new();
+        for k in 1..=n {
+            let name = if n == 1 { "Bougie".to_string() } else { format!("Bougie {k}") };
+            plugs.push(p(&format!("plug.{k}.x"), "Allumage", &format!("{name} : position x"), "mm", 1e3, -rb, rb, Rebuild, "Position de l'axe de la bougie dans le plan de culasse, vers l'échappement (0 = axe du cylindre). Se règle aussi en faisant glisser la bougie sur la planche. Les soupapes et le bord de l'alésage gardent leur pont minimal."));
+            plugs.push(p(&format!("plug.{k}.y"), "Allumage", &format!("{name} : position y"), "mm", 1e3, -rb, rb, Rebuild, "Position de l'axe de la bougie dans le plan de culasse, le long de l'axe du vilebrequin (0 = axe du cylindre)."));
+        }
+        r.splice(at..at, plugs);
+    }
     // Piston dome: offered when the roof leaves room for one and the crown has no bowl.
     let roof_h = cfg.chamber.max_roof_height();
     if roof_h > 0.0 && !matches!(cfg.chamber.crown, crate::head::chamber::PistonCrown::Bowl { .. }) {
@@ -223,6 +236,11 @@ pub fn get(cfg: &EngineConfig, id: &str) -> Option<f64> {
         "ignition.cranking_advance" => cfg.cranking_advance,
         "ignition.rev_limit" => cfg.rev_limit.min(20_000.0 / RPM),
         "ignition.n_plugs" => cfg.layout.plugs.len() as f64,
+        id if id.starts_with("plug.") => {
+            let (k, axis) = plug_id(id)?;
+            let pl = cfg.layout.plugs.get(k)?;
+            if axis { pl.y.si() } else { pl.x.si() }
+        }
         "ignition.cyclic_variability" => cfg.cyclic_variability,
         "mixture.octane" => cfg.octane,
         "mixture.phi" => cfg.phi,
@@ -297,6 +315,20 @@ pub fn get(cfg: &EngineConfig, id: &str) -> Option<f64> {
             }
         }
     })
+}
+
+/// Plug index (0-based) and axis (false: x, true: y) of a `plug.<k>.<x|y>` id (k 1-based).
+fn plug_id(id: &str) -> Option<(usize, bool)> {
+    let mut it = id.split('.');
+    let (_, k, axis) = (it.next()?, it.next()?.parse::<usize>().ok()?, it.next()?);
+    if k == 0 || it.next().is_some() {
+        return None;
+    }
+    match axis {
+        "x" => Some((k - 1, false)),
+        "y" => Some((k - 1, true)),
+        _ => None,
+    }
 }
 
 /// Port kind of a `port.<kind>.opens` id.
@@ -386,6 +418,15 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
         "controls.throttle" => cfg.throttle = v.clamp(0.0, 1.0),
         "controls.idle_throttle" => cfg.idle_throttle = v.clamp(0.0, 1.0),
         "mixture.misfire" => cfg.misfire = v >= 0.5,
+        id if id.starts_with("plug.") => {
+            let (k, axis) = plug_id(id).ok_or_else(|| format!("unknown parameter '{id}'"))?;
+            let mut c = cfg.clone();
+            let pl = c.layout.plugs.get_mut(k).ok_or("no such spark plug")?;
+            if axis { pl.y = Length::new(v) } else { pl.x = Length::new(v) }
+            c.layout.validate(c.min_bridge).map_err(|e| e.to_string())?;
+            check_chamber(&c)?;
+            *cfg = c;
+        }
         "diesel.cetane" => cfg.diesel.cetane = v,
         "diesel.premixed_duration" => cfg.diesel.premixed_duration = v.max(1e-3),
         "diesel.mixing_constant" => cfg.diesel.ebu_constant = v.max(0.0),
@@ -643,6 +684,30 @@ mod tests {
         assert!((get(&c, "pipe.header.diameter").unwrap() - 0.05).abs() < 1e-12);
         assert!(set(&mut c, "geometry.compression_ratio", 40.0).is_err());
         assert!(set(&mut c, "nope", 1.0).is_err());
+    }
+
+    #[test]
+    fn spark_plug_moves_are_validated() {
+        let mut c = cfg();
+        let n = c.layout.plugs.len();
+        assert!(n >= 1);
+        let x0 = get(&c, "plug.1.x").unwrap();
+        // A small move keeps every bridge.
+        let y0 = get(&c, "plug.1.y").unwrap();
+        set(&mut c, "plug.1.y", y0 + 0.5e-3).unwrap();
+        assert!((get(&c, "plug.1.x").unwrap() - x0).abs() < 1e-15);
+        // Onto a valve centre: rejected, configuration unchanged.
+        let v = c.layout.valves[0];
+        let before = c.clone();
+        let mut trial = c.clone();
+        let rx = set(&mut trial, "plug.1.x", v.x.si());
+        let ry = set(&mut trial, "plug.1.y", v.y.si());
+        assert!(rx.is_err() || ry.is_err(), "a plug on a valve centre must be rejected");
+        let outside = 0.6 * c.kin.bore.si();
+        assert!(set(&mut c, "plug.1.x", outside).is_err(), "outside the bore");
+        assert_eq!(c.layout, before.layout);
+        assert!(registry(&c).iter().any(|p| p.id == "plug.1.x"));
+        assert!(get(&c, &format!("plug.{}.y", n + 1)).is_none());
     }
 
     #[test]

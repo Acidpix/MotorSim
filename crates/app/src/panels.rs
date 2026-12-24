@@ -26,71 +26,131 @@ impl App {
         }
     }
 
-    pub(crate) fn time_bar(&mut self, ui: &mut egui::Ui) {
+    /// Control strip shown under every workspace: driver controls (start, pause, stop, throttle,
+    /// starter, ignition, speed hold) and time control (real time, pause, maximum, slow motion,
+    /// steps, rewind).
+    pub(crate) fn control_strip(&mut self, ui: &mut egui::Ui) {
+        use crate::theme::{MUTED, strong};
+        use crate::ui_kit::command_button;
+        use egui_phosphor::regular as ic;
+        let snap = self.telemetry.as_ref().map(|t| &t.snapshot);
+        let rpm = snap.map(|s| s.omega * RPM).unwrap_or(0.0);
+        let ignition = snap.map(|s| s.ignition).unwrap_or(true);
         let stats = self.host.as_ref().map(|h| h.runtime.stats());
-        ui.horizontal_wrapped(|ui| {
-            let mode = stats.as_ref().map(|s| s.mode);
+        let mode = stats.as_ref().map(|s| s.mode);
+        let paused = mode == Some(ModeKind::Pause);
+        let sep = |ui: &mut egui::Ui| {
+            ui.add_space(4.0);
+            ui.separator();
+            ui.add_space(4.0);
+        };
+        let small = |ui: &mut egui::Ui, t: &str| {
+            ui.label(egui::RichText::new(t).size(12.0).color(MUTED));
+        };
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            // Driver.
+            if command_button(ui, ic::PLAY, "Démarrer : contact, démarreur jusqu'à 1000 tr/min, reprise du temps réel", true, false).clicked() {
+                self.slow_on = false;
+                self.set_mode(SpeedMode::RealTime);
+                self.send(ModelCommand::Ignition(true));
+                if rpm < 500.0 {
+                    self.auto_start = Some(std::time::Instant::now());
+                    self.send(ModelCommand::Starter(true));
+                }
+            }
+            if command_button(ui, ic::PAUSE, "Pause / reprise", false, paused).clicked() {
+                self.do_action(crate::input::Action::Pause);
+            }
+            if command_button(ui, ic::STOP, "Arrêt : coupe le contact", false, !ignition).clicked() {
+                self.send(ModelCommand::Ignition(false));
+            }
+            sep(ui);
+            ui.label(egui::RichText::new(format!("{rpm:>5.0}")).font(strong(16.0)));
+            small(ui, "tr/min");
+            sep(ui);
+            small(ui, "Papillon");
+            let mut thr = self.throttle * 100.0;
+            ui.spacing_mut().slider_width = 100.0;
+            if ui.add(egui::Slider::new(&mut thr, 0.0..=100.0).suffix(" %").fixed_decimals(0)).changed() {
+                self.throttle = thr / 100.0;
+                self.cfg.throttle = self.throttle;
+                self.send(ModelCommand::Throttle(self.throttle));
+            }
+            let held = ui
+                .add(egui::Button::new(format!("{}  Démarreur", ic::BATTERY_FULL)))
+                .on_hover_text("Maintenir pour lancer le moteur")
+                .is_pointer_button_down_on();
+            if held != self.starter_held {
+                self.starter_held = held;
+                if self.auto_start.is_none() {
+                    self.send(ModelCommand::Starter(held));
+                }
+            }
+            let mut ign = ignition;
+            if ui.checkbox(&mut ign, format!("{}  Contact", ic::KEY)).changed() {
+                self.send(ModelCommand::Ignition(ign));
+            }
+            let (mut on, mut target) = (self.hold_on, self.hold_rpm);
+            let mut hold_changed = ui.checkbox(&mut on, format!("{}  Régime", ic::LOCK_SIMPLE)).on_hover_text("Coché : régime imposé (banc). Décoché : vilebrequin libre.").changed();
+            hold_changed |= ui.add(egui::DragValue::new(&mut target).range(100.0..=20000.0).speed(10.0).suffix(" tr/min")).changed();
+            if hold_changed {
+                self.hold_on = on;
+                self.hold_rpm = target;
+                self.send(ModelCommand::HoldSpeed(if on { Some(target / RPM) } else { None }));
+            }
+            sep(ui);
+            // Time.
             if ui.selectable_label(mode == Some(ModeKind::RealTime) && !self.slow_on, "Temps réel").clicked() {
                 self.slow_on = false;
                 self.set_mode(SpeedMode::RealTime);
             }
-            if ui.selectable_label(mode == Some(ModeKind::Pause), "Pause").clicked() {
-                self.set_mode(SpeedMode::Pause);
-            }
-            if ui.selectable_label(mode == Some(ModeKind::Maximum), "Maximum").clicked() {
+            if ui.selectable_label(mode == Some(ModeKind::Maximum), "Maximum").on_hover_text("Aussi vite que possible (son coupé)").clicked() {
                 self.slow_on = false;
                 self.set_mode(SpeedMode::Maximum);
             }
-            ui.separator();
             let mut changed = ui.checkbox(&mut self.slow_on, "Ralenti").changed();
+            ui.spacing_mut().slider_width = 70.0;
             changed |= ui
                 .add(egui::Slider::new(&mut self.slow_exp, -5.0..=-0.001).custom_formatter(|x, _| format!("k = {:.1e}", 10f64.powf(x))).custom_parser(|s| s.trim_start_matches("k =").trim().parse::<f64>().ok().map(|k| k.max(1e-5).log10())))
                 .on_hover_text("Facteur de ralenti k (échelle logarithmique) : la simulation tourne à k × temps réel, le son est coupé.")
                 .changed();
-            if changed && self.slow_on {
-                let k = self.slow_k();
-                self.set_mode(SpeedMode::SlowMotion { k });
-            } else if changed && !self.slow_on {
-                self.set_mode(SpeedMode::RealTime);
+            if changed {
+                let mode = if self.slow_on { SpeedMode::SlowMotion { k: self.slow_k() } } else { SpeedMode::RealTime };
+                self.set_mode(mode);
             }
-            ui.separator();
+            sep(ui);
             let mut step = None;
-            if ui.button("1 pas").clicked() {
-                step = Some(StepAmount::Steps(1));
-            }
-            if ui.button("1°").clicked() {
-                step = Some(StepAmount::CrankDegrees(1.0));
-            }
-            if ui.button("10°").clicked() {
-                step = Some(StepAmount::CrankDegrees(10.0));
-            }
-            if ui.button("1 cycle").clicked() {
-                step = Some(StepAmount::Cycles(1));
+            for (label, tip, amount) in [
+                ("1 pas", "Avance d'un pas de calcul", StepAmount::Steps(1)),
+                ("1°", "Avance d'un degré vilebrequin", StepAmount::CrankDegrees(1.0)),
+                ("10°", "Avance de dix degrés vilebrequin", StepAmount::CrankDegrees(10.0)),
+                ("1 cycle", "Avance d'un cycle complet", StepAmount::Cycles(1)),
+            ] {
+                if ui.small_button(label).on_hover_text(tip).clicked() {
+                    step = Some(amount);
+                }
             }
             if let (Some(s), Some(h)) = (step, &mut self.host) {
                 let _ = h.runtime.step(s);
             }
-            ui.separator();
             let mut back = None;
-            if ui.button("Début du cycle").clicked() {
+            if ui.small_button(ic::SKIP_BACK).on_hover_text("Retour au début du cycle").clicked() {
                 back = Some(0);
             }
-            if ui.button("Cycle précédent").clicked() {
+            if ui.small_button(ic::REWIND).on_hover_text("Retour au cycle précédent").clicked() {
                 back = Some(1);
             }
             if let (Some(n), Some(h)) = (back, &mut self.host) {
                 let _ = h.runtime.rewind_to_cycle_start(n);
             }
+            if let Some(s) = &stats {
+                if s.underruns > 0 {
+                    sep(ui);
+                    small(ui, &format!("sous-alimentations audio : {}", s.underruns));
+                }
+            }
         });
-        if let Some(s) = stats {
-            ui.label(format!(
-                "Facteur temps réel : {} atteint / {} demandé   |   temps simulé {:.3} s   |   sous-alimentations audio : {}",
-                fmt_or(s.rtf_achieved, 3, "×"),
-                if s.rtf_requested.is_finite() { format!("{:.3e} ×", s.rtf_requested) } else { "max".into() },
-                s.sim_time,
-                s.underruns
-            ));
-        }
     }
 
     pub(crate) fn send(&mut self, cmd: ModelCommand) {
