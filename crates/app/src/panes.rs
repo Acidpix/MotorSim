@@ -301,6 +301,44 @@ impl App {
             );
             ui.painter().text(egui::pos2(view_rect.max.x - 120.0, view_rect.min.y + 10.0), egui::Align2::LEFT_TOP, info, egui::FontId::proportional(12.5), MUTED);
         }
+        if self.view_kind == ViewKind::Scene3d {
+            // 3D options: a compact tool row in the top-left corner of the view.
+            let row_rect = egui::Rect::from_min_size(view_rect.min + egui::vec2(8.0, 8.0), egui::vec2(8.0 * 40.0 + 40.0, 40.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(row_rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+                egui::Frame::new().fill(crate::theme::RAISED.gamma_multiply(0.7)).corner_radius(6).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    let p = &mut self.prefs.view3d;
+                    let before = p.clone();
+                    for (sec, icon, tip) in [
+                        (Section::Closed, ic::CUBE, "Moteur fermé"),
+                        (Section::Longitudinal, ic::SCISSORS, "Coupe longitudinale (la moitié tournée vers la caméra est retirée)"),
+                        (Section::Transverse, ic::SQUARE_HALF, "Coupe transversale par le cylindre suivi"),
+                        (Section::XRay, ic::CUBE_TRANSPARENT, "Carters transparents (rayons X ; verre en rendu photoréaliste)"),
+                    ] {
+                        if icon_button(ui, icon, tip, p.section == sec).clicked() {
+                            p.section = sec;
+                        }
+                    }
+                    ui.separator();
+                    if icon_button(ui, ic::SUN, "Incandescence des parois chaudes (corps noir à la température simulée)", p.glow).clicked() {
+                        p.glow = !p.glow;
+                    }
+                    if icon_button(ui, ic::FLAME, "Fronts de flamme", p.flame).clicked() {
+                        p.flame = !p.flame;
+                    }
+                    ui.separator();
+                    if icon_button(ui, ic::SPARKLE, "Rendu photoréaliste (path tracing, s'affine image après image)", p.path_traced).clicked() {
+                        p.path_traced = !p.path_traced;
+                    }
+                    if icon_button(ui, ic::SNOWFLAKE, "Figer l'instant : la pose ne bouge plus et le rendu photoréaliste s'affine pendant que le moteur tourne", p.freeze).clicked() {
+                        p.freeze = !p.freeze;
+                    }
+                    if *p != before {
+                        let _ = self.prefs.save();
+                    }
+                });
+            });
+        }
         ui.scope_builder(egui::UiBuilder::new().max_rect(bar_rect), |ui| {
             ui.horizontal_centered(|ui| {
                 let tools = [
@@ -311,8 +349,7 @@ impl App {
                     (ViewKind::Ducts, ic::PIPE, "Conduits et ondes de pression"),
                     (ViewKind::All, ic::SQUARES_FOUR, "Toutes les vues"),
                 ];
-                let extra = if self.view_kind == ViewKind::Scene3d { 6.0 * 40.0 + 15.0 } else { 0.0 };
-                let w = tools.len() as f32 * 40.0 + 4.0 * 40.0 + 30.0 + extra;
+                let w = tools.len() as f32 * 40.0 + 4.0 * 40.0 + 30.0;
                 ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
                 egui::Frame::new().fill(crate::theme::RAISED.gamma_multiply(0.6)).corner_radius(6).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
@@ -334,30 +371,7 @@ impl App {
                     if icon_button(ui, ic::FIRE, "Parois colorées par leur température", self.view.wall_temperatures).clicked() {
                         self.view.wall_temperatures = !self.view.wall_temperatures;
                     }
-                    if self.view_kind == ViewKind::Scene3d {
-                        ui.separator();
-                        let p = &mut self.prefs.view3d;
-                        let before = p.clone();
-                        for (sec, icon, tip) in [
-                            (Section::Closed, ic::CUBE, "Moteur fermé"),
-                            (Section::Longitudinal, ic::SCISSORS, "Coupe longitudinale (la moitié tournée vers la caméra est retirée)"),
-                            (Section::Transverse, ic::SQUARE_HALF, "Coupe transversale par le cylindre suivi"),
-                            (Section::XRay, ic::CUBE_TRANSPARENT, "Carters transparents (rayons X)"),
-                        ] {
-                            if icon_button(ui, icon, tip, p.section == sec).clicked() {
-                                p.section = sec;
-                            }
-                        }
-                        if icon_button(ui, ic::SUN, "Incandescence des parois chaudes (corps noir à la température simulée)", p.glow).clicked() {
-                            p.glow = !p.glow;
-                        }
-                        if icon_button(ui, ic::FLAME, "Fronts de flamme", p.flame).clicked() {
-                            p.flame = !p.flame;
-                        }
-                        if *p != before {
-                            let _ = self.prefs.save();
-                        }
-                    }
+
                 });
             });
         });
@@ -369,6 +383,7 @@ impl App {
         let env_mean = self.view3d.as_ref().map(|v| v.env_mean());
         let env_error = self.view3d.as_ref().and_then(|v| v.env_error.clone());
         let mut reframe = false;
+        let mut save_png: Option<std::path::PathBuf> = None;
         {
             let p = &mut self.prefs.view3d;
             section(ui, "Éclairage");
@@ -443,6 +458,40 @@ impl App {
                     reframe = true;
                 }
             });
+            row_with(ui, Some(ic::APERTURE), "Ouverture", |ui| {
+                let mut dof = p.f_number > 0.0;
+                if ui.checkbox(&mut dof, "profondeur de champ").changed() {
+                    p.f_number = if dof { 4.0 } else { 0.0 };
+                }
+                if dof {
+                    ui.add(egui::Slider::new(&mut p.f_number, 1.4..=22.0).logarithmic(true).prefix("f/")).on_hover_text("Pupille de diamètre f/N, mise au point sur le centre de l'orbite (rendu photoréaliste)");
+                }
+            });
+            section(ui, "Rendu photoréaliste");
+            row_with(ui, Some(ic::SPARKLE), "Path tracing", |ui| {
+                ui.checkbox(&mut p.path_traced, "actif");
+                ui.checkbox(&mut p.freeze, "figer l'instant");
+            });
+            row_with(ui, Some(ic::IMAGES), "Échantillons", |ui| {
+                ui.add(egui::Slider::new(&mut p.max_spp, 16..=16384).logarithmic(true).suffix(" /pixel"));
+            });
+            row_with(ui, Some(ic::ARROWS_OUT), "Rebonds", |ui| {
+                ui.add(egui::Slider::new(&mut p.bounces, 1..=16));
+            });
+            row_with(ui, Some(ic::FLOPPY_DISK), "Image", |ui| {
+                if ui.button(format!("{} Enregistrer en PNG…", ic::DOWNLOAD_SIMPLE)).clicked() {
+                    save_png = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("motorsim.png").save_file();
+                }
+            });
+        }
+        if let (Some(path), Some(v)) = (save_png, &mut self.view3d) {
+            v.export_png(&path, &self.prefs.view3d);
+        }
+        if let Some(m) = self.view3d.as_ref().and_then(|v| v.export_msg.clone()) {
+            ui.colored_label(MUTED, m);
+        }
+        if let Some((n, t)) = self.view3d.as_ref().and_then(|v| v.progress) {
+            ui.colored_label(MUTED, format!("{n} / {t} échantillons par pixel"));
         }
         if reframe && let Some(v) = &mut self.view3d {
             v.reframe();

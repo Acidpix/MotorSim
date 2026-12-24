@@ -194,6 +194,12 @@ impl Output {
         Output { size, texture, view, ui_view }
     }
 
+    /// Writes the image as an 8-bit sRGB PNG.
+    pub fn save_png(&self, gpu: &Gpu, path: &std::path::Path) -> Result<(), String> {
+        let px = self.read(gpu)?;
+        image::save_buffer(path, &px, self.size[0].max(1), self.size[1].max(1), image::ExtendedColorType::Rgba8).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
     /// Copies the image back to the CPU as tightly packed RGBA8 (sRGB) rows.
     pub fn read(&self, gpu: &Gpu) -> Result<Vec<u8>, String> {
         let [w, h] = [self.size[0].max(1), self.size[1].max(1)];

@@ -7,10 +7,12 @@
 //! are given in cd/m², and the camera exposure (EV100) maps luminance to the display.
 
 pub mod blackbody;
+pub mod bvh;
 pub mod camera;
 pub mod env;
 pub mod gpu;
 pub mod mesh;
+pub mod pathtrace;
 pub mod raster;
 pub mod route;
 pub mod scene;
@@ -18,8 +20,11 @@ pub mod scene;
 #[cfg(test)]
 mod gpu_tests;
 
+pub use glam;
+
 pub use camera::{Camera, Orbit};
 pub use env::{EnvMap, EnvPreset};
 pub use gpu::Gpu;
+pub use pathtrace::{PathTracer, TraceSettings};
 pub use raster::{RasterRenderer, RenderSettings};
 pub use scene::{EngineScene, Frame, Palette, SceneOptions, Section};

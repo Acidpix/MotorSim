@@ -1986,18 +1986,40 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
 - Commandes : glisser pour tourner, clic droit pour déplacer, molette pour zoomer, double clic pour recadrer.
 - Volet « Rendu 3D » : environnement, HDRI, exposition, coupe, incandescence, focale.
 
-### 34.5 R2 — path tracer (prévu)
+### 34.5 R2 — path tracer (réalisé)
 
-- Compute shader WGSL en accumulation progressive :
-  - BVH à deux niveaux construite sur le CPU (BLAS par maillage, TLAS par image) ;
-  - échantillonnage d'importance de l'environnement (CDF marginale et conditionnelles, PBRT 3ᵉ éd. §14.2.4),
-    combiné par MIS à l'échantillonnage du BSDF ;
-  - GGX par échantillonnage des normales visibles (Heitz 2018) ;
-  - verre lisse (Fresnel exact) pour les carters en rayons X ;
-  - surfaces émissives à la luminance du corps noir.
-- Caméra à lentille mince : la profondeur de champ vient de la focale et du nombre d'ouverture
-  (pupille f/2N).
-- Flou de mouvement : K poses de la scène prises dans l'obturateur ; chaque rayon en tire une.
+- Compute shader WGSL, un échantillon par pixel et par passe, accumulé dans un tampon `f32`.
+- **BVH à deux niveaux**, construites sur le CPU par heuristique de surface (SAH) en 12 cases (Wald 2007) :
+  - BLAS par maillage, construites une fois par géométrie ;
+  - TLAS sur les boîtes des instances, reconstruite à chaque pose (quelques centaines d'instances).
+- **Transport** : chemins unidirectionnels.
+  - Estimation directe de l'environnement par échantillonnage d'importance (CDF marginale et
+    conditionnelles sur luminance × sin θ, PBRT 3ᵉ éd. §14.2.4), combinée à l'échantillonnage du BSDF par MIS
+    (heuristique de puissance, Veach 1997).
+  - Les parois incandescentes sont trouvées par l'échantillonnage du BSDF.
+  - Roulette russe après trois rebonds.
+- **BSDF** :
+  - Lambert + GGX (Walter et al. 2007) avec ombrage de Smith séparable, tiré par les normales visibles
+    (Heitz 2018) ;
+  - verre lisse, Fresnel exact, n = 1,5 pour les carters en rayons X ;
+  - surfaces de données lumineuses traversées (fronts de flamme).
+- **Coupe** : les impacts du côté retiré sont ignorés. Un rayon qui touche la face arrière d'un solide coupé
+  est entré par la coupe : l'impact est placé sur le plan, avec un hachurage tous les 7 mm.
+- **Caméra** : lentille mince de pupille f/2N, mise au point au centre de l'orbite.
+- **Flou de mouvement** : jusqu'à 16 poses de la scène dans l'obturateur ; chaque chemin en tire une (utilisé
+  par le rendu hors ligne de R3).
+- **Validation (tests du four blanc)**, dans un environnement uniforme de luminance L :
+  - un miroir blanc renvoie L à 10⁻⁴ près ;
+  - une sphère lambertienne blanche renvoie 0,97 L (couche spéculaire F0 = 0,04 comprise) ;
+  - un métal blanc de rugosité 0,5 renvoie 0,915 L, l'albédo théorique du GGX à simple diffusion à
+    incidence normale (0,916, calculé par quadrature dans le test). L'énergie des diffusions multiples entre
+    microfacettes est perdue [S].
+- **Performance** : 960 × 600 à 256 éch./pixel en 1,6 s sur RTX 3080.
+- **Dans l'interface** :
+  - bouton « rendu photoréaliste » et bouton « figer l'instant » : la pose est gardée et l'image s'affine
+    pendant que la simulation continue ;
+  - plafond d'échantillons, rebonds, profondeur de champ ;
+  - export PNG de l'image affichée.
 
 ### 34.6 R3 — cinématique et rendu hors ligne (prévu)
 

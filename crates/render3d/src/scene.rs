@@ -115,7 +115,7 @@ pub struct Instance {
 }
 
 /// How the housings are shown.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum Section {
     /// Closed engine.
     Closed,
