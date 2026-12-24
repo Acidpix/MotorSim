@@ -10,6 +10,7 @@
 //! The work split is fixed (each participant has its own share), so results are bit-for-bit
 //! identical to a serial run.
 
+use crate::threads::Priority;
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -64,7 +65,8 @@ pub struct StepPool {
 }
 
 impl StepPool {
-    /// Starts `workers` threads (the calling thread is an extra participant).
+    /// Starts `workers` threads (the calling thread is an extra participant), at the priority of the calling
+    /// thread.
     pub fn new(workers: usize) -> Self {
         let shared = Arc::new(Shared {
             epoch: Alone(AtomicU64::new(0)),
@@ -75,13 +77,17 @@ impl StepPool {
             job: UnsafeCell::new(None),
             claims: (0..MAX_HOMED).map(|_| Alone(AtomicU64::new(0))).collect(),
         });
+        let priority = Priority::current();
         let mut handles = Vec::with_capacity(workers);
         for w in 0..workers {
             let sh = shared.clone();
             handles.push(
                 std::thread::Builder::new()
                     .name(format!("gas-worker-{}", w + 1))
-                    .spawn(move || worker(sh, w))
+                    .spawn(move || {
+                        priority.apply();
+                        worker(sh, w)
+                    })
                     .expect("spawn gas worker"),
             );
         }

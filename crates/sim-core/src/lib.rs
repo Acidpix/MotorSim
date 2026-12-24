@@ -25,5 +25,6 @@ pub mod preset;
 pub mod prof;
 pub mod thermal;
 pub mod thermo;
+pub mod threads;
 pub mod twostroke;
 pub mod units;

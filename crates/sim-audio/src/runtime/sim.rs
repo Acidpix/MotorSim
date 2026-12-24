@@ -192,7 +192,11 @@ fn cycle_index(angle: f64, cycle: f64) -> i64 {
     if cycle > 0.0 && cycle.is_finite() { ((angle / cycle) + 1e-9).floor() as i64 } else { 0 }
 }
 
-pub(crate) fn run<M: SimModel>(s: Sim<M>) {
+pub(crate) fn run<M: SimModel>(mut s: Sim<M>) {
+    sim_core::threads::raise_priority();
+    // A clone starts its worker threads when it first steps, here: they take the priority of this thread
+    // even if the model was stepped before by another one.
+    s.model = s.model.clone();
     let tracks = s.tracks;
     let target_frames = (s.cfg.target_fill_ms * 1e-3 * s.device_rate as f64) as usize;
     let dt = s.model.dt();
@@ -462,7 +466,9 @@ impl<M: SimModel> State<M> {
 
     fn reset(&mut self, model: M, renderer: Option<Box<dyn FrameRenderer>>) {
         self.silently(|st| {
-            st.s.model = model;
+            // Cloned for the priority of its worker threads, see `run`.
+            st.s.model = model.clone();
+            drop(model);
             if let Some(r) = renderer {
                 st.s.renderer = r;
             }

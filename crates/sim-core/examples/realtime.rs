@@ -8,6 +8,8 @@
 use sim_core::engine::{config::snap_rate, Engine, EngineConfig};
 
 fn main() {
+    // As the simulation thread of the application.
+    sim_core::threads::raise_priority();
     let path = std::env::args().nth(1).expect("usage: realtime <preset> [threads] [rate_khz]");
     let mut cfg = EngineConfig::load(path).expect("preset");
     cfg.threads = std::env::args().nth(2).and_then(|s| s.parse().ok()).unwrap_or(0);
