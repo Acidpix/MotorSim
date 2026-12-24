@@ -1016,18 +1016,18 @@ impl Engine {
         Ok(e)
     }
 
-    /// Threads for the duct and cylinder work: `requested`, or automatically one per 30 cells, at least
-    /// 3 and at most 8, no more than there are pipes and cylinders to share out, and leaving two
-    /// logical cores to the audio and UI threads. Measured on 6 cores / 12 threads (best of three,
-    /// µs per step): ducted single cylinder 14.6 on 1 thread, 10.0 on 2, 8.0 on 3, 7.8 on 4; inline
-    /// four 20.6 on 4, 18.6 on 6; V8 30.2 on 7, 29.6 on 8, 32.4 on 10; V12 39.0 on 8, 45.0 on 10
-    /// (beyond 8 the spinning workers compete with the other threads).
+    /// Threads for the duct and cylinder work: `requested`, or automatically one per 60 cells, at least
+    /// 2 and at most 8, no more than there are pipes and cylinders to share out, and leaving two
+    /// logical cores to the audio and UI threads. Measured on 6 cores / 12 threads (best of two, µs per
+    /// step at 1, 2, 3, 4, 6, 8 threads): ducted single cylinder 6.9, 5.0, 5.0, 4.9, 5.1, 5.8; inline four
+    /// 20.1, 14.3, 11.7, 10.5, 10.2, 13.0; V8 39.7, 25.1, 19.6, 17.5, 15.9, 16.4; V12 58.7, 33.5, 26.3, 23.3,
+    /// 20.3, 20.2.
     fn pipe_threads(requested: usize, cells: usize, items: usize) -> usize {
         if requested > 0 {
             return requested;
         }
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-        (cells / 30).clamp(3, 8).min(items.max(1)).min(cores.saturating_sub(2).max(1))
+        cells.div_ceil(60).clamp(2, 8).min(items.max(1)).min(cores.saturating_sub(2).max(1))
     }
 
     /// Runs the duct and cylinder work on `threads` participants (0: the automatic choice of the
@@ -1235,12 +1235,13 @@ impl Engine {
 
     /// Time derivative of the state of cylinder `c` at crank angle `theta` and speed `omega`. `first`: the
     /// result of the first stage of the same step, for the second one.
-    fn cyl_deriv(&self, c: usize, x: &CylX, theta: f64, omega: f64, guess: &Thermo, hints: &[FaceHint; 2], first: Option<&Aux>) -> Result<(CylX, Aux, Thermo), SimError> {
+    fn cyl_deriv(&self, c: usize, x: &CylX, theta: f64, omega: f64, guess: &Thermo, first: Option<&Aux>) -> Result<(CylX, Aux, Thermo), SimError> {
         let cy = &self.cyl[c];
         let kin = &self.cfg.kin;
         let gas = &self.gas;
         let local = theta - cy.phase;
         let mut mark = Mark::start();
+        let hints = first.map_or(&cy.hints, |a| &a.hints);
         let motion = kin.motion(local);
         let v = motion.volume;
         let dvdt = motion.dvolume * omega;
@@ -1707,11 +1708,17 @@ impl Engine {
         self.fuel.film.iter().sum()
     }
 
-    /// Runs `f(i)` for `i` in `0..n` on the duct worker pool if there is one (each item writes its
+    /// Preferred participant of the cylinders, then of the link jobs.
+    fn homes(&self) -> &[usize] {
+        self.ducts.as_ref().map_or(&[], |d| d.home_links())
+    }
+
+    /// Runs `f(i)` for `i` in `0..n` on the duct worker pool if there is one, preferably on the participant
+    /// `home[i]` (each item writes its
     /// own outputs and the results are summed in a fixed order afterwards: deterministic).
-    fn par_items(&self, n: usize, f: &(dyn Fn(usize) + Sync)) {
+    fn par_items(&self, n: usize, home: &[usize], f: &(dyn Fn(usize) + Sync)) {
         match &self.ducts {
-            Some(d) => d.run_items(n, f),
+            Some(d) => d.run_items(n, home, f),
             None => (0..n).for_each(f),
         }
     }
@@ -1768,7 +1775,7 @@ impl Engine {
                 (Some(d), Some(_)) => d.jobs(),
                 _ => 0,
             };
-            this.par_items(n + jobs, &|c| {
+            this.par_items(n + jobs, this.homes(), &|c| {
                 if c >= n {
                     if let (Some(d), Some(st)) = (&this.ducts, &duct_step) {
                         d.job(st, c - n, &this.gas, dt);
@@ -1777,7 +1784,7 @@ impl Engine {
                 }
                 // SAFETY: element `c` of each buffer is written by this item only.
                 unsafe {
-                    match this.cyl_deriv(c, &this.cyl[c].x, theta0, omega0, &this.cyl[c].th, &this.cyl[c].hints, None) {
+                    match this.cyl_deriv(c, &this.cyl[c].x, theta0, omega0, &this.cyl[c].th, None) {
                         Ok((d, a, th)) => {
                             *d1.get(c) = d;
                             *a1.get(c) = a;
@@ -1807,10 +1814,10 @@ impl Engine {
             let (x1, th1) = (&s.x1, &s.th1);
             let a1 = &s.a1;
             let this = &*self;
-            this.par_items(n, &|c| {
+            this.par_items(n, this.homes(), &|c| {
                 // SAFETY: as in stage 1.
                 unsafe {
-                    match this.cyl_deriv(c, &x1[c], theta1, omega1, &th1[c], &a1[c].hints, Some(&a1[c])) {
+                    match this.cyl_deriv(c, &x1[c], theta1, omega1, &th1[c], Some(&a1[c])) {
                         Ok((d, a, _)) => {
                             *d2.get(c) = d;
                             *a2.get(c) = a;
@@ -1916,7 +1923,7 @@ impl Engine {
                 let (cyls, gas, kin, theta) = (&self.cyl, &self.gas, &self.cfg.kin, self.theta);
                 let (thn, err) = (SharedMut::new(&mut s.th2), SharedMut::new(&mut s.err));
                 let list = &corrected;
-                self.par_items(list.len(), &|j| {
+                self.par_items(list.len(), &[], &|j| {
                     let c = list[j];
                     let cy = &cyls[c];
                     let v = kin.volume(theta - cy.phase);
@@ -1959,14 +1966,21 @@ impl Engine {
         {
             let (cp, err) = (SharedMut::new(&mut cyls), SharedMut::new(&mut s.err));
             let this = &*self;
-            this.par_items(n, &|c| {
+            let events = |c: usize| {
                 // SAFETY: cylinder `c` and `err[c]` belong to this item only.
                 unsafe {
                     if let Err(e) = this.cyl_events(cp.get(c), theta_prev) {
                         *err.get(c) = Some(e);
                     }
                 }
-            });
+            };
+            // About 0.13 µs per cylinder: below this count, waking the pool costs more than it saves.
+            const PARALLEL_EVENTS: usize = 8;
+            if n < PARALLEL_EVENTS {
+                (0..n).for_each(events);
+            } else {
+                this.par_items(n, this.homes(), &events);
+            }
         }
         self.cyl = cyls;
         clock.lap(&mut self.profile, Phase::Events);

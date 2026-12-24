@@ -1,6 +1,6 @@
 //! Trajectory of a preset, to compare two builds or two settings of the solver.
 //!
-//! `cargo run --release -p sim-core --example trace -- <preset> <out.bin> [cycles] [rpm] [threads] [rate_khz] [cell_scale]`
+//! `cargo run --release -p sim-core --example trace -- <preset> <out.bin> [cycles] [rpm] [threads] [rate_khz] [cell_scale] [double]`
 //! writes, as little-endian `f64`, one row per 48 kHz sample: time (s), pressure of every cylinder (Pa),
 //! mass flow at every mouth (kg/s). The first word is the row length.
 //!
@@ -49,6 +49,9 @@ fn main() {
         cfg.rate_multiplier = snap_rate(khz / 48.0);
     }
     cfg.cell_scale = num(6, cfg.cell_scale);
+    if args.get(7).is_some() {
+        cfg.double_precision = true;
+    }
     let omega = num(3, 4000.0) * std::f64::consts::TAU / 60.0;
     let mut e = Engine::new(cfg, omega).expect("engine");
     let end = num(2, 6.0) * e.cycle_angle() / omega;

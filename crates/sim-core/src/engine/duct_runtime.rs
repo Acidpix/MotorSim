@@ -17,7 +17,7 @@ use crate::flow::valve::ValveKind;
 use crate::network::batch::{self, Warm, LANES};
 use crate::network::valve::FaceHint;
 use crate::network::{self, OpenEnd, Throttle, Volume0D};
-use crate::parallel::{SharedMut, StepPool};
+use crate::parallel::{balance, SharedMut, StepPool};
 use crate::pipe::{Boundary, CellSource, ExternalConvection, FrictionModel, Pipe, PipeGroup, PipeSpec, MAX_GROUP, PipeWallSpec, WallHeatModel};
 use crate::combustion::duct_flame::{PipeFlame, VolumeFlame};
 use crate::prof::{time, Mark, Slot};
@@ -132,6 +132,9 @@ pub struct DuctRuntime {
     ends_fresh: bool,
     /// Pipes stepped together, one parallel job per group, and the precision of their fluxes.
     groups: Vec<PipeGroup>,
+    /// Preferred participant of each item of the two parallel phases (see [`DuctRuntime::plan_homes`]).
+    home_links: Vec<usize>,
+    home_pipes: Vec<usize>,
     /// Pipes by decreasing cell count: the claiming order of the wall steps.
     pipe_order: Vec<usize>,
     /// Jobs of the first phase, by decreasing cost: links solved alone or four at a time.
@@ -439,6 +442,8 @@ impl DuctRuntime {
             perf_out: Vec::new(),
             ends_fresh: false,
             groups: Vec::new(),
+            home_links: Vec::new(),
+            home_pipes: Vec::new(),
             pipe_order: Vec::new(),
             link_jobs: Vec::new(),
             warm: Vec::new(),
@@ -464,6 +469,7 @@ impl DuctRuntime {
         rt.groups = PipeGroup::plan(&rt.pipes, false);
         rt.link_jobs = rt.plan_link_jobs();
         rt.warm = vec![Warm::default(); rt.link_jobs.len()];
+        rt.plan_homes();
         rt.snapshot(gas);
         rt
     }
@@ -716,7 +722,7 @@ impl DuctRuntime {
     pub fn step(&mut self, gas: &GasModel, dt: f64, valve_flux: &[[FaceFlux; 2]]) {
         let st = self.begin_step();
         let this = &*self;
-        this.run_items(this.jobs(), &|j| this.job(&st, j, gas, dt));
+        this.run_items(this.jobs(), &[], &|j| this.job(&st, j, gas, dt));
         self.finish_step(st, gas, dt, valve_flux, None, (0, &|_| {}));
     }
 
@@ -896,7 +902,7 @@ impl DuctRuntime {
                 }
                 _ => p.step(gas, dt, &flux[i][0], &flux[i][1]),
             };
-            self.run_items(n_groups + n_vol + n_extra, &|j| {
+            self.run_items(n_groups + n_vol + n_extra, &self.home_pipes, &|j| {
                 if j >= n_groups + n_vol {
                     f_extra(j - n_groups - n_vol);
                     return;
@@ -927,18 +933,15 @@ impl DuctRuntime {
         mark = Mark::start();
         self.valve_flux_mean = means;
         let mut mouth = 0;
-        for (li, link) in self.sys.links.iter().enumerate() {
-            match link {
-                DuctLink::Open { .. } => {
-                    let f = &link_out[li].boundary;
-                    self.mouth_flow[mouth] = -f.mass;
-                    mouth += 1;
-                    for k in 0..3 {
-                        self.boundary_mass[k] += f.species[k] * dt;
-                    }
-                    self.boundary_energy += f.energy * dt;
+        for (link, out) in self.sys.links.iter().zip(&link_out) {
+            if let DuctLink::Open { .. } = link {
+                let f = &out.boundary;
+                self.mouth_flow[mouth] = -f.mass;
+                mouth += 1;
+                for k in 0..3 {
+                    self.boundary_mass[k] += f.species[k] * dt;
                 }
-                _ => {}
+                self.boundary_energy += f.energy * dt;
             }
         }
         // Turbocharger shafts: J ω̇ = Σ torques − c_b ω (explicit); the energy given by the gas minus the
@@ -1073,12 +1076,14 @@ impl DuctRuntime {
     /// The result is identical whatever the thread count.
     pub fn set_threads(&mut self, threads: usize) {
         self.pool = PoolSlot::new(threads.max(1));
+        self.plan_homes();
     }
 
     /// Computes the interior face fluxes of the pipes in double precision (`true`) or in single precision
     /// (see `pipe::faces`: the state and its update are in double precision in both cases).
     pub fn set_double_precision(&mut self, double: bool) {
         self.groups = PipeGroup::plan(&self.pipes, double);
+        self.plan_homes();
     }
 
     /// Number of participants stepping the ducts (1 = serial).
@@ -1086,31 +1091,57 @@ impl DuctRuntime {
         self.pool.threads.max(1)
     }
 
-    /// Runs `f(i)` for every `i` in `0..n` on the worker pool (serially without one): each
-    /// participant claims the next item from an atomic counter, so put the costly items first.
-    /// Items must be independent; each writes only its own outputs, so the result does not depend
-    /// on which thread ran it.
-    pub fn run_items(&self, n: usize, f: &(dyn Fn(usize) + Sync)) {
+    /// Runs `f(i)` for every `i` in `0..n` on the worker pool (serially without one), item `i` preferably
+    /// on participant `home[i]` (item modulo the participants past the end of `home`; see
+    /// [`StepPool::run_homed`]). Items must be independent; each writes only its own outputs, so the result
+    /// does not depend on which thread ran it.
+    pub fn run_items(&self, n: usize, home: &[usize], f: &(dyn Fn(usize) + Sync)) {
         match self.pool.get() {
             Some(pool) if n > 1 => {
-                let next = std::sync::atomic::AtomicUsize::new(0);
-                pool.run(&|_| loop {
-                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if i >= n {
-                        break;
-                    }
-                    f(i);
-                });
+                let all = pool.participants();
+                pool.run_homed(n, &|i| home.get(i).copied().unwrap_or(i % all), f);
             }
             _ => (0..n).for_each(f),
         }
+    }
+
+    /// Shares the items of the two duct phases out between the participants, by decreasing cost to the
+    /// least loaded one. The costs (ns) are measured on a Ryzen 5 5600X; they only affect the speed.
+    fn plan_homes(&mut self) {
+        let threads = self.threads();
+        let cylinders = self.valve_port.len();
+        let home = |costs: &[usize]| {
+            let mut home = vec![0; costs.len()];
+            for (t, items) in balance(costs, threads).into_iter().enumerate() {
+                items.into_iter().for_each(|i| home[i] = t);
+            }
+            home
+        };
+        // First phase: cylinder derivatives, then the link jobs.
+        let link = self.link_jobs.iter().map(|j| match j {
+            LinkJob::Single(_) => 300,
+            LinkJob::Junctions(_) => 160,
+            LinkJob::Volumes { .. } | LinkJob::Perforated { .. } => 200,
+        });
+        self.home_links = home(&std::iter::repeat_n(450, cylinders).chain(link).collect::<Vec<_>>());
+        // Second phase: pipe groups, the volumes, then the (cheap) cylinder states on the participants that
+        // hold the cylinders.
+        let groups = self.groups.iter().map(|g| g.members().iter().map(|&i| 60 + 45 * self.pipes[i].n_cells().next_multiple_of(4)).sum());
+        let volumes = (!self.volumes.is_empty()).then_some(100 * self.volumes.len());
+        self.home_pipes = home(&groups.chain(volumes).collect::<Vec<_>>());
+        self.home_pipes.extend_from_slice(&self.home_links[..cylinders]);
+    }
+
+    /// Preferred participant of the items of the first phase (cylinders, then [`DuctRuntime::jobs`]).
+    pub fn home_links(&self) -> &[usize] {
+        &self.home_links
     }
 
     /// Advances the pipe walls (except head ports, owned by the engine) by `dt`.
     pub fn step_walls(&mut self, dt: f64) {
         let ptr = PipesPtr(self.pipes.as_mut_ptr());
         let order = &self.pipe_order;
-        self.run_items(order.len(), &|j| {
+        self.run_items(order.len(), &[], &|j| {
             // SAFETY: one pipe per item (`pipe_order` is a permutation); `run_items` returns after
             // every item, while `self.pipes` is mutably borrowed.
             unsafe { (*ptr.get().add(order[j])).step_walls(dt) };

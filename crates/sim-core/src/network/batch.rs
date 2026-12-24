@@ -535,6 +535,24 @@ mod tests {
         assert!(inflows > 1000);
     }
 
+    /// Fast gas reaching a volume at a slightly higher pressure enters it (it used to be stopped dead by
+    /// the scalar model when its solve ended on the discontinuity of the residual).
+    #[test]
+    fn fast_gas_enters_a_volume_at_nearly_the_same_pressure() {
+        let gas = GasModel::new(FuelSpec::isooctane());
+        let y = [0.0, 0.0, 1.0];
+        let (t, p, r) = (790.0, 1.79e5, gas.r(&y));
+        let e = EndState { rho: p / (r * t), u_in: -320.0, p, t, y, r, gamma: gas.gamma(&y, t), h: gas.h(&y, t), area: 1.13e-3, dx: 0.0375 };
+        for dp in [0.0, 1.0, 100.0, 1000.0, 5000.0] {
+            let v = VolumeState { p: p + dp, t: 850.0, y, r, gamma: gas.gamma(&y, 850.0), h: gas.h(&y, 850.0) };
+            let arriving = e.rho * e.u_in * e.area;
+            let s = volume_pipe_flux(&gas, &v, &e, 0.0);
+            let b = volume_ends(&gas, &[&v; 4], &[&e; 4], &[e.area; 4], &[0.0; 4], &mut Warm::default())[2];
+            assert!(s.mass < 0.9 * arriving && s.mass > 1.1 * arriving, "+{dp} Pa: {} of {arriving}", s.mass);
+            close(&b, &s, &e, 1e-9, "volume");
+        }
+    }
+
     #[test]
     fn four_perforated_cells_match_the_scalar_model() {
         let gas = GasModel::new(FuelSpec::isooctane());

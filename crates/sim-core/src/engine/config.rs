@@ -792,10 +792,12 @@ pub struct NumericalProfile {
     pub thermal_step: f64,
     /// Flame table resolution (radius, gap).
     pub flame_table_size: (usize, usize),
+    /// Pipe face fluxes in double precision.
+    pub double_precision: bool,
 }
 
 /// Real-time profile: 48 kHz, preset cells, walls every millisecond (architecture §3.3, §14).
-pub const REAL_TIME: NumericalProfile = NumericalProfile { rate_multiplier: 1.0, cell_scale: 1.0, thermal_step: 1.0e-3, flame_table_size: (64, 32) };
+pub const REAL_TIME: NumericalProfile = NumericalProfile { rate_multiplier: 1.0, cell_scale: 1.0, thermal_step: 1.0e-3, flame_table_size: (64, 32), double_precision: false };
 
 /// Precision profile, for physical accuracy at the expense of real time (scientific use).
 ///
@@ -810,7 +812,7 @@ pub const REAL_TIME: NumericalProfile = NumericalProfile { rate_multiplier: 1.0,
 ///
 /// About 16 times the cost of the real-time profile (8 times the steps, half the cells). The
 /// discretisation error left can be estimated with [`crate::engine::convergence`].
-pub const PRECISION: NumericalProfile = NumericalProfile { rate_multiplier: 4.0, cell_scale: 0.5, thermal_step: 1.0e-4, flame_table_size: (128, 64) };
+pub const PRECISION: NumericalProfile = NumericalProfile { rate_multiplier: 4.0, cell_scale: 0.5, thermal_step: 1.0e-4, flame_table_size: (128, 64), double_precision: true };
 
 impl EngineConfig {
     /// Applies the precision profile (`true`) or the real-time profile (`false`) to the numerical
@@ -818,7 +820,7 @@ impl EngineConfig {
     pub fn apply_precision(&mut self, on: bool) {
         let p = if on { PRECISION } else { REAL_TIME };
         self.precision = on;
-        self.double_precision = on;
+        self.double_precision = p.double_precision;
         self.rate_multiplier = p.rate_multiplier;
         self.cell_scale = p.cell_scale;
         self.thermal_step = p.thermal_step;

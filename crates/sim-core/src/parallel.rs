@@ -29,14 +29,26 @@ const SPINS_PER_CLOCK_READ: u32 = 256;
 
 type Job = *const (dyn Fn(usize) + Sync);
 
+/// A value alone on its cache lines (two, for the adjacent-line prefetcher): a write to it does not slow down
+/// the threads reading its neighbours.
+#[repr(align(128))]
+struct Alone<T>(T);
+
 struct Shared {
-    epoch: AtomicU64,
-    remaining: AtomicUsize,
+    /// Read by the waiting workers: written once per run.
+    epoch: Alone<AtomicU64>,
+    /// Written by every worker at the end of a run.
+    remaining: Alone<AtomicUsize>,
     quit: AtomicBool,
     panicked: AtomicBool,
     sleeping: Vec<AtomicBool>,
     job: UnsafeCell<Option<Job>>,
+    /// Run in which each item was last claimed (see [`StepPool::run_homed`]).
+    claims: Vec<Alone<AtomicU64>>,
 }
+
+/// Most items of [`StepPool::run_homed`]; longer lists are claimed in order from a counter.
+const MAX_HOMED: usize = 256;
 
 // SAFETY: `job` is written only by the owner thread while no worker reads it (between epochs: all
 // workers have decremented `remaining` and are waiting for the next epoch), and read by workers only
@@ -55,12 +67,13 @@ impl StepPool {
     /// Starts `workers` threads (the calling thread is an extra participant).
     pub fn new(workers: usize) -> Self {
         let shared = Arc::new(Shared {
-            epoch: AtomicU64::new(0),
-            remaining: AtomicUsize::new(0),
+            epoch: Alone(AtomicU64::new(0)),
+            remaining: Alone(AtomicUsize::new(0)),
             quit: AtomicBool::new(false),
             panicked: AtomicBool::new(false),
             sleeping: (0..workers).map(|_| AtomicBool::new(false)).collect(),
             job: UnsafeCell::new(None),
+            claims: (0..MAX_HOMED).map(|_| Alone(AtomicU64::new(0))).collect(),
         });
         let mut handles = Vec::with_capacity(workers);
         for w in 0..workers {
@@ -94,20 +107,55 @@ impl StepPool {
         let erased: Job = unsafe { std::mem::transmute::<&(dyn Fn(usize) + Sync), Job>(job) };
         // SAFETY: no worker reads `job` now (previous epoch complete, see `Shared`).
         unsafe { *sh.job.get() = Some(erased) };
-        sh.remaining.store(n, Ordering::Relaxed);
-        sh.epoch.fetch_add(1, Ordering::SeqCst);
+        sh.remaining.0.store(n, Ordering::Relaxed);
+        sh.epoch.0.fetch_add(1, Ordering::SeqCst);
         for (w, t) in self.threads.iter().enumerate() {
             if sh.sleeping[w].load(Ordering::SeqCst) {
                 t.unpark();
             }
         }
         job(0);
-        while sh.remaining.load(Ordering::Acquire) != 0 {
+        while sh.remaining.0.load(Ordering::Acquire) != 0 {
             std::hint::spin_loop();
         }
         if sh.panicked.load(Ordering::Relaxed) {
             panic!("a gas worker thread panicked");
         }
+    }
+
+    /// Runs `f(i)` for every `i` in `0..n`, item `i` preferably on participant `home(i)`: each participant
+    /// goes through its own items, then takes those that nobody has started.
+    ///
+    /// The same item staying on the same core from step to step finds its data in that core's cache; the
+    /// second round keeps a run short when a participant is held up by another program. Items must be
+    /// independent.
+    pub fn run_homed(&self, n: usize, home: &(dyn Fn(usize) -> usize + Sync), f: &(dyn Fn(usize) + Sync)) {
+        if n > MAX_HOMED {
+            let next = AtomicUsize::new(0);
+            return self.run(&|_| loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                if i >= n {
+                    break;
+                }
+                f(i);
+            });
+        }
+        // Number of this run (`run` increments the epoch before any participant starts).
+        let tag = self.shared.epoch.0.load(Ordering::Relaxed) + 1;
+        let claims = &self.shared.claims;
+        self.run(&|me| {
+            let free = |i: usize| claims[i].0.load(Ordering::Relaxed) != tag && claims[i].0.swap(tag, Ordering::AcqRel) != tag;
+            for i in (0..n).filter(|&i| home(i) == me) {
+                if free(i) {
+                    f(i);
+                }
+            }
+            for i in 0..n {
+                if home(i) != me && free(i) {
+                    f(i);
+                }
+            }
+        });
     }
 }
 
@@ -121,7 +169,7 @@ fn worker(sh: Arc<Shared>, w: usize) {
             if sh.quit.load(Ordering::Relaxed) {
                 return;
             }
-            let e = sh.epoch.load(Ordering::Acquire);
+            let e = sh.epoch.0.load(Ordering::Acquire);
             if e != seen {
                 seen = e;
                 break;
@@ -131,7 +179,7 @@ fn worker(sh: Arc<Shared>, w: usize) {
                 std::hint::spin_loop();
             } else {
                 sh.sleeping[w].store(true, Ordering::SeqCst);
-                if sh.epoch.load(Ordering::SeqCst) == seen && !sh.quit.load(Ordering::SeqCst) {
+                if sh.epoch.0.load(Ordering::SeqCst) == seen && !sh.quit.load(Ordering::SeqCst) {
                     std::thread::park();
                 }
                 sh.sleeping[w].store(false, Ordering::SeqCst);
@@ -146,7 +194,7 @@ fn worker(sh: Arc<Shared>, w: usize) {
         if r.is_err() {
             sh.panicked.store(true, Ordering::Relaxed);
         }
-        sh.remaining.fetch_sub(1, Ordering::Release);
+        sh.remaining.0.fetch_sub(1, Ordering::Release);
     }
 }
 
@@ -226,6 +274,21 @@ mod tests {
         }
         for h in &hits {
             assert_eq!(h.load(Ordering::Relaxed), 1000);
+        }
+    }
+
+    #[test]
+    fn homed_items_run_exactly_once() {
+        let pool = StepPool::new(3);
+        for n in [1usize, 5, 40, MAX_HOMED + 10] {
+            let hits: Vec<AtomicU64> = (0..n).map(|_| AtomicU64::new(0)).collect();
+            for k in 0..500 {
+                // Unbalanced on purpose: the others have to take items of participant 1.
+                pool.run_homed(n, &|i| if i % 7 == 0 { 0 } else { 1 + (k % 2) }, &|i| {
+                    hits[i].fetch_add(1, Ordering::Relaxed);
+                });
+            }
+            assert!(hits.iter().all(|h| h.load(Ordering::Relaxed) == 500), "{n} items");
         }
     }
 
