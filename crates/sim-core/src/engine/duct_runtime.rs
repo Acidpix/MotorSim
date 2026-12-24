@@ -767,7 +767,7 @@ impl DuctRuntime {
             }
             DuctLink::Turbine { a, b, turbo } => {
                 let t = &self.sys.turbos[*turbo].turbine;
-                let r = network::turbine_between(gas, t, end(a), end(b), self.turbos[*turbo].omega);
+                let r = network::turbine_between(gas, t, end(a), end(b), self.turbos[*turbo].omega, &mut out.hint);
                 out.power = -r.power;
                 out.torque = r.torque;
                 put(a, r.into_a);

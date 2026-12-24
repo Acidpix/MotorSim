@@ -35,7 +35,8 @@
 
 use super::filter::face_pressure;
 use super::junction::branch_d;
-use super::throttle::orifice_between;
+use super::throttle::orifice_between_hinted;
+use super::valve::FaceHint;
 use crate::flow::face::{EndState, FaceFlux};
 use crate::thermo::mixture::GasModel;
 
@@ -233,9 +234,10 @@ pub struct TurbineOut {
     pub torque: f64,
 }
 
-/// Turbine between the inlet end `a` and the outlet end `b` at shaft speed `omega`.
-pub fn turbine_between(gas: &GasModel, t: &Turbine, a: &EndState, b: &EndState, omega: f64) -> TurbineOut {
-    let (into_a, mut into_b) = orifice_between(gas, t.nozzle_area, a, b);
+/// Turbine between the inlet end `a` and the outlet end `b` at shaft speed `omega`. `hint`: warm start of the
+/// face solve, from one step to the next.
+pub fn turbine_between(gas: &GasModel, t: &Turbine, a: &EndState, b: &EndState, omega: f64, hint: &mut FaceHint) -> TurbineOut {
+    let (into_a, mut into_b) = orifice_between_hinted(gas, t.nozzle_area, a, b, hint);
     let m = into_b.mass;
     if m <= 0.0 {
         return TurbineOut { into_a, into_b, power: 0.0, torque: 0.0 };
