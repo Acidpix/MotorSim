@@ -15,6 +15,7 @@ const F_CUT: u32 = 1;
 const F_TWO_SIDED: u32 = 2;
 const F_GLASS: u32 = 4;
 const F_PASS: u32 = 8;
+const F_GAS: u32 = 16;
 
 /// Most motion-blur poses per image.
 pub const MAX_SLICES: usize = 16;
@@ -78,6 +79,7 @@ pub struct PathTracer {
     pipeline: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
     params: wgpu::Buffer,
+    gas: wgpu::Buffer,
     tonemap: Tonemap,
     geo: Option<wgpu::Buffer>,
     tris: Option<wgpu::Buffer>,
@@ -107,6 +109,9 @@ fn pt_instance(i: &Instance, root: u32, cell_offset: u32) -> Option<PtInstance> 
     if m.flags & flags::TWO_SIDED != 0 {
         f |= F_TWO_SIDED;
     }
+    if m.flags & flags::GAS != 0 {
+        f |= F_GAS;
+    }
     if m.flags & flags::GHOST != 0 {
         // X-ray housings become clear glass (n = 1.5, crown glass).
         f |= F_GLASS;
@@ -127,7 +132,7 @@ fn pt_instance(i: &Instance, root: u32, cell_offset: u32) -> Option<PtInstance> 
     let row = |k: usize| [c[0][k], c[1][k], c[2][k], c[3][k]];
     let (ca, cb, cc) = match i.clip {
         Some(c) => ([c.origin.x, c.origin.y, c.origin.z, c.radius], [c.axis.x, c.axis.y, c.axis.z, c.z[0]], [c.z[1], 1.0, 0.0, 0.0]),
-        None => ([0.0; 4], [0.0; 4], [0.0; 4]),
+        None => ([i.bore[0], i.bore[1], 0.0, 0.0], [0.0; 4], [0.0; 4]),
     };
     Some(PtInstance {
         w: [row(0), row(1), row(2)],
@@ -210,7 +215,7 @@ impl PathTracer {
     /// Builds the pipeline.
     pub fn new(gpu: &Gpu) -> PathTracer {
         let d = &gpu.device;
-        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("pathtrace"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/pathtrace.wgsl").into()) });
+        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("pathtrace"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shaders/gas.wgsl"), include_str!("shaders/pathtrace.wgsl")).into()) });
         let storage = |binding: u32, read_only: bool| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -246,6 +251,12 @@ impl PathTracer {
                     count: None,
                 },
                 storage(10, true),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 11,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
             ],
         });
         let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("pathtrace"), bind_group_layouts: &[&layout], push_constant_ranges: &[] });
@@ -262,6 +273,7 @@ impl PathTracer {
             pipeline,
             layout,
             params,
+            gas: d.create_buffer(&wgpu::BufferDescriptor { label: Some("pt gases"), size: std::mem::size_of::<crate::gas::GasFrame>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }),
             tonemap: Tonemap::new(gpu),
             geo: None,
             tris: None,
@@ -370,6 +382,8 @@ impl PathTracer {
             }
         };
         crate::gpu::upload_cells(gpu, &mut self.cells, &cells);
+        // The gases do not blur: those of the middle of the shutter interval.
+        gpu.queue.write_buffer(&self.gas, 0, bytemuck::bytes_of(&frames.get(frames.len() / 2).map(|f| f.gas).unwrap_or_default()));
         upload(&mut self.tlas, "pt tlas", bytemuck::cast_slice(&all_nodes));
         upload(&mut self.insts, "pt instances", bytemuck::cast_slice(&all_insts));
         self.samples = 0;
@@ -448,6 +462,7 @@ impl PathTracer {
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(env_view) },
                 wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&t.radiance) },
                 wgpu::BindGroupEntry { binding: 10, resource: cells.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 11, resource: self.gas.as_entire_binding() },
             ],
         });
         for _ in 0..spp.max(1) {

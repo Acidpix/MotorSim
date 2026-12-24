@@ -174,6 +174,7 @@ fn run(inp: Inputs, progress: &Mutex<Progress>, cancel: &AtomicBool) -> Result<S
     } else {
         let mut r = RasterRenderer::new(&gpu);
         r.set_meshes(&gpu, &scene.meshes);
+        r.set_flow_paths(&gpu, &scene.flow_paths());
         r.set_environment(EnvTexture::new(&gpu, &env));
         raster = Some(r);
     }
@@ -205,7 +206,10 @@ fn run(inp: Inputs, progress: &Mutex<Progress>, cancel: &AtomicBool) -> Result<S
         for s in 0..slices {
             let ts = t_film + exposure * (s as f32 + 0.5) / slices as f32;
             st.advance_to(ts as f64 * speed);
-            let opts = prefs.scene_options(cam.position, env_mean, wall_colors);
+            let mut opts = prefs.scene_options(cam.position, env_mean, wall_colors);
+            if let Some(c) = shot.cut_at(ts) {
+                c.apply(&mut opts.cut);
+            }
             frames.push(scene.frame(&st.model.engine.snapshot(), &opts, &palette));
         }
         set_stage(progress, f, "rendu");
@@ -296,7 +300,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("motorsim_film_test_{}", std::process::id()));
         let cam = Camera::default();
         let shot = Shot {
-            keys: vec![Key { t: 0.0, camera: cam, throttle: 0.2 }, Key { t: 0.1, camera: Camera { position: cam.position * 1.2, ..cam }, throttle: 0.2 }],
+            keys: vec![Key { t: 0.0, camera: cam, throttle: 0.2, cut: None }, Key { t: 0.1, camera: Camera { position: cam.position * 1.2, ..cam }, throttle: 0.2, cut: None }],
             job: RenderJob { width: 64, height: 36, fps: 30, spp: 0, folder: dir.to_string_lossy().into_owned(), ..RenderJob::default() },
         };
         let inputs = Inputs {

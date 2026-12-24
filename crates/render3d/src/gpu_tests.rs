@@ -105,6 +105,155 @@ fn background_is_independent_of_the_lighting() {
     }
 }
 
+/// Particles stay in their ducts and cylinders, stop with the simulation, and run backwards when
+/// the simulated flow does.
+#[test]
+fn particles_follow_the_simulated_flow() {
+    use crate::gas::{GasFrame, GasOptions};
+    use crate::particles::{FlowFrame, ParticleOptions, Particles};
+    let Some(gpu) = device() else { return };
+    let g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35), 1, 0.0);
+    let scene = EngineScene::new(&g);
+    let mut p = Particles::new(&gpu, crate::gpu::HDR_FORMAT, None, 1);
+    p.set_paths(&gpu, &scene.flow_paths());
+    let snap = crate::scene::tests::snapshot(&g, 30.0);
+    let frame = scene.frame(&snap, &SceneOptions { look: crate::scene::Look::Realistic, ..SceneOptions::default() }, &Grey);
+    let mut gas: GasFrame = frame.gas;
+    gas.set_options(&GasOptions::default(), true, 100.0, 0.0, false, false);
+    let o = ParticleOptions { count: 4096, turbulence: 0.0, life: 1e6, ..Default::default() };
+    let mut flow = FlowFrame::new(&g, &snap, false);
+    let mut go = |time: f64, u: f32| {
+        flow.time = time;
+        for c in &mut flow.cells {
+            c[0] = u;
+        }
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        p.advance(&gpu, &mut enc, &flow, &gas, &o);
+        gpu.queue.submit([enc.finish()]);
+        p.read(&gpu)
+    };
+    go(0.0, 10.0);
+    let a = go(1e-3, 10.0);
+    let b = go(2e-3, 10.0);
+    let still = go(2e-3, 10.0);
+    let back = go(3e-3, -10.0);
+    let ducts = |v: &[[f32; 4]; 4]| v[0][3] > -0.5;
+    // Median displacement along the pipes, where the particle did not leave by an end.
+    let shift = |x: &[[[f32; 4]; 4]], y: &[[[f32; 4]; 4]]| {
+        let mut d: Vec<f32> = x.iter().zip(y).filter(|(p, q)| ducts(p) && p[0][3] == q[0][3] && (0.2..0.8).contains(&p[0][0]) && (q[0][0] - p[0][0]).abs() < 0.1).map(|(p, q)| q[0][0] - p[0][0]).collect();
+        d.sort_by(f32::total_cmp);
+        d[d.len() / 2]
+    };
+    // 10 m/s for 1 ms in a 0.4 m pipe: 2.5 % of its length, within the velocity profile.
+    let s = shift(&a, &b);
+    assert!((0.018..0.032).contains(&s), "forward {s}");
+    assert_eq!(shift(&b, &still), 0.0, "paused simulation");
+    let r = shift(&still, &back);
+    assert!((-0.032..-0.018).contains(&r), "reverse {r}");
+    let mut in_cylinder = 0;
+    for q in &back {
+        let w = glam::Vec3::new(q[1][0], q[1][1], q[1][2]);
+        assert!(w.is_finite());
+        if ducts(q) {
+            let path = &scene.layout.pipes[q[0][3] as usize].as_ref().unwrap().path;
+            let d = path.windows(2).map(|s| { let e = s[1] - s[0]; let t = ((w - s[0]).dot(e) / e.length_squared().max(1e-12)).clamp(0.0, 1.0); w.distance(s[0] + e * t) }).fold(f32::MAX, f32::min);
+            assert!(d < 0.0178, "{d} m from the centre line of a 35 mm pipe");
+        } else {
+            in_cylinder += 1;
+            // Bore 80 mm about the axis x = 0, y = offset; between crown and roof.
+            assert!(glam::Vec2::new(w.x, w.y - scene.dims.e).length() < 0.0401, "{w}");
+            assert!(w.z < scene.dims.deck + scene.dims.roof_h + 1e-4 && w.z > 0.0);
+        }
+    }
+    assert!(in_cylinder > 1000);
+}
+
+/// Without data colours a cold engine emits nothing and takes no colour from the palette.
+#[test]
+fn black_body_look_has_no_colour_of_its_own() {
+    use crate::scene::{Look, flags};
+    struct Loud;
+    impl Palette for Loud {
+        fn gas(&self, _: f64, _: f64, _: f64, _: f64) -> [f32; 3] {
+            [1234.0; 3]
+        }
+        fn wall(&self, _: f64) -> [f32; 3] {
+            [1234.0; 3]
+        }
+    }
+    let g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35), 2, 0.0);
+    let scene = EngineScene::new(&g);
+    let mut snap = crate::scene::tests::snapshot(&g, 200.0);
+    for c in &mut snap.cylinders {
+        (c.burning, c.t_unburned, c.t_burned) = (false, 300.0, 300.0);
+    }
+    snap.walls.iter_mut().for_each(|w| w.1 = 300.0);
+    snap.pipes.iter_mut().flatten().for_each(|c| c.t = 300.0);
+    snap.pipe_walls.iter_mut().flatten().for_each(|t| *t = 300.0);
+    for section in [Section::Closed, Section::Transverse, Section::Free, Section::XRay] {
+        let f = scene.frame(&snap, &SceneOptions { section, look: Look::BlackBody, wall_colors: true, ..SceneOptions::default() }, &Loud);
+        assert!(f.instances.iter().all(|i| i.material.emission == [0.0; 3] && i.material.base[0] <= 1.0), "{section:?}");
+        assert!(f.cells.iter().all(|c| c.emission[0] == 0.0 && c.base[0] <= 1.0 && c.glow[0] == 0.0));
+        assert_eq!(f.gas.c[2], 0.0, "veils in the black-body look");
+        assert_eq!(f.plane.is_some(), section.is_cut());
+        assert!(f.instances.iter().any(|i| i.material.flags & flags::CUT != 0) == section.is_cut());
+    }
+}
+
+/// The free plane goes where its angles and offset say, and removes the side asked for.
+#[test]
+fn section_plane_follows_its_settings() {
+    use crate::scene::{CutSide, SectionCut};
+    let g = crate::scene::tests::geometry(RoofGeom::Flat, 4, 0.0);
+    let scene = EngineScene::new(&g);
+    for (yaw, pitch, offset) in [(0.0f32, 0.0f32, 0.0f32), (30.0, 20.0, 0.05), (-120.0, -60.0, -0.08), (90.0, 89.0, 0.02)] {
+        for side in [CutSide::Camera, CutSide::Normal, CutSide::Opposite] {
+            let cut = SectionCut { offset, yaw_deg: yaw, pitch_deg: pitch, side, ..Default::default() };
+            let opt = SceneOptions { section: Section::Free, cut, camera: glam::Vec3::new(0.3, 2.0, 0.7), ..SceneOptions::default() };
+            let (n, o) = scene.section_reference(Section::Free, &cut, 0);
+            let p = scene.section_plane(&opt, 0);
+            let d = |q: glam::Vec3| p.truncate().dot(q) + p.w;
+            assert!((p.truncate().length() - 1.0).abs() < 1e-5 && d(o + n * offset).abs() < 1e-5);
+            let removed = d(o + n * (offset + 0.1)) > 0.0;
+            match side {
+                CutSide::Camera => assert!(d(opt.camera) >= 0.0),
+                CutSide::Normal => assert!(removed),
+                CutSide::Opposite => assert!(!removed),
+            }
+        }
+    }
+}
+
+/// The path tracer shows open ducts open: only walls have cut faces.
+#[test]
+fn cut_faces_follow_the_solid() {
+    use crate::mesh::Mesh;
+    use crate::scene::{Frame, Instance, Material, flags};
+    let Some(gpu) = device() else { return };
+    // A thick tube along z cut by the plane y = 0, seen along −y: wall, hole, wall.
+    let meshes = vec![Mesh::annulus(0.6, 128)];
+    let mut m = Material::dielectric([0.5; 3], 1.0);
+    m.flags = flags::CUT;
+    let frame = Frame { instances: vec![Instance { mesh: 0, transform: glam::Mat4::IDENTITY, material: m, clip: None, cells: None, bore: [0.0; 2] }], plane: Some(glam::Vec4::new(0.0, 1.0, 0.0, 0.0)), ..Default::default() };
+    let cam = crate::camera::Camera { position: glam::Vec3::new(0.0, 6.0, 0.5), target: glam::Vec3::new(0.0, 0.0, 0.5), focal_mm: 60.0, f_number: 0.0, focus: 0.0 };
+    // Light only from the camera side, from a strip that the bottom of the hole sees less of.
+    let env = crate::env::EnvMap::preset(crate::env::EnvPreset::Overcast, 128);
+    let set = crate::pathtrace::TraceSettings { max_bounces: 1, ..Default::default() };
+    let mut pt = crate::pathtrace::PathTracer::new(&gpu);
+    pt.set_meshes(&gpu, &meshes);
+    pt.set_environment(&gpu, &env);
+    pt.set_frames(&gpu, &[frame]);
+    pt.render(&gpu, [101, 41], &cam, &set, 512);
+    let r = pt.read_radiance(&gpu).unwrap();
+    let at = |x: f32| crate::blackbody::luminance(r[20 * 101 + (50.5 + x / (6.0 * 0.2 * 101.0 / 41.0) * 50.5) as usize]);
+    // The faces at x = ±0.8 are flat cuts of albedo (0.62, 0.63, 0.65)/hatch; the hole's bottom is
+    // the plain wall, 0.6 behind.
+    let (wall, hole) = (at(0.8), at(0.0));
+    assert!((at(-0.8) / wall - 1.0).abs() < 0.25);
+    assert!((hole / wall - 1.0).abs() > 0.1, "hole {hole} looks like the wall {wall}");
+    assert!(at(1.3) > 0.0);
+}
+
 /// Writes a PNG of the raster view to `MOTORSIM_SHOT` (manual inspection).
 #[test]
 #[ignore]
@@ -138,7 +287,7 @@ fn dump_spheres_png() {
     let mut r = RasterRenderer::new(&gpu);
     r.set_meshes(&gpu, &meshes);
     let mats = [STEEL, CAST_ALUMINIUM, ALUMINIUM, BLACK, CERAMIC, CAST_IRON, EXHAUST_STEEL];
-    let instances = mats.iter().enumerate().map(|(k, m)| Instance { mesh: 0, transform: glam::Mat4::from_translation(glam::Vec3::new(0.0, (k as f32 - 3.0) * 0.25, 0.0)) * glam::Mat4::from_scale(glam::Vec3::splat(0.1)), material: *m, clip: None, cells: None }).collect();
+    let instances = mats.iter().enumerate().map(|(k, m)| Instance { mesh: 0, transform: glam::Mat4::from_translation(glam::Vec3::new(0.0, (k as f32 - 3.0) * 0.25, 0.0)) * glam::Mat4::from_scale(glam::Vec3::splat(0.1)), material: *m, clip: None, cells: None, bore: [0.0; 2] }).collect();
     let frame = Frame { instances, ..Default::default() };
     let cam = crate::camera::Camera { position: glam::Vec3::new(2.5, 0.0, 0.4), target: glam::Vec3::ZERO, focal_mm: 50.0, f_number: 0.0, focus: 0.0 };
     let env = crate::env::EnvMap::preset(crate::env::EnvPreset::Studio, 1024);
@@ -203,7 +352,7 @@ fn path_tracer_passes_the_furnace_test() {
             // Pure diffuse: no specular layer (F0 = 0.04 would add light).
             m.base = [1.0; 3];
         }
-        let frame = Frame { instances: vec![Instance { mesh: 0, transform: glam::Mat4::IDENTITY, material: m, clip: None, cells: None }], ..Default::default() };
+        let frame = Frame { instances: vec![Instance { mesh: 0, transform: glam::Mat4::IDENTITY, material: m, clip: None, cells: None, bore: [0.0; 2] }], ..Default::default() };
         pt.set_frames(&gpu, &[frame]);
         pt.render(&gpu, [48, 48], &cam, &settings, 256);
         let rad = pt.read_radiance(&gpu).unwrap();

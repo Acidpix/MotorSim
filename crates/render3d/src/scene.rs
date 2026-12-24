@@ -8,8 +8,10 @@
 //! proportions scaled on the bore **[S]**, the same ones as the 2D cross-section.
 
 use crate::blackbody::emission_rgb;
+use crate::gas::{self, GasFrame, GasOptions};
 use crate::engine_parts::{self as ep, HeadPlan};
 use crate::mesh::Mesh;
+use crate::particles::{FlowFrame, FlowPaths, ParticleOptions};
 use crate::parts::{self, Detail, Finish, Group, Source};
 use crate::route::{self, ElementKind, Layout, Obstacle, PortSite, Site};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
@@ -28,6 +30,8 @@ pub mod flags {
     pub const TWO_SIDED: u32 = 2;
     /// Housing shown as a ghost (X-ray view).
     pub const GHOST: u32 = 4;
+    /// Inside wall of a duct: seen through the gas of its cells.
+    pub const GAS: u32 = 8;
 }
 
 /// Surface description shared by the raster view and the path tracer (metallic-roughness model;
@@ -123,6 +127,8 @@ pub struct Instance {
     /// Range `(first, count)` of [`Frame::cells`] that colours the surface along its mesh
     /// coordinates, instead of the uniform base colour and emission.
     pub cells: Option<(u32, u32)>,
+    /// Bore radius at both ends of a duct wall with [`flags::GAS`], m.
+    pub bore: [f32; 2],
 }
 
 /// Surface of one pipe cell; neighbours are interpolated.
@@ -133,6 +139,10 @@ pub struct CellSurface {
     pub base: [f32; 4],
     /// Emitted radiance.
     pub emission: [f32; 4],
+    /// Tint of the gas and its extinction, 1/m.
+    pub gas: [f32; 4],
+    /// Black-body radiance of the gas, cd/m².
+    pub glow: [f32; 4],
 }
 
 /// How the housings are shown.
@@ -145,8 +155,78 @@ pub enum Section {
     Longitudinal,
     /// Cut across the crankshaft through the cylinder shown in detail.
     Transverse,
+    /// Cut by a horizontal plane.
+    Horizontal,
+    /// Cut by a plane of any direction.
+    Free,
     /// Housings as ghosts (raster) or glass (path tracer).
     XRay,
+}
+
+impl Section {
+    /// A plane removes a part of the engine.
+    pub fn is_cut(self) -> bool {
+        matches!(self, Section::Longitudinal | Section::Transverse | Section::Horizontal | Section::Free)
+    }
+}
+
+/// Side of the section plane that is removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum CutSide {
+    /// The side of the camera.
+    #[default]
+    Camera,
+    /// The side the plane normal points to.
+    Normal,
+    /// The other side.
+    Opposite,
+}
+
+/// Place of the section plane and what it cuts.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SectionCut {
+    /// Distance from the reference place along the plane normal, m.
+    pub offset: f32,
+    /// Direction of the normal of a free plane: azimuth from +x (front) to +y, degrees.
+    pub yaw_deg: f32,
+    /// Its elevation, degrees.
+    pub pitch_deg: f32,
+    /// Removed side.
+    pub side: CutSide,
+    /// Cylinder a transverse plane goes through, 0-based (`None`: the one followed).
+    pub cylinder: Option<usize>,
+    /// Cut the housings.
+    pub housings: bool,
+    /// Cut the ducts. `None`: except by a longitudinal plane, which would remove a whole side.
+    pub ducts: Option<bool>,
+    /// Cut the turbochargers.
+    pub turbo: bool,
+    /// Cut the moving parts (pistons, rods, valves, crankshaft).
+    pub moving: bool,
+    /// Hatched cut faces.
+    pub hatch: bool,
+    /// Ducts and turbochargers of clear glass, to see the gas run inside.
+    pub clear_ducts: bool,
+}
+
+impl Default for SectionCut {
+    fn default() -> Self {
+        SectionCut { offset: 0.0, yaw_deg: 90.0, pitch_deg: 0.0, side: CutSide::Camera, cylinder: None, housings: true, ducts: None, turbo: true, moving: false, hatch: true, clear_ducts: false }
+    }
+}
+
+/// How gases and colours are shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum Look {
+    /// Bare materials; the only light emitted is that of black bodies at the simulated
+    /// temperatures.
+    BlackBody,
+    /// Natural materials, gases and flames.
+    #[default]
+    Realistic,
+    /// Data palette of the 2D views.
+    Data,
 }
 
 /// Families of parts shown.
@@ -161,11 +241,15 @@ pub struct Visible {
     pub turbo: bool,
     /// Screws, clamps and weld beads.
     pub details: bool,
+    /// Camshafts, valves and springs.
+    pub valve_gear: bool,
+    /// Pistons, rods, crankshaft and wheels.
+    pub crank: bool,
 }
 
 impl Default for Visible {
     fn default() -> Self {
-        Visible { housings: true, ducts: true, turbo: true, details: true }
+        Visible { housings: true, ducts: true, turbo: true, details: true, valve_gear: true, crank: true }
     }
 }
 
@@ -174,6 +258,14 @@ impl Default for Visible {
 pub struct SceneOptions {
     /// Housing display.
     pub section: Section,
+    /// Section plane.
+    pub cut: SectionCut,
+    /// Colours.
+    pub look: Look,
+    /// Gases (not in the [`Look::Data`] colours).
+    pub medium: GasOptions,
+    /// Particles (not in the [`Look::Data`] colours).
+    pub particles: ParticleOptions,
     /// Camera position (the section removes the half facing it).
     pub camera: Vec3,
     /// Colour the gas in the cylinders and pipes with the data palette.
@@ -193,7 +285,7 @@ pub struct SceneOptions {
 
 impl Default for SceneOptions {
     fn default() -> Self {
-        SceneOptions { section: Section::Longitudinal, camera: Vec3::new(0.5, 1.0, 0.5), gas: true, wall_colors: false, glow: true, flame: true, visible: Visible::default(), reference_luminance: 100.0 }
+        SceneOptions { section: Section::Longitudinal, cut: SectionCut::default(), look: Look::Data, medium: GasOptions::default(), particles: ParticleOptions::default(), camera: Vec3::new(0.5, 1.0, 0.5), gas: true, wall_colors: false, glow: true, flame: true, visible: Visible::default(), reference_luminance: 100.0 }
     }
 }
 
@@ -212,6 +304,12 @@ pub struct Frame {
     pub instances: Vec<Instance>,
     /// Surfaces of the pipe cells (see [`Instance::cells`]).
     pub cells: Vec<CellSurface>,
+    /// Gases of the cylinders and their appearance.
+    pub gas: GasFrame,
+    /// Flow that carries the particles.
+    pub flow: FlowFrame,
+    /// Particles.
+    pub particles: ParticleOptions,
     /// Section plane `(n, d)`: points with `n·p + d > 0` are removed from [`flags::CUT`] objects.
     pub plane: Option<Vec4>,
 }
@@ -812,6 +910,41 @@ impl EngineScene {
         (lo, hi)
     }
 
+    /// Fixed places of the gas flow, for the particles.
+    pub fn flow_paths(&self) -> FlowPaths {
+        FlowPaths::new(&self.geometry, &self.layout)
+    }
+
+    /// Unit normal of the section and the place it goes through before the offset.
+    pub fn section_reference(&self, section: Section, cut: &SectionCut, focus: usize) -> (Vec3, Vec3) {
+        let centre = Vec3::new(0.5 * (self.crank_x[0] + self.crank_x[1]), 0.0, 0.5 * self.dims.deck);
+        match section {
+            Section::Transverse => {
+                let c = cut.cylinder.unwrap_or(focus).min(self.geometry.cylinders.len().saturating_sub(1));
+                (Vec3::X, Vec3::new(self.geometry.cylinders.get(c).map(|c| c.axial as f32).unwrap_or(0.0), 0.0, centre.z))
+            }
+            Section::Horizontal => (Vec3::Z, centre.with_z(self.dims.deck - 0.35 * self.dims.b)),
+            Section::Free => {
+                let (y, p) = (cut.yaw_deg.to_radians(), cut.pitch_deg.to_radians());
+                (Vec3::new(p.cos() * y.cos(), p.cos() * y.sin(), p.sin()), centre)
+            }
+            _ => (Vec3::Y, centre),
+        }
+    }
+
+    /// Section plane `(n, d)`; the side `n·p + d > 0` is removed.
+    pub fn section_plane(&self, opt: &SceneOptions, focus: usize) -> Vec4 {
+        let (n, p) = self.section_reference(opt.section, &opt.cut, focus);
+        let p = p + n * opt.cut.offset;
+        let towards = match opt.cut.side {
+            CutSide::Camera => (opt.camera - p).dot(n) >= 0.0,
+            CutSide::Normal => true,
+            CutSide::Opposite => false,
+        };
+        let n = if towards { n } else { -n };
+        n.extend(-n.dot(p))
+    }
+
     /// Wall temperature by name in the snapshot (first match).
     fn wall(snap: &EngineSnapshot, name: &str) -> Option<f64> {
         snap.walls.iter().find(|(n, _)| *n == name).map(|(_, t)| *t)
@@ -823,15 +956,17 @@ impl EngineScene {
         let d = &self.dims;
         let ids = &self.ids;
         let b = d.b;
+        let is_cut = opt.section.is_cut();
+        let data = opt.look == Look::Data;
         let mut out: Vec<Instance> = Vec::new();
-        let mut push = |mesh: MeshId, transform: Mat4, material: Material| out.push(Instance { mesh, transform, material, clip: None, cells: None });
+        let mut push = |mesh: MeshId, transform: Mat4, material: Material| out.push(Instance { mesh, transform, material, clip: None, cells: None, bore: [0.0; 2] });
 
         // Wall temperatures (the snapshot carries the cylinder shown in detail; the others are
         // drawn with the same values [S]).
         let wall_mat = |base: Material, t: Option<f64>, emissivity: f64| -> Material {
             let mut m = base;
             if let Some(t) = t.filter(|t| t.is_finite()) {
-                if opt.wall_colors {
+                if opt.wall_colors && data {
                     m = Material::dielectric(pal.wall(t), 0.6);
                 }
                 m = m.glowing(t, emissivity, opt.glow);
@@ -844,9 +979,9 @@ impl EngineScene {
         };
         let valve_t: Vec<f64> = snap.walls.iter().filter(|(n, _)| *n == "valve").map(|(_, t)| *t).collect();
         let housing_flags = match opt.section {
-            Section::Closed => 0,
-            Section::Longitudinal | Section::Transverse => flags::CUT,
             Section::XRay => flags::GHOST,
+            sec if sec.is_cut() && opt.cut.housings => flags::CUT,
+            _ => 0,
         };
         let ghost = |mut m: Material| {
             m.flags |= housing_flags;
@@ -955,16 +1090,30 @@ impl EngineScene {
         push(ids.cylinder_lo, nose, STEEL);
         push(ids.pulley, Mat4::from_translation(Vec3::X * (front + 0.02 * b)) * Mat4::from_rotation_x(psi0) * Mat4::from_rotation_y(FRAC_PI_2), Material::dielectric([0.025, 0.025, 0.027], 0.35));
 
+        // Families of moving parts: hidden, or cut with the rest on demand (they keep whole by
+        // default: they are what a section is for).
+        let crank = [ids.throw, ids.rod, ids.rod_bolts, ids.piston, ids.rings, ids.cylinder_lo, ids.flywheel, ids.pulley];
+        let gear = |m: MeshId| ids.valves.contains(&m) || ids.cams.contains(&m) || m == ids.spring;
+        out.retain(|i| (opt.visible.crank || !crank.contains(&i.mesh)) && (opt.visible.valve_gear || !gear(i.mesh)));
+        if is_cut && opt.cut.moving {
+            for i in out.iter_mut().filter(|i| crank.contains(&i.mesh) || gear(i.mesh) && i.mesh != ids.spring) {
+                i.material.flags |= flags::CUT;
+            }
+        }
+
         // Ducts. A cut across the engine opens them too; a cut along it would remove the whole side
         // that carries them, so they stay whole there.
         let mut cells: Vec<CellSurface> = Vec::new();
-        let cut = if opt.section == Section::Transverse { flags::CUT } else { 0 };
+        let ducts_cut = is_cut && opt.cut.ducts.unwrap_or(opt.section != Section::Longitudinal);
+        let flag = |on: bool| if on { flags::CUT } else { 0 };
+        let (cut, cut_turbo) = (flag(ducts_cut), flag(ducts_cut && opt.cut.turbo));
         let wall_at = |pi: usize, f: f32| -> Option<f64> {
             let w = snap.pipe_walls.get(pi).filter(|w| !w.is_empty())?;
             Some(w[((f * w.len() as f32) as usize).min(w.len() - 1)])
         };
         // Data colours of the gas show where the ducts are open; from outside they are metal.
-        let gas_inside = opt.gas && matches!(opt.section, Section::Transverse | Section::XRay);
+        let clear = opt.cut.clear_ducts || opt.section == Section::XRay;
+        let gas_inside = data && opt.gas && (ducts_cut || clear);
         let shown = |g: Group| match g {
             Group::Ducts => opt.visible.ducts,
             Group::Turbo => opt.visible.turbo,
@@ -981,6 +1130,8 @@ impl EngineScene {
             };
             let mut mat;
             let mut range = None;
+            let mut bore = [0.0; 2];
+            let veiled = !data && p.inside;
             match p.source {
                 Source::Pipe(pi) => {
                     let pg = &self.geometry.pipes[pi];
@@ -999,7 +1150,16 @@ impl EngineScene {
                             let g = g[(k * g.len() / n).min(g.len() - 1)];
                             c.base = pal.gas(g.p, g.t, g.y_burned, g.y_fuel);
                         }
-                        cells.push(CellSurface { base: [c.base[0], c.base[1], c.base[2], 1.0], emission: [c.emission[0], c.emission[1], c.emission[2], 0.0] });
+                        let mut s = CellSurface { base: [c.base[0], c.base[1], c.base[2], 1.0], emission: [c.emission[0], c.emission[1], c.emission[2], 0.0], gas: [0.0; 4], glow: [0.0; 4] };
+                        if veiled && let Some(g) = snap.pipes.get(pi).filter(|g| !g.is_empty()) {
+                            let g = g[(k * g.len() / n).min(g.len() - 1)];
+                            gas::cell_veil(&mut s, g.p, g.t, g.y_burned, g.y_fuel, &opt.medium);
+                        }
+                        cells.push(s);
+                    }
+                    if veiled {
+                        mat.flags |= flags::GAS;
+                        bore = [0.5 * pg.d_left as f32, 0.5 * pg.d_right as f32];
                     }
                     range = Some((first, n as u32));
                 }
@@ -1013,13 +1173,30 @@ impl EngineScene {
                 let ex = matches!(p.source, Source::PipeEnd(q, _) if self.geometry.pipes[q].exhaust);
                 mat = Material::dielectric(pal.gas(pr, t, if ex { 1.0 } else { 0.0 }, 0.0), 0.6);
             }
+            if let Some(v) = p.volume
+                && veiled
+                && let Some(&(pr, t)) = snap.volumes.get(v)
+            {
+                let ex = matches!(p.source, Source::PipeEnd(q, _) if self.geometry.pipes[q].exhaust);
+                let mut s = CellSurface { base: [mat.base[0], mat.base[1], mat.base[2], 1.0], emission: [mat.emission[0], mat.emission[1], mat.emission[2], 0.0], gas: [0.0; 4], glow: [0.0; 4] };
+                gas::cell_veil(&mut s, pr, t, if ex { 1.0 } else { 0.0 }, 0.0, &opt.medium);
+                let half = self.layout.elements.iter().find(|e| matches!(e.kind, ElementKind::Vessel { volume: Some(w), .. } | ElementKind::Silencer { volume: w } if w == v)).map_or(0.05, |e| e.half.min_element());
+                range = Some((cells.len() as u32, 1));
+                cells.push(s);
+                mat.flags |= flags::GAS;
+                bore = [half; 2];
+            }
             if p.in_head {
                 // The port is a surface of the head solid.
                 mat = ghost(mat);
             } else {
-                mat.flags |= cut;
+                mat.flags |= if p.group == Group::Turbo { cut_turbo } else { cut };
+                if clear {
+                    mat.flags |= flags::GHOST;
+                    mat.alpha = if p.inside { 0.03 } else { 0.10 };
+                }
             }
-            out.push(Instance { mesh: p.mesh, transform: Mat4::IDENTITY, material: mat, clip: None, cells: range });
+            out.push(Instance { mesh: p.mesh, transform: Mat4::IDENTITY, material: mat, clip: None, cells: range, bore });
         }
         for el in &self.layout.elements {
             if el.kind == ElementKind::Throttle && opt.visible.ducts {
@@ -1028,7 +1205,7 @@ impl EngineScene {
                 let a = (snap.throttle.clamp(0.0, 1.0) as f32) * FRAC_PI_2;
                 let plate = Mat4::from_rotation_x(a) * Mat4::from_translation(Vec3::new(0.0, 0.0, -0.001)) * Mat4::from_scale(Vec3::new(0.985 * rr, 0.985 * rr, 0.002));
                 for (mesh, t, m) in [(ids.cylinder, plate, POLISHED_STEEL), (ids.cylinder_lo, segment(Vec3::new(-rr - 0.012, 0.0, 0.0), Vec3::new(rr + 0.017, 0.0, 0.0), 0.0042), STEEL)] {
-                    out.push(Instance { mesh, transform: el.frame * t, material: m, clip: None, cells: None });
+                    out.push(Instance { mesh, transform: el.frame * t, material: m, clip: None, cells: None, bore: [0.0; 2] });
                 }
             }
         }
@@ -1042,12 +1219,13 @@ impl EngineScene {
                 _ => None,
             };
             for (mesh, m) in [(compressor, ALUMINIUM), (turbine, wall_mat(STEEL, hot, WallMaterial::StainlessSteel.emissivity()))] {
-                out.push(Instance { mesh, transform: spin, material: m, clip: None, cells: None });
+                out.push(Instance { mesh, transform: spin, material: m, clip: None, cells: None, bore: [0.0; 2] });
             }
         }
 
         // Gas in the cylinders and flame fronts (translucent, raster only).
         let mut transparent: Vec<Instance> = Vec::new();
+        let mut gases = GasFrame::default();
         for (c, s) in snap.cylinders.iter().enumerate() {
             if c >= self.geometry.cylinders.len() {
                 break;
@@ -1056,7 +1234,8 @@ impl EngineScene {
             // Crown = pin height at TDC − distance from TDC + pin-to-crown height.
             let crown = ((d.r + d.l).powi(2) - d.e * d.e).max(0.0).sqrt() - (s.piston_from_tdc as f32).max(0.0) + d.pin_to_crown;
             let crown = if crown.is_finite() { crown } else { d.deck - 0.01 };
-            if opt.gas {
+            gases.push(&self.geometry, d, s, frame, side, crown);
+            if opt.gas && data {
                 let t = if s.burning { s.t_burned * s.burned_fraction + s.t_unburned * (1.0 - s.burned_fraction) } else { s.t_unburned };
                 let mut m = Material::dielectric(pal.gas(s.p, t, s.burned_fraction, 0.0), 0.8);
                 m.alpha = 0.45;
@@ -1067,10 +1246,11 @@ impl EngineScene {
                     material: m,
                     clip: None,
                     cells: None,
+                    bore: [0.0; 2],
                 });
             }
             let rf = s.flame_radius as f32;
-            if opt.flame && s.burning && rf.is_finite() && rf > 0.0 {
+            if opt.flame && data && s.burning && rf.is_finite() && rf > 0.0 {
                 for p in &self.geometry.plugs {
                     let (x, y) = (side * p[0] as f32, p[1] as f32);
                     let tip = Vec3::new(d.e + x, y, d.deck + d.roof_at(self.geometry.roof, p[0] as f32, y));
@@ -1085,25 +1265,24 @@ impl EngineScene {
                         material: m,
                         clip: Some(Clip { origin, axis: frame.transform_vector3(Vec3::Z).normalize(), radius: 0.5 * b, z: [0.0, d.deck + d.roof_h - crown] }),
                         cells: None,
+                        bore: [0.0; 2],
                     });
                 }
             }
         }
+        if data {
+            gases = GasFrame::default();
+        }
+        // Turbulence turns over with the crankshaft, so it freezes with the simulation.
+        gases.set_options(&opt.medium, opt.look == Look::Realistic, opt.reference_luminance, (snap.theta.rem_euclid(1000.0 * std::f64::consts::TAU) / std::f64::consts::TAU) as f32 * 4.0, is_cut && opt.cut.housings, opt.cut.hatch);
         out.extend(transparent);
 
-        let plane = match opt.section {
-            Section::Longitudinal => {
-                let n = Vec3::new(0.0, if opt.camera.y >= 0.0 { 1.0 } else { -1.0 }, 0.0);
-                Some(n.extend(0.0))
-            }
-            Section::Transverse => {
-                let a = self.geometry.cylinders.get(snap.focus).map(|c| c.axial as f32).unwrap_or(0.0);
-                let s = if opt.camera.x >= a { 1.0 } else { -1.0 };
-                Some(Vec4::new(s, 0.0, 0.0, -s * a))
-            }
-            _ => None,
-        };
-        Frame { instances: out, cells, plane }
+        let plane = is_cut.then(|| self.section_plane(opt, snap.focus));
+        let mut particles = opt.particles;
+        particles.on &= !data;
+        particles.ducts &= opt.visible.ducts;
+        let flow = if particles.on { FlowFrame::new(&self.geometry, snap, ducts_cut) } else { FlowFrame::default() };
+        Frame { instances: out, cells, gas: gases, flow, particles, plane }
     }
 }
 
@@ -1278,6 +1457,9 @@ pub(crate) mod tests {
             burning: true,
             burned_fraction: 0.4,
             flame_radius: 0.02,
+            density: 8.0,
+            y_fuel: 0.06,
+            y_burned: 0.4,
         };
         EngineSnapshot {
             cylinders: (0..g.cylinders.len()).map(cyl).collect(),

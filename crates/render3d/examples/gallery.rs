@@ -7,7 +7,7 @@
 use render3d::camera::Orbit;
 use render3d::env::{EnvMap, EnvPreset, ev100_for_illuminance};
 use render3d::gpu::EnvTexture;
-use render3d::{Background, EngineScene, Gpu, Palette, PathTracer, RasterRenderer, RenderSettings, SceneOptions, Section, TraceSettings, Visible};
+use render3d::{Background, EngineScene, Look, Gpu, Palette, PathTracer, RasterRenderer, RenderSettings, SceneOptions, Section, TraceSettings, Visible};
 use sim_core::engine::{Engine, EngineConfig};
 
 struct Heat;
@@ -28,7 +28,8 @@ fn main() {
     let views = args.get(3).map(String::as_str).unwrap_or("exhaust,intake");
     let env_i: usize = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(0);
     let mut e = Engine::new(EngineConfig::load(preset).expect("preset"), 3000.0 * std::f64::consts::TAU / 60.0).expect("engine");
-    for _ in 0..1500 {
+    let turns = std::env::var("GALLERY_TURNS").ok().and_then(|s| s.parse::<f64>().ok()).unwrap_or(2.6);
+    while e.theta() < turns * std::f64::consts::TAU {
         e.step().expect("step");
     }
     let (mut geom, snap) = (e.geometry(), e.snapshot());
@@ -45,6 +46,17 @@ fn main() {
     let mut raster = RasterRenderer::new(&gpu);
     raster.set_environment(EnvTexture::new(&gpu, &map));
     raster.set_meshes(&gpu, &scene.meshes);
+    raster.set_flow_paths(&gpu, &scene.flow_paths());
+    // Images one simulated 0.2 ms apart: a slow-motion film (x 1/80 at 60 images/s).
+    let mut snaps = vec![snap.clone()];
+    for _ in 0..24 {
+        let t = e.time() + 2e-4;
+        while e.time() < t {
+            e.step().expect("step");
+        }
+        snaps.push(e.snapshot());
+    }
+    let snap = snaps.last().unwrap().clone();
     let size = [1280, 800];
     for name in views.split(',') {
         // `view-bare` leaves the ducts out.
@@ -57,24 +69,26 @@ fn main() {
             "near" => (0.75, 0.3, Section::Closed),
             "side" => (-0.75, 0.3, Section::Closed),
             "low" => (2.2, 0.05, Section::Closed),
+            "horiz" => (1.0, 0.9, Section::Horizontal),
             "cut" => (1.1, 0.35, Section::Longitudinal),
-            "trans" => (0.35, 0.25, Section::Transverse),
+            "tcut" => (1.1, 0.35, Section::Longitudinal),
+            "trans" | "ttrans" => (0.35, 0.25, Section::Transverse),
             _ => (0.9, 0.35, Section::Closed),
         };
         let mut orbit = Orbit { yaw, pitch, ..Orbit::default() };
-        let (lo, hi) = if matches!(v, "cut" | "trans" | "traced" | "near" | "side" | "low") { scene.core_bounds() } else { scene.bounds() };
+        let (lo, hi) = if matches!(v, "cut" | "horiz" | "trans" | "traced" | "tcut" | "ttrans" | "near" | "side" | "low") { scene.core_bounds() } else { scene.bounds() };
         orbit.frame(lo, hi);
         if matches!(v, "near" | "side" | "low") {
             orbit.distance *= 1.35;
         }
-        if !matches!(v, "cut" | "trans" | "traced" | "near" | "side" | "low") {
+        if !matches!(v, "cut" | "horiz" | "trans" | "traced" | "tcut" | "ttrans" | "near" | "side" | "low") {
             orbit.distance *= 0.75;
         }
         let cam = orbit.camera();
-        let opt = SceneOptions { section, camera: cam.position, gas: section == Section::Transverse, visible: Visible { ducts: !bare, turbo: !bare, ..Default::default() }, ..SceneOptions::default() };
+        let opt = SceneOptions { section, camera: cam.position, look: Look::Realistic, visible: Visible { ducts: !bare, turbo: !bare, ..Default::default() }, reference_luminance: 0.72 * 2f32.powf(settings.ev100), ..SceneOptions::default() };
         let frame = scene.frame(&snap, &opt, &Heat);
         let path = std::path::PathBuf::from(format!("{prefix}_{name}.png"));
-        if v == "traced" {
+        if matches!(v, "traced" | "tcut" | "ttrans") {
             let mut pt = PathTracer::new(&gpu);
             pt.set_environment(&gpu, &map);
             let t = std::time::Instant::now();
@@ -89,8 +103,8 @@ fn main() {
         } else {
             raster.render(&gpu, size, &cam, &frame, &settings).read(&gpu).expect("readback");
             let t = std::time::Instant::now();
-            for _ in 0..20 {
-                let frame = scene.frame(&snap, &opt, &Heat);
+            for k in 0..20 {
+                let frame = scene.frame(&snaps[k + 4], &opt, &Heat);
                 raster.render(&gpu, size, &cam, &frame, &settings);
             }
             let cpu = t.elapsed().as_secs_f64() * 50.0;

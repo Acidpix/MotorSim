@@ -4,7 +4,8 @@
 use eframe::egui::{self, RichText};
 use egui_phosphor::regular as ic;
 use render3d::env::EnvPreset;
-use render3d::{Background, EnvMap, Section};
+use render3d::scene::CutSide;
+use render3d::{Background, EnvMap, Look, Section};
 
 use crate::App;
 use crate::theme::{muted, warn};
@@ -57,6 +58,7 @@ impl App {
         let env_error = self.view3d.as_ref().and_then(|v| v.env_error.clone());
         let mut reframe = false;
         let mut save_png: Option<std::path::PathBuf> = None;
+        let n_cyl = self.cfg.cylinders.len();
         let thumbs = &mut self.env_thumbs;
         let p = &mut self.prefs.view3d;
 
@@ -176,17 +178,144 @@ impl App {
             }
         });
 
-        group(ui, "Affichage", |ui| {
+        group(ui, "Couleurs", |ui| {
+            setting(ui, ic::PAINT_BRUSH, "Apparence", &mut p.look, &def.look, |ui, v| {
+                ui.selectable_value(v, Look::BlackBody, "Corps noir seul").on_hover_text("Métaux nus. La seule lumière émise est celle de Planck à la température simulée.");
+                ui.selectable_value(v, Look::Realistic, "Réaliste").on_hover_text("Matériaux naturels, gaz, flammes et particules");
+                ui.selectable_value(v, Look::Data, "Données").on_hover_text("Palette des vues 2D (température, pression, composition)");
+            });
+            setting(ui, ic::FIRE, "Incandescence", &mut p.glow, &def.glow, |ui, v| {
+                ui.checkbox(v, "parois chaudes, corps noir à la température simulée");
+            });
+            if p.look == Look::Data {
+                setting(ui, ic::THERMOMETER, "Gaz coloré", &mut p.gas, &def.gas, |ui, v| {
+                    ui.checkbox(v, "cylindres et intérieur des conduits ouverts");
+                });
+                setting(ui, ic::FLAME, "Fronts de flamme", &mut p.flame, &def.flame, |ui, v| {
+                    ui.checkbox(v, "sphères autour des bougies");
+                });
+            }
+        });
+
+        group(ui, "Coupe", |ui| {
             setting(ui, ic::SCISSORS, "Carters", &mut p.section, &def.section, |ui, v| {
-                for (sec, label) in [(Section::Closed, "Fermés"), (Section::Longitudinal, "Coupe long."), (Section::Transverse, "Coupe trans."), (Section::XRay, "Rayons X")] {
+                for (sec, label) in [(Section::Closed, "Fermés"), (Section::Longitudinal, "Longue"), (Section::Transverse, "Travers"), (Section::Horizontal, "Horizontale"), (Section::Free, "Libre"), (Section::XRay, "Rayons X")] {
                     ui.selectable_value(v, sec, label);
                 }
             });
+            if p.section.is_cut() {
+                let (c, d) = (&mut p.cut, &def.cut);
+                setting(ui, ic::ARROWS_HORIZONTAL, "Position", &mut c.offset, &d.offset, |ui, v| {
+                    let mut mm = *v * 1000.0;
+                    if ui.add(egui::Slider::new(&mut mm, -600.0..=600.0).suffix(" mm")).on_hover_text("Le long de la perpendiculaire au plan. Se règle aussi à la souris avec la poignée orange de la vue.").changed() {
+                        *v = mm / 1000.0;
+                    }
+                });
+                if p.section == Section::Free {
+                    setting(ui, ic::ARROWS_CLOCKWISE, "Azimut", &mut c.yaw_deg, &d.yaw_deg, |ui, v| {
+                        ui.add(egui::Slider::new(v, -180.0..=180.0).suffix("°")).on_hover_text("Direction de la perpendiculaire : 0° vers l'avant du moteur, 90° vers le côté");
+                    });
+                    setting(ui, ic::ANGLE, "Inclinaison", &mut c.pitch_deg, &d.pitch_deg, |ui, v| {
+                        ui.add(egui::Slider::new(v, -90.0..=90.0).suffix("°"));
+                    });
+                }
+                if p.section == Section::Transverse {
+                    setting(ui, ic::ENGINE, "Cylindre", &mut c.cylinder, &d.cylinder, |ui, v| {
+                        ui.selectable_value(v, None, "Suivi");
+                        for k in 0..n_cyl {
+                            ui.selectable_value(v, Some(k), format!("{}", k + 1));
+                        }
+                    });
+                }
+                setting(ui, ic::SWAP, "Côté retiré", &mut c.side, &d.side, |ui, v| {
+                    ui.selectable_value(v, CutSide::Camera, "Vers la caméra");
+                    ui.selectable_value(v, CutSide::Normal, "Un côté");
+                    ui.selectable_value(v, CutSide::Opposite, "L'autre");
+                });
+                row_with(ui, Some(ic::KNIFE), "Pièces coupées", |ui| {
+                    ui.checkbox(&mut c.housings, "carters");
+                    let mut ducts = c.ducts.unwrap_or(p.section != Section::Longitudinal);
+                    if ui.checkbox(&mut ducts, "conduits").changed() {
+                        c.ducts = Some(ducts);
+                    }
+                    ui.checkbox(&mut c.turbo, "turbo");
+                    ui.checkbox(&mut c.moving, "pièces mobiles");
+                });
+                setting(ui, ic::LINE_SEGMENTS, "Hachures", &mut c.hatch, &d.hatch, |ui, v| {
+                    ui.checkbox(v, "sur les faces de coupe");
+                });
+                setting(ui, ic::HAND_GRABBING, "Poignée", &mut p.cut_handle, &def.cut_handle, |ui, v| {
+                    ui.checkbox(v, "affichée dans la vue (glisser : déplacer, double clic : recentrer)");
+                });
+            }
+            setting(ui, ic::PIPE, "Conduits", &mut p.cut.clear_ducts, &def.cut.clear_ducts, |ui, v| {
+                ui.checkbox(v, "transparents, pour voir le gaz circuler");
+            });
+        });
+
+        group(ui, "Gaz", |ui| {
+            let (m, d) = (&mut p.medium, &def.medium);
+            if p.look == Look::Data {
+                ui.label(RichText::new("Sans effet avec l'apparence « Données ».").color(muted()));
+            }
+            row_with(ui, Some(ic::WIND), "Affichés", |ui| {
+                ui.checkbox(&mut m.fresh, "gaz frais");
+                ui.checkbox(&mut m.combustion, "combustion");
+                ui.checkbox(&mut m.exhaust, "échappement");
+            });
+            setting(ui, ic::DROP_HALF, "Opacité", &mut m.opacity, &d.opacity, |ui, v| {
+                ui.add(egui::Slider::new(v, 0.0..=4.0)).on_hover_text("Illustratif : l'air et les gaz brûlés sont presque invisibles en réalité");
+            });
+            setting(ui, ic::FLAME, "Éclat de la flamme", &mut m.flame, &d.flame, |ui, v| {
+                ui.add(egui::Slider::new(v, 0.0..=5.0)).on_hover_text("Lueur bleue du front de flamme (illustratif)");
+            });
+            setting(ui, ic::WAVES, "Plissement", &mut m.wrinkle, &d.wrinkle, |ui, v| {
+                ui.add(egui::Slider::new(v, 0.0..=3.0)).on_hover_text("Relief du front autour du rayon de flamme simulé (illustratif ; 0 : sphère exacte)");
+            });
+            setting(ui, ic::SUN, "Émissivité des suies", &mut m.soot, &d.soot, |ui, v| {
+                ui.add(egui::Slider::new(v, 0.0..=0.2).logarithmic(true).smallest_positive(1e-4).suffix(" /m")).on_hover_text("Part de corps noir du gaz brûlé, par mètre traversé, à sa température simulée. La valeur est illustrative.");
+            });
+            setting(ui, ic::STACK, "Finesse du calcul", &mut m.steps, &d.steps, |ui, v| {
+                ui.add(egui::Slider::new(v, 8..=96).suffix(" pas"));
+            });
+        });
+
+        group(ui, "Particules", |ui| {
+            let (q, d) = (&mut p.particles, &def.particles);
+            setting(ui, ic::DOTS_NINE, "Particules", &mut q.on, &d.on, |ui, v| {
+                ui.checkbox(v, "portées par la vitesse simulée du gaz (calcul sur la carte graphique)");
+            });
+            if q.on {
+                setting(ui, ic::HASH, "Nombre", &mut q.count, &d.count, |ui, v| {
+                    ui.add(egui::Slider::new(v, 1000..=render3d::particles::MAX_PARTICLES).logarithmic(true));
+                });
+                setting(ui, ic::CIRCLE, "Taille", &mut q.size_mm, &d.size_mm, |ui, v| {
+                    ui.add(egui::Slider::new(v, 0.1..=3.0).logarithmic(true).suffix(" mm"));
+                });
+                setting(ui, ic::CLOCK, "Durée de vie", &mut q.life, &d.life, |ui, v| {
+                    ui.add(egui::Slider::new(v, 0.5..=40.0).logarithmic(true).suffix(" tours"));
+                });
+                setting(ui, ic::WAVES, "Turbulence", &mut q.turbulence, &d.turbulence, |ui, v| {
+                    ui.add(egui::Slider::new(v, 0.0..=4.0)).on_hover_text("Mélange et rouleau dans le cylindre (illustratif)");
+                });
+                setting(ui, ic::WIND, "Traînées", &mut q.trail, &d.trail, |ui, v| {
+                    ui.add(egui::Slider::new(v, 0.0..=4.0)).on_hover_text("Longueur, en part du chemin parcouru entre deux images. En temps réel le gaz va trop vite pour être suivi : passer au ralenti.");
+                });
+                row_with(ui, Some(ic::EYE), "Où", |ui| {
+                    ui.checkbox(&mut q.cylinders, "cylindres");
+                    ui.checkbox(&mut q.ducts, "conduits");
+                });
+            }
+        });
+
+        group(ui, "Formes", |ui| {
             setting(ui, ic::EYE, "Pièces visibles", &mut p.visible, &def.visible, |ui, v| {
                 ui.checkbox(&mut v.housings, "carters");
+                ui.checkbox(&mut v.valve_gear, "distribution");
+                ui.checkbox(&mut v.crank, "équipage mobile");
                 ui.checkbox(&mut v.ducts, "conduits");
                 ui.checkbox(&mut v.turbo, "turbo");
-                ui.checkbox(&mut v.details, "visserie et soudures");
+                ui.checkbox(&mut v.details, "visserie");
             });
             setting(ui, ic::POLYGON, "Finesse des formes", &mut p.detail, &def.detail, |ui, v| {
                 // Rebuilt when the slider is released, not at every step of the drag.
@@ -201,18 +330,6 @@ impl App {
                         *v = x;
                     }
                 }
-            });
-            setting(ui, ic::FIRE, "Incandescence", &mut p.glow, &def.glow, |ui, v| {
-                ui.checkbox(v, "corps noir à la température simulée");
-            });
-            setting(ui, ic::PAINT_BRUSH, "Métal nu", &mut p.metal, &def.metal, |ui, v| {
-                ui.checkbox(v, "aucune couleur de données (gaz, parois, flammes)");
-            });
-            setting(ui, ic::THERMOMETER, "Gaz coloré", &mut p.gas, &def.gas, |ui, v| {
-                ui.checkbox(v, "cylindres et intérieur des conduits (palette de la vue)");
-            });
-            setting(ui, ic::FLAME, "Fronts de flamme", &mut p.flame, &def.flame, |ui, v| {
-                ui.checkbox(v, "sphères autour des bougies (illustratif)");
             });
         });
 
@@ -254,7 +371,7 @@ impl App {
         if ui.button(format!("{}  Tout remettre par défaut", ic::ARROW_COUNTER_CLOCKWISE)).clicked() {
             *p = View3dPrefs { recent_hdri: std::mem::take(&mut p.recent_hdri), ..def };
         }
-        ui.small(RichText::new("Ces réglages ne changent que l'image, jamais la simulation. Coudes, visserie, soudures et teintes d'oxydation sont illustratifs ; longueurs, diamètres et volumes sont ceux de la simulation.").color(muted()));
+        ui.small(RichText::new("Ces réglages ne changent que l'image, jamais la simulation. Vitesses, températures, compositions, rayon de flamme, longueurs, diamètres et volumes viennent de la simulation ; coudes, visserie, teintes, opacités et turbulence visible sont illustratifs.").color(muted()));
 
         if let (Some(path), Some(v)) = (save_png, &mut self.view3d) {
             v.export_png(&path, &self.prefs.view3d);

@@ -19,6 +19,7 @@ const F_CUT: u32 = 1u;
 const F_TWO_SIDED: u32 = 2u;
 const F_GLASS: u32 = 4u;
 const F_PASS: u32 = 8u;
+const F_GAS: u32 = 16u;
 
 struct Node {
     bmin: vec3<f32>,
@@ -78,8 +79,11 @@ struct Params {
 struct Cell {
     base: vec4<f32>,
     emission: vec4<f32>,
+    gas: vec4<f32>,
+    glow: vec4<f32>,
 };
 @group(0) @binding(10) var<storage, read> cells: array<Cell>;
+@group(0) @binding(11) var<uniform> GAS: GasParams;
 
 var<private> rng: u32;
 
@@ -175,7 +179,7 @@ fn intersect_instance(ii: u32, ro: vec3<f32>, rd: vec3<f32>, h: ptr<function, Hi
             if (v < 0.0 || u + v > 1.0) {
                 continue;
             }
-            var t = dot(e2, q) * id;
+            let t = dot(e2, q) * id;
             if (t <= 1e-6 || t >= (*h).t) {
                 continue;
             }
@@ -188,22 +192,8 @@ fn intersect_instance(ii: u32, ro: vec3<f32>, rd: vec3<f32>, h: ptr<function, Hi
                 }
             }
             let front = det > 0.0;
-            var cap = false;
-            if (cut) {
-                if (dot(P.plane.xyz, p) + P.plane.w > 0.0) {
-                    continue;
-                }
-                if (!front) {
-                    // Entering the solid through the section: the visible surface is the cut face.
-                    let dn = dot(P.plane.xyz, rd);
-                    if (abs(dn) > 1e-9) {
-                        let tp = -(dot(P.plane.xyz, ro) + P.plane.w) / dn;
-                        if (tp > 1e-6 && tp < t) {
-                            t = tp;
-                            cap = true;
-                        }
-                    }
-                }
+            if (cut && dot(P.plane.xyz, p) + P.plane.w > 0.0) {
+                continue;
             }
             (*h).t = t;
             (*h).inst = ii;
@@ -211,7 +201,7 @@ fn intersect_instance(ii: u32, ro: vec3<f32>, rd: vec3<f32>, h: ptr<function, Hi
             (*h).u = u;
             (*h).v = v;
             (*h).front = front;
-            (*h).cap = cap;
+            (*h).cap = false;
             if (shadow) {
                 return;
             }
@@ -223,6 +213,8 @@ fn trace(ro: vec3<f32>, rd: vec3<f32>, tmax: f32, slice: u32, shadow: bool) -> H
     var h: Hit;
     h.t = tmax;
     h.inst = NONE;
+    // Nearest surface of the solids of the section, on the kept side.
+    var hc = h;
     let inv = safe_inv(rd);
     var stack: array<u32, 32>;
     var sp = 1u;
@@ -233,7 +225,7 @@ fn trace(ro: vec3<f32>, rd: vec3<f32>, tmax: f32, slice: u32, shadow: bool) -> H
         }
         sp -= 1u;
         let n = tlas[stack[sp]];
-        if (!box_hit(ro, inv, n.bmin, n.bmax, h.t)) {
+        if (!box_hit(ro, inv, n.bmin, n.bmax, max(h.t, hc.t))) {
             continue;
         }
         if (n.count == 0u) {
@@ -245,11 +237,33 @@ fn trace(ro: vec3<f32>, rd: vec3<f32>, tmax: f32, slice: u32, shadow: bool) -> H
             continue;
         }
         for (var k = 0u; k < n.count; k += 1u) {
-            intersect_instance(n.a + k, ro, rd, &h, shadow);
+            if (P.opts.y != 0u && (insts[n.a + k].flags & F_CUT) != 0u) {
+                intersect_instance(n.a + k, ro, rd, &hc, shadow);
+            } else {
+                intersect_instance(n.a + k, ro, rd, &h, shadow);
+            }
             if (shadow && h.inst != NONE) {
                 return h;
             }
+            if (shadow && hc.inst != NONE) {
+                return hc;
+            }
         }
+    }
+    if (hc.inst != NONE && !hc.front) {
+        // The first surface met on the kept side is left from inside: the ray entered the solid
+        // through the section, and what it sees is the cut face.
+        let dn = dot(P.plane.xyz, rd);
+        if (dn < -1e-9) {
+            let tp = -(dot(P.plane.xyz, ro) + P.plane.w) / dn;
+            if (tp > 1e-6 && tp < hc.t) {
+                hc.t = tp;
+                hc.cap = true;
+            }
+        }
+    }
+    if (hc.inst != NONE && hc.t < h.t) {
+        return hc;
     }
     return h;
 }
@@ -452,6 +466,20 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var passes = 0u;
     loop {
         let h = trace(ro, rd, INF, slice, false);
+        // Gas of the cylinders on the way.
+        for (var k = 0u; k < u32(GAS.c.y); k += 1u) {
+            let c = GAS.cyl[k];
+            var span = cyl_span(c, cyl_local(c, ro, 1.0), cyl_local(c, rd, 0.0));
+            span = vec2<f32>(max(span.x, 0.0), min(span.y, h.t));
+            if (GAS.d.x > 0.5 && P.opts.y != 0u) {
+                span = clip_plane(ro, rd, P.plane, span);
+            }
+            if (span.y > span.x) {
+                let m = cyl_march(k, ro, rd, span, rand());
+                radiance += thr * m.e;
+                thr *= m.t;
+            }
+        }
         if (h.inst == NONE) {
             if (direct && P.bg0.w > 0.5) {
                 radiance += thr * mix(P.bg0.rgb, P.bg1.rgb, 0.5 * (jy + 1.0));
@@ -504,6 +532,26 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let b = min(a + 1u, I.cell_first + I.cell_count - 1u);
             s.base = mix(cells[a].base.rgb, cells[b].base.rgb, fract(x));
             emission = mix(cells[a].emission.rgb, cells[b].emission.rgb, fract(x));
+            if ((I.flags & F_GAS) != 0u && h.front) {
+                // Tube axis: gradient of the cell coordinate over the triangle.
+                let e1 = geo[2u * tv.y].xyz - p0;
+                let e2 = geo[2u * tv.z].xyz - p0;
+                let c0 = geo[2u * tv.x].w;
+                let gn = cross(e1, e2);
+                let gr = cross(e2, gn) * (geo[2u * tv.y].w - c0) + cross(gn, e1) * (geo[2u * tv.z].w - c0);
+                let ax = select(vec3<f32>(0.0), normalize(gr), dot(gr, gr) > 1e-30);
+                let r = mix(I.clip_a.x, I.clip_a.y, clamp(c / f32(I.cell_count), 0.0, 1.0));
+                var reach = h.t;
+                if ((I.flags & F_CUT) != 0u && P.opts.y != 0u) {
+                    let vn = -dot(P.plane.xyz, rd);
+                    if (vn > 1e-5) {
+                        reach = min(reach, -(dot(P.plane.xyz, p) + P.plane.w) / vn);
+                    }
+                }
+                let m = duct_film(mix(cells[a].gas, cells[b].gas, fract(x)), mix(cells[a].glow.rgb, cells[b].glow.rgb, fract(x)), ns, -rd, ax, r, reach, p);
+                radiance += thr * m.e;
+                thr *= m.t;
+            }
         }
         if (h.cap) {
             // Cut face: flat, hatched at 45° every 7 mm in the plane.
@@ -511,7 +559,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             ns = ng;
             let tb = onb(P.plane.xyz);
             let k = fract((dot(p, tb[0]) + dot(p, tb[1])) / 0.007);
-            s.base = mix(vec3<f32>(0.62, 0.63, 0.65), s.base, 0.25) * select(1.0, 0.45, k < 0.14);
+            s.base = mix(vec3<f32>(0.62, 0.63, 0.65), s.base, 0.25) * select(1.0, 0.45, k < 0.14 && GAS.d.y > 0.5);
             s.metallic = 0.0;
             s.rough = 0.9;
         } else if (!h.front) {

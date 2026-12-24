@@ -17,6 +17,20 @@ pub struct Key {
     pub camera: Camera,
     /// Throttle opening commanded to the engine at that time, 0..1.
     pub throttle: f32,
+    /// Section plane at that time, when the shot moves it.
+    #[serde(default)]
+    pub cut: Option<CutKey>,
+}
+
+/// Place of the section plane in a keyframe.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CutKey {
+    /// Offset along the normal, m.
+    pub offset: f32,
+    /// Azimuth of a free plane, degrees.
+    pub yaw_deg: f32,
+    /// Elevation of a free plane, degrees.
+    pub pitch_deg: f32,
 }
 
 /// Output format and quality of an offline render.
@@ -94,6 +108,18 @@ fn catmull_rom(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, u: f32) -> Vec3 {
     lerp(b1, b2, t1, t2)
 }
 
+impl CutKey {
+    /// The plane of `cut`.
+    pub fn of(cut: &crate::scene::SectionCut) -> CutKey {
+        CutKey { offset: cut.offset, yaw_deg: cut.yaw_deg, pitch_deg: cut.pitch_deg }
+    }
+
+    /// Moves the plane of `cut` here.
+    pub fn apply(&self, cut: &mut crate::scene::SectionCut) {
+        (cut.offset, cut.yaw_deg, cut.pitch_deg) = (self.offset, self.yaw_deg, self.pitch_deg);
+    }
+}
+
 impl Shot {
     /// Film length, s (time of the last key).
     pub fn duration(&self) -> f32 {
@@ -146,6 +172,20 @@ impl Shot {
         })
     }
 
+    /// Section plane at film time `t` (linear between keys that both have one).
+    pub fn cut_at(&self, t: f32) -> Option<CutKey> {
+        let (i, u) = self.locate(t)?;
+        let a = self.keys[i].cut;
+        let b = self.keys.get(i + 1).and_then(|k| k.cut);
+        match (a, b) {
+            (Some(a), Some(b)) => {
+                let lin = |x: f32, y: f32| x + (y - x) * u;
+                Some(CutKey { offset: lin(a.offset, b.offset), yaw_deg: lin(a.yaw_deg, b.yaw_deg), pitch_deg: lin(a.pitch_deg, b.pitch_deg) })
+            }
+            (a, b) => a.or(b),
+        }
+    }
+
     /// Throttle at film time `t` (linear between keys).
     pub fn throttle_at(&self, t: f32) -> Option<f32> {
         let (i, u) = self.locate(t)?;
@@ -162,7 +202,18 @@ mod tests {
     use super::*;
 
     fn key(t: f32, x: f32, throttle: f32) -> Key {
-        Key { t, camera: Camera { position: Vec3::new(x, 1.0, 0.5), target: Vec3::ZERO, focal_mm: 35.0 + x, f_number: 0.0, focus: 0.0 }, throttle }
+        Key { t, camera: Camera { position: Vec3::new(x, 1.0, 0.5), target: Vec3::ZERO, focal_mm: 35.0 + x, f_number: 0.0, focus: 0.0 }, throttle, cut: None }
+    }
+
+    #[test]
+    fn section_plane_moves_between_the_keys_that_set_it() {
+        let c = |offset| Some(CutKey { offset, yaw_deg: 0.0, pitch_deg: 10.0 });
+        let mut s = Shot { keys: vec![key(0.0, 0.0, 0.0), key(1.0, 1.0, 1.0), key(2.0, 2.0, 1.0)], ..Default::default() };
+        assert_eq!(s.cut_at(0.5), None);
+        s.keys[0].cut = c(0.0);
+        s.keys[1].cut = c(0.1);
+        assert!((s.cut_at(0.5).unwrap().offset - 0.05).abs() < 1e-6);
+        assert_eq!(s.cut_at(1.5), c(0.1));
     }
 
     #[test]

@@ -4,6 +4,7 @@ use crate::camera::Camera;
 use crate::env::exposure_scale;
 use crate::gpu::{EnvTexture, Gpu, HDR_FORMAT, Output, Tonemap};
 use crate::mesh::Mesh;
+use crate::particles::{FlowPaths, Particles};
 use crate::scene::{Frame, Instance, flags};
 use glam::Mat3;
 
@@ -87,6 +88,8 @@ impl GpuInstance {
             cc[2] = first as f32;
             cc[3] = n as f32;
         }
+        // Without a clip its slot carries the bore radii of a duct wall.
+        let ca = if i.clip.is_none() { [i.bore[0], i.bore[1], i.cells.map_or(0.0, |c| c.1 as f32), 0.0] } else { ca };
         GpuInstance {
             model: i.transform.to_cols_array_2d(),
             normal: [n.x_axis.extend(0.0).to_array(), n.y_axis.extend(0.0).to_array(), n.z_axis.extend(0.0).to_array()],
@@ -137,6 +140,9 @@ pub struct RasterRenderer {
     cap: wgpu::RenderPipeline,
     transparent: wgpu::RenderPipeline,
     background: wgpu::RenderPipeline,
+    /// Gas in the cylinders, one box each.
+    gas: wgpu::RenderPipeline,
+    gas_buf: wgpu::Buffer,
     layout: wgpu::BindGroupLayout,
     tonemap: Tonemap,
     globals: wgpu::Buffer,
@@ -147,6 +153,7 @@ pub struct RasterRenderer {
     instances: Option<wgpu::Buffer>,
     instance_cap: usize,
     cells: Option<(wgpu::Buffer, usize)>,
+    particles: Particles,
     env: Option<EnvTexture>,
     targets: Option<Targets>,
 }
@@ -155,7 +162,7 @@ impl RasterRenderer {
     /// Builds the pipelines.
     pub fn new(gpu: &Gpu) -> RasterRenderer {
         let d = &gpu.device;
-        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("raster"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/raster.wgsl").into()) });
+        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("raster"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shaders/gas.wgsl"), include_str!("shaders/raster.wgsl")).into()) });
         let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("raster globals"),
             entries: &[
@@ -176,6 +183,12 @@ impl RasterRenderer {
                     binding: 3,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
                     count: None,
                 },
             ],
@@ -249,6 +262,25 @@ impl RasterRenderer {
             multiview: None,
             cache: None,
         });
+        // Drawn by the far sides of the boxes, so that it also works from inside; the shader puts the
+        // depth at the entry of the gas.
+        let gas = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("raster gas"),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_gas"), buffers: &[], compilation_options: Default::default() },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_gas"),
+                targets: &[Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Front), ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: false, depth_compare: wgpu::CompareFunction::Less, stencil: Default::default(), bias: Default::default() }),
+            multisample: wgpu::MultisampleState { count: MSAA, ..Default::default() },
+            multiview: None,
+            cache: None,
+        });
+        let gas_buf = d.create_buffer(&wgpu::BufferDescriptor { label: Some("gases"), size: std::mem::size_of::<crate::gas::GasFrame>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let globals = d.create_buffer(&wgpu::BufferDescriptor { label: Some("raster globals"), size: std::mem::size_of::<Globals>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         RasterRenderer {
             opaque,
@@ -256,6 +288,8 @@ impl RasterRenderer {
             cap,
             transparent,
             background,
+            gas,
+            gas_buf,
             layout,
             tonemap: Tonemap::new(gpu),
             globals,
@@ -265,6 +299,7 @@ impl RasterRenderer {
             instances: None,
             instance_cap: 0,
             cells: None,
+            particles: Particles::new(gpu, HDR_FORMAT, Some(DEPTH), MSAA),
             env: None,
             targets: None,
         }
@@ -287,6 +322,11 @@ impl RasterRenderer {
         use wgpu::util::DeviceExt;
         self.vertices = Some(gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("raster vertices"), contents: bytemuck::cast_slice(&verts), usage: wgpu::BufferUsages::VERTEX }));
         self.indices = Some(gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("raster indices"), contents: bytemuck::cast_slice(&idx), usage: wgpu::BufferUsages::INDEX }));
+    }
+
+    /// Sets the ducts the particles run through (after a rebuild).
+    pub fn set_flow_paths(&mut self, gpu: &Gpu, paths: &FlowPaths) {
+        self.particles.set_paths(gpu, paths);
     }
 
     /// Sets the environment lighting.
@@ -385,6 +425,7 @@ impl RasterRenderer {
             gpu.queue.write_buffer(inst_buf, 0, bytemuck::cast_slice(&data));
         }
         crate::gpu::upload_cells(gpu, &mut self.cells, &frame.cells);
+        gpu.queue.write_buffer(&self.gas_buf, 0, bytemuck::bytes_of(&frame.gas));
         let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("raster globals"),
             layout: &self.layout,
@@ -393,10 +434,13 @@ impl RasterRenderer {
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&env.view) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&env.sampler) },
                 wgpu::BindGroupEntry { binding: 3, resource: self.cells.as_ref().unwrap().0.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: self.gas_buf.as_entire_binding() },
             ],
         });
         let t = self.targets.as_ref().unwrap();
         let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("raster") });
+        self.particles.advance(gpu, &mut enc, &frame.flow, &frame.gas, &frame.particles);
+        let particles = self.particles.view(gpu, vp, camera.position, frame.plane, size[1] as f32);
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("raster"),
@@ -432,6 +476,13 @@ impl RasterRenderer {
                     if count > 0 {
                         pass.draw_indexed(first..first + count, base, k as u32..k as u32 + 1);
                     }
+                }
+                if frame.gas.cylinders() > 0 {
+                    pass.set_pipeline(&self.gas);
+                    pass.draw(0..36, 0..frame.gas.cylinders());
+                }
+                if let Some(b) = &particles {
+                    self.particles.draw(&mut pass, b);
                 }
             }
         }

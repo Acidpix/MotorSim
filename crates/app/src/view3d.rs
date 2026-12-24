@@ -7,7 +7,7 @@ use render3d::env::{EnvMap, EnvPreset, ev100_for_illuminance};
 use render3d::gpu::{EnvTexture, Gpu, Output};
 use render3d::scene::{EngineScene, Palette, SceneOptions, Section};
 use render3d::parts::Detail;
-use render3d::{Background, MeshData, PathTracer, RasterRenderer, RenderSettings, TraceSettings, Visible};
+use render3d::{Background, GasOptions, Look, ParticleOptions, SectionCut, MeshData, PathTracer, RasterRenderer, RenderSettings, TraceSettings, Visible};
 use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -40,8 +40,19 @@ pub struct View3dPrefs {
     pub gas: bool,
     /// Flame fronts.
     pub flame: bool,
-    /// Bare metals: no data colour at all (gas, walls, flame), only the incandescence of hot walls.
+    /// Former switch of the bare-metal look, read from older files (see [`View3dPrefs::migrate`]).
+    #[serde(skip_serializing)]
     pub metal: bool,
+    /// Colours: black bodies only, natural, or data.
+    pub look: Look,
+    /// Section plane.
+    pub cut: SectionCut,
+    /// Handle of the section plane drawn in the view.
+    pub cut_handle: bool,
+    /// Gases.
+    pub medium: GasOptions,
+    /// Particles.
+    pub particles: ParticleOptions,
     /// Lens focal length, mm.
     pub focal_mm: f32,
     /// Photorealistic rendering (path tracing) instead of the real-time view.
@@ -83,6 +94,11 @@ impl Default for View3dPrefs {
             gas: true,
             flame: true,
             metal: false,
+            look: Look::Realistic,
+            cut: SectionCut::default(),
+            cut_handle: true,
+            medium: GasOptions::default(),
+            particles: ParticleOptions::default(),
             focal_mm: 50.0,
             path_traced: false,
             max_spp: 1024,
@@ -107,6 +123,13 @@ impl View3dPrefs {
         }
         let preset = if self.hdri.is_none() { self.env.exposure_bias() } else { 0.0 };
         ev100_for_illuminance(env_lux * self.env_intensity) - preset - self.ev_bias
+    }
+
+    /// Converts the settings of older files.
+    pub fn migrate(&mut self) {
+        if std::mem::take(&mut self.metal) {
+            self.look = Look::BlackBody;
+        }
     }
 
     /// Chooses a built-in environment, with the background that suits it.
@@ -139,10 +162,14 @@ impl View3dPrefs {
         SceneOptions {
             section: self.section,
             camera,
-            gas: self.gas && !self.metal,
-            wall_colors: wall_colors && !self.metal,
+            cut: self.cut,
+            look: self.look,
+            medium: self.medium,
+            particles: self.particles,
+            gas: self.gas,
+            wall_colors,
             glow: self.glow,
-            flame: self.flame && !self.metal,
+            flame: self.flame,
             visible: self.visible,
             reference_luminance: 0.6 * 1.2 * 2f32.powf(self.ev100(env_lux)),
         }
@@ -219,6 +246,12 @@ pub struct View3d {
     pub export_msg: Option<String>,
     /// Camera imposed for the next image (shot preview) instead of the orbit.
     pub override_camera: Option<Camera>,
+    /// Section plane imposed for the next image (shot preview).
+    pub override_cut: Option<render3d::cinema::CutKey>,
+    /// Offset of the section plane set by dragging its handle, for the caller to store.
+    pub dragged_cut: Option<f32>,
+    /// The handle is being dragged.
+    dragging_cut: bool,
 }
 
 impl View3d {
@@ -246,6 +279,9 @@ impl View3d {
             progress: None,
             export_msg: None,
             override_camera: None,
+            override_cut: None,
+            dragged_cut: None,
+            dragging_cut: false,
         }
     }
 
@@ -295,6 +331,7 @@ impl View3d {
             match rx.try_recv() {
                 Ok(b) => {
                     self.raster.set_meshes(&self.gpu, &b.scene.meshes);
+                    self.raster.set_flow_paths(&self.gpu, &b.scene.flow_paths());
                     let same_engine = self.scene.as_ref().is_some_and(|s| s.scene.geometry == b.scene.geometry);
                     self.scene = Some(b);
                     self.scene_gen += 1;
@@ -356,7 +393,7 @@ impl View3d {
             self.framed = true;
         }
         self.orbit.focal_mm = prefs.focal_mm;
-        if resp.dragged_by(egui::PointerButton::Primary) {
+        if resp.dragged_by(egui::PointerButton::Primary) && !self.dragging_cut {
             let d = resp.drag_delta();
             self.orbit.rotate(d.x, d.y);
         }
@@ -370,11 +407,16 @@ impl View3d {
                 self.orbit.zoom(scroll / 50.0);
             }
         }
-        if resp.double_clicked() {
+        if resp.double_clicked() && self.dragged_cut.is_none() {
             self.framed = false;
         }
         let cam = self.override_camera.take().unwrap_or(Camera { f_number: prefs.f_number, ..self.orbit.camera() });
-        let opts = prefs.scene_options(cam.position, self.env_lux, wall_colors);
+        let mut opts = prefs.scene_options(cam.position, self.env_lux, wall_colors);
+        if let Some(c) = self.override_cut.take() {
+            c.apply(&mut opts.cut);
+        }
+        // The handle first: it takes the drag from the camera.
+        let handle = (prefs.cut_handle && prefs.section.is_cut()).then(|| cut_handle(ui, rect, scene, &opts, &cam, snap.focus, &mut self.dragging_cut, &mut self.dragged_cut)).flatten();
         let palette = AppPalette(color_by);
         let settings = prefs.render_settings(self.env_lux);
         let ppp = ui.ctx().pixels_per_point();
@@ -405,7 +447,8 @@ impl View3d {
             for v in [cam.position.x, cam.position.y, cam.position.z, cam.target.x, cam.target.y, cam.target.z, cam.focal_mm, cam.f_number, settings.ev100, settings.env_yaw] {
                 v.to_bits().hash(&mut h);
             }
-            (snap.time.to_bits(), snap.theta.to_bits(), size, prefs.bounces, prefs.section, prefs.glow, prefs.flame, wall_colors, color_by as u8, prefs.visible, prefs.gas, prefs.metal).hash(&mut h);
+            (snap.time.to_bits(), snap.theta.to_bits(), size, prefs.bounces, prefs.section, prefs.glow, prefs.flame, wall_colors, color_by as u8).hash(&mut h);
+            (prefs.visible, prefs.gas, prefs.look, format!("{:?}{:?}", opts.cut, prefs.medium)).hash(&mut h);
             (prefs.background_blur.to_bits(), settings.env_intensity.to_bits(), format!("{:?}", prefs.background)).hash(&mut h);
             let key = h.finish() | 1;
             let changed = key != t.key;
@@ -443,6 +486,13 @@ impl View3d {
             }
         };
         ui.painter().image(tid, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+        if let Some((p, q, hot)) = handle {
+            let c = if hot { Color32::from_rgb(255, 190, 70) } else { Color32::from_rgba_unmultiplied(255, 190, 70, 170) };
+            let painter = ui.painter().with_clip_rect(rect);
+            painter.arrow(p, q - p, egui::Stroke::new(2.0_f32, c));
+            painter.arrow(p, p - q, egui::Stroke::new(2.0_f32, c));
+            painter.circle(p, 7.0, c, egui::Stroke::new(1.5_f32, Color32::from_black_alpha(160)));
+        }
         if let Some((n, target)) = self.progress {
             let hint = if !prefs.freeze && n < 4 { "  ·  figer l'instant pour affiner" } else { "" };
             ui.painter().text(
@@ -454,6 +504,43 @@ impl View3d {
             );
         }
     }
+}
+
+/// Handle of the section plane: a dot on the plane with an arrow along its normal. Dragging it moves
+/// the plane, a double click puts it back. Returns the screen points and whether it is hovered.
+#[allow(clippy::too_many_arguments)]
+fn cut_handle(ui: &egui::Ui, rect: egui::Rect, scene: &EngineScene, opts: &SceneOptions, cam: &Camera, focus: usize, dragging: &mut bool, moved: &mut Option<f32>) -> Option<(egui::Pos2, egui::Pos2, bool)> {
+    let vp = cam.projection(rect.width() / rect.height().max(1.0)) * cam.view();
+    let screen = |p: render3d::glam::Vec3| {
+        let c = vp * p.extend(1.0);
+        (c.w > 1e-4).then(|| egui::pos2(rect.min.x + (c.x / c.w * 0.5 + 0.5) * rect.width(), rect.min.y + (0.5 - c.y / c.w * 0.5) * rect.height()))
+    };
+    let (n, o) = scene.section_reference(opts.section, &opts.cut, focus);
+    // Beside the engine, where nothing hides it.
+    let (lo, hi) = scene.core_bounds();
+    let lift = if n.z.abs() > 0.9 { render3d::glam::Vec3::X * (0.5 * (hi.x - lo.x) + 0.04) } else { render3d::glam::Vec3::Z * (hi.z - o.z + 0.04) };
+    let at = o + lift + n * opts.cut.offset;
+    let len = 0.05f32;
+    let (p, q) = (screen(at)?, screen(at + n * len)?);
+    let axis = q - p;
+    let (pos, down, released, double) = ui.input(|i| (i.pointer.interact_pos(), i.pointer.primary_down(), i.pointer.any_released(), i.pointer.button_double_clicked(egui::PointerButton::Primary)));
+    let hover = pos.is_some_and(|x| rect.contains(x) && x.distance(p) < 14.0);
+    if hover && ui.input(|i| i.pointer.primary_pressed()) {
+        *dragging = true;
+    }
+    if released || !down {
+        *dragging = false;
+    }
+    if hover && double {
+        *moved = Some(0.0);
+    } else if *dragging && axis.length_sq() > 4.0 {
+        let d = ui.input(|i| i.pointer.delta());
+        let step = len * (d.x * axis.x + d.y * axis.y) / axis.length_sq();
+        if step != 0.0 {
+            *moved = Some((opts.cut.offset + step).clamp(-1.0, 1.0));
+        }
+    }
+    Some((p, q, hover || *dragging))
 }
 
 impl Drop for View3d {
@@ -483,5 +570,9 @@ mod tests {
         let old: View3dPrefs = serde_json::from_str(r#"{"section":"XRay","env":"DarkCell","ev_comp":2.0,"focal_mm":85.0,"gas":false}"#).unwrap();
         assert_eq!((old.section, old.env, old.focal_mm, old.gas), (Section::XRay, EnvPreset::DarkCell, 85.0, false));
         assert_eq!((old.ev_bias, old.detail, old.visible), (0.0, 1.0, Visible::default()));
+        // The former bare-metal switch becomes the black-body look.
+        let mut metal: View3dPrefs = serde_json::from_str(r#"{"metal":true}"#).unwrap();
+        metal.migrate();
+        assert_eq!((metal.look, metal.metal), (Look::BlackBody, false));
     }
 }

@@ -15,7 +15,7 @@ use egui_phosphor::regular as ic;
 use crate::theme::{accent, accent2, bg, good, line, muted, soft, strong, text, warn};
 use crate::ui_kit::{dial, fig, icon_button, instrument, legend_chip, row, row_with, section, text_button};
 use crate::view2d::{self, ColorBy};
-use render3d::scene::Section;
+use render3d::scene::{Look, Section};
 use crate::{App, plots};
 
 const RPM: f64 = 60.0 / TAU;
@@ -337,12 +337,19 @@ impl App {
                             let end = self.prefs.shot.duration();
                             self.cinema_t = t.min(end);
                             v.override_camera = self.prefs.shot.camera_at(self.cinema_t);
+                            v.override_cut = self.prefs.shot.cut_at(self.cinema_t);
                             if t >= end {
                                 self.cinema_play = None;
                             }
                             ui.ctx().request_repaint();
                         }
-                        v.show(ui, &self.prefs.view3d, geom, snap, opts.color_by, opts.wall_temperatures)
+                        v.show(ui, &self.prefs.view3d, geom, snap, opts.color_by, opts.wall_temperatures);
+                        if let Some(x) = v.dragged_cut.take() {
+                            self.prefs.view3d.cut.offset = x;
+                            if !ui.input(|i| i.pointer.primary_down()) {
+                                let _ = self.prefs.save();
+                            }
+                        }
                     }
                     (None, Some(rs)) => {
                         let mut v = crate::view3d::View3d::new(rs);
@@ -364,7 +371,9 @@ impl App {
         if self.view_kind == ViewKind::Scene3d {
             crate::layout::round_corners(ui.painter(), view_rect, 8.0);
         }
-        if !matches!(self.view_kind, ViewKind::All | ViewKind::Ducts) {
+        // Not where the 3D tool row needs the place.
+        let room = self.view_kind != ViewKind::Scene3d || view_rect.width() > 640.0;
+        if room && !matches!(self.view_kind, ViewKind::All | ViewKind::Ducts) {
             let c = &self.cfg;
             let n = c.cylinders.len();
             let valves = if c.two_stroke.is_some() { 0 } else { c.layout.valves.len() * n };
@@ -376,7 +385,7 @@ impl App {
         }
         if self.view_kind == ViewKind::Scene3d {
             // 3D options: a compact tool row in the top-left corner of the view.
-            let row_rect = egui::Rect::from_min_size(view_rect.min + egui::vec2(8.0, 8.0), egui::vec2(8.0 * 40.0 + 40.0, 40.0));
+            let row_rect = egui::Rect::from_min_size(view_rect.min + egui::vec2(8.0, 8.0), egui::vec2(11.0 * 40.0 + 40.0, 40.0));
             ui.scope_builder(egui::UiBuilder::new().max_rect(row_rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
                 egui::Frame::new().fill(crate::theme::raised().gamma_multiply(0.7)).corner_radius(crate::theme::CARD_RADIUS).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
@@ -386,6 +395,8 @@ impl App {
                         (Section::Closed, ic::CUBE, "Moteur fermé"),
                         (Section::Longitudinal, ic::SCISSORS, "Coupe longitudinale (la moitié tournée vers la caméra est retirée)"),
                         (Section::Transverse, ic::SQUARE_HALF, "Coupe transversale par le cylindre suivi"),
+                        (Section::Horizontal, ic::SQUARE_HALF_BOTTOM, "Coupe horizontale sous le plan de joint"),
+                        (Section::Free, ic::ANGLE, "Coupe libre (angles dans Paramètres, Rendu 3D ; glisser la poignée orange pour la déplacer)"),
                         (Section::XRay, ic::CUBE_TRANSPARENT, "Carters transparents (rayons X ; verre en rendu photoréaliste)"),
                     ] {
                         if icon_button(ui, icon, tip, p.section == sec).clicked() {
@@ -396,8 +407,11 @@ impl App {
                     if icon_button(ui, ic::SUN, "Incandescence des parois chaudes (corps noir à la température simulée)", p.glow).clicked() {
                         p.glow = !p.glow;
                     }
-                    if icon_button(ui, ic::FLAME, "Fronts de flamme", p.flame).clicked() {
-                        p.flame = !p.flame;
+                    if icon_button(ui, ic::DOTS_NINE, "Particules portées par l'écoulement simulé", p.particles.on).clicked() {
+                        p.particles.on = !p.particles.on;
+                    }
+                    if icon_button(ui, ic::PIPE, "Conduits transparents : le gaz se voit à l'intérieur", p.cut.clear_ducts).clicked() {
+                        p.cut.clear_ducts = !p.cut.clear_ducts;
                     }
                     ui.separator();
                     if icon_button(ui, ic::SPARKLE, "Rendu photoréaliste (path tracing, s'affine image après image)", p.path_traced).clicked() {
@@ -423,9 +437,10 @@ impl App {
                     (ViewKind::All, ic::SQUARES_FOUR, "Toutes les vues"),
                 ];
                 let in_3d = self.view_kind == ViewKind::Scene3d;
-                let metal = in_3d && self.prefs.view3d.metal;
+                // In 3D the data colours are one of three looks.
+                let metal = in_3d && self.prefs.view3d.look != Look::Data;
                 let mut leave_metal = false;
-                let w = tools.len() as f32 * 40.0 + 4.0 * 40.0 + if in_3d { 105.0 } else { 30.0 };
+                let w = tools.len() as f32 * 40.0 + 4.0 * 40.0 + if in_3d { 210.0 } else { 30.0 };
                 ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
                 egui::Frame::new().fill(crate::theme::raised().gamma_multiply(0.6)).corner_radius(crate::theme::CARD_RADIUS).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
@@ -456,14 +471,19 @@ impl App {
                     }
                     if in_3d {
                         ui.separator();
-                        if text_button(ui, "Métal", "Aucune couleur de données : métaux nus (tubes, pistons, culasse). Les parois chaudes rougeoient à leur température simulée.", metal).clicked() {
-                            self.prefs.view3d.metal = !metal;
-                            let _ = self.prefs.save();
+                        for (look, label, tip) in [
+                            (Look::Realistic, "Réaliste", "Matériaux naturels, gaz, flammes et particules"),
+                            (Look::BlackBody, "Corps noir", "Aucune couleur de données ni voile : métaux nus. Seul brille ce qui est chaud, à sa température simulée."),
+                        ] {
+                            if text_button(ui, label, tip, self.prefs.view3d.look == look).clicked() {
+                                self.prefs.view3d.look = look;
+                                let _ = self.prefs.save();
+                            }
                         }
                     }
                 });
                 if leave_metal && metal {
-                    self.prefs.view3d.metal = false;
+                    self.prefs.view3d.look = Look::Data;
                     let _ = self.prefs.save();
                 }
             });
@@ -481,13 +501,15 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(view_cam.is_some(), egui::Button::new(format!("{} Ajouter la vue actuelle", ic::CAMERA_PLUS)))
-                .on_hover_text("Ajoute une image clé avec la caméra de la vue 3D, deux secondes après la dernière")
+                .on_hover_text("Ajoute une image clé avec la caméra et le plan de coupe de la vue 3D, deux secondes après la dernière")
                 .clicked()
                 && let Some(cam) = view_cam
             {
                 let shot = &mut self.prefs.shot;
                 let t = shot.keys.last().map(|k| k.t + 2.0).unwrap_or(0.0);
-                shot.keys.push(Key { t, camera: cam, throttle: self.throttle as f32 });
+                let v = &self.prefs.view3d;
+                let cut = v.section.is_cut().then(|| render3d::cinema::CutKey::of(&v.cut));
+                shot.keys.push(Key { t, camera: cam, throttle: self.throttle as f32, cut });
             }
             let playing = self.cinema_play.is_some();
             let label = if playing { format!("{} Pause", ic::PAUSE) } else { format!("{} Aperçu", ic::PLAY) };
@@ -555,6 +577,8 @@ impl App {
         });
         if let (Some(i), Some(cam)) = (replace, view_cam) {
             self.prefs.shot.keys[i].camera = cam;
+            let v = &self.prefs.view3d;
+            self.prefs.shot.keys[i].cut = v.section.is_cut().then(|| render3d::cinema::CutKey::of(&v.cut));
         }
         if let Some(i) = remove {
             self.prefs.shot.keys.remove(i);

@@ -2190,6 +2190,36 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
 - **Correction** : une bougie sur l'arête d'un toit à deux pentes était dessinée inclinée ; elle suit l'axe de
   l'alésage.
 
+### 34.9 F3 — coupe libre, apparence, gaz et particules (réalisé)
+
+- **Apparence** (`scene::Look`), une seule parmi trois :
+  - *Corps noir seul* : métaux nus. Seule lumière émise : Planck à la température simulée (parois, et gaz brûlé à
+    travers une petite émissivité). Un test vérifie qu'un moteur froid n'émet rien et ne prend aucune couleur de
+    la palette.
+  - *Réaliste* : gaz, flammes et particules d'aspect naturel.
+  - *Données* : palette des vues 2D. L'ancien réglage « Métal » est converti en *Corps noir seul*.
+- **Coupe** (`scene::SectionCut`) : longitudinale, transversale par un cylindre choisi, horizontale ou libre (deux
+  angles) ; décalage, côté retiré, pièces coupées, hachures. Une poignée orange la déplace dans la vue. Les images
+  clés de la cinématique enregistrent le plan, qui est interpolé pendant le film.
+- **Conduits transparents** : verre clair, pour voir le gaz circuler.
+- **Gaz** (`shaders/gas.wgsl`, commun aux deux moteurs de rendu) :
+  - Cylindres : marche de rayon entre couronne et toit. Masse volumique, richesse, fraction brûlée, températures
+    et rayon de flamme sont simulés. Plissement du front, lueur bleue, voiles et opacités sont illustratifs [S].
+  - Diesel : panaches depuis l'injecteur, élargis selon la fraction brûlée [S].
+  - Conduits : corde d'un tube droit devant la paroi intérieure, état de la maille.
+- **Particules** (`particles.rs`) : jusqu'à 500 000, déplacées par un compute shader.
+  - Conduits : vitesse 1D simulée, profil turbulent en puissance 1/7, position le long de l'axe.
+  - Cylindres : positions relatives à l'espace entre piston et toit ; jets aux soupapes selon la vitesse simulée
+    dans le conduit ; rouleau et mélange illustratifs [S].
+  - L'horloge est le temps simulé : arrêt en pause, retour en cas de reflux (tests).
+  - Au-delà d'un demi-conduit par image, seule la statistique de l'écoulement est montrée : passer au ralenti.
+  - Transparence sans tri : les traînées sont faibles et l'ordre se voit peu [S].
+  - Coût mesuré : environ 0,1 à 0,2 ms pour 100 000 particules (RTX 3080, 1280 × 800). Vue temps réel seulement
+    à ce stade.
+- **Correction du path tracer** : une face de coupe apparaissait quand un impact arrière lointain était testé avant
+  l'impact avant proche ; les tubes ouverts semblaient pleins. La première surface du côté conservé décide
+  maintenant, quel que soit l'ordre de parcours (test).
+
 ## 35. Passe d'optimisation de la simulation
 
 Mesures sur Ryzen 5 5600X (6 cœurs, 12 fils) : µs par pas interne, meilleur de trois, exemple `realtime`.

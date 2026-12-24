@@ -25,8 +25,11 @@ struct Globals {
 struct Cell {
     base: vec4<f32>,
     emission: vec4<f32>,
+    gas: vec4<f32>,
+    glow: vec4<f32>,
 };
 @group(0) @binding(3) var<storage, read> cells: array<Cell>;
+@group(0) @binding(4) var<uniform> GAS: GasParams;
 
 struct VIn {
     @location(0) pos: vec3<f32>,
@@ -118,12 +121,16 @@ fn fs_main(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32
     let v = normalize(g.camera.xyz - i.world);
     var base = i.base.rgb;
     var emission = i.emission.rgb;
+    var gas = vec4<f32>(0.0);
+    var glow = vec3<f32>(0.0);
     if (i.clip_c.w > 0.5) {
         let x = clamp(i.coord - 0.5, 0.0, i.clip_c.w - 1.0);
         let a = u32(i.clip_c.z + 0.5) + u32(x);
         let b = min(a + 1u, u32(i.clip_c.z + i.clip_c.w - 0.5));
         base = mix(cells[a].base.rgb, cells[b].base.rgb, fract(x));
         emission = mix(cells[a].emission.rgb, cells[b].emission.rgb, fract(x));
+        gas = mix(cells[a].gas, cells[b].gas, fract(x));
+        glow = mix(cells[a].glow.rgb, cells[b].glow.rgb, fract(x));
     }
     var metallic = i.mat.x;
     var rough = i.mat.y;
@@ -133,7 +140,7 @@ fn fs_main(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32
             n = normalize(g.plane.xyz);
             let h = fract((i.clip.x + i.clip.y) / 10.0);
             base = mix(vec3<f32>(0.62, 0.63, 0.65), base, 0.25);
-            if (h < 0.14) {
+            if (h < 0.14 && GAS.d.y > 0.5) {
                 base = base * 0.45;
             }
             metallic = 0.0;
@@ -152,7 +159,27 @@ fn fs_main(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32
     // Diffuse light: the environment blurred to about 64 × 32 texels keeps the direction of the
     // main lights (an approximation of the cosine-weighted irradiance).
     let diff = base * (1.0 - metallic) * env(n, max(top - 4.0, 0.0));
-    let color = diff + spec + emission;
+    var color = diff + spec + emission;
+    if ((flags & 8u) != 0u && front) {
+        // Inside of a duct, through its gas. Axis of the tube: the direction along the surface in
+        // which the cell coordinate grows.
+        let px = dpdx(i.world);
+        let py = dpdy(i.world);
+        let gn = cross(px, py);
+        let grad = cross(py, gn) * dpdx(i.coord) + cross(gn, px) * dpdy(i.coord);
+        let ax = select(vec3<f32>(0.0), normalize(grad), dot(grad, grad) > 1e-20);
+        let r = mix(i.clip_a.x, i.clip_a.y, clamp(i.coord / max(i.clip_a.z, 1.0), 0.0, 1.0));
+        var reach = length(g.camera.xyz - i.world);
+        if (cut) {
+            // Up to the section plane.
+            let vn = dot(g.plane.xyz, v);
+            if (vn > 1e-5) {
+                reach = min(reach, -(dot(g.plane.xyz, i.world) + g.plane.w) / vn);
+            }
+        }
+        let m = duct_film(gas, glow, n, v, ax, r, reach, i.world);
+        color = color * m.t + m.e;
+    }
     var alpha = i.base.a;
     if ((flags & 4u) != 0u) {
         // Ghost housing: rim-lit, nearly clear face-on.
@@ -195,4 +222,67 @@ fn fs_background(i: BgOut) -> @location(0) vec4<f32> {
     let p = g.inv_view_proj * vec4<f32>(i.ndc, 1.0, 1.0);
     let d = normalize(p.xyz / p.w - g.camera.xyz);
     return vec4<f32>(env(d, g.bg1.w * max(g.params.w - 3.0, 0.0)), 1.0);
+}
+
+// Gas of a cylinder: the box around the bore, from the crown to the roof.
+struct GasOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) world: vec3<f32>,
+    @location(1) @interpolate(flat) k: u32,
+};
+
+@vertex
+fn vs_gas(@builtin(vertex_index) v: u32, @builtin(instance_index) k: u32) -> GasOut {
+    // Two triangles per face, counter-clockwise from outside.
+    let face = v / 6u;
+    let c = array<vec2<f32>, 6>(vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0))[v % 6u];
+    let ax = face % 3u;
+    let far = f32(face / 3u);
+    var q = vec3<f32>(c.x, c.y, far);
+    if (far < 0.5) {
+        q = vec3<f32>(c.y, c.x, far);
+    }
+    if (ax == 1u) {
+        q = q.zxy;
+    } else if (ax == 2u) {
+        q = q.yzx;
+    }
+    let cy = GAS.cyl[k];
+    let r = cy.dims.x;
+    let local = vec3<f32>(mix(-r, r, q.x), mix(-r, r, q.y), mix(cy.dims.y, cy.dims.z + 1e-3, q.z));
+    // Rows of a rigid transform (possibly mirrored): the inverse is the transpose.
+    let d = local - vec3<f32>(cy.w0.w, cy.w1.w, cy.w2.w);
+    let world = cy.w0.xyz * d.x + cy.w1.xyz * d.y + cy.w2.xyz * d.z;
+    var o: GasOut;
+    o.pos = g.view_proj * vec4<f32>(world, 1.0);
+    o.world = world;
+    o.k = k;
+    return o;
+}
+
+struct GasPixel {
+    @location(0) color: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+};
+
+@fragment
+fn fs_gas(i: GasOut) -> GasPixel {
+    var o: GasPixel;
+    let rd = normalize(i.world - g.camera.xyz);
+    let c = GAS.cyl[i.k];
+    var span = cyl_span(c, cyl_local(c, g.camera.xyz, 1.0), cyl_local(c, rd, 0.0));
+    span.x = max(span.x, 0.0);
+    if (GAS.d.x > 0.5 && g.params.x > 0.5) {
+        span = clip_plane(g.camera.xyz, rd, g.plane, span);
+    }
+    if (span.y <= span.x) {
+        discard;
+    }
+    // Interleaved gradient noise (J. Jimenez, SIGGRAPH 2014) hides the steps.
+    let j = fract(52.9829189 * fract(dot(i.pos.xy, vec2<f32>(0.06711056, 0.00583715))));
+    let m = cyl_march(i.k, g.camera.xyz, rd, span, j);
+    o.color = vec4<f32>(m.e, 1.0 - m.t);
+    let p = g.view_proj * vec4<f32>(g.camera.xyz + rd * (span.x + 2e-4), 1.0);
+    o.depth = clamp(p.z / p.w, 0.0, 1.0);
+    return o;
 }

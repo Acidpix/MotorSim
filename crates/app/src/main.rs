@@ -61,7 +61,11 @@ impl Prefs {
     fn load() -> Self {
         Self::path()
             .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|s| serde_json::from_str(&s).ok())
+            .and_then(|s| serde_json::from_str::<Self>(&s).ok())
+            .map(|mut p| {
+                p.view3d.migrate();
+                p
+            })
             .unwrap_or_default()
     }
 
@@ -577,7 +581,7 @@ impl App {
                 self.send(ModelCommand::HoldSpeed(Some(rpm * std::f64::consts::TAU / 60.0)));
             }
             if std::env::var_os("MOTORSIM_SHOT_METAL").is_some() {
-                self.prefs.view3d.metal = true;
+                self.prefs.view3d.look = render3d::Look::BlackBody;
             }
             if std::env::var_os("MOTORSIM_SHOT_BENCH").is_some() {
                 self.bench = Some(Bench::start(self.cfg.clone(), vec![2000.0, 3500.0, 5000.0, 6500.0], false));

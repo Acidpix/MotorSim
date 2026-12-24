@@ -203,6 +203,8 @@ pub struct EngineGeometry {
     /// Lift laws of the intake and exhaust valves, m, sampled evenly over one cycle from the
     /// firing TDC (empty without valves).
     pub lift_curves: [Vec<f64>; 2],
+    /// Compression ignition: burns as fuel jets instead of a spreading flame.
+    pub diesel: bool,
     /// Air-cooled engine (finned barrels and heads).
     pub air_cooled: bool,
     /// Silencers: perforated sections of pipes.
@@ -261,6 +263,12 @@ pub struct CylinderSample {
     pub burned_fraction: f64,
     /// Flame radius around each plug, m.
     pub flame_radius: f64,
+    /// Mean density of the charge, kg/m³.
+    pub density: f64,
+    /// Fuel-vapour mass fraction of the unburned zone (of the whole charge outside combustion).
+    pub y_fuel: f64,
+    /// Burned-gas mass fraction of the whole charge, residuals included.
+    pub y_burned: f64,
 }
 
 /// Gas state of one pipe cell.
@@ -470,6 +478,7 @@ impl Engine {
                 })
                 .unwrap_or_default(),
             lift_curves: if cfg.layout.valves.is_empty() { Default::default() } else { [il, el].map(|law| (0..240).map(|i| law.lift(self.cycle_angle() * i as f64 / 240.0)).collect()) },
+            diesel: cfg.combustion == super::config::CombustionKind::Diesel,
             air_cooled: matches!(cfg.cooling.cooling, Cooling::Air(_)),
             cylinders: cfg.cylinders.iter().map(|c| CylinderGeom { firing_angle: c.firing_angle, bank: c.bank, axial: c.axial }).collect(),
             bank_angle: match cfg.arrangement {
@@ -486,6 +495,9 @@ impl Engine {
     pub fn cylinder_sample(&self, c: usize) -> CylinderSample {
         let th = self.cylinder_thermo(c);
         let local = self.local_theta(c);
+        let st = self.cylinder_state(c);
+        let (mu, mb): (f64, f64) = (st.mu.iter().sum(), st.mb.iter().sum());
+        let m = (mu + mb).max(1e-12);
         CylinderSample {
             angle_atdc_deg: self.angle_deg_pub(local),
             piston_from_tdc: self.cfg.kin.distance_from_tdc(local),
@@ -496,6 +508,9 @@ impl Engine {
             burning: self.cylinder_zone_mode(c) == ZoneMode::Two,
             burned_fraction: self.burned_fraction(c),
             flame_radius: self.flame_radius_of(c),
+            density: m / self.cfg.kin.volume(local).max(1e-9),
+            y_fuel: if mu > 0.0 { st.mu[1] / mu } else { 0.0 },
+            y_burned: (st.mu[2] + st.mb[2]) / m,
         }
     }
 

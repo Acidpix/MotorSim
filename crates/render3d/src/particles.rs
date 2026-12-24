@@ -1,0 +1,350 @@
+//! GPU particles carried by the simulated gas flow: a compute pass moves them, a draw pass shows
+//! them as short trails. Their clock is the simulated time, so they slow down, stop and flow back
+//! with the simulation.
+
+use crate::blackbody::emission_rgb;
+use crate::gas::{GasFrame, MAX_CYLINDERS};
+use crate::gpu::Gpu;
+use crate::route::{Layout, arc_fractions};
+use glam::{Mat4, Vec3, Vec4};
+use serde::{Deserialize, Serialize};
+use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot, LinkGeom};
+
+/// Most particles.
+pub const MAX_PARTICLES: u32 = 500_000;
+const NODES: usize = 32;
+
+/// Appearance of the particles.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ParticleOptions {
+    /// Shown.
+    pub on: bool,
+    /// Number, up to [`MAX_PARTICLES`].
+    pub count: u32,
+    /// Radius, mm.
+    pub size_mm: f32,
+    /// Life, crank revolutions.
+    pub life: f32,
+    /// Turbulent mixing (1 normal) **[S]**.
+    pub turbulence: f32,
+    /// Trail length, as a fraction of the way done in one image.
+    pub trail: f32,
+    /// In the cylinders.
+    pub cylinders: bool,
+    /// In the ducts.
+    pub ducts: bool,
+}
+
+impl Default for ParticleOptions {
+    fn default() -> Self {
+        ParticleOptions { on: true, count: 100_000, size_mm: 0.45, life: 6.0, turbulence: 1.0, trail: 1.0, cylinders: true, ducts: true }
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Pipe {
+    info: [f32; 4],
+    size: [f32; 4],
+}
+
+/// Fixed places of the flow: centre lines of the ducts and valves.
+#[derive(Debug, Clone, Default)]
+pub struct FlowPaths {
+    pipes: Vec<Pipe>,
+    /// Centre and radius, then frame normal, at `NODES` places per pipe.
+    nodes: Vec<[[f32; 4]; 2]>,
+    /// Geometry pipe of each entry of `pipes`.
+    source: Vec<usize>,
+    valves: [f32; 4],
+}
+
+impl FlowPaths {
+    /// Reads the placed ducts.
+    pub fn new(g: &EngineGeometry, layout: &Layout) -> FlowPaths {
+        let mut f = FlowPaths::default();
+        let mean = |ex: bool| {
+            let v: Vec<_> = g.valves.iter().filter(|v| v.exhaust == ex).collect();
+            let n = v.len().max(1) as f64;
+            [(v.iter().map(|v| v.x).sum::<f64>() / n) as f32, (v.iter().map(|v| v.y).sum::<f64>() / n) as f32]
+        };
+        let (i, e) = (mean(false), mean(true));
+        f.valves = [i[0], i[1], e[0], e[1]];
+        let mut cell = 0usize;
+        let mut acc = 0.0f32;
+        for (k, p) in layout.pipes.iter().enumerate() {
+            let n = g.pipes[k].n_cells.max(1);
+            if let Some(p) = p.as_ref().filter(|p| p.path.len() > 1) {
+                let len = crate::route::length(&p.path).max(1e-3);
+                let s = arc_fractions(&p.path);
+                let first = f.nodes.len();
+                let mut normal = (p.path[1] - p.path[0]).normalize_or(Vec3::Z).any_orthonormal_vector();
+                for i in 0..NODES {
+                    let x = i as f32 / (NODES - 1) as f32;
+                    let j = s.partition_point(|&v| v < x).clamp(1, s.len() - 1);
+                    let t = ((x - s[j - 1]) / (s[j] - s[j - 1]).max(1e-9)).clamp(0.0, 1.0);
+                    let c = p.path[j - 1].lerp(p.path[j], t);
+                    let ax = (p.path[j] - p.path[j - 1]).normalize_or(Vec3::Z);
+                    normal = (normal - ax * normal.dot(ax)).normalize_or(ax.any_orthonormal_vector());
+                    let r = 0.5 * (p.d[0] + (p.d[1] - p.d[0]) * x);
+                    f.nodes.push([c.extend(r).to_array(), normal.extend(0.0).to_array()]);
+                }
+                // Share by inner surface: thin pipes stay readable next to the big ones.
+                acc += len * 0.5 * (p.d[0] + p.d[1]);
+                f.pipes.push(Pipe { info: [first as f32, cell as f32, n as f32, acc], size: [len, 0.0, 0.0, 0.0] });
+                f.source.push(k);
+            }
+            cell += n;
+        }
+        for p in &mut f.pipes {
+            p.info[3] /= acc.max(1e-9);
+        }
+        f
+    }
+}
+
+/// Flow at an instant.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FlowFrame {
+    /// Simulated time, s.
+    pub time: f64,
+    /// Crank speed, rad/s.
+    pub omega: f32,
+    /// Velocity, temperature, fuel and burned fractions of every pipe cell.
+    pub cells: Vec<[f32; 4]>,
+    /// Per cylinder: speed in through the intake, out through the exhaust (m/s), crank speed.
+    pub cylinders: Vec<[f32; 4]>,
+    /// The section plane also cuts the ducts.
+    pub ducts_cut: bool,
+}
+
+impl FlowFrame {
+    /// Reads a snapshot.
+    pub fn new(g: &EngineGeometry, s: &EngineSnapshot, ducts_cut: bool) -> FlowFrame {
+        let mut cells = Vec::new();
+        for (k, p) in g.pipes.iter().enumerate() {
+            let n = p.n_cells.max(1);
+            let src = s.pipes.get(k).map(|v| v.as_slice()).unwrap_or(&[]);
+            for i in 0..n {
+                cells.push(match src.get((i * src.len() / n).min(src.len().saturating_sub(1))) {
+                    Some(c) => [c.u as f32, c.t as f32, c.y_fuel as f32, c.y_burned as f32].map(|v| if v.is_finite() { v } else { 0.0 }),
+                    None => [0.0, 300.0, 0.0, 0.0],
+                });
+            }
+        }
+        let mut cylinders = vec![[0.0f32, 0.0, s.omega as f32, 0.0]; g.cylinders.len()];
+        for l in &g.links {
+            if let LinkGeom::Valves { cylinder, exhaust, port: (p, right) } = l
+                && let (Some(c), Some(v)) = (cylinders.get_mut(*cylinder), s.pipes.get(*p))
+                && let Some(cell) = if *right { v.last() } else { v.first() }
+            {
+                let into = if *right { cell.u } else { -cell.u } as f32;
+                if into.is_finite() {
+                    if *exhaust { c[1] = -into } else { c[0] = into }
+                }
+            }
+        }
+        FlowFrame { time: s.time, omega: s.omega as f32, cells, cylinders, ducts_cut }
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct FlowUniform {
+    a: [f32; 4],
+    b: [f32; 4],
+    c: [f32; 4],
+    d: [f32; 4],
+    valves: [f32; 4],
+    cyl: [[f32; 4]; MAX_CYLINDERS],
+    body: [[f32; 4]; 72],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct ViewUniform {
+    view_proj: [[f32; 4]; 4],
+    camera: [f32; 4],
+    plane: [f32; 4],
+    opts: [f32; 4],
+}
+
+/// The particle system.
+pub struct Particles {
+    step: wgpu::ComputePipeline,
+    step_layout: wgpu::BindGroupLayout,
+    draw: wgpu::RenderPipeline,
+    draw_layout: wgpu::BindGroupLayout,
+    flow: wgpu::Buffer,
+    view: wgpu::Buffer,
+    gas: wgpu::Buffer,
+    parts: Option<(wgpu::Buffer, u32)>,
+    nodes: Option<wgpu::Buffer>,
+    pipes: Option<wgpu::Buffer>,
+    cells: Option<(wgpu::Buffer, usize)>,
+    paths: FlowPaths,
+    body: [[f32; 4]; 72],
+    time: Option<f64>,
+    count: u32,
+    steps: u32,
+}
+
+impl Particles {
+    /// Builds the pipelines for a colour target `format` with depth `depth` and `samples` samples.
+    pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, depth: Option<wgpu::TextureFormat>, samples: u32) -> Particles {
+        let d = &gpu.device;
+        let module = |label: &str, src: &str| d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(src.into()) });
+        let step_m = module("particle step", concat!(include_str!("shaders/gas.wgsl"), include_str!("shaders/particles.wgsl"), include_str!("shaders/particles_step.wgsl")));
+        let draw_m = module("particle draw", concat!(include_str!("shaders/particles.wgsl"), include_str!("shaders/particles_draw.wgsl")));
+        let entry = |binding: u32, visibility: wgpu::ShaderStages, ty: wgpu::BufferBindingType| wgpu::BindGroupLayoutEntry { binding, visibility, ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None }, count: None };
+        let (uni, ro, rw) = (wgpu::BufferBindingType::Uniform, wgpu::BufferBindingType::Storage { read_only: true }, wgpu::BufferBindingType::Storage { read_only: false });
+        let c = wgpu::ShaderStages::COMPUTE;
+        let vf = wgpu::ShaderStages::VERTEX_FRAGMENT;
+        let step_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("particle step"), entries: &[entry(0, c, uni), entry(1, c, rw), entry(2, c, ro), entry(3, c, ro), entry(4, c, ro), entry(5, c, uni)] });
+        let draw_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("particle draw"), entries: &[entry(0, vf, uni), entry(1, wgpu::ShaderStages::VERTEX, ro), entry(2, vf, uni)] });
+        let layout = |l: &wgpu::BindGroupLayout| d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("particles"), bind_group_layouts: &[l], push_constant_ranges: &[] });
+        let step = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("particle step"), layout: Some(&layout(&step_layout)), module: &step_m, entry_point: Some("step"), compilation_options: Default::default(), cache: None });
+        let draw = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("particle draw"),
+            layout: Some(&layout(&draw_layout)),
+            vertex: wgpu::VertexState { module: &draw_m, entry_point: Some("vs"), buffers: &[], compilation_options: Default::default() },
+            fragment: Some(wgpu::FragmentState {
+                module: &draw_m,
+                entry_point: Some("fs"),
+                targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: depth.map(|format| wgpu::DepthStencilState { format, depth_write_enabled: false, depth_compare: wgpu::CompareFunction::Less, stencil: Default::default(), bias: Default::default() }),
+            multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
+            multiview: None,
+            cache: None,
+        });
+        let buffer = |label: &str, size: usize| d.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: size as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let body = std::array::from_fn(|i| { let e = emission_rgb(500.0 + 50.0 * i as f64, 1.0); [e[0], e[1], e[2], 0.0] });
+        Particles {
+            step,
+            step_layout,
+            draw,
+            draw_layout,
+            flow: buffer("particle flow", std::mem::size_of::<FlowUniform>()),
+            view: buffer("particle view", std::mem::size_of::<ViewUniform>()),
+            gas: buffer("particle gases", std::mem::size_of::<GasFrame>()),
+            parts: None,
+            nodes: None,
+            pipes: None,
+            cells: None,
+            paths: FlowPaths::default(),
+            body,
+            time: None,
+            count: 0,
+            steps: 0,
+        }
+    }
+
+    /// Sets the ducts (after a rebuild); the particles start afresh.
+    pub fn set_paths(&mut self, gpu: &Gpu, paths: &FlowPaths) {
+        use wgpu::util::DeviceExt;
+        let buf = |label: &str, bytes: &[u8]| gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: if bytes.is_empty() { &[0; 64] } else { bytes }, usage: wgpu::BufferUsages::STORAGE });
+        self.nodes = Some(buf("particle nodes", bytemuck::cast_slice(&paths.nodes)));
+        self.pipes = Some(buf("particle pipes", bytemuck::cast_slice(&paths.pipes)));
+        self.paths = paths.clone();
+        self.time = None;
+    }
+
+    /// Moves the particles to the instant of `flow`.
+    pub fn advance(&mut self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder, flow: &FlowFrame, gas: &GasFrame, o: &ParticleOptions) {
+        self.count = if o.on && (o.cylinders || o.ducts) { o.count.min(MAX_PARTICLES) } else { 0 };
+        let (Some(nodes), Some(pipes)) = (&self.nodes, &self.pipes) else {
+            self.count = 0;
+            return;
+        };
+        if self.count == 0 {
+            self.time = None;
+            return;
+        }
+        if self.parts.as_ref().is_none_or(|p| p.1 < self.count) {
+            let b = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("particles"), size: self.count as u64 * 64, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
+            self.parts = Some((b, self.count));
+            self.time = None;
+        }
+        // Going back in time or jumping ahead starts afresh.
+        let dt = self.time.map(|t| flow.time - t).filter(|dt| (0.0..0.2).contains(dt));
+        self.steps = if dt.is_some() { self.steps.wrapping_add(1).clamp(1, 1 << 22) } else { 0 };
+        let dt = dt.unwrap_or(0.0) as f32;
+        self.time = Some(flow.time);
+        let bytes: &[u8] = if flow.cells.is_empty() { &[0; 16] } else { bytemuck::cast_slice(&flow.cells) };
+        if self.cells.as_ref().is_none_or(|c| c.1 < bytes.len()) {
+            let cap = bytes.len().next_power_of_two();
+            self.cells = Some((gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("particle cells"), size: cap as u64, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }), cap));
+        }
+        let cells = &self.cells.as_ref().unwrap().0;
+        gpu.queue.write_buffer(cells, 0, bytes);
+        gpu.queue.write_buffer(&self.gas, 0, bytemuck::bytes_of(gas));
+        let share = match (o.cylinders && gas.cylinders() > 0, o.ducts && !self.paths.pipes.is_empty()) {
+            (true, true) => 0.35,
+            (true, false) => 2.0,
+            _ => 0.0,
+        };
+        // A revolution, or a tenth of a second for a stopped engine.
+        let rev = if flow.omega.abs() > 1.0 { std::f32::consts::TAU / flow.omega.abs() } else { 0.1 };
+        let mut cyl = [[0.0; 4]; MAX_CYLINDERS];
+        for (a, b) in cyl.iter_mut().zip(&flow.cylinders) {
+            *a = *b;
+        }
+        let u = FlowUniform {
+            a: [dt, self.steps as f32, self.count as f32, if o.ducts { self.paths.pipes.len() as f32 } else { 0.0 }],
+            b: [share, o.turbulence.max(0.0), o.life.max(0.1) * rev, o.size_mm.clamp(0.05, 5.0) * 1e-3],
+            c: [gas.a[0], gas.a[1], gas.a[2], 0.5 * gas.b[2]],
+            d: [dt * o.trail.max(0.0), 0.03 * o.trail.max(0.0), gas.b[3], gas.c[2]],
+            valves: self.paths.valves,
+            cyl,
+            body: self.body,
+        };
+        gpu.queue.write_buffer(&self.flow, 0, bytemuck::bytes_of(&u));
+        let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("particle step"),
+            layout: &self.step_layout,
+            entries: &[&self.flow, &self.parts.as_ref().unwrap().0, nodes, pipes, cells, &self.gas].into_iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect::<Vec<_>>(),
+        });
+        // Paused: positions still follow a moved piston or a changed option.
+        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("particle step"), timestamp_writes: None });
+        pass.set_pipeline(&self.step);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.dispatch_workgroups(self.count.div_ceil(64), 1, 1);
+    }
+
+    /// Prepares the drawing for a camera; `None` when there is nothing to draw.
+    pub fn view(&self, gpu: &Gpu, view_proj: Mat4, camera: Vec3, plane: Option<Vec4>, height: f32) -> Option<wgpu::BindGroup> {
+        let parts = &self.parts.as_ref().filter(|_| self.count > 0)?.0;
+        let v = ViewUniform { view_proj: view_proj.to_cols_array_2d(), camera: camera.extend(1.0).to_array(), plane: plane.unwrap_or(Vec4::ZERO).to_array(), opts: [f32::from(plane.is_some()), 0.0, height, 0.0] };
+        gpu.queue.write_buffer(&self.view, 0, bytemuck::bytes_of(&v));
+        Some(gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("particle draw"),
+            layout: &self.draw_layout,
+            entries: &[&self.flow, parts, &self.view].into_iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect::<Vec<_>>(),
+        }))
+    }
+
+    /// Draws them in a pass of the target given to [`Particles::new`].
+    pub fn draw(&self, pass: &mut wgpu::RenderPass, bind: &wgpu::BindGroup) {
+        pass.set_pipeline(&self.draw);
+        pass.set_bind_group(0, bind, &[]);
+        pass.draw(0..6, 0..self.count);
+    }
+
+    /// Places in the ducts or cylinders and world positions with temperatures (tests).
+    #[cfg(test)]
+    pub(crate) fn read(&self, gpu: &Gpu) -> Vec<[[f32; 4]; 4]> {
+        let Some((b, _)) = &self.parts else { return Vec::new() };
+        let size = self.count as u64 * 64;
+        let out = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("particle readback"), size, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        enc.copy_buffer_to_buffer(b, 0, &out, 0, size);
+        gpu.queue.submit([enc.finish()]);
+        out.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+        gpu.device.poll(wgpu::PollType::Wait).expect("poll");
+        bytemuck::cast_slice(&out.slice(..).get_mapped_range()).to_vec()
+    }
+}
