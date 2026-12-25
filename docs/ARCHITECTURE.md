@@ -2000,6 +2000,11 @@ ces conduits feraient des sous-pas avec des faces de jonction figées.
   automatique). La boîte automatique est dans l'interface : elle lit la télémétrie et envoie le rapport.
   Page ↑ / Page ↓ ou gâchettes hautes de la manette : rapport supérieur / inférieur. Après une
   reconstruction, le véhicule reste, au point mort ; le frein et le banc sont relâchés.
+- **Regroupements** (25/12/2026) : dans l'Accueil, « Moteur », « Charge du moteur » et « Conditions » partagent une
+  carte, « Données en temps réel » (ouvert par défaut) et « Banc » une autre ; « Configuration » prend toute la
+  hauteur à droite. L'espace Configuration montre, à droite de la planche, la vue moteur et la fiche « Moteur » :
+  la fiche suit chaque réglage aussitôt, la vue après « Appliquer » pour les réglages à reconstruction. Dans une
+  carte étroite, seul l'onglet ouvert garde son nom et la barre de la vue passe sur deux lignes.
 - **Simulation** : cadrans, thermique et cylindres empilés à droite ; données en temps réel sous la vue et la
   charge, avec la vitesse du véhicule quand il y en a un.
 - **Barre de commande** : boutons colorés avec leur nom, démarreur allumé tant qu'il entraîne le moteur ; le
@@ -2014,7 +2019,9 @@ ces conduits feraient des sous-pas avec des faces de jonction figées.
   « . » pas de 1°, N un cycle, Origine début de cycle, M coupure. Montée et descente du papillon en %/s,
   retour automatique optionnel au relâchement.
 - Manette (`gilrs`) : gâchette droite analogique pour le papillon, avec zone morte et courbe de réponse
-  (exposant) ; boutons assignables (A démarreur, Y contact, Start pause, B un cycle par défaut).
+  (exposant) ; boutons assignables (A démarreur, Y contact, Start pause, B un cycle par défaut). Axe au choix :
+  gâchettes, ou sticks poussés vers le haut. Le papillon suit l'axe et se referme au relâchement ; au repos, le
+  curseur et le clavier gardent la main. Avec plusieurs manettes, la dernière utilisée commande.
 - Panneau « Commandes » : assignation « appuyez sur une touche » ; profil sauvegardé dans `controls.toml`.
 - Les touches sont ignorées pendant la saisie dans un champ de texte.
 

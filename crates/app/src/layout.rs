@@ -274,15 +274,20 @@ impl Workspace {
                 (
                     0.71,
                     Row(&[
-                        (0.175, Col(&[(0.4, Card(&[Pane::EngineSheet, Pane::Conditions])), (0.6, Card(&[Pane::Instruments]))])),
+                        (0.175, Col(&[(0.44, Card(&[Pane::EngineSheet, Pane::Load, Pane::Conditions])), (0.56, Card(&[Pane::Instruments]))])),
                         (0.415, Card(&[Pane::View])),
                         (0.18, Col(&[(0.5, Card(&[Pane::HeadTop])), (0.5, Card(&[Pane::Timing]))])),
-                        (0.23, Col(&[(0.52, Card(&[Pane::ConfigMenu])), (0.48, Card(&[Pane::Load]))])),
+                        (0.23, Card(&[Pane::ConfigMenu])),
                     ]),
                 ),
-                (0.29, Row(&[(0.42, Card(&[Pane::DuctsWaves])), (0.32, Card(&[Pane::BenchSummary])), (0.26, Card(&[Pane::RealTime]))])),
+                (0.29, Row(&[(0.55, Card(&[Pane::DuctsWaves])), (0.45, Card(&[Pane::RealTime, Pane::BenchSummary]))])),
             ]),
-            Workspace::Config => Row(&[(0.27, Card(&[Pane::ConfigMenu])), (0.73, Card(&[Pane::Blueprint]))]),
+            // The engine stays in sight beside the sheet: the effect of each change shows at once.
+            Workspace::Config => Row(&[
+                (0.23, Card(&[Pane::ConfigMenu])),
+                (0.47, Card(&[Pane::Blueprint])),
+                (0.3, Col(&[(0.6, Card(&[Pane::View])), (0.4, Card(&[Pane::EngineSheet]))])),
+            ]),
             Workspace::Ecu => Row(&[
                 (0.72, Col(&[(0.66, Card(&[Pane::EcuMaps])), (0.34, Card(&[Pane::EcuHistory]))])),
                 (0.28, Col(&[(0.62, Card(&[Pane::EcuControl])), (0.38, Card(&[Pane::EcuTools, Pane::Load]))])),
@@ -383,13 +388,19 @@ impl App {
         let title = Rect::from_min_size(rect.min, vec2(rect.width(), TITLE_H));
         let p = ui.painter_at(title);
         let mut x = title.min.x + 12.0;
+        let name = |pane: &Pane, c| p.layout_no_wrap(pane.title().into(), strong(13.5), c);
+        // In a narrow card only the open tab keeps its name, so that every tab stays within reach.
+        let full: f32 = panes.iter().map(|q| 42.0 + name(q, muted()).size().x).sum();
+        let compact = panes.len() > 1 && full > title.width() - 12.0;
         for (i, pane) in panes.iter().enumerate() {
             let active = i == sel;
-            let gt = p.layout_no_wrap(pane.title().into(), strong(13.5), if active { text() } else { muted() });
-            let w = 24.0 + gt.size().x;
+            let gt = name(pane, if active { text() } else { muted() });
+            let named = active || !compact;
+            let w = if named { 24.0 + gt.size().x } else { 16.0 };
             let r = Rect::from_min_size(pos2(x, title.min.y), vec2(w, TITLE_H));
             if panes.len() > 1 {
                 let resp = ui.interact(r.expand2(vec2(6.0, 0.0)), id.with(("tab", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                let resp = if named { resp } else { resp.on_hover_text(pane.title()) };
                 if resp.hovered() && !active {
                     p.rect_filled(r.expand2(vec2(6.0, -4.0)), theme::BUTTON_RADIUS as f32, raised());
                 }
@@ -402,7 +413,9 @@ impl App {
                 }
             }
             p.text(pos2(x + 8.0, r.center().y), Align2::CENTER_CENTER, pane.icon(), egui::FontId::proportional(15.0), if active { accent() } else { muted() });
-            p.galley(pos2(x + 24.0, r.center().y - gt.size().y / 2.0), gt, text());
+            if named {
+                p.galley(pos2(x + 24.0, r.center().y - gt.size().y / 2.0), gt, text());
+            }
             x += w + 18.0;
         }
         ui.painter().line_segment([pos2(rect.min.x + 1.0, title.max.y), pos2(rect.max.x - 1.0, title.max.y)], Stroke::new(1.0_f32, line()));

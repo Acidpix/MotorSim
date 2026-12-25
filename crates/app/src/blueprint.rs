@@ -1658,10 +1658,10 @@ fn architecture(sh: &Sheet) {
         }
     }
     if n > 1 {
-        sh.text(vx, -108.0, Align2::CENTER_TOP, tf!("vilebrequin : {}", "crankshaft: {}", sh.val("engine.crank")), &["engine.crank"], 10.5);
+        sh.text(vx, -134.0, Align2::CENTER_TOP, tf!("vilebrequin : {}", "crankshaft: {}", sh.val("engine.crank")), &["engine.crank"], 10.5);
     }
     if n == 2 {
-        sh.text(vx, -121.0, Align2::CENTER_TOP, tf!("calage {}", "phase {}", sh.val("crank.2")), &["crank.2"], 10.5);
+        sh.text(vx, -147.0, Align2::CENTER_TOP, tf!("calage {}", "phase {}", sh.val("crank.2")), &["crank.2"], 10.5);
     }
     let (gx, gw, gy) = (30.0f32, 185.0f32, -66.0f32);
     sh.poly(&[[gx, gy], [gx + gw, gy]], false, &[]);

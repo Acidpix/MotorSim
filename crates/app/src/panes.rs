@@ -337,7 +337,10 @@ impl App {
     fn pane_view(&mut self, ui: &mut egui::Ui) {
         let full = ui.available_rect_before_wrap();
         // Toolbar at the bottom centre, information block at the top left (reference mock-up).
-        let bar_h = 44.0;
+        // Ten icons, plus the looks in 3D; two rows when the card is too narrow.
+        let bar_w = 10.0 * 40.0 + if self.view_kind == ViewKind::Scene3d { 210.0 } else { 30.0 };
+        let narrow = full.width() < bar_w;
+        let bar_h = if narrow { 80.0 } else { 44.0 };
         let view_rect = egui::Rect::from_min_max(full.min, egui::pos2(full.max.x, full.max.y - bar_h));
         let bar_rect = egui::Rect::from_min_max(egui::pos2(full.min.x, full.max.y - bar_h), full.max);
         let mut focus = None;
@@ -394,7 +397,7 @@ impl App {
             crate::layout::round_corners(ui.painter(), view_rect, 8.0);
         }
         // Not where the 3D tool row needs the place.
-        let room = self.view_kind != ViewKind::Scene3d || view_rect.width() > 720.0;
+        let room = view_rect.width() > if self.view_kind == ViewKind::Scene3d { 720.0 } else { 440.0 };
         if room && !matches!(self.view_kind, ViewKind::All | ViewKind::Ducts) {
             let c = &self.cfg;
             let n = c.cylinders.len();
@@ -407,9 +410,10 @@ impl App {
         if self.view_kind == ViewKind::Scene3d {
             // 3D options: a compact tool row in the top-left corner of the view.
             let row_rect = egui::Rect::from_min_size(view_rect.min + egui::vec2(8.0, 8.0), egui::vec2(14.0 * 40.0 + 40.0, 40.0));
+            let two_rows = view_rect.width() < row_rect.width() + 16.0;
             ui.scope_builder(egui::UiBuilder::new().max_rect(row_rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-                egui::Frame::new().fill(crate::theme::raised().gamma_multiply(0.7)).corner_radius(crate::theme::CARD_RADIUS).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
+                egui::Frame::new().fill(crate::theme::raised().gamma_multiply(0.7)).corner_radius(crate::theme::CARD_RADIUS).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
                     let p = &mut self.prefs.view3d;
                     let before = p.clone();
                     for (sec, icon, tip) in [
@@ -432,7 +436,11 @@ impl App {
                     {
                         p.cut.removed = v.opposite_side(&p.cut);
                     }
-                    ui.separator();
+                    if two_rows {
+                        ui.end_row();
+                    } else {
+                        ui.separator();
+                    }
                     if icon_button(ui, ic::SUN, t!("Incandescence des parois chaudes (corps noir à la température simulée)", "Incandescence of hot walls (black body at the simulated temperature)"), p.glow).clicked() {
                         p.glow = !p.glow;
                     }
@@ -458,11 +466,12 @@ impl App {
                     if *p != before {
                         let _ = self.prefs.save();
                     }
-                });
+                }));
             });
         }
         ui.scope_builder(egui::UiBuilder::new().max_rect(bar_rect), |ui| {
-            ui.horizontal_centered(|ui| {
+            let align = if narrow { egui::Align::Min } else { egui::Align::Center };
+            ui.with_layout(egui::Layout::left_to_right(align), |ui| {
                 let tools = [
                     (ViewKind::Cross, "2D", t!("Vue 2D : coupe du cylindre", "2D view: section of the cylinder")),
                     (ViewKind::Scene3d, "3D", t!("Vue 3D (glisser : tourner, clic droit : déplacer, molette : zoom, double clic : recadrer)", "3D view (drag: orbit, right click: pan, wheel: zoom, double click: frame)")),
@@ -475,16 +484,21 @@ impl App {
                 // In 3D the data colours are one of three looks.
                 let metal = in_3d && self.prefs.view3d.look != Look::Data;
                 let mut leave_metal = false;
-                let w = tools.len() as f32 * 40.0 + 4.0 * 40.0 + if in_3d { 210.0 } else { 30.0 };
+                // Widest row.
+                let w = if !narrow { bar_w } else if in_3d { 4.0 * 40.0 + 210.0 } else { 6.0 * 40.0 + 8.0 };
                 ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
-                egui::Frame::new().fill(crate::theme::raised().gamma_multiply(0.6)).corner_radius(crate::theme::CARD_RADIUS).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
+                egui::Frame::new().fill(crate::theme::raised().gamma_multiply(0.6)).corner_radius(crate::theme::CARD_RADIUS).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
                     for (k, icon, tip) in tools {
                         if icon_button(ui, icon, tip, self.view_kind == k).clicked() {
                             self.view_kind = k;
                         }
                     }
-                    ui.separator();
+                    if narrow {
+                        ui.end_row();
+                    } else {
+                        ui.separator();
+                    }
                     for (cb, icon, tip) in [
                         (ColorBy::Temperature, ic::THERMOMETER, t!("Gaz colorés par la température", "Gas coloured by temperature")),
                         (ColorBy::Pressure, ic::GAUGE, t!("Gaz colorés par la pression", "Gas coloured by pressure")),
@@ -516,7 +530,7 @@ impl App {
                             }
                         }
                     }
-                });
+                }));
                 if leave_metal && metal {
                     self.prefs.view3d.look = Look::Data;
                     let _ = self.prefs.save();
@@ -1286,12 +1300,20 @@ impl App {
         );
         section(ui, t!("Gâchette de la manette", "Gamepad trigger"));
         egui::ComboBox::from_label(t!("axe", "axis"))
-            .selected_text(b.pad_axis.clone())
+            .selected_text(pad_axis_label(&b.pad_axis))
             .show_ui(ui, |ui| {
                 for ax in ["RightZ", "LeftZ", "RightStickY", "LeftStickY"] {
-                    ui.selectable_value(&mut b.pad_axis, ax.to_string(), ax);
+                    ui.selectable_value(&mut b.pad_axis, ax.to_string(), pad_axis_label(ax));
                 }
             });
+        if pad.is_some() {
+            let raw = self.input.pad_raw;
+            ui.add(
+                egui::ProgressBar::new(raw.clamp(0.0, 1.0) as f32)
+                    .desired_width(200.0)
+                    .text(tf!("position lue : {} %", "position read: {} %", fig(raw * 100.0, 3, 0))),
+            );
+        }
         ui.add(egui::Slider::new(&mut b.dead_zone, 0.0..=0.4).text(t!("zone morte", "dead zone")));
         ui.add(egui::Slider::new(&mut b.curve, 0.3..=4.0).text(t!("courbe (exposant)", "curve (exponent)")));
         ui.horizontal(|ui| {
@@ -1308,6 +1330,16 @@ impl App {
             }
         });
         let _ = PAD_HINT;
+    }
+}
+
+/// Label of a throttle axis (gilrs axis name).
+fn pad_axis_label(axis: &str) -> &'static str {
+    match axis {
+        "LeftZ" => t!("gâchette gauche", "left trigger"),
+        "LeftStickY" => t!("stick gauche (vers le haut)", "left stick (up)"),
+        "RightStickY" => t!("stick droit (vers le haut)", "right stick (up)"),
+        _ => t!("gâchette droite", "right trigger"),
     }
 }
 
