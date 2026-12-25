@@ -102,6 +102,8 @@ pub struct DuctRuntime {
     pub throttle: f64,
     /// Opening left by the idle stop when the throttle is released, 0..1.
     pub idle: f64,
+    /// The throttle plates stay wide open: the pedal of a diesel sets the injected quantity only.
+    pub plate_open: bool,
     /// Cumulative lump masses that entered through the open ends and the fuel system, kg.
     pub boundary_mass: Composition,
     /// Cumulative energy that entered through the open ends and the fuel system, J.
@@ -468,6 +470,7 @@ impl DuctRuntime {
             mouths,
             throttle: 1.0,
             idle: 0.0,
+            plate_open: false,
             boundary_mass: [0.0; 3],
             boundary_energy: 0.0,
             flames: vec![PipeFlame::default(); n_pipes],
@@ -791,7 +794,7 @@ impl DuctRuntime {
             }
             DuctLink::Throttle { a, b, .. } => {
                 let th = self.throttles[li].as_ref().expect("throttle link has a Throttle");
-                let x = self.idle + (1.0 - self.idle) * self.throttle.clamp(0.0, 1.0);
+                let x = if self.plate_open { 1.0 } else { self.idle + (1.0 - self.idle) * self.throttle.clamp(0.0, 1.0) };
                 let opening = th.closed_angle + x * (std::f64::consts::FRAC_PI_2 - th.closed_angle);
                 let cd_area = recovered_area(th.cd(opening) * th.area(opening), end(a).area.min(end(b).area));
                 let (fa, fb) = network::orifice_between_hinted(gas, cd_area, end(a), end(b), &mut out.hint);

@@ -23,7 +23,7 @@
 
 use super::autoignition::duct_ignition_delay_x4;
 use super::flammability::is_flammable;
-use super::laminar_speed::{laminar_flame_speed_isooctane, laminar_flame_speed_raw};
+use super::laminar_speed::{laminar_flame_speed, laminar_flame_speed_raw};
 use crate::flow::face::End;
 use crate::network::Volume0D;
 use crate::pipe::Pipe;
@@ -90,7 +90,7 @@ fn o2_mole_fraction_x4(gas: &GasModel, ya: wide::f64x4, yf: wide::f64x4, yb: wid
 /// dilution of the cell mean is partly numerical diffusion of the flame's own products, so it slows
 /// the front but does not extinguish it **[S]**).
 fn burning_velocity(gas: &GasModel, y: &[f64; 3], t: f64, p: f64, rho: f64, u: f64, d: f64) -> f64 {
-    let s_l = laminar_flame_speed_isooctane(gas.phi(y), t, p, y[BURNED]);
+    let s_l = laminar_flame_speed(&gas.fuel.flame, gas.phi(y), t, p, y[BURNED]);
     let re = rho * u.abs() * d / air_viscosity(t);
     let u_tau = if re > 2300.0 { u.abs() * (0.5 * 0.0791 * re.powf(-0.25)).sqrt() } else { 0.0 };
     s_l + u_tau
@@ -298,7 +298,7 @@ impl VolumeFlame {
         let v = vol.volume();
         let rho = mt / v;
         let p = rho * gas.r(&y) * t;
-        let s_l = laminar_flame_speed_raw(gas.phi(&y), t, p, y[BURNED]);
+        let s_l = laminar_flame_speed_raw(&gas.fuel.flame, gas.phi(&y), t, p, y[BURNED]);
         if s_l <= 0.0 {
             self.active = false;
             return;

@@ -2765,3 +2765,97 @@ pas de cliquetis aux cinq points essayés.
 |---|---|---|---|---|
 | 4 cylindres | 256 | 2 min 8 s | 20 sur 108 | 48 |
 | 4 cylindres turbo | 284 | 9 min 46 s | 41 sur 144 | 88 |
+
+## 37. Changer l'architecture : cylindres, carburant, alimentation
+
+Demande du 25/12/2026. Trois choix dans la Configuration, appliqués à n'importe quel préréglage
+(`engine/conversion.rs`, `engine/ducts/resize.rs`). Un changement impossible est refusé avec sa raison et ne modifie
+rien. Le nom du moteur garde la trace du changement (« … → V6 · ethanol »).
+
+### 37.1 Nombre et disposition des cylindres
+
+- `engine.cylinders` (1 à 24, ou plus si le préréglage en a plus), `engine.arrangement` (en ligne, V, à plat) et
+  `engine.bank_angle`. Allumages réguliers ; nombre impair : en ligne. Ordres usuels en ligne (1-3-4-2, 1-5-3-6-2-4…),
+  ordre des numéros sur deux rangées comme dans les préréglages V8 et V12.
+- **Conduits** : chaque cylindre reçoit une copie des conduits propres à un cylindre (`DuctSystem::ownership`).
+  Les cylindres d'une même branche d'échappement restent régulièrement espacés dans l'ordre d'allumage : 1-4 et 2-3
+  sur un 4 cylindres, 1-2-3 et 4-5-6 sur un 6 en ligne. Une branche qui ne sert plus aucun cylindre est retirée.
+- **Monocylindre quatre temps** : ses conduits sont coupés en une partie propre et une partie commune, reliées par un
+  plénum (1,5 fois la cylindrée) et un collecteur (0,0375 L par cylindre) [S]. **Deux temps** : tout est copié, chaque
+  cylindre garde son pot accordé.
+- **Parties communes** [S] : sections en proportion du nombre de cylindres qui débitent en même temps,
+  `max(1, n · durée d'ouverture / cycle)` ; plénum et boîte à air en proportion du nombre de cylindres ; turbo semblable
+  à vitesse périphérique égale (diamètres en `s`, inertie en `s⁵`). Volant en proportion ; couple de démarreur jamais
+  réduit.
+- Refusé : turbo dont les cylindres disparaissent, plusieurs carburateurs.
+
+### 37.2 Carburants
+
+Essence (iso-octane), éthanol, méthanol, propane (GPL, injecté liquide) et gazole (n-dodécane). Données : NIST
+WebBook (enthalpies, chaleurs massiques, ajustées à 0,25 % près) et fiches ICSC (limites, densité).
+
+- **Vitesse de flamme** : Metghalchi et Keck pour l'essence, le méthanol et le propane ; corrélation de Hinton, Stone,
+  Cracknell et Olm (Oxford) pour l'éthanol. Dilution de Rhodes et Keck pour tous [S]. À 650 K et 15 bar, l'éthanol sort
+  11 % plus lent que l'essence : les deux corrélations n'ont pas le même exposant de pression.
+- **Vaporisation des alcools** : tout prendre à l'air le refroidirait de 180 K avec le méthanol, ce que sa pression de
+  vapeur interdit (PMI de 23 bar au premier essai, au lieu de 12). L'air ne se refroidit que jusqu'à la saturation du
+  mélange stœchiométrique ; le reste de la chaleur vient des parois chaudes, sans leur être retiré [S]. Au
+  carburateur, l'alcool passe le col liquide et s'évapore derrière le papillon.
+- **Cliquetis** : indice d'octane du carburant dans la corrélation de Douaud et Eyzat, extrapolée au-delà de 100 [S].
+  Les indices des alcools et du propane (109, 109, 110) varient selon les sources, à vérifier. Auto-inflammation dans
+  les conduits : loi de l'iso-octane pour tous [S].
+- Injecteurs et gicleurs redimensionnés à richesse égale.
+- **Gazole** : le moteur devient un diesel aux proportions du préréglage (rapport 18, culasse plate, bol, injection à
+  800 bar). Le papillon reste grand ouvert, la pédale règle la quantité. Retour : rapport 10,5, toit à 18°, bougie,
+  injection indirecte, papillon remis s'il n'y en avait pas. Refusé sur un deux temps.
+
+### 37.3 Alimentation
+
+- Mélange préparé, injection indirecte (dimensionnement du §36.3), injection directe (100 bar, début à 420°, cylindre
+  plein en un demi-tour au limiteur [S]), carburateur.
+- **Carburateur** : deux cônes devant l'unique papillon, venturi pour 100 m/s au limiteur [S]. Le gicleur est réglé sur
+  trois essais courts au plus, papillon ouvert à mi-régime : la dépression au col, quelques centaines de pascals,
+  dépend trop des pulsations et du maillage pour une formule. Le changement prend environ une seconde. La richesse
+  dérive aux autres régimes, comme sur le préréglage à carburateur (1,14 à 3000 tr/min et 1,29 à 4000).
+- Refusé : carburateur avec un turbo ou deux papillons ; injection directe sur un deux temps, car la quantité suivrait
+  l'air aspiré, dont une bonne part repart au balayage.
+
+### 37.4 Interface
+
+- `ParamSpec::choices` : réglage à valeurs nommées, en liste ; sur une planche, un clic passe au choix suivant accepté.
+- Planche « Architecture » : vue de face, vue de dessus avec les cylindres qui s'allument, ordre d'allumage.
+- Planche « Calculateur » : boîtier ouvert avec sa carte, les cartes de remplissage et d'avance du moteur dans la
+  mémoire, connecteur, capteurs à gauche, injecteur et bobine à droite. Les signaux circulent si les cartes sont actives.
+
+### 37.5 Validation (`tests/conversion.rs`)
+
+Neuf préréglages de 1 à 16 cylindres : réseau complet, allumages réguliers. 4 → 8 → 6 → 4 cylindres redonne les
+conduits de départ. Pleine charge à 3000 tr/min :
+
+| Moteur | Richesse | PMI (bar) |
+|---|---|---|
+| 4 cylindres essence (départ) | 1,00 | 13,0 |
+| Le même en 1, 3 et 6 cylindres | 1,00 à 1,01 | 12,1 / 12,8 / 13,6 |
+| Monocylindre passé à 4 cylindres | 1,00 | 13,0 (mono : 12,7) |
+| Éthanol / méthanol / propane | 1,00 | 12,0 / 12,1 / 12,8 |
+| Gazole | 0,68 | 9,7 |
+| Injection directe essence | 1,00 | 13,2 |
+| Carburateur, essence / éthanol, à 3400 tr/min | 0,95 / 0,97 | 13,1 / 12,4 |
+
+### 37.6 Calage du vilebrequin et séquence d'allumage
+
+Demande du 25/12/2026 (`engine/firing.rs`). L'angle d'allumage de chaque cylindre après le premier porte les deux :
+modulo 360°, c'est le calage du maneton ; le tour choisi donne la séquence.
+
+- **Vilebrequin** (`engine.crank`) : bicylindre en ligne 360°, 180° ou 270° ; trois cylindres 120° ou en T ; quatre en
+  ligne plan ou croisé (1-3-2-4, tous les 270-180-90-180°) ; V à allumages réguliers ou à manetons communs ; V8 à 90°
+  croisé. Sinon « personnalisé ».
+- **Calage** (`crank.k`, 0 à 360°) : retard du maneton sur celui du cylindre 1, angle des rangées déduit. Le cylindre
+  s'allume au tour le plus proche de l'actuel. **Allumage** (`firing.k`) : l'angle lui-même.
+- **Ordre d'allumage** : texte « 1-3-4-2 », à intervalles inchangés.
+- Avec des manetons communs, les intervalles suivent l'angle du V : 450-270° à 90°, 405-315° à 45°.
+- Changer le nombre de cylindres remet des allumages réguliers. Les collecteurs gardent leur groupement quand
+  l'ordre change. Vilebrequin rigide, sans équilibrage ni vibration de torsion [S].
+- Le V8 livré a un vilebrequin plan. Le croisé est l'image miroir de 1-8-4-3-6-5-7-2 : ici, le vilebrequin passe de la
+  rangée impaire à la rangée paire.
+- Planche « Architecture » : manetons vus de face et repères d'allumage, tous à glisser.

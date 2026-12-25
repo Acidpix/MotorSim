@@ -294,7 +294,7 @@ impl App {
                     row(t!("CSE", "BSFC"), fmt_or(c.bsfc, 0, "g/kWh"));
                     row(t!("Pression max", "Max pressure"), fmt_or(c.p_max / 1e5, 1, "bar"));
                     row(t!("Cliquetis", "Knock"), c.knock_angle.map_or(t!("non", "no").into(), |a| tf!("oui ({a:.0}° APMH)", "yes ({a:.0}° ATDC)")));
-                    let afr = sim_core::thermo::mixture::GasModel::new(sim_core::thermo::mixture::FuelSpec::isooctane()).afr_st;
+                    let afr = sim_core::thermo::mixture::GasModel::new(self.cfg.fuel.clone()).afr_st;
                     if c.air_mass > 0.0 {
                         row(t!("Richesse admise", "Trapped equiv. ratio"), format!("{:.3}", c.fuel_mass / c.air_mass * afr));
                     }

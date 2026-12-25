@@ -314,7 +314,7 @@ impl App {
             FuelSystemKind::Carburettor(_) => t!("carburateur", "carburettor"),
         };
         row(ui, None, t!("Alimentation", "Fuel system"), feed, None);
-        row(ui, None, t!("Carburant", "Fuel"), c.fuel.name, None);
+        row(ui, None, t!("Carburant", "Fuel"), sim_core::params::fuel_name(&c.fuel), None);
         let turbos = c.ducts.as_ref().map(|d| d.turbos.len()).unwrap_or(0);
         row(ui, None, t!("Suralimentation", "Aspiration"), &if turbos > 0 { format!("{turbos} turbo(s)") } else { t!("atmosphérique", "natural").into() }, None);
         let air = matches!(c.cooling.cooling, sim_core::thermal::engine_walls::Cooling::Air(_));

@@ -1,9 +1,11 @@
 //! Engine assembly: configuration from presets and the simulation loop.
 
 pub mod config;
+pub mod conversion;
 pub mod convergence;
 pub mod duct_runtime;
 pub mod ducts;
+pub mod firing;
 pub mod sim;
 pub mod snapshot;
 pub mod starter;

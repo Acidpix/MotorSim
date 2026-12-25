@@ -26,7 +26,7 @@ use crate::combustion::entrainment::{entrainment_rates, EntrainmentInputs, Turbu
 use crate::combustion::flammability::{is_flammable, phi_limits};
 use crate::combustion::flame_geometry::FlameTables;
 use crate::combustion::knock::KnockIntegrator;
-use crate::combustion::laminar_speed::{laminar_flame_speed_isooctane, laminar_flame_speed_raw};
+use crate::combustion::laminar_speed::{laminar_flame_speed, laminar_flame_speed_raw};
 use crate::combustion::wiebe::Wiebe;
 use crate::cylinder::{CylinderState, Thermo, ZoneError, ZoneMode};
 use crate::ecu::{Ecu, EcuInputs};
@@ -863,6 +863,7 @@ impl Engine {
             d.set_capacity_scale(cfg.thermal_acceleration);
             d.throttle = cfg.throttle;
             d.idle = cfg.idle_throttle;
+            d.plate_open = cfg.fuel_system.quantity.is_some();
             d.set_double_precision(cfg.double_precision);
             d.set_multirate(cfg.multirate, dt, cfg.double_precision);
             d.set_threads(Self::pipe_threads(cfg.threads, d.pipes.iter().map(|p| p.n_cells()).sum(), d.pipes.len() + cfg.cylinders.len()));
@@ -873,7 +874,7 @@ impl Engine {
         });
         let mut fuel = FuelState {
             prev_throttle: cfg.throttle,
-            h_liquid: gas.fuel_h_liquid(cfg.fuel_system.fuel_temperature),
+            h_liquid: gas.fuel_h_delivered(cfg.fuel_system.fuel_temperature, cfg.ambient_temperature),
             limits: phi_limits(&gas),
             ..FuelState::default()
         };
@@ -1542,7 +1543,7 @@ impl Engine {
                     let fl = self.flame.as_ref().expect("flame tables exist with plugs");
                     r_f = self.flame_radius(cy.mode, &x.st, &th, x.m_e, gap);
                     let rho_u = x.st.unburned_density(gas, &th);
-                    let s_l = laminar_flame_speed_isooctane(gas.phi(&yu), th.t_u, th.p, yu[BURNED]);
+                    let s_l = laminar_flame_speed(&gas.fuel.flame, gas.phi(&yu), th.t_u, th.p, yu[BURNED]);
                     let turb: &TurbulenceModel = &self.cfg.turbulence;
                     let u_p = turb.u_prime(sp, rho_u, cy.rho_ivc) * cy.comb.u_factor;
                     let l_t = turb.integral_scale(v / kin.piston_area(), rho_u, cy.rho_ivc);
@@ -1738,7 +1739,10 @@ impl Engine {
                 self.fuel.delivered += main + idle_m + pump;
                 let v0 = fs.film.step(&mut self.fuel.film[0], main + pump, dt);
                 let v1 = fs.film.step(&mut self.fuel.film[1], idle_m, dt);
-                for (cell, v) in [(cells[0], v0), (cells[2], v1)] {
+                // An alcohol evaporates on the walls downstream (see `GasModel::fuel_h_delivered`): it crosses the
+                // throat as a liquid, without changing the depression that meters it.
+                let main_cell = if self.gas.fuel.boiling_point.is_some() { cells[2] } else { cells[0] };
+                for (cell, v) in [(main_cell, v0), (cells[2], v1)] {
                     if v > 0.0 {
                         self.fuel.sources.push((cell.0, cell.1, CellSource::inflow(v / dt, &fuel_only, h)));
                     }
@@ -2249,7 +2253,7 @@ impl Engine {
         if cy.flame_alive && self.crossed(t0, t1, self.intake_timing.opening) {
             cy.flame_alive = false;
             let y = fractions(&cy.x.st.mu);
-            if is_flammable(&self.gas, &y, self.fuel.limits) && laminar_flame_speed_raw(self.gas.phi(&y), cy.th.t_u, cy.th.p, y[BURNED]) > 0.0 {
+            if is_flammable(&self.gas, &y, self.fuel.limits) && laminar_flame_speed_raw(&self.gas.fuel.flame, self.gas.phi(&y), cy.th.t_u, cy.th.p, y[BURNED]) > 0.0 {
                 cy.escape = Some(0);
             }
         }

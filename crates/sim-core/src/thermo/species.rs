@@ -194,6 +194,16 @@ pub const ISOOCTANE_CP: FuelCpFit = FuelCpFit {
     t_max: 1500.0,
 };
 
+/// Ethanol vapour: least-squares fit of the Heywood form to the ideal-gas table of the NIST Chemistry WebBook
+/// (Thermodynamics Research Center, 1997), 13 points from 300 to 1500 K; largest deviation 0.25 %.
+pub const ETHANOL_CP: FuelCpFit = FuelCpFit { a: [0.07224, 60.3348, -33.68258, 7.38667, 0.02732], t_min: 300.0, t_max: 1500.0 };
+
+/// Methanol vapour: same fit and source as [`ETHANOL_CP`]; largest deviation 0.14 %.
+pub const METHANOL_CP: FuelCpFit = FuelCpFit { a: [-0.70611, 37.50973, -19.57985, 4.04234, 0.14937], t_min: 300.0, t_max: 1500.0 };
+
+/// Propane vapour: same fit, NIST Chemistry WebBook table of Chao 1973; largest deviation 0.19 %.
+pub const PROPANE_CP: FuelCpFit = FuelCpFit { a: [-1.95171, 75.08601, -39.62025, 8.21026, 0.03896], t_min: 300.0, t_max: 1500.0 };
+
 /// n-Dodecane (C₁₂H₂₆) vapour, diesel surrogate: least-squares fit of the Heywood form to the NASA
 /// polynomials of the Goos–Burcat–Ruscic thermochemical database (Burcat & Ruscic, ANL-05/20; entry
 /// "N-C12H26 DODECANE", TRC data to 1000 K, Wilhoit extrapolation) over 300–1500 K; largest deviation

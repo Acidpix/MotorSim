@@ -408,10 +408,7 @@ impl EngineConfig {
             (layout, law("intake")?, law("exhaust")?, None)
         };
 
-        let fuel = match t.choice_or("mixture.fuel", &["isooctane", "ndodecane"], "isooctane")?.as_str() {
-            "ndodecane" => FuelSpec::ndodecane(),
-            _ => FuelSpec::isooctane(),
-        };
+        let fuel = FuelSpec::by_key(&t.choice_or("mixture.fuel", &FuelSpec::KEYS, "isooctane")?).expect("checked key");
         if combustion == CombustionKind::Diesel && fuel.name != "n-dodecane" {
             return Err(PresetError::Invalid { key: "mixture.fuel".into(), msg: "the diesel combustion model needs mixture.fuel = \"ndodecane\"".into() });
         }
@@ -453,7 +450,7 @@ impl EngineConfig {
             advance_full_speed: t.quantity_or("ignition.advance_full_speed", Dim::AngularVelocity, 1800.0 * std::f64::consts::TAU / 60.0)?,
             wiebe_duration: t.quantity_or("ignition.wiebe_duration", Dim::Angle, 60f64.to_radians())?,
             knock: bool_or(&t, "ignition.knock", true),
-            octane: t.number_or("mixture.octane", 95.0)?,
+            octane: t.number_or("mixture.octane", fuel.octane)?,
             phi: t.number_or("mixture.phi", 1.0)?,
             fuel_system,
             diesel: {
@@ -774,8 +771,13 @@ fn parse_cylinders(t: &Table, bore: f64, cycle: f64) -> Result<(Vec<CylinderPlac
     };
     // Bore pitch ≈ 1.1–1.25 B in production blocks (Heywood 1988 §1.8, order of magnitude) [typical].
     let pitch = t.quantity_or("engine.cylinder_pitch", Dim::Length, 1.15 * bore)?;
+    Ok((place_cylinders(&firing, arrangement, pitch), arrangement))
+}
+
+/// Places cylinders of firing angles `firing` (rad): one bank, or two with the odd-numbered cylinders on the left.
+pub(crate) fn place_cylinders(firing: &[f64], arrangement: Arrangement, pitch: f64) -> Vec<CylinderPlacement> {
     let two_banks = !matches!(arrangement, Arrangement::Inline);
-    let cylinders = firing
+    firing
         .iter()
         .enumerate()
         .map(|(i, &firing_angle)| CylinderPlacement {
@@ -783,8 +785,7 @@ fn parse_cylinders(t: &Table, bore: f64, cycle: f64) -> Result<(Vec<CylinderPlac
             bank: if two_banks { i % 2 } else { 0 },
             axial: if two_banks { (i / 2) as f64 * pitch + (i % 2) as f64 * 0.5 * pitch } else { i as f64 * pitch },
         })
-        .collect();
-    Ok((cylinders, arrangement))
+        .collect()
 }
 
 /// Published split of the gas-side heat transfer over the combustion chamber walls: head 37.6–39.8 %,

@@ -1,0 +1,412 @@
+//! Changes of an engine's architecture: cylinder count and arrangement, fuel, fuel system (architecture §37).
+//!
+//! Each change gives a complete engine: what depends on it is sized again from the engine itself, with the
+//! proportions of the presets. A change that this engine cannot take is refused with the reason, and leaves the
+//! configuration as it was.
+
+use super::config::{Arrangement, CombustionKind, EngineConfig, place_cylinders};
+use super::ducts::DuctLink;
+use super::ducts::resize::{Cylinders, port_key};
+use crate::ecu::{EcuConfig, LoadAxis, convert_to_injection};
+use crate::fuel::{Carburettor, FuelSystem, FuelSystemKind, Injector, QuantityControl};
+use crate::head::chamber::{PistonCrown, RoofShape};
+use crate::kinematics::SliderCrank;
+use crate::thermo::mixture::{FuelSpec, GasModel};
+use crate::units::{Angle, Length};
+use crate::{t, tf};
+use std::f64::consts::{PI, TAU};
+
+const RPM: f64 = TAU / 60.0;
+/// Most cylinders of an engine (as in the presets).
+pub const MAX_CYLINDERS: usize = 32;
+
+/// Even firing order, 1-based: down one half of the crankshaft and back for a single bank (1-3-4-2, 1-3-5-6-4-2;
+/// the usual 1-5-3-6-2-4 for six and 1-6-2-5-8-3-7-4 for eight), one bank after the other for two banks (numbering
+/// order, as in the V presets).
+pub fn firing_order(arrangement: Arrangement, n: usize) -> Vec<usize> {
+    match (arrangement, n) {
+        (Arrangement::Inline, 5) => vec![1, 2, 4, 5, 3],
+        (Arrangement::Inline, 6) => vec![1, 5, 3, 6, 2, 4],
+        (Arrangement::Inline, 8) => vec![1, 6, 2, 5, 8, 3, 7, 4],
+        (Arrangement::Inline, _) => (1..=n).step_by(2).chain((1..=n / 2).rev().map(|k| 2 * k)).collect(),
+        _ => (1..=n).collect(),
+    }
+}
+
+/// Short name of an architecture: I4, V8, F6.
+fn short_name(a: Arrangement, n: usize) -> String {
+    let c = match a {
+        Arrangement::Inline => 'I',
+        Arrangement::V { .. } => 'V',
+        Arrangement::Flat => 'F',
+    };
+    format!("{c}{n}")
+}
+
+/// Marks a changed engine in its name: "… → V6 · ethanol".
+fn rename(cfg: &mut EngineConfig) {
+    let base = cfg.name.split(" → ").next().unwrap_or_default().to_string();
+    cfg.name = format!("{base} → {} · {}", short_name(cfg.arrangement, cfg.cylinders.len()), cfg.fuel.name);
+}
+
+/// Changes the number of cylinders, their arrangement, or both; the cylinders fire at even intervals.
+pub fn set_cylinders(cfg: &mut EngineConfig, n: usize, arrangement: Arrangement) -> Result<(), String> {
+    if !(1..=MAX_CYLINDERS).contains(&n) {
+        return Err(tf!("entre 1 et {MAX_CYLINDERS} cylindres", "between 1 and {MAX_CYLINDERS} cylinders"));
+    }
+    let n0 = cfg.cylinders.len();
+    if n == n0 && arrangement == cfg.arrangement {
+        return Ok(());
+    }
+    // Two banks need pairs.
+    if n % 2 == 1 && n == n0 && arrangement != Arrangement::Inline {
+        return Err(t!("deux rangées demandent un nombre pair de cylindres", "two banks need an even number of cylinders").into());
+    }
+    let arrangement = if n % 2 == 1 { Arrangement::Inline } else { arrangement };
+    let old = &cfg.cylinders;
+    let pitch = match (cfg.arrangement, n0) {
+        (_, 1) => 1.15 * cfg.kin.bore.si(),
+        (Arrangement::Inline, _) => old[1].axial - old[0].axial,
+        _ => 2.0 * (old[1].axial - old[0].axial),
+    };
+    // Same banks (the angle of a V changed): the firing order of the engine stays.
+    let same = n == n0 && matches!((cfg.arrangement, arrangement), (Arrangement::V { .. } | Arrangement::Flat, Arrangement::V { .. } | Arrangement::Flat));
+    let firing: Vec<f64> = if same {
+        old.iter().map(|c| c.firing_angle).collect()
+    } else {
+        let mut f = vec![0.0; n];
+        for (k, c) in firing_order(arrangement, n).into_iter().enumerate() {
+            f[c - 1] = k as f64 * cfg.cycle_angle() / n as f64;
+        }
+        f
+    };
+    let new = place_cylinders(&firing, arrangement, pitch);
+    let mut c = cfg.clone();
+    if !same && let Some(d) = &cfg.ducts {
+        // Two-stroke ports open for about half a turn; only the shared parts depend on it.
+        let share = if cfg.two_stroke.is_some() { [0.5; 2] } else { [cfg.intake_law.duration.si(), cfg.exhaust_law.duration.si()].map(|a| a / cfg.cycle_angle()) };
+        let r = d
+            .with_cylinders(&Cylinders { old, new: &new, displacement: cfg.kin.displacement(), open_share: share, two_stroke: cfg.two_stroke.is_some() })
+            .map_err(|e| e.to_string())?;
+        if let FuelSystemKind::Carburettor(k) = &mut c.fuel_system.kind {
+            for p in [&mut k.venturi, &mut k.inlet, &mut k.idle_port] {
+                *p = *r.ports.get(&port_key(*p)).ok_or(t!("un seul carburateur pour tous les cylindres peut être simulé", "only one carburettor for all the cylinders can be simulated"))?;
+            }
+            // Jets in proportion to the venturi, then on a test run; pump to the engine.
+            let (area, count) = r.scale[k.venturi.pipe];
+            for d in [&mut k.main_jet, &mut k.idle_jet, &mut k.idle_screw, &mut k.progression.1] {
+                *d *= area.sqrt();
+            }
+            k.pump_volume *= count;
+        }
+        c.ecu.sensor_pipes.retain(|p| r.ducts.pipes.iter().any(|q| q.name == *p));
+        c.ducts = Some(r.ducts);
+    }
+    let k = n as f64 / n0 as f64;
+    c.crank.j0 *= k;
+    // One cylinder in compression already needs most of the cranking torque: never less than before.
+    c.starter.stall_torque *= k.max(1.0);
+    c.cylinders = new;
+    c.arrangement = arrangement;
+    if !same && matches!(c.fuel_system.kind, FuelSystemKind::Carburettor(_)) {
+        tune_main_jet(&mut c)?;
+    }
+    rename(&mut c);
+    *cfg = c;
+    Ok(())
+}
+
+/// Fuel system types in the order of the settings.
+pub fn fuel_system_index(kind: &FuelSystemKind) -> usize {
+    match kind {
+        FuelSystemKind::Premixed => 0,
+        FuelSystemKind::PortInjection => 1,
+        FuelSystemKind::DirectInjection => 2,
+        FuelSystemKind::Carburettor(_) => 3,
+    }
+}
+
+/// Changes how the fuel is delivered (0 premixed, 1 port injection, 2 direct injection, 3 carburettor) and sizes
+/// the new parts for this engine.
+pub fn set_fuel_system(cfg: &mut EngineConfig, kind: usize) -> Result<(), String> {
+    if fuel_system_index(&cfg.fuel_system.kind) == kind {
+        return Ok(());
+    }
+    if cfg.combustion == CombustionKind::Diesel {
+        return Err(t!("un diesel demande une injection directe", "a diesel engine needs direct injection").into());
+    }
+    let mut c = cfg.clone();
+    if let (FuelSystemKind::Carburettor(k), Some(d)) = (&cfg.fuel_system.kind, &mut c.ducts) {
+        d.remove_venturi(k.venturi).map_err(|e| e.to_string())?;
+    }
+    c.fuel_system = FuelSystem::premixed(cfg.fuel_system.fuel_temperature);
+    match kind {
+        0 => {}
+        1 => convert_to_injection(&mut c).map_err(|_| t!("l'injection indirecte demande un moteur allumé avec des conduits d'admission", "port injection needs a fired engine with intake ducts"))?,
+        2 => direct_injection(&mut c)?,
+        3 => carburettor(&mut c)?,
+        _ => return Err(t!("alimentation inconnue", "unknown fuel system").into()),
+    }
+    if kind != 0 {
+        if !c.fuel_system.fuel_cut_speed.is_finite() {
+            c.fuel_system.fuel_cut_speed = 1500.0 * RPM;
+        }
+        c.fuel_system.film = cfg.fuel_system.film;
+        c.fuel_system.fuel_temperature = cfg.fuel_system.fuel_temperature;
+    }
+    *cfg = c;
+    Ok(())
+}
+
+/// Air of a full cylinder at the highest manifold pressure the engine knows, kg.
+fn full_air(cfg: &EngineConfig, gas: &GasModel) -> f64 {
+    1.1 * cfg.ambient_pressure * boost(cfg) * cfg.kin.displacement() / (gas.r(&[1.0, 0.0, 0.0]) * cfg.ambient_temperature)
+}
+
+/// Highest manifold pressure over the ambient one, from the wastegate.
+fn boost(cfg: &EngineConfig) -> f64 {
+    let Some(d) = cfg.ducts.as_ref().filter(|d| !d.turbos.is_empty()) else { return 1.0 };
+    1.0 + d.links.iter().filter_map(|l| if let DuctLink::Valve { threshold, reference: None, .. } = l { Some(*threshold) } else { None }).fold(0.0, f64::max) / cfg.ambient_pressure
+}
+
+/// Spark-ignition direct injection at 100 bar during the intake stroke (homogeneous charge); the injector delivers
+/// a full cylinder within half a turn at the rev limiter **[S]**.
+fn direct_injection(cfg: &mut EngineConfig) -> Result<(), String> {
+    if !crate::ecu::has_ignition(cfg) {
+        return Err(t!("le moteur n'a pas d'allumage", "the engine is not fired").into());
+    }
+    if cfg.two_stroke.is_some() {
+        // The quantity would follow the inducted air, a large part of which leaves with the scavenging: far too rich.
+        return Err(t!("l'injection directe n'est pas modélisée sur les deux-temps", "direct injection is not modelled on two-stroke engines").into());
+    }
+    let gas = GasModel::new(cfg.fuel.clone());
+    let top = if cfg.rev_limit.is_finite() { cfg.rev_limit } else { 8000.0 * RPM };
+    let (dp, dead_time) = (100e5, 0.3e-3);
+    let open = (PI / top - dead_time).max(5e-4);
+    let fs = &mut cfg.fuel_system;
+    fs.kind = FuelSystemKind::DirectInjection;
+    fs.rail_pressure = dp;
+    fs.start_of_injection = 420f64.to_radians();
+    fs.fuel_cut = true;
+    fs.fuel_cut_speed = 1500.0 * RPM;
+    cfg.fuel_system.injector = Injector { static_flow: cfg.phi.max(1.15) * full_air(cfg, &gas) / gas.afr_st / open, dp_rated: dp, dead_time };
+    Ok(())
+}
+
+/// One fixed-venturi carburettor ahead of the throttle: venturi sized for 100 m/s at the rev limiter while a cylinder
+/// draws (0.5 to 0.85 bore) **[S]**, float level, jet length and idle circuit of the carburettor preset, the latter in
+/// proportion to the displacement. The main jet is then set on a test run ([`tune_main_jet`]).
+fn carburettor(cfg: &mut EngineConfig) -> Result<(), String> {
+    let n = cfg.cylinders.len();
+    let cycle = cfg.cycle_angle();
+    let gas = GasModel::new(cfg.fuel.clone());
+    let d = cfg.ducts.as_mut().ok_or(t!("un carburateur demande des conduits d'admission", "a carburettor needs intake ducts"))?;
+    if !d.turbos.is_empty() {
+        return Err(t!("le modèle de carburateur n'est pas fait pour un moteur turbo", "the carburettor model is not made for a turbocharged engine").into());
+    }
+    let bore = d.links.iter().find_map(|l| if let DuctLink::Throttle { bore, .. } = l { Some(*bore) } else { None }).unwrap_or(0.04);
+    let top = if cfg.rev_limit.is_finite() { cfg.rev_limit } else { 8000.0 * RPM };
+    let share = (n as f64 * if cfg.two_stroke.is_some() { 0.5 } else { cfg.intake_law.duration.si() / cycle }).min(1.0);
+    let volume_flow = n as f64 * cfg.kin.displacement() * top / cycle;
+    let throat = (4.0 / PI * volume_flow / share / 100.0).sqrt();
+    let [venturi, inlet, idle_port] = d.insert_venturi((throat / bore).clamp(0.5, 0.85), n).map_err(|e| e.to_string())?;
+    let throat = d.pipes[venturi.pipe].d_right;
+    // First guess, `C_j A_j √ρ_f = φ/AFR · A_v √ρ_a` (Heywood 1988 §7.2).
+    let rho_air = cfg.ambient_pressure / (gas.r(&[1.0, 0.0, 0.0]) * cfg.ambient_temperature);
+    let jet_cd = 0.61;
+    let main_jet = throat * (cfg.phi / gas.afr_st / jet_cd).sqrt() * (rho_air / cfg.fuel.rho_liquid).powf(0.25);
+    // Reference: 0.5 L, gasoline.
+    let size = cfg.kin.displacement() * n as f64 / 0.4996e-3;
+    let idle = (size * jet_ratio(&FuelSpec::isooctane(), &cfg.fuel)).sqrt();
+    cfg.fuel_system.kind = FuelSystemKind::Carburettor(Carburettor {
+        venturi,
+        inlet,
+        idle_port,
+        main_jet,
+        idle_jet: 0.40e-3 * idle,
+        idle_screw: 0.11e-3 * idle,
+        progression: (4, 0.22e-3 * idle, 0.05, 0.25),
+        jet_cd,
+        float_head: 2e-3,
+        jet_length: 0.03,
+        pump_volume: 0.5e-6 * size,
+    });
+    tune_main_jet(cfg)
+}
+
+/// Sets the main jet for the wanted equivalence ratio on short runs, wide open at half the rev limiter, as a
+/// carburettor is jetted on a dynamometer. The depression at the throat depends on the intake pulses and on the
+/// evaporation, which no simple formula gives.
+fn tune_main_jet(cfg: &mut EngineConfig) -> Result<(), String> {
+    let top = if cfg.rev_limit.is_finite() { cfg.rev_limit } else { 8000.0 * RPM };
+    let omega = 0.5 * top;
+    for _ in 0..3 {
+        let mut trial = cfg.clone();
+        trial.rate_multiplier = 1.0;
+        trial.throttle = 1.0;
+        trial.cyclic_variability = 0.0;
+        trial.ecu.enabled = false;
+        let mut e = super::Engine::new(trial, omega).map_err(|e| e.to_string())?;
+        e.load = crate::load::Load::ImposedSpeed { omega };
+        let cycle = (cfg.cycle_angle() / omega * super::sim::BASE_RATE).ceil() as usize;
+        let run = |e: &mut super::Engine, cycles: usize| (0..cycles * cycle).try_for_each(|_| e.step().map(|_| ())).map_err(|e| e.to_string());
+        run(&mut e, 5)?;
+        let fuel0 = e.fuel_delivered();
+        run(&mut e, 2)?;
+        let fuel = 0.5 * (e.fuel_delivered() - fuel0);
+        let air = e.last_cycle.as_ref().map_or(0.0, |c| c.air_mass);
+        let phi = fuel / air.max(1e-12) * e.gas.afr_st;
+        if !phi.is_finite() || phi <= 0.0 {
+            return Err(t!("gicleur principal impossible à régler : le moteur n'aspire pas de carburant", "the main jet cannot be set: the engine draws no fuel").into());
+        }
+        if (phi / cfg.phi - 1.0).abs() < 0.03 {
+            break;
+        }
+        if let FuelSystemKind::Carburettor(k) = &mut cfg.fuel_system.kind {
+            k.main_jet *= (cfg.phi / phi).sqrt().clamp(0.5, 2.0);
+        }
+    }
+    Ok(())
+}
+
+/// Jet area needed by fuel `b` over that needed by fuel `a`, for the same air: mass flow over `√ρ`.
+fn jet_ratio(a: &FuelSpec, b: &FuelSpec) -> f64 {
+    let afr = |f: &FuelSpec| GasModel::new(f.clone()).afr_st;
+    afr(a) / afr(b) * (a.rho_liquid / b.rho_liquid).sqrt()
+}
+
+/// Changes the fuel. Injectors and jets are resized for the same equivalence ratio, and the octane number becomes
+/// that of the fuel. Diesel fuel turns the engine into a compression-ignition one, and any other fuel turns a
+/// diesel into a spark-ignition one.
+pub fn set_fuel(cfg: &mut EngineConfig, index: usize) -> Result<(), String> {
+    let fuel = FuelSpec::KEYS.get(index).and_then(|k| FuelSpec::by_key(k)).ok_or(t!("carburant inconnu", "unknown fuel"))?;
+    if fuel.name == cfg.fuel.name {
+        return Ok(());
+    }
+    let mut c = cfg.clone();
+    if fuel.name == FuelSpec::ndodecane().name {
+        to_diesel(&mut c, fuel)?;
+    } else if cfg.combustion == CombustionKind::Diesel {
+        to_spark_ignition(&mut c, fuel)?;
+    } else {
+        let mass = GasModel::new(cfg.fuel.clone()).afr_st / GasModel::new(fuel.clone()).afr_st;
+        c.fuel_system.injector.static_flow *= mass;
+        if let FuelSystemKind::Carburettor(k) = &mut c.fuel_system.kind {
+            let s = jet_ratio(&cfg.fuel, &fuel).sqrt();
+            for d in [&mut k.main_jet, &mut k.idle_jet, &mut k.idle_screw, &mut k.progression.1] {
+                *d *= s;
+            }
+        }
+        c.octane = fuel.octane;
+        c.fuel = fuel;
+        if matches!(c.fuel_system.kind, FuelSystemKind::Carburettor(_)) {
+            tune_main_jet(&mut c)?;
+        }
+    }
+    rename(&mut c);
+    *cfg = c;
+    Ok(())
+}
+
+fn with_ratio(cfg: &EngineConfig, ratio: f64) -> Result<SliderCrank, String> {
+    let k = &cfg.kin;
+    SliderCrank::new(k.bore, k.stroke, k.rod_length, k.pin_offset, ratio).map_err(|e| e.to_string())
+}
+
+/// Direct-injection diesel with the proportions of the diesel preset: ratio 18, flat head, bowl piston, no plug,
+/// injected quantity in proportion to the displacement (and to the boost).
+fn to_diesel(c: &mut EngineConfig, fuel: FuelSpec) -> Result<(), String> {
+    if c.two_stroke.is_some() {
+        return Err(t!("le modèle de combustion diesel est fait pour les quatre-temps", "the diesel combustion model is made for four-stroke engines").into());
+    }
+    if matches!(c.fuel_system.kind, FuelSystemKind::Carburettor(_)) {
+        set_fuel_system(c, 0)?;
+    }
+    c.kin = with_ratio(c, 18.0)?;
+    // Bowl of the preset: 0.52 bore wide, holding 81 % of the clearance volume.
+    let d = 45.0 / 86.0 * c.kin.bore.si();
+    let depth = 0.81 * c.kin.clearance_volume() / (PI / 4.0 * d * d);
+    c.chamber.roof = RoofShape::Flat;
+    c.chamber.crown = PistonCrown::Bowl { diameter: Length::new(d), depth: Length::new(depth) };
+    *c = c.with_counts(c.layout.intake_valves().count(), c.layout.exhaust_valves().count(), 0).map_err(|e| e.to_string())?;
+    c.combustion = CombustionKind::Diesel;
+    c.knock = false;
+    c.fuel = fuel;
+    let k = c.kin.displacement() / 0.4996e-3;
+    let mut fs = FuelSystem::premixed(c.fuel_system.fuel_temperature);
+    fs.kind = FuelSystemKind::DirectInjection;
+    fs.injector = Injector { static_flow: 600e-6 / 60.0 * k * boost(c) * c.fuel.rho_liquid, dp_rated: 100e5, dead_time: 0.3e-3 };
+    fs.rail_pressure = 800e5;
+    fs.start_of_injection = 717f64.to_radians();
+    fs.quantity = Some(QuantityControl {
+        full_load: 24e-6 * k * boost(c),
+        smoke_lambda: 1.4,
+        idle_speed: 850.0 * RPM,
+        rated_speed: 3600.0 * RPM,
+        high_idle_speed: 3900.0 * RPM,
+        idle_gain: 3.0,
+    });
+    c.fuel_system = fs;
+    Ok(())
+}
+
+/// Spark-ignition engine with the proportions of the gasoline presets: ratio 10.5 (less if the clearance volume
+/// cannot hold the roof), 18° pent roof, one plug, port injection, throttle.
+fn to_spark_ignition(c: &mut EngineConfig, fuel: FuelSpec) -> Result<(), String> {
+    c.chamber.crown = PistonCrown::Flat;
+    c.chamber.roof = RoofShape::PentRoof { roof_angle: Angle::new(18f64.to_radians()) };
+    let mut ratio = 10.5;
+    loop {
+        c.kin = with_ratio(c, ratio)?;
+        if c.chamber.gap_for_volume(c.kin.clearance_volume()).is_some_and(|g| g > 0.5e-3) {
+            break;
+        }
+        ratio -= 0.5;
+        if ratio < 8.0 {
+            c.chamber.roof = RoofShape::Flat;
+            c.kin = with_ratio(c, 10.5)?;
+            break;
+        }
+    }
+    let (ni, ne) = (c.layout.intake_valves().count(), c.layout.exhaust_valves().count());
+    // The plug takes some room: valves smaller by steps of 3 % if needed.
+    let mut fitted = c.with_counts(ni, ne, 1);
+    for _ in 0..8 {
+        if fitted.is_ok() {
+            break;
+        }
+        for v in &mut c.layout.valves {
+            v.head_diameter = v.head_diameter * 0.97;
+        }
+        fitted = c.with_counts(ni, ne, 1);
+    }
+    *c = fitted.map_err(|e| e.to_string())?;
+    c.combustion = CombustionKind::Flame;
+    c.knock = true;
+    c.octane = fuel.octane;
+    c.fuel = fuel;
+    // Values of the gasoline presets, unless the engine ran on a spark before.
+    let first = c.advance <= 0.0;
+    if first {
+        c.advance = 26f64.to_radians();
+    }
+    if !c.rev_limit.is_finite() {
+        c.rev_limit = 6800.0 * RPM;
+    }
+    if c.idle_throttle <= 0.0 {
+        c.idle_throttle = 0.06;
+    }
+    let n = c.cylinders.len();
+    if let Some(d) = &mut c.ducts {
+        d.insert_throttle(n).map_err(|e| e.to_string())?;
+    }
+    c.fuel_system = FuelSystem::premixed(c.fuel_system.fuel_temperature);
+    if first {
+        let axis = if c.ecu.load_axis == LoadAxis::Throttle { LoadAxis::Throttle } else { LoadAxis::Pressure };
+        c.ecu = EcuConfig::estimate(c, axis);
+    }
+    if c.ducts.is_some() {
+        convert_to_injection(c).map_err(|_| t!("l'injection indirecte ne peut pas être montée", "port injection cannot be fitted"))?;
+    }
+    Ok(())
+}
