@@ -45,9 +45,9 @@ struct Images {
     normal: wgpu::TextureView,
     depth: wgpu::TextureView,
     motion: wgpu::TextureView,
-    #[cfg_attr(not(all(test, feature = "dlss")), expect(dead_code, reason = "read back by the tests"))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "read back by the tests"))]
     motion_tex: wgpu::Texture,
-    #[cfg_attr(not(all(test, feature = "dlss")), expect(dead_code, reason = "read back by the tests"))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "read back by the tests"))]
     depth_tex: wgpu::Texture,
     hit: wgpu::TextureView,
     overlay: wgpu::TextureView,
@@ -356,7 +356,7 @@ impl Realtime {
     }
 
     /// Motion vectors (pixels) and depths of the last image, row by row (tests).
-    #[cfg(all(test, feature = "dlss"))]
+    #[cfg(test)]
     pub(crate) fn read_guides(&self, gpu: &Gpu) -> (Vec<[f32; 2]>, Vec<f32>) {
         let im = self.images.as_ref().unwrap();
         let read = |t: &wgpu::Texture, texel: u32| -> Vec<f32> {

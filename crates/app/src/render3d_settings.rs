@@ -77,9 +77,8 @@ impl App {
         let live_info = self.view3d.as_ref().and_then(|v| v.live_info.clone());
         let live_missing = match (&live_info, &self.render_gpu) {
             (Some(Err(e)), _) => Some(e.clone()),
-            _ if !render3d::dlss::COMPILED => Some(t!("compilé sans DLSS (voir le README)", "built without DLSS (see the README)").to_string()),
             (_, Some(g)) if !g.ray_query => Some(t!("carte graphique sans ray tracing matériel", "graphics card without hardware ray tracing").into()),
-            (_, Some(g)) if !g.dlss => Some(t!("DLSS Ray Reconstruction indisponible sur cette carte", "DLSS Ray Reconstruction unavailable on this card").into()),
+            (_, Some(g)) => g.dlss.err().map(|m| m.label().to_string()),
             _ => None,
         };
         // What the buttons of the section side set: the side facing the camera, the one now kept.

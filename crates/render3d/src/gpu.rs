@@ -1,6 +1,7 @@
 //! GPU resources shared by the raster view and the path tracer: device handles, the environment
 //! texture, the tone-mapping pass and the offscreen output.
 
+use crate::dlss::{self, Missing};
 use crate::env::EnvMap;
 
 /// Device and queue (cheap clones of wgpu handles) and what they can do.
@@ -16,8 +17,8 @@ pub struct Gpu {
     pub ray_query: bool,
     /// Adapter, when known (DLSS needs it).
     pub adapter: Option<wgpu::Adapter>,
-    /// DLSS Ray Reconstruction is available on this device.
-    pub dlss: bool,
+    /// DLSS Ray Reconstruction is available on this device, or why not.
+    pub dlss: Result<(), Missing>,
 }
 
 /// Instance, adapter and device made together, for an application that shares them.
@@ -46,14 +47,18 @@ impl GpuSetup {
 
     fn with(backends: wgpu::Backends) -> Result<GpuSetup, String> {
         let desc = wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle_from_env() };
-        #[cfg(feature = "dlss")]
-        let mut support = dlss_wgpu::FeatureSupport::default();
-        #[cfg(feature = "dlss")]
-        let use_dlss = backends == wgpu::Backends::VULKAN && std::env::var_os("MOTORSIM_NO_DLSS").is_none();
-        #[cfg(feature = "dlss")]
-        let instance = if use_dlss { dlss_wgpu::create_instance(crate::dlss::PROJECT, &desc, &mut support).map_err(|e| format!("DLSS : {e}"))? } else { wgpu::Instance::new(desc) };
-        #[cfg(not(feature = "dlss"))]
-        let instance = wgpu::Instance::new(desc);
+        // DLSS wants extensions of its own; whatever it lacks, the usual device serves.
+        let extended = if std::env::var_os("MOTORSIM_NO_DLSS").is_some() {
+            Err(Missing::Disabled)
+        } else if backends == wgpu::Backends::VULKAN {
+            dlss::instance(&desc)
+        } else {
+            Err(Missing::Card)
+        };
+        let (instance, mut dlss) = match extended {
+            Ok(i) => (i, Ok(())),
+            Err(m) => (wgpu::Instance::new(desc), Err(m)),
+        };
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })).map_err(|e| e.to_string())?;
         let info = adapter.get_info();
         let wanted = wgpu::Features::EXPERIMENTAL_RAY_QUERY;
@@ -72,15 +77,13 @@ impl GpuSetup {
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,
         };
-        let plain = || pollster::block_on(adapter.request_device(&descriptor)).map_err(|e| e.to_string());
-        #[cfg(not(feature = "dlss"))]
-        let ((device, queue), dlss) = (plain()?, false);
-        #[cfg(feature = "dlss")]
-        let ((device, queue), dlss) = if use_dlss && ray_query {
-            let d = dlss_wgpu::request_device(crate::dlss::PROJECT, &adapter, &descriptor, &mut support, None).map_err(|e| format!("DLSS : {e}"))?;
-            (d, support.ray_reconstruction_supported)
-        } else {
-            (plain()?, false)
+        let extended = dlss.and_then(|()| if ray_query { dlss::device(&adapter, &descriptor) } else { Err(Missing::Card) });
+        let (device, queue) = match extended {
+            Ok(d) => d,
+            Err(m) => {
+                dlss = Err(m);
+                pollster::block_on(adapter.request_device(&descriptor)).map_err(|e| e.to_string())?
+            }
         };
         let gpu = Gpu { device, queue, name: format!("{} ({:?})", info.name, info.backend), ray_query, adapter: Some(adapter.clone()), dlss };
         Ok(GpuSetup { instance, adapter, gpu })
@@ -91,7 +94,7 @@ impl Gpu {
     /// Handles made elsewhere (the application's own device).
     pub fn shared(device: wgpu::Device, queue: wgpu::Queue, name: String) -> Gpu {
         let ray_query = device.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
-        Gpu { device, queue, name, ray_query, adapter: None, dlss: false }
+        Gpu { device, queue, name, ray_query, adapter: None, dlss: Err(Missing::Card) }
     }
 
     /// Creates a headless device on the best adapter (tests, offline rendering without a window).

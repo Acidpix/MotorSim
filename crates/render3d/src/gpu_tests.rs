@@ -21,7 +21,6 @@ impl Palette for Grey {
 /// open a device run one after the other.
 pub(crate) struct TestGpu {
     gpu: Gpu,
-    #[cfg(feature = "dlss")]
     _alone: std::sync::MutexGuard<'static, ()>,
 }
 
@@ -33,15 +32,12 @@ impl std::ops::Deref for TestGpu {
 }
 
 pub(crate) fn device() -> Option<TestGpu> {
-    #[cfg(feature = "dlss")]
     static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     // A test that failed leaves nothing behind to protect.
-    #[cfg(feature = "dlss")]
     let alone = ALONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     match Gpu::headless() {
         Ok(gpu) => Some(TestGpu {
             gpu,
-            #[cfg(feature = "dlss")]
             _alone: alone,
         }),
         Err(e) => {
@@ -508,9 +504,8 @@ fn dump_pathtrace_png() {
     image::save_buffer(&path, &px, 960, 600, image::ExtendedColorType::Rgba8).unwrap();
 }
 
-/// Real-time path tracing with DLSS (feature `dlss`, RTX card): motion vectors reproject the
+/// Real-time path tracing with DLSS (RTX card, recent driver): motion vectors reproject the
 /// surfaces, and a still image converges to the reference.
-#[cfg(feature = "dlss")]
 #[test]
 fn realtime_follows_the_scene_and_converges() {
     use crate::pathtrace::{MeshData, PathTracer, TraceSettings};

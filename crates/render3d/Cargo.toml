@@ -14,10 +14,9 @@ bytemuck = { version = "1", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["hdr", "exr", "png"] }
 pollster = "0.4"
 half = { version = "2", features = ["bytemuck"] }
-dlss_wgpu = { version = "=6.0.1", optional = true }
-uuid = { version = "1", optional = true, features = ["macro-diagnostics"] }
 serde = { workspace = true, features = ["derive"] }
 
-[features]
-# NVIDIA DLSS Ray Reconstruction for the real-time path tracer (needs the NVIDIA SDK, see README).
-dlss = ["dep:dlss_wgpu", "dep:uuid"]
+# DLSS is opened in the installed NVIDIA driver at run time.
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+ash = { version = "0.38", default-features = false }
+libloading = "0.8"

@@ -2292,10 +2292,16 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
   - Particules : couche à part, agrandie sans débruitage.
   - Luminance d'un échantillon bornée à 24 fois le blanc : moins de scintillement, un peu d'énergie perdue [S].
     Sténopé ; la profondeur de champ est réservée à l'accumulation.
-- **Licence** : option de compilation `dlss`, absente par défaut. Aucun fichier NVIDIA dans le dépôt ; `build.rs`
-  copie les bibliothèques du SDK du développeur. Un tel binaire ne doit pas être distribué sans permission
-  additionnelle à la GPL (voir le README). Sans DLSS ou sans carte RTX, l'interface le dit et montre la vue rapide.
-- **Validation** (avec `--features dlss`) : vecteurs égaux à la projection géométrique à 0,12 pixel près sur tous
+- **Licence**, à la manière de Blender (Cycles 5.3, PR 153077) : aucun fichier NVIDIA dans le dépôt ni dans le
+  programme, à la compilation comme à la distribution. `ngx.rs` ouvre au démarrage le composant NGX du pilote
+  (`_nvngx.dll`, dossier donné par le registre), qui contient DLSS Ray Reconstruction depuis la version 620. Avec
+  un pilote plus ancien, l'utilisateur peut poser lui-même `nvngx_dlssd.dll` à côté de l'exécutable.
+  - Déclarations écrites pour ce projet, limitées aux appels utilisés. Le chargeur officiel sans bibliothèque
+    n'existe que pour CUDA ; ici tout passe par Vulkan.
+  - Windows x86-64 seulement : la table des fonctions virtuelles suit l'ordre du compilateur de Microsoft.
+  - Le pilote 621 répond « non implémenté » pour les extensions d'instance : elles sont facultatives.
+  - Sans DLSS, `Gpu::dlss` porte la raison (`dlss::Missing`), l'interface l'affiche et montre la vue rapide.
+- **Validation** (pilote 621.47, RTX 3080, aucun fichier NVIDIA à côté du test) : vecteurs égaux à la projection géométrique à 0,12 pixel près sur tous
   les pixels testés ; image fixe à 1,3/255 (écart quadratique moyen, blocs de 4 × 4) de la référence à 512
   échantillons.
 - **Performance**, RTX 3080, vue en coupe, 2560 × 1440, processeur compris :

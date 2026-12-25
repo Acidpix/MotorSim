@@ -29,22 +29,17 @@ Without a Mac: on GitHub, Actions › macOS › Run workflow. The zip is in the 
 a `v*` tag builds it too. The application is not notarized by Apple: at the first start, macOS refuses to
 open it; allow it in System Settings › Privacy & Security › Open Anyway.
 
-## Real-time ray tracing (optional, NVIDIA RTX)
+## Real-time ray tracing (NVIDIA RTX)
 
-The 3D view path-traces on the RT cores of any card with Vulkan ray queries. Real-time path tracing
-also needs NVIDIA DLSS Ray Reconstruction, which is proprietary and therefore not part of this
-repository nor of the default build. To build it for yourself:
+The 3D view path-traces on the RT cores of any card with Vulkan ray queries. Real-time path tracing also
+uses NVIDIA DLSS Ray Reconstruction, which is proprietary. As in Blender's Cycles, it is neither in this
+repository nor in the program: the installed graphics driver provides it when the program starts. It takes
+Windows, a GeForce RTX card and NVIDIA driver 620 or newer; there is nothing to download, set up or enable
+at build time. With an older driver, a copy of `nvngx_dlssd.dll` that you obtained from NVIDIA under its own
+licence can be put next to the executable; do not redistribute it with this program.
 
-1. Accept the [NVIDIA RTX SDKs License](https://github.com/NVIDIA/DLSS/blob/v310.9.1/LICENSE.txt) and
-   clone the [DLSS SDK v310.9.1](https://github.com/NVIDIA/DLSS/tree/v310.9.1); set `DLSS_SDK` to its folder.
-2. Install the [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) (or clone
-   [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers)); set `VULKAN_SDK`.
-3. Install LLVM/clang, or set `LIBCLANG_PATH` to a folder with `libclang`.
-4. `cargo run --release -p app --features dlss`
-
-The build copies `nvngx_dlssd.dll`, `nvngx_dlss.dll` and their licence next to the executable. Such a binary combines GPL-3.0
-code with a proprietary library: do not distribute it without an additional permission of the
-copyright holders (GPL-3.0 section 7) and without meeting NVIDIA's own terms.
+Settings › 3D view › Diagnostics says whether it is available, and otherwise why. `MOTORSIM_NO_DLSS=1` leaves
+it out.
 
 The interface is in French or English (Settings › General, « Paramètres › Général »).
 

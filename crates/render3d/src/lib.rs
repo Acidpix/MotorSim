@@ -11,6 +11,8 @@ pub mod bvh;
 pub mod camera;
 pub mod cinema;
 pub mod dlss;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod ngx;
 pub mod engine_parts;
 pub mod env;
 pub mod gas;
