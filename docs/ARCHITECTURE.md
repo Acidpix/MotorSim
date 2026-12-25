@@ -2391,6 +2391,19 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
   de tons (`env::exposed_value`), pour ressortir comme choisis quelle que soit l'exposition (blancs limités à 251/255).
 - `shaders/backdrop.wgsl` est commun à la vue rapide, à la vue RTX, à la photo et aux films.
 
+### 34.16 F7 — jonctions des conduits (réalisé)
+
+- **Collecteurs** (`parts::vessel`, `sdf::Branch`) : chaque branche part de l'axe exact de son tube, à sa section, puis se
+  courbe vers l'axe commun. Les branches partaient auparavant en ligne droite vers le centre : leur bout était de travers
+  et laissait des jours. Les congés s'annulent aux embouchures (`Solid::mouths`), qui gardent donc le diamètre du tube.
+- **Bouts de tubes** (`end_directions`) : coupés d'équerre dans la direction de ce qu'ils rencontrent (jusqu'à 4° d'écart
+  avant).
+- **Changements de diamètre** : le saut de section simulé reste à l'intérieur. À l'extérieur, un cône soudé côté chaud
+  (`reducer`), un manchon conique côté froid (`coupler`), chaque collier au diamètre de son tube.
+- **Soudures** : cordon bas et large, à fines vagues. **Filtre** : papier plissé annulaire et embouts serrés sur les
+  tubes (le papier traversait le conduit).
+- Contrôle visuel : `gallery <moteur> <préfixe> joints,jointscut`, une vignette par raccord, fermé et en coupe.
+
 ## 35. Passe d'optimisation de la simulation
 
 Mesures sur Ryzen 5 5600X (6 cœurs, 12 fils) : µs par pas interne, meilleur de trois, exemple `realtime`.

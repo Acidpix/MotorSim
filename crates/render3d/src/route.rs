@@ -1805,6 +1805,21 @@ mod tests {
             // A small collector is at least as long as its pipes are wide.
             assert!((drawn / real - 1.0).abs() < 0.01 || matches!(shape, Shape::Merge { .. }) && drawn > real, "{name}: volume {}: {drawn} vs {real}", g.volumes[v].0);
         }
+        // A collector goes on from the end of each of its pipes: same section, same direction.
+        for el in l.elements.iter().filter(|e| matches!(e.kind, ElementKind::Vessel { shape: Shape::Merge { .. }, .. })) {
+            for q in &el.ports {
+                let (r, (u, v)) = (0.5 * q.d + q.wall, q.out.any_orthonormal_pair());
+                let near: Vec<Vec3> = s.duct_surfaces().flat_map(|m| &m.positions).copied().filter(|p| { let a = -(*p - q.pos).dot(q.out); a > 0.0005 && a < 0.007 && p.distance(q.pos) < 1.3 * r }).collect();
+                let held = (0..24)
+                    .filter(|&k| {
+                        let a = std::f32::consts::TAU * k as f32 / 24.0;
+                        let w = u * a.cos() + v * a.sin();
+                        near.iter().any(|p| { let e = *p - q.pos; let e = e - q.out * e.dot(q.out); e.normalize_or_zero().dot(w) > 0.98 && (e.length() - r).abs() < 0.0012 })
+                    })
+                    .count();
+                assert!(held >= 20, "{name}: collector open around a pipe of {:.0} mm: {held} of 24", q.d * 1000.0);
+            }
+        }
         // Pipes keep clear of one another away from their common ends.
         let mut worst = (0.0f32, 0, 0);
         let pts: Vec<Vec<(Vec3, f32)>> = l
