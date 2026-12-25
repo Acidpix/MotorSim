@@ -325,10 +325,14 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
                 r.push(p(&format!("silencer.{n}.thickness"), "Conduits", &tf!("{n} : épaisseur de laine", "{n}: wool thickness"), "mm", 1e3, 5e-3, 100e-3, Rebuild, t!("Épaisseur de laine autour du tube perforé.", "Thickness of the wool around the perforated tube.")));
             }
         }
-        for l in &d.links {
+        for (li, l) in d.links.iter().enumerate() {
             if let crate::engine::ducts::DuctLink::Valve { a, .. } = l {
                 let name = &d.pipes[a.pipe].name;
                 r.push(p(&format!("valve.{name}.threshold"), "Turbo", &tf!("Seuil d'ouverture ({name})", "Opening threshold ({name})"), "bar", 1e-5, 0.0, 3e5, Rebuild, t!("Différence de pression à laquelle la vanne commence à s'ouvrir (wastegate : pression de suralimentation visée ; décharge : écart suralimentation − collecteur).", "Pressure difference at which the valve starts to open (wastegate: target boost; blow-off: boost − manifold difference).")));
+                if d.vent_mouth(li).is_some() {
+                    let kinds = [t!("à l'air libre", "to the atmosphere"), t!("recyclée", "recirculated"), t!("sans vanne", "no valve")];
+                    r.push(ParamSpec { apply: Hot, ..choice(&format!("valve.{name}.discharge"), "Turbo", &tf!("Type de décharge ({name})", "Discharge type ({name})"), &kinds, t!("Au lâcher des gaz. À l'air libre : « pschhh ». Recyclée : souffle étouffé, renvoyé vers l'admission (seul le son change, le gaz simulé sort toujours à l'air libre). Sans vanne : elle reste fermée et le compresseur pompe, « stu-tu-tu ».", "When the throttle closes. To the atmosphere: “pschhh”. Recirculated: muffled rush, sent back to the intake (only the sound changes, the simulated gas still leaves to the atmosphere). No valve: it stays closed and the compressor surges, “stu-tu-tu”.")) });
+                }
             }
             if let crate::engine::ducts::DuctLink::Orifice { a, .. } = l {
                 let name = &d.pipes[a.pipe].name;
@@ -483,6 +487,13 @@ pub fn get(cfg: &EngineConfig, id: &str) -> Option<f64> {
                     let i = d.pipes.iter().position(|p| p.name == name)?;
                     d.links.iter().find_map(|l| match l {
                         crate::engine::ducts::DuctLink::Valve { a, threshold, .. } if a.pipe == i => Some(*threshold),
+                        _ => None,
+                    })?
+                }
+                ("valve", "discharge") => {
+                    let i = d.pipes.iter().position(|p| p.name == name)?;
+                    d.links.iter().find_map(|l| match l {
+                        crate::engine::ducts::DuctLink::Valve { a, discharge, .. } if a.pipe == i => Some(*discharge as usize as f64),
                         _ => None,
                     })?
                 }
@@ -844,6 +855,10 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
                         }
                     }
                 }
+                ("valve", "discharge") => {
+                    let i = d.pipes.iter().position(|p| p.name == name).ok_or("unknown pipe")?;
+                    d.set_discharge(i, crate::engine::ducts::Discharge::from_index(v.max(0.0).round() as usize));
+                }
                 _ => return Err(format!("unknown parameter '{id}'")),
             }
         }
@@ -885,7 +900,14 @@ pub fn apply_hot(e: &mut Engine, id: &str, v: f64) -> bool {
                 d.set_capacity_scale(e.cfg.thermal_acceleration);
             }
         }
-        _ => {}
+        _ => {
+            // Type of discharge of a blow-off valve: the running ducts have their own copy.
+            if let (Some(("valve", name, "discharge")), Some(d)) = (pipe_name(id), &mut e.ducts) {
+                if let Some(i) = d.sys.pipes.iter().position(|p| p.name == name) {
+                    d.sys.set_discharge(i, crate::engine::ducts::Discharge::from_index(v.max(0.0).round() as usize));
+                }
+            }
+        }
     }
     true
 }

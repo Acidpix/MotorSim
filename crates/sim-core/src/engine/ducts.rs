@@ -253,7 +253,42 @@ pub enum DuctLink {
         threshold: f64,
         /// Further pressure difference to open fully, Pa.
         span: f64,
+        /// Where the gas goes (blow-off valves with a mouth of their own; see
+        /// [`DuctSystem::vent_mouth`]).
+        discharge: Discharge,
     },
+}
+
+/// Discharge of a blow-off valve (preset key `discharge` of a `valve` link).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Discharge {
+    /// Vented to the atmosphere.
+    #[default]
+    Atmosphere,
+    /// Recirculated to the compressor inlet. Only the sound differs from [`Self::Atmosphere`]: the
+    /// simulated gas still leaves through the mouth **[S]**.
+    Recirculated,
+    /// No blow-off valve: kept closed, the compressor surges when the throttle closes.
+    None,
+}
+
+impl Discharge {
+    /// Preset keys, in the order of the parameter values.
+    pub const KEYS: [&'static str; 3] = ["atmosphere", "recirculated", "none"];
+
+    /// Value of a preset key.
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::KEYS.iter().position(|k| *k == key).map(Self::from_index)
+    }
+
+    /// Value of a parameter index (the last one beyond the range).
+    pub fn from_index(i: usize) -> Self {
+        match i {
+            0 => Self::Atmosphere,
+            1 => Self::Recirculated,
+            _ => Self::None,
+        }
+    }
 }
 
 /// Where a valve actuator reads a pressure.
@@ -335,6 +370,24 @@ fn material(t: &Table, key: &str, default: Material) -> Result<Material, PresetE
 }
 
 impl DuctSystem {
+    /// Sets the type of discharge of the valves fed by pipe `pipe`.
+    pub fn set_discharge(&mut self, pipe: usize, to: Discharge) {
+        for l in &mut self.links {
+            if let DuctLink::Valve { a, discharge, .. } = l {
+                if a.pipe == pipe {
+                    *discharge = to;
+                }
+            }
+        }
+    }
+
+    /// Mouth (in the order of the open links) of blow-off valve `link`: a valve held by the manifold
+    /// pressure whose outlet pipe opens to the outside. `None` for any other link, wastegates included.
+    pub fn vent_mouth(&self, link: usize) -> Option<usize> {
+        let DuctLink::Valve { b, reference: Some(_), .. } = &self.links[link] else { return None };
+        self.links.iter().filter_map(|l| if let DuctLink::Open { port, .. } = l { Some(port) } else { None }).position(|p| p.pipe == b.pipe && p.end != b.end)
+    }
+
     /// Reads `[[pipe]]`, `[[volume]]` and `[[link]]`. Returns `None` if the preset has no pipes
     /// (milestone-1 constant-pressure reservoirs).
     pub fn from_table(t: &Table, ambient_temperature: f64, cylinders: usize) -> Result<Option<Self>, PresetError> {
@@ -501,6 +554,12 @@ impl DuctSystem {
                     reference: if l.has("reference") { Some(sense("reference")?) } else { None },
                     threshold: l.quantity("threshold", Dim::Pressure)?,
                     span: l.quantity("span", Dim::Pressure)?.max(1.0),
+                    discharge: if l.has("discharge") {
+                        let k = l.string("discharge")?;
+                        Discharge::from_key(&k).ok_or_else(|| invalid(&key("discharge"), format!("'{k}' (expected {})", Discharge::KEYS.join(", "))))?
+                    } else {
+                        Discharge::default()
+                    },
                 },
                 "orifice" => DuctLink::Orifice {
                     a: port("upstream")?,

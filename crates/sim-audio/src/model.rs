@@ -5,7 +5,9 @@
 //! impacts). A [`FrameRenderer`] turns the frames into sound pressure at the microphone; the real-time
 //! runtime drives any [`SimModel`] on its own thread.
 //!
-//! No audio is ever produced by the model itself: every sample comes from these quantities.
+//! No audio is ever produced by the model itself: every sample is computed from these quantities.
+
+use sim_core::engine::ducts::Discharge;
 
 /// State of the gas leaving one open pipe end during one internal step.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -55,8 +57,60 @@ pub struct SourceLayout {
     pub cylinders: Vec<[f64; 3]>,
     /// Bore of each cylinder, m (piston area for the gas force).
     pub bores: Vec<f64>,
-    /// Turbocharger compressors: blade count and radiation position (intake mouth), m.
-    pub turbos: Vec<(f64, [f64; 3])>,
+    /// Turbochargers, in the order of [`AcousticFrame::turbos`].
+    pub turbos: Vec<TurboSource>,
+    /// Blow-off valves with a mouth of their own, in the order of [`AcousticFrame::discharges`].
+    pub discharges: Vec<DischargeSource>,
+}
+
+/// Compressor of a turbocharger as a sound source.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TurboSource {
+    /// Blades at the exit, main and splitter.
+    pub blades: f64,
+    /// Exit diameter of the wheel, m.
+    pub tip_diameter: f64,
+    /// Inlet diameter of the wheel, m.
+    pub inducer_diameter: f64,
+    /// Where it is heard (intake mouth), m.
+    pub position: [f64; 3],
+}
+
+/// State of a turbocharger during one step.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TurboSample {
+    /// Shaft speed, rad/s.
+    pub omega: f64,
+    /// Compressor mass flow, kg/s (negative in surge).
+    pub mdot: f64,
+    /// Compressor pressure ratio.
+    pub pressure_ratio: f64,
+}
+
+/// Blow-off valve as a sound source.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DischargeSource {
+    /// Its mouth, index in [`SourceLayout::mouths`].
+    pub mouth: usize,
+    /// Valve diameter, m.
+    pub diameter: f64,
+    /// Length of the pipe from the valve to the mouth, m.
+    pub outlet_length: f64,
+    /// Where a recirculated discharge is heard (intake mouth), m.
+    pub intake: [f64; 3],
+}
+
+/// State of a blow-off valve during one step.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct DischargeSample {
+    /// Where the gas goes.
+    pub kind: Discharge,
+    /// Opening, 0 to 1.
+    pub opening: f64,
+    /// Pressure in front of the valve, Pa.
+    pub pressure: f64,
+    /// Temperature in front of the valve, K.
+    pub temperature: f64,
 }
 
 /// Physical quantities of one internal step.
@@ -70,8 +124,10 @@ pub struct AcousticFrame {
     pub impacts: Vec<Impact>,
     /// Crank speed, rad/s (for speed-dependent models such as order tracking in the UI).
     pub omega: f64,
-    /// Each turbocharger: shaft speed (rad/s) and compressor power (W).
-    pub turbos: Vec<(f64, f64)>,
+    /// Turbochargers, in the order of [`SourceLayout::turbos`].
+    pub turbos: Vec<TurboSample>,
+    /// Blow-off valves, in the order of [`SourceLayout::discharges`].
+    pub discharges: Vec<DischargeSample>,
 }
 
 /// Turns acoustic frames into microphone pressure.

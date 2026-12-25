@@ -103,3 +103,39 @@ fn throttle_lift_opens_the_blow_off_valve_and_surges_without_it() {
     assert!(flow_no < 0.0, "no surge (reverse flow) without the blow-off valve");
     assert!(flow_bov > flow_no);
 }
+
+/// Type of discharge of the blow-off valve: preset key, live parameter, and its only effect on the engine,
+/// "no valve" keeping it closed.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn discharge_type_is_a_live_setting_and_no_valve_surges() {
+    use sim_core::engine::ducts::Discharge;
+    const ID: &str = "valve.bov_pipe.discharge";
+    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/inline4_4t_si_turbo.toml")).unwrap();
+    let with = |v: &str| EngineConfig::from_toml(&text.replace("discharge = \"atmosphere\"", v));
+    assert_eq!(sim_core::params::get(&with("").unwrap(), ID), Some(0.0), "default");
+    assert_eq!(sim_core::params::get(&with("discharge = \"none\"").unwrap(), ID), Some(2.0));
+    assert!(with("discharge = \"loud\"").is_err());
+    let registry = sim_core::params::registry(&preset());
+    assert!(registry.iter().any(|p| p.id == ID) && !registry.iter().any(|p| p.id == "valve.wg_pipe.discharge"), "blow-off valve only");
+
+    let mut e = Engine::new(preset(), rpm(4000.0)).unwrap();
+    e.warm_up(2).unwrap();
+    e.run_cycles(12).unwrap();
+    // Same engine three times from the same state: only "no valve" may change it.
+    let lift = |kind: Discharge| {
+        let mut e = e.clone();
+        assert!(sim_core::params::apply_hot(&mut e, ID, kind as usize as f64));
+        assert_eq!(sim_core::params::get(&e.cfg, ID), Some(kind as usize as f64));
+        e.ducts.as_mut().unwrap().throttle = 0.0;
+        let mut lowest = f64::INFINITY;
+        for _ in 0..(0.06 / e.dt()) as usize {
+            e.step().unwrap();
+            lowest = lowest.min(e.ducts.as_ref().unwrap().turbos[0].mdot_compressor);
+        }
+        (lowest, e.ducts.as_ref().unwrap().turbos[0].omega, e.cylinder_state(0).u)
+    };
+    let (vented, back, none) = (lift(Discharge::Atmosphere), lift(Discharge::Recirculated), lift(Discharge::None));
+    assert_eq!(vented, back, "recirculated changes the sound only");
+    assert!(vented.0 > 0.0 && none.0 < 0.0, "lowest flow {} with the valve, {} without", vented.0, none.0);
+}

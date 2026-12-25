@@ -1,7 +1,7 @@
 //! Physical acoustic renderer of acoustic frames (milestone 3, architecture sec. 7.5, 13.2, 13.3, 13.5).
 //!
 //! [`PhysicalRenderer`] turns [`AcousticFrame`]s into microphone pressure (Pa) using only the simulated
-//! quantities of the frame; there is no recorded, looped, pitch-shifted or ear-tuned audio. Models:
+//! quantities of the frame; there is no recorded, looped or pitch-shifted audio. Models:
 //!
 //! 1. **Monopole mouths** (Kinsler et al. 2000, sec. 12.4): `p' = (1 / 4 pi r) d(mdot)/dt (t - r/a0)`,
 //!    via [`MonopoleRadiator`].
@@ -33,19 +33,24 @@
 //!    windowed-sinc kernel and fed to the same mode transfer (own state, own track). The scale is
 //!    `impact_gain` (default 1, to verify).
 //!
-//! 7. **Turbocharger compressor tone** **[SE]**: a tone at the blade-passing frequency `Z N/60`, its
-//!    phase integrated from the simulated shaft speed, radiating an acoustic power
-//!    `W = η_ac P_c` (fraction `η_ac` of the compressor power, default 1e-6, **no checked source**:
-//!    a level setting, not a calibrated model) from the intake mouth as a free-field monopole
-//!    `p_rms = √(ρ₀ a₀ W / (4π r²))`. Above 0.45 times the internal rate it is dropped. Switchable.
+//! 7. **Turbocharger** **[SE]**: whistle, rush of air and surge flutter, heard at the intake mouth
+//!    ([`crate::turbo_voice`]). Switchable.
+//! 8. **Blow-off valves** **[SE]**: the mouth of a blow-off valve does not use models 1 and 4 but
+//!    [`crate::discharge_voice`], plus its monopole below 250 Hz (the thump of the release).
+//!
+//! Models 7 and 8 are procedural synthesis driven by the simulated state: their frequencies come from it, their
+//! levels and timbre are **not physical** (chosen by ear and against the other tracks).
 //!
 //! Tracks: one per distinct mouth name, then `"jet"`, `"structure"`, `"mechanical"`, and `"turbo"`
-//! with turbochargers. Output rate 48 kHz
+//! with turbochargers. The flutter goes to the track of the first blow-off valve, if there is one. Output rate 48 kHz
 //! through [`Decimator`]. [`PhysicalRenderer::push`] does not allocate (all buffers are sized at
 //! construction).
 
 use crate::decimate::{Decimator, Interpolator};
+use crate::discharge_voice::DischargeVoice;
+use crate::dsp::{SplitMix64, Svf};
 use crate::resample::Resampler;
+use crate::turbo_voice::TurboVoice;
 use crate::model::{AcousticFrame, FrameRenderer, ImpactKind, MouthSample, SourceLayout};
 use crate::radiation::{AIR_GAS_CONSTANT, MIN_DISTANCE_M, MonopoleRadiator, speed_of_sound};
 use crate::{AudioError, OUTPUT_RATE_HZ};
@@ -57,7 +62,7 @@ pub const JET_TRACK: &str = "jet";
 pub const STRUCTURE_TRACK: &str = "structure";
 /// Name of the mechanical impact track.
 pub const MECHANICAL_TRACK: &str = "mechanical";
-/// Track of the turbocharger compressor tone.
+/// Track of the turbocharger whistle.
 pub const TURBO_TRACK: &str = "turbo";
 
 /// Reference frequency of the absorption filter match, Hz [S].
@@ -210,10 +215,8 @@ pub struct AcousticOptions {
     pub impacts: bool,
     /// Scale of the impact excitation (to verify).
     pub impact_gain: f64,
-    /// Turbocharger compressor tone enabled.
+    /// Turbocharger sound enabled (whistle, rush of air, surge flutter).
     pub turbo: bool,
-    /// Acoustic efficiency of the compressor tone (fraction of the compressor power) [SE].
-    pub turbo_efficiency: f64,
 }
 
 impl Default for AcousticOptions {
@@ -235,7 +238,6 @@ impl Default for AcousticOptions {
             // to verify.
             impact_gain: 5.0,
             turbo: true,
-            turbo_efficiency: 1e-6,
         }
     }
 }
@@ -243,28 +245,6 @@ impl Default for AcousticOptions {
 // ---------------------------------------------------------------------------------------------------
 // Building blocks
 // ---------------------------------------------------------------------------------------------------
-
-/// SplitMix64 generator (Steele et al. 2014), deterministic.
-#[derive(Debug, Clone)]
-struct SplitMix64(u64);
-
-impl SplitMix64 {
-    fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-    fn unit(&mut self) -> f64 {
-        (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
-    }
-    /// Approximately Gaussian, unit variance (Irwin-Hall of 4 uniforms).
-    fn gauss(&mut self) -> f64 {
-        let s = self.unit() + self.unit() + self.unit() + self.unit();
-        (s - 2.0) * 3.0f64.sqrt()
-    }
-}
 
 /// Third-order Lagrange weights for nodes at offsets -1, 0, 1, 2 at fractional position `mu`.
 fn lagrange3(mu: f64) -> [f64; 4] {
@@ -513,7 +493,54 @@ struct MouthChain {
     jet: JetNoise,
     jet_taps: DelayTaps,
     jet_abs: Absorber,
+    /// Mouth of a blow-off valve: index in `vents`.
+    vent: Option<usize>,
 }
+
+/// Source heard from one point through the air and the ground reflection.
+struct PointChain {
+    track: usize,
+    taps: DelayTaps,
+    absorber: Absorber,
+    /// Steps of silence since the last sound.
+    silent: usize,
+}
+
+impl PointChain {
+    fn new(track: usize, source: [f64; 3], fs: f64, a0: f64, o: &AcousticOptions) -> Self {
+        let (r1, r2) = distances(source, o.mic, o.ground_z);
+        Self { track, taps: DelayTaps::new(fs, a0, r1, r2), absorber: Absorber::new(fs, r1, o), silent: usize::MAX }
+    }
+    /// Pressure at the microphone for the source signal `s` (Pa·m).
+    fn process(&mut self, s: f64, image: f64, absorption: bool) -> f64 {
+        // Once the delay line and the filter have run empty, nothing is left to compute.
+        self.silent = if s == 0.0 { self.silent.saturating_add(1) } else { 0 };
+        if self.silent > self.taps.ring.len() + 1000 {
+            return 0.0;
+        }
+        self.taps.push(s);
+        let p = self.taps.read(image);
+        self.absorber.process(p, absorption)
+    }
+}
+
+struct TurboChain {
+    voice: TurboVoice,
+    whistle: PointChain,
+    flutter: PointChain,
+}
+
+struct VentChain {
+    voice: DischargeVoice,
+    /// Low-pass of the monopole of the mouth (fourth order).
+    thump: [Svf; 2],
+    own: PointChain,
+    recirculated: PointChain,
+}
+
+/// Highest frequency kept from the simulated flow of a blow-off valve, Hz: above, it is the oscillation of
+/// the massless valve with its ducts.
+const THUMP_HZ: f64 = 250.0;
 
 struct CylChain {
     area_ratio: f64,
@@ -538,9 +565,8 @@ pub struct PhysicalRenderer {
     jet_track: usize,
     struct_track: usize,
     mech_track: usize,
-    turbo_track: usize,
-    /// Per turbocharger: blade count, distance to the microphone (m), tone phase (rad).
-    turbos: Vec<(f64, f64, f64)>,
+    turbos: Vec<TurboChain>,
+    vents: Vec<VentChain>,
     mouths: Vec<MouthChain>,
     cyls: Vec<CylChain>,
     bank: ModeBank,
@@ -610,12 +636,32 @@ impl PhysicalRenderer {
         if !layout.turbos.is_empty() {
             names.push(TURBO_TRACK.into());
         }
-        let turbos: Vec<(f64, f64, f64)> = layout
+        let mouth_track = |mouth: usize| layout.mouths.get(mouth).and_then(|(m, _)| names.iter().position(|n| n == m));
+        let flutter_track = layout.discharges.first().and_then(|d| mouth_track(d.mouth)).unwrap_or(turbo_track);
+        let turbos: Vec<TurboChain> = layout
             .turbos
             .iter()
-            .map(|(z, pos)| {
-                let d = [pos[0] - options.mic[0], pos[1] - options.mic[1], pos[2] - options.mic[2]];
-                (*z, (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(0.1), 0.0)
+            .enumerate()
+            .map(|(i, t)| TurboChain {
+                voice: TurboVoice::new(*t, fs, a0, rho0, options.jet.seed.wrapping_add(0x7E57_0001 * (i as u64 + 1))),
+                whistle: PointChain::new(turbo_track, t.position, fs, a0, &options),
+                flutter: PointChain::new(flutter_track, t.position, fs, a0, &options),
+            })
+            .collect();
+        let vents: Vec<VentChain> = layout
+            .discharges
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                let track = mouth_track(d.mouth).unwrap_or(0);
+                let mut low = Svf::default();
+                low.low(THUMP_HZ, 0.7, fs);
+                VentChain {
+                    voice: DischargeVoice::new(*d, fs, a0, options.ambient_p, options.jet.seed.wrapping_add(0xB10F_0FF1 * (i as u64 + 1))),
+                    thump: [low; 2],
+                    own: PointChain::new(track, layout.mouths.get(d.mouth).map_or(d.intake, |m| m.1), fs, a0, &options),
+                    recirculated: PointChain::new(track, d.intake, fs, a0, &options),
+                }
             })
             .collect();
 
@@ -629,12 +675,13 @@ impl PhysicalRenderer {
                 image: MonopoleRadiator::new(fs, image_position(*pos, gz), mic, options.ambient_t)?,
                 mono_abs: Absorber::new(fs, r1, &options),
                 jet: JetNoise {
-                    rng: SplitMix64(options.jet.seed.wrapping_add(0x1234_5678 * (i as u64 + 1))),
+                    rng: SplitMix64::new(options.jet.seed.wrapping_add(0x1234_5678 * (i as u64 + 1))),
                     z1: 0.0,
                     z2: 0.0,
                 },
                 jet_taps: DelayTaps::new(fs, a0, r1, r2),
                 jet_abs: Absorber::new(fs, r1, &options),
+                vent: layout.discharges.iter().position(|d| d.mouth == i),
             });
         }
 
@@ -678,8 +725,8 @@ impl PhysicalRenderer {
             jet_track,
             struct_track,
             mech_track,
-            turbo_track,
             turbos,
+            vents,
             mouths,
             cyls,
             bank,
@@ -794,8 +841,18 @@ impl FrameRenderer for PhysicalRenderer {
             m.direct.push(s.mdot_out);
             m.image.push(s.mdot_out * img);
             if o.monopole {
-                let p = m.direct.pressure() + if img != 0.0 { m.image.pressure() } else { 0.0 };
+                let mut p = m.direct.pressure() + if img != 0.0 { m.image.pressure() } else { 0.0 };
+                if let Some(v) = m.vent.map(|v| &mut self.vents[v]) {
+                    // Muffled as well when recirculated.
+                    p *= 1.0 - 0.8 * v.voice.recirculated();
+                    for low in &mut v.thump {
+                        p = low.process_low(p);
+                    }
+                }
                 self.acc[m.track] += m.mono_abs.process(p, o.absorption);
+            }
+            if m.vent.is_some() {
+                continue;
             }
             let sj = if o.jet.enabled {
                 m.jet.step(&o.jet, &s, self.a0, self.rho0, self.fs)
@@ -844,16 +901,17 @@ impl FrameRenderer for PhysicalRenderer {
             self.acc[self.mech_track] += cy.mech_abs.process(p, o.absorption);
         }
 
-        if o.turbo && !self.turbos.is_empty() {
-            for (t, (z, r, phase)) in self.turbos.iter_mut().enumerate() {
-                let (omega, power) = frame.turbos.get(t).copied().unwrap_or((0.0, 0.0));
-                let f = *z * omega.abs() / std::f64::consts::TAU;
-                *phase = (*phase + std::f64::consts::TAU * f / self.fs) % std::f64::consts::TAU;
-                if f < 0.45 * self.fs && power > 0.0 {
-                    let w = o.turbo_efficiency * power;
-                    let p_rms = (self.rho0 * self.a0 * w / (4.0 * std::f64::consts::PI * *r * *r)).sqrt();
-                    self.acc[self.turbo_track] += std::f64::consts::SQRT_2 * p_rms * phase.sin();
-                }
+        for (i, v) in self.vents.iter_mut().enumerate() {
+            let sample = frame.discharges.get(i).copied().unwrap_or_default();
+            let (own, back) = v.voice.step(&sample);
+            self.acc[v.own.track] += v.own.process(own, img, o.absorption) + v.recirculated.process(back, img, o.absorption);
+        }
+        if o.turbo {
+            for (i, t) in self.turbos.iter_mut().enumerate() {
+                let sample = frame.turbos.get(i).copied().unwrap_or_default();
+                let (whistle, flutter) = t.voice.step(&sample);
+                self.acc[t.whistle.track] += t.whistle.process(whistle, img, o.absorption);
+                self.acc[t.flutter.track] += t.flutter.process(flutter, img, o.absorption);
             }
         }
         self.queue.clear();
@@ -893,7 +951,7 @@ impl FrameRenderer for PhysicalRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Impact;
+    use crate::model::{DischargeSample, DischargeSource, Impact, TurboSource};
 
     const FS: f64 = 96_000.0;
 
@@ -920,6 +978,7 @@ mod tests {
             cylinders: if cyl { vec![[0.0; 3]] } else { vec![] },
             bores: if cyl { vec![0.08] } else { vec![] },
             turbos: vec![],
+            discharges: vec![],
         }
     }
 
@@ -1233,32 +1292,38 @@ mod tests {
     }
 
     #[test]
-    fn turbo_tone_at_the_blade_passing_frequency() {
+    fn blow_off_mouth_uses_its_own_voice() {
+        // A mouth flow oscillating at 2 kHz (massless valve against its ducts) is not heard; the discharge is.
         let mut lay = layout([1.0, 0.0, 0.0], false);
-        lay.turbos = vec![(12.0, [2.0, 1.0, 0.0])];
-        let mut r = PhysicalRenderer::new(&lay, FS, quiet()).unwrap();
-        let t = r.track_names().iter().position(|n| n == TURBO_TRACK).unwrap();
-        // 10 000 rpm shaft, 12 blades: 2 kHz; 10 kW compressor power.
-        let omega = 10_000.0 * std::f64::consts::TAU / 60.0;
-        let frame = AcousticFrame { mouths: vec![Default::default()], turbos: vec![(omega, 10e3)], ..Default::default() };
-        let mut out = vec![0.0f32; r.track_names().len()];
-        let mut sig = Vec::new();
-        for _ in 0..(0.2 * FS) as usize {
-            if r.push(&frame, &mut out) {
-                sig.push(out[t] as f64);
-            }
-        }
-        let sig = &sig[sig.len() / 2..];
-        // Zero crossings: 2 per period at 2 kHz over the 48 kHz output.
-        let crossings = sig.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count() as f64;
-        let f = crossings / (sig.len() as f64 / 48_000.0);
-        assert!((f - 2000.0).abs() < 25.0, "{f}");
-        // Level: W = 1e-6 × 10 kW = 10 mW at r = 1 m → p_rms = √(ρ a W / 4π).
-        let rms = (sig.iter().map(|v| v * v).sum::<f64>() / sig.len() as f64).sqrt();
-        let a0 = (1.4 * 287.05 * 293.15f64).sqrt();
-        let rho0 = 101_325.0 / (287.05 * 293.15);
-        let expect = (rho0 * a0 * 1e-2 / (4.0 * std::f64::consts::PI)).sqrt();
-        assert!((rms / expect - 1.0).abs() < 0.05, "{rms} vs {expect}");
+        lay.mouths.push(("blowoff".into(), [0.3, 0.2, 0.3]));
+        lay.discharges = vec![DischargeSource { mouth: 1, diameter: 0.028, outlet_length: 0.06, intake: [0.3, 0.4, 0.4] }];
+        let rms = |opening: f64| {
+            let mut o = quiet();
+            o.jet.enabled = true;
+            let mut r = PhysicalRenderer::new(&lay, FS, o).unwrap();
+            let v = run(&mut r, "blowoff", 40_000, |n, fr| {
+                let m = 0.2 * (2.0 * PI * 2000.0 * n as f64 / FS).sin();
+                fr.mouths = vec![MouthSample::default(), MouthSample { mdot_out: m, velocity: 0.0, density: 1.2, temperature: 330.0, diameter: 0.032 }];
+                fr.discharges = vec![DischargeSample { kind: Default::default(), opening, pressure: 1.8e5, temperature: 330.0 }];
+            });
+            (v[10_000..].iter().map(|x| x * x).sum::<f64>() / (v.len() - 10_000) as f64).sqrt()
+        };
+        let (closed, open) = (rms(0.0), rms(1.0));
+        assert!(closed < 0.05, "{closed}");
+        assert!((1.0..5.0).contains(&open), "{open}");
+    }
+
+    #[test]
+    fn flutter_goes_to_the_blow_off_track_or_to_the_turbo_track() {
+        let turbo = TurboSource { blades: 12.0, tip_diameter: 0.06, inducer_diameter: 0.044, position: [0.3, 0.4, 0.4] };
+        let mut lay = layout([1.0, 0.0, 0.0], false);
+        lay.turbos = vec![turbo];
+        let r = PhysicalRenderer::new(&lay, FS, quiet()).unwrap();
+        assert_eq!(r.turbos[0].flutter.track, track_index(&r, TURBO_TRACK));
+        lay.mouths.push(("blowoff".into(), [0.3, 0.2, 0.3]));
+        lay.discharges = vec![DischargeSource { mouth: 1, diameter: 0.028, outlet_length: 0.06, intake: [0.3, 0.4, 0.4] }];
+        let r = PhysicalRenderer::new(&lay, FS, quiet()).unwrap();
+        assert_eq!(r.turbos[0].flutter.track, track_index(&r, "blowoff"));
     }
 
     #[test]

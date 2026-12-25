@@ -288,6 +288,7 @@ sense = "bov_pipe:left"
 reference = "plenum"
 threshold = "0.5 bar"           # illustrative spring preload
 span = "0.2 bar"
+discharge = "atmosphere"         # atmosphere | recirculated (sound only) | none (kept closed: surge)
 
 [[link]]
 type = "open"

@@ -10,6 +10,8 @@
 #![warn(missing_docs)]
 
 pub mod decimate;
+mod discharge_voice;
+mod dsp;
 pub mod engine_model;
 pub mod mixer;
 pub mod model;
@@ -18,6 +20,7 @@ pub mod radiation;
 pub mod render;
 pub mod resample;
 pub mod runtime;
+mod turbo_voice;
 pub mod wav;
 
 pub use decimate::{Decimator, StageInfo};

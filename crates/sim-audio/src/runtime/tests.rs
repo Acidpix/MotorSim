@@ -36,7 +36,7 @@ impl SimModel for Dummy {
         self.dt
     }
     fn layout(&self) -> SourceLayout {
-        SourceLayout { mouths: vec![("out".into(), [0.0; 3])], cylinders: vec![], bores: vec![], turbos: vec![] }
+        SourceLayout { mouths: vec![("out".into(), [0.0; 3])], cylinders: vec![], bores: vec![], turbos: vec![], discharges: vec![] }
     }
     fn step(&mut self, frame: &mut AcousticFrame) {
         if let Some(b) = self.busy {

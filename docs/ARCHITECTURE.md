@@ -1852,15 +1852,54 @@ ces conduits feraient des sous-pas avec des faces de jonction figées.
 - Masse et énergie conservées à 10⁻¹² près, énergie du rotor et chaleur de l'intercooler comprises.
 - Coût : 0,36 fois le temps réel à 96 kHz sur une machine chargée.
 
-### 32.4 Son
+### 32.4 Son (refait le 25/12/2026)
 
-- La décharge de la vanne de décharge et la wastegate sont entendues par les bouches et
-  l'échappement, sans modèle ajouté.
-- **Sifflement du compresseur** [SE, désactivable] : raie à Z·N/60 dont la phase est intégrée depuis
-  la vitesse simulée. Puissance acoustique η_ac P_c avec η_ac = 10⁻⁶, réglage de niveau **sans source
-  vérifiée**. Rayonnée en monopôle depuis la bouche d'admission, sur une piste « turbo ». Non
-  représentés : raies de la turbine, bruit de « scie » au-delà de Mach 1 en bout d'aube, bruit large
-  bande.
+La wastegate reste entendue par l'échappement, sans modèle ajouté. Le sifflement et la décharge sont une
+**synthèse procédurale [SE]** (`turbo_voice.rs`, `discharge_voice.rs`) pilotée par l'état simulé, sans échantillon
+enregistré. Leurs fréquences viennent de la simulation. Leurs **niveaux et leur timbre ne sont pas physiques** : ils
+sont choisis par rapport aux autres pistes, sans mesure de référence.
+
+**Défauts de la première version**
+- Sifflement : une seule raie à 12 aubes × régime, soit 23,8 kHz à 119 000 tr/min, inaudible. Son niveau suivait la
+  puissance du compresseur et se coupait net au lâcher.
+- Décharge : la vanne simulée n'a pas de masse. Elle oscille avec ses petits conduits vers 2 kHz pendant les 50
+  premières millisecondes : 128 dB au point d'écoute du pilote, contre 101 pour le moteur. Ce pic faisait aussi baisser
+  le volume automatique pendant plusieurs secondes.
+
+**Sifflement** (piste « turbo »)
+- Une phase d'arbre intégrée depuis la vitesse simulée, quatre raies : ordres 1 et 2 de l'arbre (balourd, 0,5 à 2 kHz),
+  aubes principales, toutes les aubes. À partir de dix aubes, en nombre pair, la moitié est comptée comme
+  intercalaire **[S]**. Fondu vers 17 kHz et vers la limite de la fréquence interne.
+- Souffle large bande lié au débit, plus fort près du pompage. Niveaux lissés sur 30 ms, légère errance aléatoire.
+
+**Décharge** (piste « blowoff »), réglage à chaud `valve.<conduit>.discharge`, clé de preset `discharge`
+
+| Type | Son | Effet sur le moteur |
+|---|---|---|
+| `atmosphere` (défaut) | trois bandes de bruit (fente, corps, quart d'onde du tuyau) ; niveau et hauteur suivent la vitesse du jet, donc la pression | aucun |
+| `recirculated` | la même source, étouffée, à la bouche d'admission | aucun : le gaz simulé sort toujours à l'air libre **[S]** |
+| `none` | une bouffée par inversion du débit du compresseur | la vanne reste fermée, le compresseur pompe |
+
+- La levée passe par un clapet **acoustique** (45 Hz, amorti, rebond sur le siège), pour le son seulement. Du débit
+  simulé de la bouche, seul le contenu sous 250 Hz est gardé (coup de pression).
+- Le rythme du « stu-tu-tu » est celui des cycles de pompage simulés : 8 à 16 Hz au lâcher à 4000 tr/min.
+
+**Niveaux** (preset turbo, 4000 tr/min, point d'écoute du pilote, dB SPL efficaces)
+
+| | Pleine charge | 30 à 100 ms après le lâcher | 0,5 à 0,8 s après |
+|---|---|---|---|
+| Moteur et turbo, total | 101 | – | – |
+| Sifflement et souffle | 88 | – | 65 (0,6 à 0,8 s) |
+| Décharge à l'air libre | – | 107 (128 avant, sur 50 ms) | 86 |
+| Décharge recyclée | – | 94 | 77 |
+| Sans vanne | – | 100, crêtes à 109 | 99 |
+
+**Coût** : environ 0,13 µs par pas (0,12 à 0,20 selon la charge du poste), sur un budget de 10,4 µs à 96 kHz. Par défaut, le moteur simulé est inchangé.
+
+Rendu de comparaison : `cargo run --release -p sim-audio --example engine_wav -- 9 presets/inline4_4t_si_turbo.toml
+- - lift none`.
+
+Non représentés : raies de la turbine, bruit de « scie » au-delà de Mach 1 en bout d'aube.
 
 ### 32.5 Non représenté
 

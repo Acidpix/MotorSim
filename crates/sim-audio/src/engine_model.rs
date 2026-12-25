@@ -1,6 +1,7 @@
 //! [`SimModel`] adapter for the `sim-core` engine.
 
-use crate::model::{AcousticFrame, Impact, ImpactKind, ModelCommand, MouthSample, SimModel, SourceLayout};
+use crate::model::{AcousticFrame, DischargeSample, DischargeSource, Impact, ImpactKind, ModelCommand, MouthSample, SimModel, SourceLayout, TurboSample, TurboSource};
+use sim_core::engine::ducts::{DuctLink, PortRef};
 use sim_core::engine::sim::{ImpactKind as CoreImpact, MouthState};
 use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot};
 use sim_core::engine::{EngineConfig, Engine, TracePoint};
@@ -31,6 +32,8 @@ pub struct EngineModel {
     /// The simulated engine.
     pub engine: Engine,
     mouths: Vec<MouthState>,
+    /// Blow-off valves with a mouth: link and pipe end in front of the valve.
+    vents: Vec<(usize, PortRef)>,
     error: Option<String>,
     trace: Arc<Vec<TracePoint>>,
     trace_cycle: usize,
@@ -47,7 +50,11 @@ impl EngineModel {
     /// Wraps an existing engine (e.g. warmed up and already running).
     pub fn from_engine(mut engine: Engine) -> Self {
         engine.record_trace = true;
-        EngineModel { engine, mouths: Vec::new(), error: None, trace: Arc::new(Vec::new()), trace_cycle: usize::MAX }
+        let vents = engine.ducts.as_ref().map_or(Vec::new(), |d| {
+            let vent = |(i, l): (usize, &DuctLink)| if let DuctLink::Valve { a, .. } = l { d.sys.vent_mouth(i).map(|_| (i, *a)) } else { None };
+            d.sys.links.iter().enumerate().filter_map(vent).collect()
+        });
+        EngineModel { engine, mouths: Vec::new(), vents, error: None, trace: Arc::new(Vec::new()), trace_cycle: usize::MAX }
     }
 
     /// Static geometry for drawing.
@@ -69,6 +76,9 @@ impl SimModel for EngineModel {
 
     fn layout(&self) -> SourceLayout {
         let (mouths, _) = self.engine.mouths();
+        // Compressor noise and recirculated gas leave through the intake: heard at the first intake mouth.
+        let intake = mouths.iter().find(|m| m.track == "intake").or(mouths.first()).map(|m| m.position).unwrap_or([0.0; 3]);
+        let sys = self.engine.ducts.as_ref().map(|d| &d.sys);
         SourceLayout {
             mouths: mouths.iter().map(|m| (m.track.clone(), m.position)).collect(),
             cylinders: {
@@ -84,11 +94,19 @@ impl SimModel for EngineModel {
                     .collect()
             },
             bores: vec![self.engine.cfg.kin.bore.si(); self.engine.n_cylinders()],
-            turbos: {
-                // Compressor noise leaves through the intake: radiated from the first intake mouth.
-                let intake = mouths.iter().find(|m| m.track == "intake").or(mouths.first()).map(|m| m.position).unwrap_or([0.0; 3]);
-                self.engine.ducts.as_ref().map(|d| d.sys.turbos.iter().map(|t| (t.compressor.blades, intake)).collect()).unwrap_or_default()
-            },
+            turbos: sys.map_or(Vec::new(), |s| {
+                let source = |c: &sim_core::network::Compressor| TurboSource { blades: c.blades, tip_diameter: c.tip_diameter, inducer_diameter: c.inducer_diameter, position: intake };
+                s.turbos.iter().map(|t| source(&t.compressor)).collect()
+            }),
+            discharges: sys.map_or(Vec::new(), |s| {
+                let source = |&(li, _): &(usize, PortRef)| match &s.links[li] {
+                    DuctLink::Valve { b, diameter, .. } => {
+                        s.vent_mouth(li).map(|mouth| DischargeSource { mouth, diameter: *diameter, outlet_length: s.pipes[b.pipe].length, intake })
+                    }
+                    _ => None,
+                };
+                self.vents.iter().filter_map(source).collect()
+            }),
         }
     }
 
@@ -132,7 +150,19 @@ impl SimModel for EngineModel {
         frame.omega = self.engine.omega();
         frame.turbos.clear();
         if let Some(d) = self.engine.ducts.as_ref() {
-            frame.turbos.extend(d.turbos.iter().map(|t| if stopped { (0.0, 0.0) } else { (t.omega, t.power[0]) }));
+            frame.turbos.extend(d.turbos.iter().map(|t| {
+                if stopped { TurboSample::default() } else { TurboSample { omega: t.omega, mdot: t.mdot_compressor, pressure_ratio: t.pressure_ratio } }
+            }));
+        }
+        frame.discharges.clear();
+        if let Some(d) = self.engine.ducts.as_ref() {
+            frame.discharges.extend(self.vents.iter().map(|&(li, port)| match &d.sys.links[li] {
+                DuctLink::Valve { discharge, .. } if !stopped => {
+                    let gas = d.end(port);
+                    DischargeSample { kind: *discharge, opening: d.valve_opening[li], pressure: gas.p, temperature: gas.t }
+                }
+                _ => DischargeSample::default(),
+            }));
         }
         if self.engine.cycles != self.trace_cycle {
             self.trace_cycle = self.engine.cycles;

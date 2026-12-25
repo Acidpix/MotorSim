@@ -16,7 +16,7 @@
 //! Every flux is computed once and applied to both sides, so mass, energy and species are conserved
 //! to round-off; only open ends (atmosphere) and walls exchange with the outside.
 
-use super::ducts::{DuctFriction, DuctHeat, DuctLink, DuctSystem, PerforateTarget, PortRef, Sense};
+use super::ducts::{Discharge, DuctFriction, DuctHeat, DuctLink, DuctSystem, PerforateTarget, PortRef, Sense};
 use crate::flow::face::{End, EndState, FaceFlux, VolumeState};
 use crate::flow::valve::ValveKind;
 use crate::network::batch::{self, Warm, LANES};
@@ -783,13 +783,13 @@ impl DuctRuntime {
                 put(a, r.into_a);
                 put(b, r.into_b);
             }
-            DuctLink::Valve { a, b, diameter, cd, sense, reference, threshold, span } => {
+            DuctLink::Valve { a, b, diameter, cd, sense, reference, threshold, span, discharge } => {
                 let read = |s: &Sense| match s {
                     Sense::Port(p) => end(p).p,
                     Sense::Volume(v) => self.vol_state[*v].p,
                 };
                 let p_ref = reference.as_ref().map(read).unwrap_or(self.p_amb);
-                let open = ((read(sense) - p_ref - threshold) / span).clamp(0.0, 1.0);
+                let open = if *discharge == Discharge::None { 0.0 } else { ((read(sense) - p_ref - threshold) / span).clamp(0.0, 1.0) };
                 out.state = open;
                 let cd_area = recovered_area(open * cd * std::f64::consts::PI * diameter * diameter / 4.0, end(a).area.min(end(b).area));
                 let (fa, fb) = if cd_area > 0.0 { network::orifice_between_hinted(gas, cd_area, end(a), end(b), &mut out.hint) } else { (network::closed_end(end(a)), network::closed_end(end(b))) };

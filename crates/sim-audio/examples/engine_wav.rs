@@ -6,15 +6,19 @@
 //! into pressure at a microphone 1.5 m behind and to the side of the engine, above a hard ground.
 //! No sample, loop or pitch shifting is involved.
 //!
-//! Usage: `cargo run --release -p sim-audio --example engine_wav [-- seconds [preset [rate_khz [cell_scale]]]]`
+//! Usage: `cargo run --release -p sim-audio --example engine_wav [-- seconds [preset [rate_khz [cell_scale [scenario [discharge]]]]]]`
+//! (`-` keeps the default of an argument). Scenarios: `drive` (above), or `lift`: speed held at 4000 rpm,
+//! full throttle for 3 s, then short releases, heard from the driver's place (turbocharged engines).
+//! `discharge`: `atmosphere`, `recirculated` or `none`, for the blow-off valves (default: the preset's).
 //! Output: `out/scenario_<preset>_<track>.wav` and `out/scenario_<preset>_mix.wav` (`_<rate>k` is
-//! appended to `<preset>` when a rate is given).
+//! appended to `<preset>` when a rate is given, and the scenario when it is not `drive`).
 
 use sim_audio::engine_model::EngineModel;
 use sim_audio::model::{AcousticFrame, FrameRenderer, ModelCommand, SimModel};
 use sim_audio::physical::{AcousticOptions, PhysicalRenderer};
 use sim_audio::wav::write_mono_f32;
 use sim_core::engine::EngineConfig;
+use sim_core::engine::ducts::{Discharge, DuctLink};
 
 /// Throttle command along the scenario (s → 0..1).
 fn throttle(t: f64) -> f64 {
@@ -29,10 +33,23 @@ fn throttle(t: f64) -> f64 {
     }
 }
 
+/// Throttle of the `lift` scenario: boost, then releases of 0.8 s.
+fn throttle_lift(t: f64) -> f64 {
+    match t {
+        t if t < 3.0 => 1.0,
+        t if t < 3.8 => 0.0,
+        t if t < 5.3 => 1.0,
+        t if t < 6.1 => 0.0,
+        t if t < 7.6 => 1.0,
+        _ => 0.0,
+    }
+}
+
 fn main() {
     let seconds: f64 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(11.0);
     let preset = std::env::args()
         .nth(2)
+        .filter(|p| p != "-")
         .unwrap_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/single_cylinder_4t_si_ducts.toml").into());
     let mut cfg = EngineConfig::load(&preset).expect("preset");
     let mut stem = std::path::Path::new(&preset).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -44,10 +61,25 @@ fn main() {
         cfg.cell_scale = k;
         stem += &format!("_x{k}");
     }
+    let lift = std::env::args().nth(5).as_deref() == Some("lift");
+    if lift {
+        stem += "_lift";
+    }
+    if let Some(kind) = std::env::args().nth(6) {
+        let to = Discharge::from_key(&kind).expect("discharge: atmosphere, recirculated or none");
+        if let Some(d) = &mut cfg.ducts {
+            for li in 0..d.links.len() {
+                if let (Some(_), DuctLink::Valve { discharge, .. }) = (d.vent_mouth(li), &mut d.links[li]) {
+                    *discharge = to;
+                }
+            }
+        }
+        stem += &format!("_{kind}");
+    }
     cfg.throttle = 0.0;
     cfg.thermal_start = sim_core::engine::ThermalStart::Cold;
     let options = AcousticOptions {
-        mic: [-1.5, 1.5, 0.3],
+        mic: if lift { [-0.3, 0.0, 0.9] } else { [-1.5, 1.5, 0.3] },
         ambient_t: cfg.ambient_temperature,
         ambient_p: cfg.ambient_pressure,
         ground_z: -0.6,
@@ -61,15 +93,19 @@ fn main() {
     let mut out = vec![0f32; names.len()];
     let mut frame = AcousticFrame::default();
 
-    model.command(&ModelCommand::Starter(true));
-    let mut starter = true;
+    let mut starter = !lift;
+    if lift {
+        model.command(&ModelCommand::HoldSpeed(Some(4000.0 * std::f64::consts::TAU / 60.0)));
+    } else {
+        model.command(&ModelCommand::Starter(true));
+    }
     let mut last_throttle = -1.0;
     let steps = (seconds * rate) as usize;
     let t0 = std::time::Instant::now();
     let (mut t_model, mut t_render) = (0.0f64, 0.0f64);
     for n in 0..steps {
         let t = n as f64 / rate;
-        let th = throttle(t);
+        let th = if lift { throttle_lift(t) } else { throttle(t) };
         if th != last_throttle {
             model.command(&ModelCommand::Throttle(th));
             last_throttle = th;
