@@ -2342,6 +2342,26 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
   cylindres (en rayons tracés, film traversé au hasard à cette proportion). Les cousines d'une matière suivent en
   proportion ; les valeurs par défaut redonnent les matériaux de référence.
 
+### 34.14 F5 — culasse refaite, arêtes vives (réalisé)
+
+- **Mailleur** (`sdf.rs`) : « dual contouring » (Ju et al., SIGGRAPH 2002) au lieu des filets de surface. Le sommet
+  d'une maille se place où se coupent les plans tangents : les arêtes usinées (jupe de piston, alésages, plans de
+  joint) sont droites et nettes, avec une normale par face.
+- **Hauteur de culasse** : `fit_head` la calcule pour que l'assise des ressorts reste au-dessus de la vraie cavité
+  des conduits, avec une paroi entre les deux. Les ressorts débouchaient auparavant dans les conduits.
+- **Conduits** : une branche par soupape, raccordée au tronc commun par des congés. Si un puits de bougie gêne, les
+  branches passent de chaque côté [S].
+- **Chambre et conduits sont la surface même de la pièce moulée**, triée après maillage pour garder leurs
+  températures et leurs gaz. Il n'y a plus de plafond de chambre dessiné par-dessus, sans trous de soupapes.
+- **Bougie** : pointe à la place simulée ; sous un toit à deux pentes, elle penche pour sortir entre les arbres à
+  cames [S], dans un tube d'acier qui traverse le cache. Filetage réduit si un siège est trop proche.
+- **Distribution** : ressorts à spires séparées, coupelles, poussoirs à galet (le galet remplace la tête bombée du
+  §34.13, même contact avec la came), paliers d'arbre à cames avec chapeaux.
+- **Pièces emboîtées** : un jeu de 0,2 mm partout. Deux solides qui se recouvrent se masquent mutuellement la face
+  de coupe.
+- **Conduits extérieurs** (`route.rs`) : si une longueur est manquée de plus de 1,5 %, le placement est repris avec
+  un peu plus de place autour du moteur (jusqu'à 30 mm).
+
 ## 35. Passe d'optimisation de la simulation
 
 Mesures sur Ryzen 5 5600X (6 cœurs, 12 fils) : µs par pas interne, meilleur de trois, exemple `realtime`.

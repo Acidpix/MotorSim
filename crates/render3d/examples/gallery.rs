@@ -87,6 +87,15 @@ fn main() {
         if !matches!(v, "cut" | "horiz" | "trans" | "traced" | "tcut" | "ttrans" | "rt" | "rtcut" | "rttrans" | "near" | "side" | "low") {
             orbit.distance *= 0.75;
         }
+        // `GALLERY_HEAD=<cylinder>`: close view of its head (`GALLERY_YAW`, `GALLERY_PITCH`).
+        let var = |n: &str| std::env::var(n).ok().and_then(|s| s.parse::<f32>().ok());
+        if let Some(c) = var("GALLERY_HEAD") {
+            let d = &scene.dims;
+            orbit.target = scene.cylinder_frame(c as usize).0.transform_point3(glam::Vec3::new(d.e, 0.0, d.deck + 0.35 * d.b));
+            orbit.distance = 4.6 * d.b * var("GALLERY_ZOOM").unwrap_or(1.0);
+        }
+        orbit.yaw = var("GALLERY_YAW").unwrap_or(orbit.yaw);
+        orbit.pitch = var("GALLERY_PITCH").unwrap_or(orbit.pitch);
         let cam = orbit.camera();
         let opt = SceneOptions { section, camera: cam.position, look: if std::env::var_os("GALLERY_DATA").is_some() { Look::Data } else { Look::Realistic }, cut: render3d::scene::SectionCut { clear_ducts: std::env::var_os("GALLERY_CLEAR").is_some(), offset: std::env::var("GALLERY_OFFSET").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0), ..Default::default() }, visible: Visible { ducts: !bare, turbo: !bare, ..Default::default() }, reference_luminance: 0.72 * 2f32.powf(settings.ev100), ..SceneOptions::default() };
         let frame = scene.frame(&snap, &opt, &Heat);

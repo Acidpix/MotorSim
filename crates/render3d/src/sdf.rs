@@ -1,7 +1,8 @@
 //! Smooth solids from signed distance fields: rounded primitives joined by smooth unions (cast and
-//! welded parts have no sharp inner corners), meshed by naive surface nets (S. F. F. Gibson,
-//! "Constrained elastic surface nets", MICCAI 1998). Vertices are projected onto the zero level by
-//! Newton steps and take their normal from the gradient, so shading does not show the grid.
+//! welded parts have no sharp inner corners), meshed by dual contouring (T. Ju et al., "Dual
+//! contouring of Hermite data", SIGGRAPH 2002): the vertex of a cell stands where the tangent
+//! planes of the surface meet, so machined edges come out straight and sharp. Normals are those of
+//! the solid, one per face along an edge, so shading does not show the grid.
 
 use crate::mesh::Mesh;
 use glam::{Mat4, Vec3};
@@ -123,12 +124,30 @@ pub struct Solid {
     pub add: Vec<Prim>,
     /// Removed primitives (sharp edges).
     pub cut: Vec<Prim>,
+    /// Removed cavities, each of primitives joined with fillets (ports).
+    pub hollow: Vec<Cavity>,
     /// Joined after the removal (bosses inside a cavity).
     pub then: Vec<Prim>,
     /// Removed last (bores through the bosses).
     pub last: Vec<Prim>,
     /// Fillet size, m.
     pub blend: f32,
+}
+
+/// A cavity of primitives joined with fillets of about `blend` metres.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Cavity {
+    /// Joined primitives.
+    pub parts: Vec<Prim>,
+    /// Fillet size, m.
+    pub blend: f32,
+}
+
+impl Cavity {
+    /// Signed distance, negative inside.
+    pub fn distance(&self, p: Vec3) -> f32 {
+        self.parts.iter().fold(f32::MAX, |d, q| if d == f32::MAX { q.distance(p) } else { smin(d, q.distance(p), self.blend) })
+    }
 }
 
 /// Polynomial smooth minimum (I. Quilez, "Smooth minimum", quadratic form).
@@ -151,6 +170,9 @@ impl Solid {
         for q in &self.cut {
             d = d.max(-q.distance(p));
         }
+        for q in &self.hollow {
+            d = d.max(-q.distance(p));
+        }
         for q in &self.then {
             d = smin(d, q.distance(p), 0.5 * self.blend);
         }
@@ -169,6 +191,16 @@ impl Solid {
             add: self.add.iter().zip(&d).filter(|x| *x.1 <= limit).map(|x| *x.0).collect(),
             // A removal farther than `r` outside leaves the neighbourhood alone.
             cut: self.cut.iter().filter(|q| q.distance(p) <= 2.0 * r).copied().collect(),
+            hollow: self
+                .hollow
+                .iter()
+                .filter(|q| q.distance(p) <= 2.0 * r)
+                .map(|q| {
+                    let d: Vec<f32> = q.parts.iter().map(|q| q.distance(p)).collect();
+                    let limit = d.iter().copied().fold(f32::MAX, f32::min) + 2.0 * q.blend + 2.0 * r;
+                    Cavity { parts: q.parts.iter().zip(&d).filter(|x| *x.1 <= limit).map(|x| *x.0).collect(), blend: q.blend }
+                })
+                .collect(),
             then: self.then.iter().filter(|q| q.distance(p) <= limit.max(0.0) + self.blend + 2.0 * r).copied().collect(),
             last: self.last.iter().filter(|q| q.distance(p) <= 2.0 * r).copied().collect(),
             blend: self.blend,
@@ -228,6 +260,9 @@ impl Solid {
             }
         }
         let mut vid = vec![u32::MAX; nx * ny * nz];
+        // Normals met in the cells that hold an edge of the solid: `(first, count)` per vertex.
+        let mut sharp: Vec<(u32, u32)> = Vec::new();
+        let mut facets: Vec<Vec3> = Vec::new();
         for z in 0..nz - 1 {
             for y in 0..ny - 1 {
                 for x in 0..nx - 1 {
@@ -240,27 +275,54 @@ impl Solid {
                     if inside == 0 || inside == 8 {
                         continue;
                     }
-                    let (mut s, mut m) = (Vec3::ZERO, 0.0f32);
+                    let cell_lo = pos(x, y, z);
+                    let local = self.near(cell_lo + Vec3::splat(0.5 * h), 1.5 * h);
+                    let corner = |k: usize| cell_lo + Vec3::new((k & 1) as f32, (k >> 1 & 1) as f32, (k >> 2 & 1) as f32) * h;
+                    // Crossings of the edges of the cell, with the normals there.
+                    let mut hits = [(Vec3::ZERO, Vec3::ZERO); 12];
+                    let mut m = 0;
                     for a in 0..8usize {
                         for bit in [1usize, 2, 4] {
                             let b = a | bit;
                             if a & bit == 0 && (c[a] < 0.0) != (c[b] < 0.0) {
-                                let corner = |k: usize| Vec3::new((k & 1) as f32, (k >> 1 & 1) as f32, (k >> 2 & 1) as f32);
-                                s += corner(a).lerp(corner(b), c[a] / (c[a] - c[b]));
-                                m += 1.0;
+                                let (pa, pb) = (corner(a), corner(b));
+                                let (mut t0, mut t1, mut f0, mut f1) = (0.0f32, 1.0f32, c[a], c[b]);
+                                let mut t = f0 / (f0 - f1);
+                                for _ in 0..3 {
+                                    let v = local.distance(pa.lerp(pb, t));
+                                    if v.abs() < 1e-3 * h {
+                                        break;
+                                    }
+                                    if (v < 0.0) == (f0 < 0.0) { (t0, f0) = (t, v) } else { (t1, f1) = (t, v) }
+                                    t = t0 + (t1 - t0) * f0 / (f0 - f1);
+                                }
+                                let p = pa.lerp(pb, t);
+                                hits[m] = (p, local.gradient(p, 0.02 * h).normalize_or_zero());
+                                m += 1;
                             }
                         }
                     }
-                    let cell_lo = pos(x, y, z);
-                    let local = self.near(cell_lo + Vec3::splat(0.5 * h), 1.5 * h);
-                    let mut p = cell_lo + s / m * h;
-                    for _ in 0..2 {
+                    let hits = &hits[..m];
+                    let mean = hits.iter().map(|q| q.0).sum::<Vec3>() / m as f32;
+                    let edge = hits.iter().any(|a| hits.iter().any(|b| a.1.dot(b.1) < 0.8));
+                    // Least squares of the distances to the tangent planes, drawn a little to the
+                    // mean of the crossings where the planes leave a direction free.
+                    let w = 0.02 * m as f32;
+                    let (mut q, mut r) = (glam::Mat3::from_diagonal(Vec3::splat(w)), Vec3::ZERO);
+                    for &(p, n) in hits {
+                        q += glam::Mat3::from_cols(n * n.x, n * n.y, n * n.z);
+                        r += n * n.dot(p - mean);
+                    }
+                    let mut p = (mean + q.inverse() * r).clamp(cell_lo, cell_lo + Vec3::splat(h));
+                    if !edge {
                         let g = local.gradient(p, 0.05 * h);
-                        let q = p - g * (local.distance(p) / g.length_squared().max(0.25));
-                        // Stay in the neighbourhood of the cell, or quads could fold.
-                        p = q.clamp(cell_lo - Vec3::splat(0.2 * h), cell_lo + Vec3::splat(1.2 * h));
+                        p = (p - g * (local.distance(p) / g.length_squared().max(0.25))).clamp(cell_lo - Vec3::splat(0.2 * h), cell_lo + Vec3::splat(1.2 * h));
                     }
                     vid[at(x, y, z)] = out.vertex(p, local.gradient(p, 0.25 * h));
+                    sharp.push((facets.len() as u32, if edge { m as u32 } else { 0 }));
+                    if edge {
+                        facets.extend(hits.iter().map(|q| q.1));
+                    }
                 }
             }
         }
@@ -272,13 +334,25 @@ impl Solid {
                 let axial = v.dot(n);
                 axial.abs() < 0.6 * h && (v - n * axial).length() < r
             });
-            if !on_port {
-                // Split along the shorter diagonal.
-                if p[0].distance_squared(p[2]) <= p[1].distance_squared(p[3]) {
-                    out.quad(q[0], q[1], q[2], q[3]);
-                } else {
-                    out.quad(q[1], q[2], q[3], q[0]);
+            if on_port {
+                return;
+            }
+            // Along an edge of the solid every face has its own normals.
+            let face = (p[2] - p[0]).cross(p[3] - p[1]).normalize_or_zero();
+            let q = q.map(|i| {
+                let (first, count) = sharp[i as usize];
+                if count == 0 {
+                    return i;
                 }
+                let n = facets[first as usize..(first + count) as usize].iter().filter(|n| n.dot(face) > 0.6).sum::<Vec3>();
+                out.vertex(out.positions[i as usize], if n == Vec3::ZERO { face } else { n })
+            });
+            // Split along the diagonal that bends the least.
+            let bend = |a: usize, b: usize, c: usize, d: usize| (p[b] - p[a]).cross(p[c] - p[a]).normalize_or_zero().dot((p[c] - p[a]).cross(p[d] - p[a]).normalize_or_zero());
+            if bend(0, 1, 2, 3) + 1e-3 >= bend(1, 2, 3, 0) {
+                out.quad(q[0], q[1], q[2], q[3]);
+            } else {
+                out.quad(q[1], q[2], q[3], q[0]);
             }
         };
         for z in 1..nz - 1 {
@@ -336,6 +410,22 @@ mod tests {
             }).count();
             assert!(ok * 100 > m.triangle_count() * 97, "{ok}/{}", m.triangle_count());
         }
+    }
+
+    #[test]
+    fn machined_edges_are_sharp_and_straight() {
+        // A cylinder off the grid: its rim is a circle, not a staircase.
+        let u = Vec3::new(0.2, 0.1, 1.0).normalize();
+        let s = Solid { add: vec![Prim::Cone { a: Vec3::ZERO, b: u * 0.05, ra: 0.03, rb: 0.03 }], ..Default::default() };
+        let m = s.mesh(0.002, &[]);
+        let rim = |p: Vec3| Vec3::new((p - u * p.dot(u)).length() - 0.03, p.dot(u) - 0.05, 0.0).length();
+        let worst = m.indices.chunks(3).flat_map(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])]).filter(|&(a, b)| {
+            // Edges between two vertices of the rim cells.
+            rim(m.positions[a as usize]) < 0.0004 && rim(m.positions[b as usize]) < 0.0004
+        }).count();
+        assert!(worst > 100, "{worst}");
+        let off = m.positions.iter().map(|&p| s.distance(p).abs()).fold(0.0, f32::max);
+        assert!(off < 0.0002, "{off}");
     }
 
     #[test]

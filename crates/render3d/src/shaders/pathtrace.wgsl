@@ -403,7 +403,8 @@ fn path(ro0: vec3<f32>, rd0: vec3<f32>, jy: f32, slice: u32) -> vec3<f32> {
             let tb = onb(P.plane.xyz);
             let k = fract((dot(p, tb[0]) + dot(p, tb[1])) / (0.007 * GAS.d.z));
             if ((I.flags & F_LIQUID) == 0u) {
-                s.base = mix(vec3<f32>(0.62, 0.63, 0.65), s.base, 0.25) * select(1.0, 1.0 - GAS.d.y, k < 0.14);
+                // A port cast in a head is cut like its casting, whatever colours its surface.
+                s.base = mix(vec3<f32>(0.62, 0.63, 0.65), select(s.base, vec3<f32>(0.913, 0.922, 0.924), (I.flags & F_GAS) != 0u), 0.25) * select(1.0, 1.0 - GAS.d.y, k < 0.14);
             }
             s.metallic = 0.0;
             s.rough = select(0.9, 0.35, (I.flags & F_LIQUID) != 0u);

@@ -140,7 +140,8 @@ fn fs_main(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32
             n = normalize(g.plane.xyz);
             if ((flags & 16u) == 0u) {
                 let h = fract((i.clip.x + i.clip.y) / (10.0 * GAS.d.z));
-                base = mix(vec3<f32>(0.62, 0.63, 0.65), base, 0.25);
+                // A port cast in a head is cut like its casting, whatever colours its surface.
+                base = mix(vec3<f32>(0.62, 0.63, 0.65), select(base, vec3<f32>(0.913, 0.922, 0.924), (flags & 8u) != 0u), 0.25);
                 if (h < 0.14) {
                     base = base * (1.0 - GAS.d.y);
                 }

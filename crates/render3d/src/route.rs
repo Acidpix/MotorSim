@@ -282,7 +282,7 @@ fn resample(path: &[Vec3], n: usize) -> Vec<Vec3> {
 
 /// Cubic Hermite curve from `p0` (direction `t0`) to `p1` (direction of travel `t1`) whose
 /// tangent magnitude is chosen to give the length `len` (or the closest it can reach).
-fn hermite(p0: Vec3, t0: Vec3, p1: Vec3, t1: Vec3, len: f32, n: usize) -> Vec<Vec3> {
+pub(crate) fn hermite(p0: Vec3, t0: Vec3, p1: Vec3, t1: Vec3, len: f32, n: usize) -> Vec<Vec3> {
     let curve = |m: f32| -> Vec<Vec3> {
         (0..=n)
             .map(|k| {
@@ -1704,25 +1704,37 @@ pub fn layout(geom: &EngineGeometry, site: &Site) -> Layout {
         }
     }
     let centre = (site.bounds.0 + site.bounds.1) * 0.5;
-    let mut pl = Placer { geom, site, hubs, chains, elements: Vec::new(), mouths: Vec::new(), centre, cap: None };
     // An intake with a plenum can go round the engine either way: worth trying both.
-    let pl = if geom.cylinders.len() < 2 {
-        settle(&mut pl);
-        pl
-    } else {
-        let mut ways: Vec<(f32, Placer)> = std::thread::scope(|s| {
-            let runs: Vec<_> = [None, Some(0), Some(1)]
-                .into_iter()
-                .map(|cap| {
-                    let mut p = Placer { cap, ..pl.clone() };
+    let caps: &[Option<usize>] = if geom.cylinders.len() < 2 { &[None] } else { &[None, Some(0), Some(1)] };
+    // The placement is a search of many small choices: when a pipe misses its length, a little more
+    // room around the engine leads to other ones.
+    let wider: Vec<Site> = [0.0f32, 0.004, 0.008, 0.013, 0.020, 0.030]
+        .iter()
+        .map(|&m| Site { port: site.port, obstacles: site.obstacles.iter().map(|o| Obstacle { inv: o.inv, lo: o.lo - Vec3::splat(m), hi: o.hi + Vec3::splat(m) }).collect(), bounds: site.bounds })
+        .collect();
+    let mut best: Option<(f32, Placer)> = None;
+    for site in &wider {
+        let ways: Vec<(f32, Placer)> = std::thread::scope(|s| {
+            let runs: Vec<_> = caps
+                .iter()
+                .map(|&cap| {
+                    let mut p = Placer { geom, site, hubs: hubs.clone(), chains: chains.clone(), elements: Vec::new(), mouths: Vec::new(), centre, cap };
                     s.spawn(move || (settle(&mut p), p))
                 })
                 .collect();
             runs.into_iter().filter_map(|r| r.join().ok()).collect()
         });
-        ways.sort_by(|a, b| a.0.total_cmp(&b.0));
-        if ways.is_empty() { pl } else { ways.swap_remove(0).1 }
-    };
+        for w in ways {
+            if best.as_ref().is_none_or(|b| w.0 < b.0) {
+                best = Some(w);
+            }
+        }
+        let worst = best.iter().flat_map(|b| &b.1.chains).filter_map(|c| c.path.as_ref().map(|p| (length(p) / c.len.max(1e-3) - 1.0).abs())).fold(0.0, f32::max);
+        if worst < 0.015 {
+            break;
+        }
+    }
+    let Some((_, pl)) = best else { return Layout::default() };
     let mut pl = pl;
     // Cut the chains back into pipes and put the elements that sit on them.
     let mut elements = std::mem::take(&mut pl.elements);
