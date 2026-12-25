@@ -238,6 +238,12 @@ impl Mesh {
     /// Open tube swept along `path` with the radius `radius(i)` at point `i` (parallel-transport
     /// frames, smooth normals).
     pub fn sweep(path: &[Vec3], radius: impl Fn(usize) -> f32, segments: usize) -> Mesh {
+        Mesh::sweep_between(path, [None; 2], radius, segments)
+    }
+
+    /// Same with the directions of the path at its ends, when they are known better than by its
+    /// last points: the end rings are square to them.
+    pub fn sweep_between(path: &[Vec3], ends: [Option<Vec3>; 2], radius: impl Fn(usize) -> f32, segments: usize) -> Mesh {
         let mut m = Mesh::default();
         let n = path.len();
         if n < 2 {
@@ -245,6 +251,9 @@ impl Mesh {
         }
         let seg = segments.max(3);
         let tangent = |i: usize| -> Vec3 {
+            if let Some(t) = if i == 0 { ends[0] } else if i + 1 == n { ends[1] } else { None } {
+                return t;
+            }
             let a = path[i.saturating_sub(1)];
             let b = path[(i + 1).min(n - 1)];
             (b - a).normalize_or(Vec3::Z)

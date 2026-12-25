@@ -1,7 +1,7 @@
 //! Stills of a preset for visual checks: runs the engine for a moment and writes PNG images.
 //!
 //! `cargo run --release -p render3d --example gallery -- <preset> <out prefix> [views] [env]`
-//! (`views`: comma-separated among `front,rear,exhaust,intake,top,cut,trans,traced`, default
+//! (`views`: comma-separated among `front,rear,exhaust,intake,top,cut,trans,traced,joints,jointscut`, default
 //! `exhaust,intake`; `env`: index in `EnvPreset::ALL`).
 
 use render3d::camera::Orbit;
@@ -19,6 +19,62 @@ impl Palette for Heat {
     fn wall(&self, t: f64) -> [f32; 3] {
         [((t - 280.0) / 900.0).clamp(0.0, 1.0) as f32, 0.2, 0.2]
     }
+}
+
+/// One close view of every pipe end on a single sheet, with the fit of the pipes that meet there.
+/// `cut`: in section through the axis of the pipe.
+#[allow(clippy::too_many_arguments)]
+fn joints(gpu: &Gpu, raster: &mut RasterRenderer, scene: &EngineScene, geom: &sim_core::engine::snapshot::EngineGeometry, snap: &sim_core::engine::snapshot::EngineSnapshot, settings: &RenderSettings, cut: bool, path: &str) {
+    use glam::Vec3;
+    let mut ends: Vec<(String, Vec3, Vec3, f32, f32)> = Vec::new();
+    for (p, g) in scene.layout.pipes.iter().zip(&geom.pipes) {
+        let Some(p) = p else { continue };
+        let n = p.path.len();
+        for (k, a, b) in [(0, p.path[0], p.path[1]), (1, p.path[n - 1], p.path[n - 2])] {
+            ends.push((format!("{}.{}", g.name, ["L", "R"][k]), a, (a - b).normalize_or(Vec3::X), p.d[k], g.wall_thickness as f32));
+        }
+    }
+    let mut spots: Vec<(Vec3, Vec3, f32, String)> = Vec::new();
+    for e in &ends {
+        let text = format!("{} d {:.1} w {:.1}", e.0, e.3 * 1e3, e.4 * 1e3);
+        if let Some(s) = spots.iter_mut().find(|s| s.0.distance(e.1) < 0.006) {
+            s.3 += &format!(" | {text} gap {:.1} mm kink {:.0}°", s.0.distance(e.1) * 1e3, (-s.1).dot(e.2).clamp(-1.0, 1.0).acos().to_degrees());
+        } else {
+            spots.push((e.1, e.2, e.3, text));
+        }
+    }
+    for q in scene.layout.elements.iter().flat_map(|e| e.ports.iter().map(move |q| (e, q))) {
+        if let Some(s) = spots.iter_mut().min_by(|a, b| a.0.distance(q.1.pos).total_cmp(&b.0.distance(q.1.pos))) {
+            s.3 += &format!(" | {:?} d {:.1} gap {:.1} mm kink {:.0}°", q.0.kind, q.1.d * 1e3, s.0.distance(q.1.pos) * 1e3, (-s.1).dot(q.1.out).clamp(-1.0, 1.0).acos().to_degrees());
+        }
+    }
+    // `GALLERY_ONLY=<text>`: only the joints named so, larger.
+    let only = std::env::var("GALLERY_ONLY").ok();
+    if let Some(o) = &only {
+        spots.retain(|s| o.split(',').any(|o| s.3.contains(o)));
+    }
+    let (w, h, cols) = if only.is_some() { (640usize, 480usize, 3usize) } else { (400, 300, 5) };
+    let rows = spots.len().div_ceil(cols);
+    let mut sheet = image::RgbaImage::new((w * cols) as u32, (h * rows) as u32);
+    let (lo, hi) = scene.core_bounds();
+    for (i, (at, axis, d, text)) in spots.iter().enumerate() {
+        println!("{}.{}: {text}", i / cols + 1, i % cols + 1);
+        // From outside, square to the pipe.
+        let away = *at - (lo + hi) * 0.5;
+        let side = (away - *axis * away.dot(*axis)).normalize_or(axis.any_orthonormal_vector());
+        let dir = (side + *axis * 0.25 + Vec3::Z * 0.15).normalize();
+        let orbit = Orbit { target: *at, yaw: dir.y.atan2(dir.x), pitch: dir.z.asin(), distance: if only.is_some() { 8.0 } else { 13.0 } * d.max(0.03), ..Orbit::default() };
+        let cam = orbit.camera();
+        let mut frame = scene.frame(snap, &SceneOptions { section: if cut { Section::Free } else { Section::Closed }, camera: cam.position, look: Look::Realistic, reference_luminance: 0.72 * 2f32.powf(settings.ev100), ..SceneOptions::default() }, &Heat);
+        if cut {
+            let n = (side - *axis * side.dot(*axis)).normalize();
+            frame.plane = Some(n.extend(-n.dot(*at)));
+        }
+        let px = raster.render(gpu, [w as u32, h as u32], &cam, &frame, settings).read(gpu).expect("readback");
+        let tile = image::RgbaImage::from_raw(w as u32, h as u32, px).expect("size");
+        image::imageops::replace(&mut sheet, &tile, ((i % cols) * w) as i64, ((i / cols) * h) as i64);
+    }
+    sheet.save(path).expect("png");
 }
 
 fn main() {
@@ -78,6 +134,10 @@ fn main() {
     let snap = snaps.last().unwrap().clone();
     let size = [1280, 800];
     for name in views.split(',') {
+        if let Some(cut) = name.strip_prefix("joints") {
+            joints(&gpu, &mut raster, &scene, &geom, &snap, &settings, !cut.is_empty(), &format!("{prefix}_{name}.png"));
+            continue;
+        }
         // `view-bare` leaves the ducts out.
         let (v, bare) = name.split_once('-').map_or((name, false), |(v, _)| (v, true));
         let (yaw, pitch, section) = match v {

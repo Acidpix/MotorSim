@@ -684,6 +684,12 @@ fn dome_cap(d: &Dims, roof: RoofGeom, dome: f32, rr: f32, z0: f32) -> Mesh {
 }
 
 impl EngineScene {
+    /// Outer surfaces of the ducts and vessels.
+    #[cfg(test)]
+    pub(crate) fn duct_surfaces(&self) -> impl Iterator<Item = &Mesh> {
+        self.ducts.iter().filter(|d| !d.inside).map(|d| &self.meshes[d.mesh as usize])
+    }
+
     /// Builds the meshes and the duct layout for `geometry`.
     pub fn new(geometry: &EngineGeometry) -> EngineScene {
         EngineScene::with_detail(geometry, Detail(1.0))

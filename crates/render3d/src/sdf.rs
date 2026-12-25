@@ -122,6 +122,11 @@ impl Prim {
 pub struct Solid {
     /// Joined primitives.
     pub add: Vec<Prim>,
+    /// Bent tubes, joined with the same fillets to one another and to the primitives.
+    pub branches: Vec<Branch>,
+    /// Places where the solid must have exactly the section of its primitives, because a pipe goes
+    /// on from there: centre, outward unit normal, radius. The fillets vanish towards them.
+    pub mouths: Vec<(Vec3, Vec3, f32)>,
     /// Removed primitives (sharp edges).
     pub cut: Vec<Prim>,
     /// Removed cavities, each of primitives joined with fillets (ports).
@@ -132,6 +137,21 @@ pub struct Solid {
     pub last: Vec<Prim>,
     /// Fillet size, m.
     pub blend: f32,
+}
+
+/// A tube of successive primitives, cut square at its mouth.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Branch {
+    /// Primitives along the tube.
+    pub parts: Vec<Prim>,
+    /// Centre of the mouth and its outward unit normal.
+    pub mouth: (Vec3, Vec3),
+}
+
+impl Branch {
+    fn distance(&self, p: Vec3) -> f32 {
+        self.parts.iter().map(|q| q.distance(p)).fold(f32::MAX, f32::min).max((p - self.mouth.0).dot(self.mouth.1))
+    }
 }
 
 /// A cavity of primitives joined with fillets of about `blend` metres.
@@ -163,9 +183,9 @@ impl Solid {
     /// Signed distance, negative inside.
     pub fn distance(&self, p: Vec3) -> f32 {
         let mut d = f32::MAX;
-        for q in &self.add {
-            let e = q.distance(p);
-            d = if d == f32::MAX { e } else { smin(d, e, self.blend) };
+        let blend = self.fillet(p);
+        for e in self.add.iter().map(|q| q.distance(p)).chain(self.branches.iter().map(|b| b.distance(p))) {
+            d = if d == f32::MAX { e } else { smin(d, e, blend) };
         }
         for q in &self.cut {
             d = d.max(-q.distance(p));
@@ -182,13 +202,30 @@ impl Solid {
         d
     }
 
+    /// Fillet size at `p`: grows from nothing at the mouths to its full value.
+    fn fillet(&self, p: Vec3) -> f32 {
+        let mut f = 1.0f32;
+        for &(o, n, r) in &self.mouths {
+            let v = p - o;
+            let deep = -v.dot(n);
+            let side = (v + n * deep).length();
+            // Behind the mouth, or beside it.
+            let t = (deep / (1.2 * self.blend + 0.4 * r)).max((side - 1.5 * r) / r).clamp(0.0, 1.0);
+            f = f.min(t * t * (3.0 - 2.0 * t));
+        }
+        self.blend * f
+    }
+
     /// The primitives that shape the solid within `r` of `p`: the others are farther than the
     /// nearest one by more than the fillet and twice the radius.
     fn near(&self, p: Vec3, r: f32) -> Solid {
         let d: Vec<f32> = self.add.iter().map(|q| q.distance(p)).collect();
-        let limit = d.iter().copied().fold(f32::MAX, f32::min) + self.blend + 2.0 * r;
+        let b: Vec<f32> = self.branches.iter().map(|q| q.distance(p)).collect();
+        let limit = d.iter().chain(&b).copied().fold(f32::MAX, f32::min) + self.blend + 2.0 * r;
         Solid {
             add: self.add.iter().zip(&d).filter(|x| *x.1 <= limit).map(|x| *x.0).collect(),
+            branches: self.branches.iter().zip(&b).filter(|x| *x.1 <= limit).map(|x| x.0.clone()).collect(),
+            mouths: self.mouths.clone(),
             // A removal farther than `r` outside leaves the neighbourhood alone.
             cut: self.cut.iter().filter(|q| q.distance(p) <= 2.0 * r).copied().collect(),
             hollow: self
@@ -218,11 +255,11 @@ impl Solid {
     /// normal, radius) are left out: that is where pipes connect.
     pub fn mesh(&self, cell: f32, open: &[(Vec3, Vec3, f32)]) -> Mesh {
         let mut out = Mesh::default();
-        if self.add.is_empty() {
+        if self.add.is_empty() && self.branches.is_empty() {
             return out;
         }
         let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-        for q in self.add.iter().chain(&self.then) {
+        for q in self.add.iter().chain(&self.then).chain(self.branches.iter().flat_map(|b| &b.parts)) {
             let (a, b) = q.bounds();
             lo = lo.min(a);
             hi = hi.max(b);
@@ -426,6 +463,28 @@ mod tests {
         assert!(worst > 100, "{worst}");
         let off = m.positions.iter().map(|&p| s.distance(p).abs()).fold(0.0, f32::max);
         assert!(off < 0.0002, "{off}");
+    }
+
+    /// Two tubes that merge keep their own section at their mouths, whatever the fillet.
+    #[test]
+    fn merged_tubes_keep_their_section_at_the_mouths() {
+        // Each tube leaves its mouth square to it, then bends into the common axis.
+        let tube = |x: f32| {
+            let line = [Vec3::new(x, 0.0, 0.0), Vec3::new(x, 0.0, 0.015), Vec3::new(0.3 * x, 0.0, 0.05), Vec3::Z * 0.1];
+            Branch { parts: line.windows(2).map(|w| Prim::Round { a: w[0], b: w[1], ra: 0.02, rb: 0.02 }).collect(), mouth: (line[0], -Vec3::Z) }
+        };
+        let mouths: Vec<_> = [-0.024f32, 0.024].map(|x| (Vec3::new(x, 0.0, 0.0), -Vec3::Z, 0.02)).to_vec();
+        let s = Solid { branches: vec![tube(-0.024), tube(0.024)], blend: 0.02, mouths: mouths.clone(), ..Default::default() };
+        let m = s.mesh(0.002, &mouths);
+        let mut n = 0;
+        for p in m.positions.iter().filter(|p| p.z < 0.003) {
+            let r = (p.with_z(0.0) - Vec3::X * 0.024 * p.x.signum()).length();
+            assert!(p.z > -1e-4 && r < 0.0207, "{p} at {r}");
+            n += usize::from(r > 0.0195);
+        }
+        assert!(n > 80, "{n}");
+        // Further in they are one body.
+        assert!(s.distance(Vec3::Z * 0.05) < 0.0);
     }
 
     #[test]

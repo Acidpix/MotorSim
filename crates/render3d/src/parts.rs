@@ -3,8 +3,8 @@
 //! turbocharger wheels are the simulated ones; bolts, beads, clamps and ribs are illustrative **[S]**.
 
 use crate::mesh::Mesh;
-use crate::route::{BOX_ROUND, Element, ElementKind, Layout, Port, RoutedPipe, Shape, silencer_edge, turbo_spacing};
-use crate::sdf::{Prim, Solid};
+use crate::route::{BOX_ROUND, Element, ElementKind, Layout, Port, RoutedPipe, Shape, hermite, silencer_edge, turbo_spacing};
+use crate::sdf::{Branch, Prim, Solid};
 use glam::{Mat4, Quat, Vec2, Vec3};
 use sim_core::engine::snapshot::{EngineGeometry, TurboGeom};
 use sim_core::thermal::materials::Material as WallMaterial;
@@ -96,8 +96,9 @@ fn pose_x(p: Vec3, z: Vec3, x: Vec3) -> Mat4 {
 }
 
 /// Outer and inner surfaces of a pipe, with the cell coordinate `s · n_cells` at every vertex.
-/// The ends are closed by annuli on the outer surface.
-pub fn tube(p: &RoutedPipe, wall: f32, n_cells: usize, segs: usize) -> (Mesh, Mesh) {
+/// The ends are closed by annuli on the outer surface, square to `ends`: the directions out of the
+/// pipe at its left and right ends, where what it meets gives them.
+pub fn tube(p: &RoutedPipe, ends: [Option<Vec3>; 2], wall: f32, n_cells: usize, segs: usize) -> (Mesh, Mesh) {
     let r = |s: f32| 0.5 * (p.d[0] + (p.d[1] - p.d[0]) * s);
     // Points closer than an eighth of the diameter add nothing.
     let len = crate::route::length(&p.path).max(1e-4);
@@ -110,7 +111,7 @@ pub fn tube(p: &RoutedPipe, wall: f32, n_cells: usize, segs: usize) -> (Mesh, Me
         }
     }
     let sweep = |e: f32| {
-        let mut m = Mesh::sweep(&path, |i| r(s[i]) + e, segs);
+        let mut m = Mesh::sweep_between(&path, [ends[0].map(|e| -e), ends[1]], |i| r(s[i]) + e, segs);
         m.coords = s.iter().flat_map(|&f| std::iter::repeat_n(f * n_cells as f32, segs + 1)).collect();
         m
     };
@@ -119,7 +120,7 @@ pub fn tube(p: &RoutedPipe, wall: f32, n_cells: usize, segs: usize) -> (Mesh, Me
     if wall > 0.0 {
         let row = segs + 1;
         for (first, end) in [(0usize, true), (path.len() - 1, false)] {
-            let n = if end { (path[0] - path[1]).normalize_or(Vec3::Z) } else { (path[path.len() - 1] - path[path.len() - 2]).normalize_or(Vec3::Z) };
+            let n = ends[usize::from(!end)].unwrap_or_else(|| if end { path[0] - path[1] } else { path[path.len() - 1] - path[path.len() - 2] }.normalize_or(Vec3::Z));
             for k in 0..segs {
                 let c = s[first] * n_cells as f32;
                 let q = [outer.positions[first * row + k], outer.positions[first * row + k + 1], inner.positions[first * row + k + 1], inner.positions[first * row + k]];
@@ -200,12 +201,64 @@ fn clamp_band(r: f32, segs: usize) -> Mesh {
     m
 }
 
-/// Weld bead around a tube of radius `r`, with the ripples of the solidified pool.
+/// Half width of the weld bead on a tube of radius `r`.
+fn bead(r: f32) -> f32 {
+    (0.085 * r).clamp(0.0014, 0.0032)
+}
+
+/// Weld bead on a tube of radius `r`: a low crown with the ripples of the solidified pool.
 fn weld(r: f32, segs: usize) -> Mesh {
-    let b = (0.05 * r).clamp(0.0009, 0.0022);
-    let n = (segs * 3).max(60);
-    let path: Vec<Vec3> = (0..=n).map(|k| Vec2::from_angle(TAU * k as f32 / n as f32).extend(0.0) * r).collect();
-    Mesh::sweep(&path, |i| b * (1.0 + 0.16 * ((i % 3) as f32 - 1.0)), 8)
+    let w = bead(r);
+    let h = 0.42 * w;
+    let ripples = (TAU * r / (0.9 * w)).round().max(12.0);
+    let n = (ripples as usize * 4).max(segs);
+    const K: usize = 8;
+    let mut m = Mesh::default();
+    for i in 0..=n {
+        let a = TAU * i as f32 / n as f32;
+        let (u, v) = (Vec2::from_angle(a), Vec2::from_angle(a).perp());
+        for k in 0..=K {
+            let t = PI * k as f32 / K as f32;
+            // Crescents: the ripples lag towards the edges of the pool.
+            let f = ripples * a + 1.6 * t.cos().powi(2);
+            let (top, slope) = (h * t.sin() * (1.0 + 0.05 * f.sin()), h * t.sin() * 0.05 * f.cos() * ripples / r);
+            let nn = u.extend(0.0) * t.sin() * w - v.extend(0.0) * slope * w + Vec3::Z * -t.cos() * h;
+            m.vertex((u * (r + top)).extend(-w * t.cos()), nn.normalize_or(u.extend(0.0)));
+        }
+        for z in [w, -w] {
+            m.vertex((u * r).extend(z), -u.extend(0.0));
+        }
+    }
+    let row = (K + 3) as u32;
+    for i in 0..n as u32 {
+        let (a, b) = (i * row, (i + 1) * row);
+        for k in (0..K as u32).chain([K as u32 + 1]) {
+            m.quad(a + k, b + k, b + k + 1, a + k + 1);
+        }
+    }
+    m
+}
+
+/// Conical collar that closes the step between a pipe of outer radius `ro` that ends at z = 0 and a
+/// thinner one of radius `ri` that goes on towards +z. Returns it with its length.
+fn reducer(ro: f32, ri: f32, segs: usize) -> (Mesh, f32) {
+    let l = 1.8 * (ro - ri) + 0.002;
+    let curve: Vec<(f32, f32)> = (0..=10).map(|k| { let f = k as f32 / 10.0; (ro + (ri + 0.0002 - ro) * f * f * (3.0 - 2.0 * f), l * f) }).collect();
+    let mut m = Mesh::lathe_smooth(&curve, segs);
+    m.append(&Mesh::lathe(&[(ri, 0.0), (ro, 0.0)], segs));
+    m.append(&Mesh::lathe(&[(ri + 0.0002, l), (ri, l), (ri, 0.0)], segs));
+    (m, l)
+}
+
+/// Rubber coupler between two pipes of outer radii `ra` (z < 0) and `rb`, half length `h`.
+fn coupler(ra: f32, rb: f32, h: f32, segs: usize) -> Mesh {
+    let t = 0.0035;
+    // The cone lies on the thinner pipe, clear of the end of the other one.
+    let c = (1.6 * (ra - rb).abs() + 0.003).min(0.5 * h);
+    let (z0, z1) = if ra >= rb { (0.0005, c) } else { (-c, -0.0005) };
+    let mut p = vec![(ra, -h), (ra + t, -h)];
+    p.extend([(ra + t, z0 - 0.002), (rb + t, z1 + 0.002), (rb + t, h), (rb, h), (rb, z1), (ra, z0), (ra, -h)]);
+    Mesh::lathe(&p, segs)
 }
 
 /// Impeller blades and hub. Meridional curves are quarter ellipses from the axial face (radius
@@ -392,38 +445,49 @@ fn vessel(e: &Element, shape: Shape, wall: f32, detail: Detail) -> (Mesh, Mesh, 
         }
     };
     let axis = e.frame.z_axis.truncate();
-    let (mut outer, mut inner) = (body(wall), body(0.0));
-    let merge = matches!(shape, Shape::Merge { .. });
-    if merge {
-        // A collector is the pipes growing into one another, not a drum with holes.
-        outer.clear();
-        inner.clear();
+    let (mut outer, mut inner) = (Solid { add: body(wall), ..Default::default() }, Solid { add: body(0.0), ..Default::default() });
+    if matches!(shape, Shape::Merge { .. }) {
+        // A collector is the pipes growing into one another, not a drum with holes: each one goes
+        // on from its end and bends into the axis.
+        outer.add.clear();
+        inner.add.clear();
         for q in &e.ports {
             let along = q.out.dot(axis);
             let r = 0.5 * q.d;
-            let target = if along < -0.5 { p(0.55 * h.z) } else if along > 0.5 { p(-0.1 * h.z) } else { p(0.0) };
-            let end = q.pos;
-            outer.push(Prim::Cone { a: end, b: target, ra: r + q.wall, rb: (r * if along < -0.5 { 0.95 } else { 1.0 }) + wall });
-            inner.push(Prim::Cone { a: end + q.out * 0.001, b: target, ra: r, rb: r * if along < -0.5 { 0.95 } else { 1.0 } });
+            let (target, into) = if along < -0.5 { (p(0.55 * h.z), axis) } else if along > 0.5 { (p(-0.1 * h.z), -axis) } else { (p(0.0), (p(0.0) - q.pos).normalize_or(-q.out)) };
+            let end = r * if along < -0.5 { 0.95 } else { 1.0 };
+            let line = hermite(q.pos, -q.out, target, into, q.pos.distance(target), 10);
+            let n = (line.len() - 1) as f32;
+            let tube = |r0: f32, r1: f32| Branch {
+                parts: line.windows(2).enumerate().map(|(i, w)| Prim::Round { a: w[0], b: w[1], ra: r0 + (r1 - r0) * i as f32 / n, rb: r0 + (r1 - r0) * (i + 1) as f32 / n }).collect(),
+                mouth: (q.pos, q.out),
+            };
+            outer.branches.push(tube(r + q.wall, end + wall));
+            inner.branches.push(tube(r, end));
         }
     } else {
         for q in &e.ports {
             let r = 0.5 * q.d;
             let depth = if shape == Shape::Plenum { 0.6 * h.x } else { 0.15 * h.min_element() };
-            outer.push(Prim::Cone { a: q.pos, b: q.pos - q.out * depth, ra: r + q.wall + 0.002, rb: r + wall + 0.35 * r });
-            inner.push(Prim::Cone { a: q.pos + q.out * 0.001, b: q.pos - q.out * depth, ra: r, rb: 1.35 * r });
+            outer.add.push(Prim::Cone { a: q.pos, b: q.pos - q.out * depth, ra: r + q.wall + 0.002, rb: r + wall + 0.35 * r });
+            inner.add.push(Prim::Cone { a: q.pos + q.out * 0.001, b: q.pos - q.out * depth, ra: r, rb: 1.35 * r });
         }
     }
     let blend = match shape {
-        Shape::Merge { .. } => 0.35 * h.x,
+        Shape::Merge { .. } => 0.14 * h.x,
         Shape::Plenum => 0.022,
         _ => 0.010,
     };
     let size = h.max_element();
     let cell = (size / 40.0).clamp(0.0020, 0.0055) / detail.0.clamp(0.4, 2.0);
     let open: Vec<(Vec3, Vec3, f32)> = e.ports.iter().map(|q| (q.pos, q.out, 0.5 * q.d + 0.7 * q.wall)).collect();
-    let mut o = Solid { add: outer, blend, ..Default::default() }.mesh(cell, &open);
-    let i = Solid { add: inner, blend, ..Default::default() }.mesh(cell, &open.iter().map(|q| (q.0 + q.1 * 0.001, q.1, q.2)).collect::<Vec<_>>()).flipped();
+    for s in [&mut outer, &mut inner] {
+        s.blend = blend;
+        s.mouths = open.clone();
+    }
+    let lift = if outer.branches.is_empty() { 0.001 } else { 0.0 };
+    let mut o = outer.mesh(cell, &open);
+    let i = inner.mesh(cell, &open.iter().map(|q| (q.0 + q.1 * lift, q.1, q.2)).collect::<Vec<_>>()).flipped();
     let mut trim = Mesh::default();
     match shape {
         Shape::Cooler => {
@@ -459,17 +523,87 @@ fn vessel(e: &Element, shape: Shape, wall: f32, detail: Detail) -> (Mesh, Mesh, 
     (o, i, trim)
 }
 
-/// Pleated filter element around the pipe axis, z from −h to h.
-fn filter_element(r_in: f32, r_out: f32, h: f32, segs: usize) -> (Mesh, Mesh) {
+/// Pleated filter element around the pipe axis, z from −h to h, on pipes of outer radii `pipes`
+/// (z < 0 and z > 0): paper and rubber end caps.
+fn filter_element(pipes: [f32; 2], r_out: f32, h: f32, segs: usize) -> (Mesh, Mesh) {
     let n = ((TAU * r_out / 0.0065) as usize).max(24);
-    let outline: Vec<Vec2> = (0..2 * n).map(|k| Vec2::from_angle(TAU * k as f32 / (2 * n) as f32) * if k % 2 == 0 { r_out } else { 0.9 * r_out }).collect();
-    let paper = Mesh::extrude(&outline, -0.88 * h, 0.88 * h);
+    let rp = pipes[0].max(pipes[1]);
+    let r_out = r_out.max(rp + 0.022);
+    let r_in = rp + 0.45 * (r_out - rp);
+    // Folded sheet: the same zigzag outside and, a little lower, inside.
+    let mut paper = Mesh::default();
+    let zigzag = |low: f32, high: f32| -> Vec<Vec2> { (0..2 * n).map(|k| Vec2::from_angle(TAU * k as f32 / (2 * n) as f32) * if k % 2 == 0 { high } else { low }).collect() };
+    for (line, out) in [(zigzag(0.9 * r_out, r_out), true), (zigzag(r_in, r_in + 0.1 * r_out), false)] {
+        for k in 0..line.len() {
+            let (a, b) = (line[k], line[(k + 1) % line.len()]);
+            let e = b - a;
+            let nn = Vec3::new(e.y, -e.x, 0.0).normalize() * if out { 1.0 } else { -1.0 };
+            let z = 0.88 * h;
+            let v = [a.extend(-z), b.extend(-z), b.extend(z), a.extend(z)].map(|p| paper.vertex(p, nn));
+            if out { paper.quad(v[0], v[1], v[2], v[3]) } else { paper.quad(v[3], v[2], v[1], v[0]) }
+        }
+    }
     let mut caps = Mesh::default();
-    for s in [-1.0f32, 1.0] {
-        caps.append(&ring(r_in, 1.03 * r_out, 0.07 * h, segs).transformed(Mat4::from_translation(Vec3::Z * s * 0.93 * h)));
-        caps.append(&ring(r_in, 1.25 * r_in, 0.10 * h, segs).transformed(Mat4::from_translation(Vec3::Z * s * 1.08 * h)));
+    for (s, rp) in [(-1.0f32, pipes[0]), (1.0, pipes[1])] {
+        // Disc over the pleats with a collar on the pipe.
+        let (z0, z1, z2) = (0.86 * h, h, 1.25 * h);
+        let mut p = vec![(rp, z0), (1.03 * r_out, z0), (1.03 * r_out, z1 - 0.001), (1.03 * r_out - 0.001, z1), (rp + 0.005, z1), (rp + 0.005, z2 - 0.001), (rp + 0.004, z2), (rp, z2), (rp, z0)];
+        if s < 0.0 {
+            p.iter_mut().for_each(|q| q.1 = -q.1);
+            p.reverse();
+        }
+        caps.append(&Mesh::lathe(&p, segs));
     }
     (paper, caps)
+}
+
+/// Outer radius of the pipe that passes nearest to `p`, not counting the ports cast in the head.
+fn pipe_outside(geom: &EngineGeometry, layout: &Layout, p: Vec3) -> Option<f32> {
+    let mut best = (0.05f32, None);
+    for (g, q) in geom.pipes.iter().zip(&layout.pipes) {
+        let Some(q) = q.as_ref().filter(|q| !q.head_port) else { continue };
+        for (w, s) in q.path.windows(2).zip(q.s.windows(2)) {
+            let d = w[1] - w[0];
+            let t = ((p - w[0]).dot(d) / d.length_squared().max(1e-12)).clamp(0.0, 1.0);
+            let far = p.distance(w[0] + d * t);
+            if far < best.0 {
+                best = (far, Some(0.5 * (q.d[0] + (q.d[1] - q.d[0]) * (s[0] + (s[1] - s[0]) * t)) + g.wall_thickness.max(0.0008) as f32));
+            }
+        }
+    }
+    best.1
+}
+
+/// Directions out of the pipes at their left and right ends, as what they meet has them: the port of
+/// an element, the face of the head, or half-way with the next pipe.
+fn end_directions(geom: &EngineGeometry, layout: &Layout) -> Vec<[Option<Vec3>; 2]> {
+    let own = |(p, right): (usize, bool)| -> Option<(Vec3, Vec3)> {
+        let q = layout.pipes.get(p)?.as_ref()?;
+        let n = q.path.len();
+        let (a, b) = if right { (q.path[n - 1], q.path[n - 2]) } else { (q.path[0], q.path[1]) };
+        Some((a, (a - b).normalize_or(Vec3::Z)))
+    };
+    let mut out = vec![[None; 2]; layout.pipes.len()];
+    for l in &geom.links {
+        use sim_core::engine::snapshot::LinkGeom;
+        let LinkGeom::Junction { ports } = l else { continue };
+        if let [a, b] = ports[..] && let (Some(x), Some(y)) = (own(a), own(b)) && x.0.distance(y.0) < 0.004 {
+            let head = |p: usize| geom.pipes[p].head_port;
+            let d = if head(b.0) { -y.1 } else if head(a.0) { x.1 } else { (x.1 - y.1).normalize_or(x.1) };
+            out[a.0][usize::from(a.1)] = Some(d);
+            out[b.0][usize::from(b.1)] = Some(-d);
+        }
+    }
+    for q in layout.elements.iter().flat_map(|e| &e.ports) {
+        for (p, ends) in out.iter_mut().enumerate() {
+            for right in [false, true] {
+                if let Some((at, d)) = own((p, right)) && at.distance(q.pos) < 0.004 && d.dot(q.out) < -0.9 {
+                    ends[usize::from(right)] = Some(-q.out);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Every fixed part of a placed duct system.
@@ -478,11 +612,12 @@ pub fn build(geom: &EngineGeometry, layout: &Layout, detail: Detail) -> Vec<Part
     let segs = detail.segments(48);
     let part = |mesh: Mesh, finish: Finish, source: Source, group: Group| Part { mesh, finish, source, inside: false, volume: None, in_head: false, group };
     let finish = |p: usize| pipe_finish(geom, p);
+    let ends = end_directions(geom, layout);
     for (i, p) in layout.pipes.iter().enumerate() {
         let Some(p) = p else { continue };
         let g = &geom.pipes[i];
         let wall = if p.head_port { 0.0 } else { g.wall_thickness.max(0.0008) as f32 };
-        let (outer, inner) = tube(p, wall, g.n_cells.max(1), segs);
+        let (outer, inner) = tube(p, ends[i], wall, g.n_cells.max(1), segs);
         if !p.head_port {
             out.push(part(outer, finish(i), Source::Pipe(i), Group::Ducts));
         }
@@ -494,7 +629,7 @@ pub fn build(geom: &EngineGeometry, layout: &Layout, detail: Detail) -> Vec<Part
         let n = q.path.len();
         let (a, b) = if right { (q.path[n - 1], q.path[n - 2]) } else { (q.path[0], q.path[1]) };
         // Position, direction out of the pipe, bore radius, wall.
-        Some((a, (a - b).normalize_or(Vec3::Z), 0.5 * q.d[usize::from(right)], if q.head_port { 0.0 } else { geom.pipes[p].wall_thickness.max(0.0008) as f32 }))
+        Some((a, ends[p][usize::from(right)].unwrap_or_else(|| (a - b).normalize_or(Vec3::Z)), 0.5 * q.d[usize::from(right)], if q.head_port { 0.0 } else { geom.pipes[p].wall_thickness.max(0.0008) as f32 }))
     };
     let hot = |p: usize| geom.pipes[p].exhaust;
     // `face`: direction out of the head, when a port cast in it gives it.
@@ -522,15 +657,24 @@ pub fn build(geom: &EngineGeometry, layout: &Layout, detail: Detail) -> Vec<Part
                     continue;
                 }
                 let (Some(a), Some(b)) = (end(ports[0]), end(ports[1])) else { continue };
-                let ro = (a.2 + a.3).max(b.2 + b.3);
+                let (ra, rb) = (a.2 + a.3, b.2 + b.3);
                 if hot(ports[0].0) {
-                    out.push(part(weld(ro, segs).transformed(pose(a.0, a.1)), Finish::Weld, Source::PipeEnd(ports[0].0, ports[0].1), Group::Details));
+                    // The thicker pipe, and the direction of the thinner one.
+                    let (thick, thin, port) = if ra >= rb { (ra, rb, ports[0]) } else { (rb, ra, ports[1]) };
+                    let to = if ra >= rb { a.1 } else { -a.1 };
+                    let src = Source::PipeEnd(port.0, port.1);
+                    let mut seam = 0.0;
+                    if thick - thin > 0.0008 {
+                        let (collar, l) = reducer(thick, thin, segs);
+                        out.push(part(collar.transformed(pose(a.0, to)), finish(port.0), src, Group::Ducts));
+                        seam = l;
+                    }
+                    out.push(part(weld(if seam > 0.0 { thin } else { thick }, segs).transformed(pose(a.0 + to * seam, to)), Finish::Weld, src, Group::Details));
                 } else {
-                    let h = 0.55 * ro + 0.010;
-                    let sleeve = Mesh::lathe(&[(ro, -h), (ro + 0.0035, -h), (ro + 0.0035, -0.55 * h), (ro + 0.0050, -0.35 * h), (ro + 0.0050, 0.35 * h), (ro + 0.0035, 0.55 * h), (ro + 0.0035, h), (ro, h), (ro, -h)], segs);
-                    out.push(part(sleeve.transformed(pose(a.0, a.1)), Finish::Rubber, Source::None, Group::Ducts));
-                    for s in [-0.76, 0.76] {
-                        out.push(part(clamp_band(ro + 0.0036, segs).transformed(pose_x(a.0 + a.1 * s * h, a.1, Vec3::Z)), Finish::Bolt, Source::None, Group::Details));
+                    let h = 0.55 * ra.max(rb) + 0.010;
+                    out.push(part(coupler(ra, rb, h, segs).transformed(pose(a.0, a.1)), Finish::Rubber, Source::None, Group::Ducts));
+                    for (s, r) in [(-0.76, ra), (0.76, rb)] {
+                        out.push(part(clamp_band(r + 0.0036, segs).transformed(pose_x(a.0 + a.1 * s * h, a.1, Vec3::Z)), Finish::Bolt, Source::None, Group::Details));
                     }
                 }
             }
@@ -616,7 +760,8 @@ fn element(geom: &EngineGeometry, layout: &Layout, e: &Element, detail: Detail) 
                 out.push(part(pulley, Finish::Bolt, Source::None, Group::Details));
             }
             ElementKind::Filter => {
-                let (paper, caps) = filter_element(e.half.x + 0.003, 1.9 * e.half.x, 1.6 * e.half.z, segs);
+                let side = |s: f32| pipe_outside(geom, layout, f.transform_point3(Vec3::Z * s * 1.8 * e.half.z)).unwrap_or(e.half.x + 0.002);
+                let (paper, caps) = filter_element([side(-1.0), side(1.0)], 1.9 * e.half.x, 1.6 * e.half.z, segs);
                 out.push(part(paper.transformed(f), Finish::Paper, Source::None, Group::Ducts));
                 out.push(part(caps.transformed(f), Finish::Rubber, Source::None, Group::Ducts));
             }
@@ -624,7 +769,8 @@ fn element(geom: &EngineGeometry, layout: &Layout, e: &Element, detail: Detail) 
                 let r = e.half.x + 0.0025;
                 let mut m = Mesh::default();
                 for s in [-1.0f32, 1.0] {
-                    m.append(&ring(r, r + 0.009, 0.003, segs).transformed(Mat4::from_translation(Vec3::Z * s * 0.0032)));
+                    let pipe = pipe_outside(geom, layout, f.transform_point3(Vec3::Z * s * 0.005)).unwrap_or(r);
+                    m.append(&ring(pipe, r.max(pipe) + 0.009, 0.003, segs).transformed(Mat4::from_translation(Vec3::Z * s * 0.0032)));
                 }
                 // Diaphragm actuator on the side.
                 let act = Mesh::lathe_smooth(&[(0.0, 0.0), (0.008, 0.001), (0.009, 0.014), (0.022, 0.018), (0.024, 0.021), (0.024, 0.024), (0.022, 0.027), (0.018, 0.036), (0.006, 0.040), (0.0, 0.040)], segs);
@@ -697,7 +843,7 @@ fn joint(q: &Port, hot: bool, src: Source, segs: usize, part: &dyn Fn(Mesh, Fini
     // The sleeve holds the pipe just outside the wall.
     let at = q.pos + q.out * 0.0085;
     if hot {
-        vec![part(weld(ro + 0.0004, segs).transformed(pose(q.pos, q.out)), Finish::Weld, src, Group::Details)]
+        vec![part(weld(ro, segs).transformed(pose(q.pos, q.out)), Finish::Weld, src, Group::Details)]
     } else {
         vec![
             part(ring(ro, ro + 0.0032, 0.007, segs).transformed(pose(at, q.out)), Finish::Rubber, Source::None, Group::Ducts),
