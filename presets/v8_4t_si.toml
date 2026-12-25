@@ -7,8 +7,9 @@ name = "V8 4T SI 4.0 L 32V (generic)"
 cylinders = 8
 arrangement = "v"
 bank_angle = "90 deg"
-# Even firing in numbering order (odd cylinders on the left bank): 720/N deg between firings [S].
-firing_order = [1, 2, 3, 4, 5, 6, 7, 8]
+# Cross-plane crank: even firing every 90 deg, pins shared by facing cylinders (odd ones on the left bank).
+# Mirror image of the usual 1-8-4-3-6-5-7-2, for a crankshaft that goes from the odd bank to the even one.
+firing_order = [1, 2, 7, 5, 6, 3, 4, 8]
 cylinder_pitch = "96 mm"
 
 [geometry]

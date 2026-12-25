@@ -196,18 +196,23 @@ fn crank_phasing_and_firing_order() {
     assert!(sim_core::engine::firing::set_sequence(&mut c, &[1, 2, 2, 4]).is_err());
     set(&mut c, "engine.crank", 1.0).unwrap();
     assert_eq!((sim_core::engine::firing::sequence(&c), phase(&c)), (vec![1, 3, 2, 4], vec![90, 270, 180]));
-    // V8: the shipped one has a flat-plane crank; the cross-plane one fires evenly with common pins at 90°.
+    // V8: the shipped one has a cross-plane crank, which fires evenly with common pins at 90°.
     let mut c = preset("v8_4t_si");
     let last = registry(&c).iter().find(|s| s.id == "engine.crank").unwrap().max;
-    let flat = phase(&c);
-    assert!(flat.iter().all(|p| p % 180 == 0), "{flat:?}");
-    set(&mut c, "engine.crank", last - 1.0).unwrap();
+    assert_eq!(get(&c, "engine.crank"), Some(last - 1.0));
     let p = phase(&c);
     assert_eq!((p[0], p[1] == p[2], p[3] == p[4], p[5] == p[6]), (360, true, true, true), "{p:?}");
     assert_eq!(p.iter().collect::<std::collections::BTreeSet<_>>().len(), 4);
     let mut f = deg(&c);
     f.sort_unstable();
     assert_eq!(f, (0..8).map(|k| 90 * k).collect::<Vec<_>>());
+    // The flat-plane one stays available, and back.
+    let cross = deg(&c);
+    set(&mut c, "engine.crank", 0.0).unwrap();
+    let flat = phase(&c);
+    assert!(flat.iter().all(|p| p % 180 == 0), "{flat:?}");
+    set(&mut c, "engine.crank", last - 1.0).unwrap();
+    assert_eq!(deg(&c), cross);
 }
 
 #[test]

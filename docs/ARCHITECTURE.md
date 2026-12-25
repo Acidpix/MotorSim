@@ -2937,8 +2937,10 @@ modulo 360°, c'est le calage du maneton ; le tour choisi donne la séquence.
 - Avec des manetons communs, les intervalles suivent l'angle du V : 450-270° à 90°, 405-315° à 45°.
 - Changer le nombre de cylindres remet des allumages réguliers. Les collecteurs gardent leur groupement quand
   l'ordre change. Vilebrequin rigide, sans équilibrage ni vibration de torsion [S].
-- Le V8 livré a un vilebrequin plan. Le croisé est l'image miroir de 1-8-4-3-6-5-7-2 : ici, le vilebrequin passe de la
-  rangée impaire à la rangée paire.
+- Le V8 livré a un vilebrequin croisé (1-2-7-5-6-3-4-8), image miroir de 1-8-4-3-6-5-7-2 : ici, le vilebrequin passe de
+  la rangée impaire à la rangée paire. Chaque rangée s'allume à intervalles inégaux, d'où le grondement grave. Le plan
+  reste au choix sous « réguliers » : ses deux rangées alternent, et leurs graves s'annulent à égale distance des deux
+  sorties. À la place du pilote, vers 4500 tr/min pleins gaz, la bande 60-120 Hz passe de 75 dB (plan) à 107 dB (croisé).
 - Planche « Architecture » : manetons vus de face et repères d'allumage, tous à glisser.
 
 ## 38. Swirl, tumble et turbulence de la charge

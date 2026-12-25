@@ -51,7 +51,7 @@ def volume(name, vol, temp=None, note=""):
     return s + (f'initial_temperature = "{temp}"\n' if temp else "")
 
 
-def generate(n, bank_angle, name, title, flywheel, starter_torque, path):
+def generate(n, bank_angle, name, title, flywheel, starter_torque, path, order=None, order_note=None):
     src = open(SRC, encoding="utf8").read()
     banks = 2
     per_bank = n // banks
@@ -61,8 +61,8 @@ def generate(n, bank_angle, name, title, flywheel, starter_torque, path):
            f"cylinders = {n}",
            'arrangement = "v"',
            f'bank_angle = "{bank_angle} deg"',
-           "# Even firing in numbering order (odd cylinders on the left bank): 720/N deg between firings [S].",
-           f"firing_order = [{', '.join(str(i) for i in range(1, n + 1))}]",
+           order_note or "# Even firing in numbering order (odd cylinders on the left bank): 720/N deg between firings [S].",
+           f"firing_order = [{', '.join(str(i) for i in order or range(1, n + 1))}]",
            'cylinder_pitch = "96 mm"\n']
     head = head_sections(src)
     head = re.sub(r'flywheel = "[^"]*"', f'flywheel = "{flywheel} kg*m2"', head)
@@ -141,6 +141,9 @@ def generate(n, bank_angle, name, title, flywheel, starter_torque, path):
 if __name__ == "__main__":
     P = lambda f: os.path.join(ROOT, "presets", f)
     # Flywheel and starter scale with the engine (typical, to verify).
-    generate(8, 90, "V8 4T SI 4.0 L 32V (generic)", "Generic V8, 4.0 L, 32 valves.", 0.25, 450, P("v8_4t_si.toml"))
+    generate(8, 90, "V8 4T SI 4.0 L 32V (generic)", "Generic V8, 4.0 L, 32 valves.", 0.25, 450, P("v8_4t_si.toml"),
+             order=[1, 2, 7, 5, 6, 3, 4, 8],
+             order_note="# Cross-plane crank: even firing every 90 deg, pins shared by facing cylinders (odd ones on the left bank).\n"
+                        "# Mirror image of the usual 1-8-4-3-6-5-7-2, for a crankshaft that goes from the odd bank to the even one.")
     generate(12, 60, "V12 4T SI 6.0 L 48V (generic)", "Generic V12, 6.0 L, 48 valves.", 0.35, 600, P("v12_4t_si.toml"))
     generate(24, 60, "V24 4T SI 12.0 L 96V (generic)", "Generic V24, 12.0 L, 96 valves (large-engine scaling test).", 0.8, 1200, P("v24_4t_si.toml"))
