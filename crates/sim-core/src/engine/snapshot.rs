@@ -7,6 +7,7 @@ use crate::cylinder::ZoneMode;
 use crate::flow::face::End;
 use crate::flow::valve::ValveKind;
 use crate::head::chamber::RoofShape;
+use crate::head::chamber::PentProfile;
 use crate::thermal::engine_walls::Cooling;
 use crate::thermal::materials::Material;
 
@@ -16,10 +17,23 @@ pub enum RoofGeom {
     /// Flat head.
     #[default]
     Flat,
-    /// Pent roof; inclination of each face to the deck plane, rad.
-    PentRoof(f64),
+    /// Pent roof; angles of the intake and exhaust valves to the cylinder axis, rad (inclination of
+    /// their faces to the deck plane).
+    PentRoof(f64, f64),
     /// Hemispherical head (cap of radius B/2).
     Hemispherical,
+}
+
+impl RoofGeom {
+    /// Cross-section of the pent roof over a bore of radius `radius` (`None` for another head). Angles
+    /// that cannot be drawn are replaced.
+    pub fn pent(self, radius: f64) -> Option<PentProfile> {
+        let sane = |a: f64| if a.is_finite() { a.clamp(1e-3, 1.2) } else { 0.3 };
+        match self {
+            RoofGeom::PentRoof(i, e) => Some(PentProfile::new(radius, sane(i), sane(e))),
+            _ => None,
+        }
+    }
 }
 
 /// One valve in the head plane.
@@ -422,7 +436,7 @@ impl Engine {
             deck_clearance: self.deck_gap(),
             roof: match cfg.chamber.roof {
                 RoofShape::Flat => RoofGeom::Flat,
-                RoofShape::PentRoof { roof_angle } => RoofGeom::PentRoof(roof_angle.si()),
+                RoofShape::PentRoof { intake_angle, exhaust_angle } => RoofGeom::PentRoof(intake_angle.si(), exhaust_angle.si()),
                 RoofShape::Hemispherical => RoofGeom::Hemispherical,
             },
             dome_height: cfg.chamber.dome_top(),

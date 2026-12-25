@@ -18,17 +18,121 @@ use std::f64::consts::PI;
 pub enum RoofShape {
     /// Flat head: the roof lies in the deck plane (`z = 0`).
     Flat,
-    /// Pent roof: two planes rising from the bore edge at `x = ±B/2` to a ridge along `y` at `x = 0`.
-    /// `roof_angle` is the inclination of each face to the deck plane [S]:
-    /// `h(x) = (B/2 − |x|)·tan(roof_angle)`. (If the preset gives the *included* angle between the
-    /// faces, the inclination is `(180° − included)/2`.)
+    /// Pent roof [S]: two planes rising from the bore edge at `x = ±B/2` to a ridge along `y`, see
+    /// [`PentProfile`]. The valves stand square to their face: the inclination of a face to the deck
+    /// plane is the angle of its valves to the cylinder axis, and the included valve angle is the sum
+    /// of both.
     PentRoof {
-        /// Inclination of each roof face to the deck plane.
-        roof_angle: Angle,
+        /// Angle of the intake valves to the cylinder axis (face on the `x < 0` side).
+        intake_angle: Angle,
+        /// Angle of the exhaust valves to the cylinder axis (face on the `x > 0` side).
+        exhaust_angle: Angle,
     },
     /// Hemispherical head [S]: spherical cap of radius `B/2` whose base is the bore circle in the
     /// deck plane (sphere centre in the deck plane), so the roof height at the axis is `B/2`.
     Hemispherical,
+}
+
+impl RoofShape {
+    /// Pent roof with the same angle on both sides.
+    pub fn pent(angle: Angle) -> Self {
+        RoofShape::PentRoof { intake_angle: angle, exhaust_angle: angle }
+    }
+}
+
+/// Cross-section of a pent roof: `h(x) = min(t_i (R + x), t_e (R − x))`. The ridge moves away from the
+/// bore axis, towards the steeper face, when the slopes differ.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PentProfile {
+    /// Bore radius `R`, m.
+    pub radius: f64,
+    /// Slope of the intake face (`x < 0`), `t_i = tan θ_i`.
+    pub intake_slope: f64,
+    /// Slope of the exhaust face (`x > 0`), `t_e = tan θ_e`.
+    pub exhaust_slope: f64,
+}
+
+impl PentProfile {
+    /// Profile over a bore of radius `radius` (m) with face angles in rad.
+    pub fn new(radius: f64, intake_angle: f64, exhaust_angle: f64) -> Self {
+        Self { radius, intake_slope: intake_angle.tan(), exhaust_slope: exhaust_angle.tan() }
+    }
+
+    /// `x` of the ridge, m: `R (t_e − t_i)/(t_e + t_i)`.
+    #[inline]
+    pub fn ridge(&self) -> f64 {
+        let sum = self.exhaust_slope + self.intake_slope;
+        if sum > 0.0 { self.radius * (self.exhaust_slope - self.intake_slope) / sum } else { 0.0 }
+    }
+
+    /// Height of the ridge, m: `2 R t_i t_e/(t_i + t_e)`.
+    #[inline]
+    pub fn top(&self) -> f64 {
+        self.exhaust_slope * (self.radius - self.ridge())
+    }
+
+    /// Height of the roof at `x`, m (zero outside the bore).
+    #[inline]
+    pub fn height(&self, x: f64) -> f64 {
+        (self.intake_slope * (self.radius + x)).min(self.exhaust_slope * (self.radius - x)).max(0.0)
+    }
+
+    /// Slope of the face over `x`.
+    #[inline]
+    pub fn slope(&self, x: f64) -> f64 {
+        if x < self.ridge() { self.intake_slope } else { self.exhaust_slope }
+    }
+
+    /// Ends of the section of the roof at height `s`: `(x on the intake face, x on the exhaust face)`.
+    fn section(&self, s: f64) -> (f64, f64) {
+        let r = self.radius;
+        if s <= 0.0 { (-r, r) } else { (-r + s / self.intake_slope, r - s / self.exhaust_slope) }
+    }
+
+    /// Volume between the roof and the plane at height `s`, inside the bore (m³):
+    /// `2 t_i ∫ (x − x₁) √(R² − x²) dx` up to the ridge, plus the same on the exhaust side. Exact.
+    fn volume_above(&self, s: f64) -> f64 {
+        if self.top() <= s.max(0.0) {
+            return 0.0;
+        }
+        let (r, xr) = (self.radius, self.ridge());
+        let (x1, x2) = self.section(s);
+        let area = |a: f64, b: f64| strip_area(r, b) - strip_area(r, a);
+        let moment = |a: f64, b: f64| strip_moment(r, b) - strip_moment(r, a);
+        2.0 * self.intake_slope * (moment(x1, xr) - x1 * area(x1, xr)) + 2.0 * self.exhaust_slope * (x2 * area(xr, x2) - moment(xr, x2))
+    }
+
+    /// Projected and true area of the part of the roof above height `s` (m²).
+    fn area_above(&self, s: f64) -> (f64, f64) {
+        if self.top() < s {
+            return (0.0, 0.0);
+        }
+        let (r, xr) = (self.radius, self.ridge());
+        let (x1, x2) = self.section(s);
+        let intake = 2.0 * (strip_area(r, xr) - strip_area(r, x1));
+        let exhaust = 2.0 * (strip_area(r, x2) - strip_area(r, xr));
+        (intake + exhaust, intake * secant(self.intake_slope) + exhaust * secant(self.exhaust_slope))
+    }
+
+    /// `∮ min(h, s) R dφ` along the bore edge `x = R cos φ` (m²), exact. On the exhaust face
+    /// `h = t_e R (1 − cos φ)` reaches `s` at `cos φ₀ = 1 − s/(t_e R)`, and the ridge is at `φ_r`:
+    /// `2 R [t_e R (φ₀ − sin φ₀) + s (φ_r − φ₀)]`; the intake face is its mirror image.
+    fn edge_area(&self, s: f64) -> f64 {
+        let r = self.radius;
+        let phi_r = (self.ridge() / r).clamp(-1.0, 1.0).acos();
+        let face = |slope: f64, end: f64| {
+            let rt = r * slope;
+            let phi0 = if rt > 0.0 { (1.0 - s / rt).clamp(-1.0, 1.0).acos().min(end) } else { end };
+            2.0 * r * (rt * (phi0 - phi0.sin()) + s * (end - phi0))
+        };
+        face(self.exhaust_slope, phi_r) + face(self.intake_slope, PI - phi_r)
+    }
+}
+
+/// `1/cos θ` from `tan θ`.
+#[inline]
+fn secant(slope: f64) -> f64 {
+    slope.hypot(1.0)
 }
 
 /// Piston crown shape.
@@ -48,7 +152,7 @@ pub enum PistonCrown {
     /// `s = max_roof_height − height` toward the crankshaft and clipped at the crown plane,
     /// `dome(x, y) = max(0, roof_height(x, y) − s)`. The gas layer between dome and roof is then
     /// `gap + min(roof_height, s)` thick: `gap` at the squish band, `gap + s` over the dome.
-    /// Pent roof: a pent-shaped dome of the same face angle; hemispherical head: a spherical cap
+    /// Pent roof: a pent-shaped dome of the same face angles; hemispherical head: a spherical cap
     /// of the head sphere. `height` (dome top above the crown plane) is at most the roof height.
     Dome {
         /// Height of the dome top above the crown plane.
@@ -83,6 +187,15 @@ impl Chamber {
     #[inline]
     pub fn radius(&self) -> f64 {
         0.5 * self.bore.si()
+    }
+
+    /// Cross-section of the pent roof, or `None` for another head.
+    #[inline]
+    pub fn pent(&self) -> Option<PentProfile> {
+        match self.roof {
+            RoofShape::PentRoof { intake_angle, exhaust_angle } => Some(PentProfile::new(self.radius(), intake_angle.si(), exhaust_angle.si())),
+            _ => None,
+        }
     }
 
     /// Bowl radius and depth in metres, or `None` for a flat crown.
@@ -126,8 +239,7 @@ impl Chamber {
 
     /// Volume of the dome above the crown plane (m³); 0 without a dome.
     ///
-    /// Pent roof (face angle θ, dome half-width `a = H / tan θ`):
-    /// `4 tan θ ∫₀^a (a − x) √(R² − x²) dx`, exact. Hemispherical: spherical cap `πH²(3R − H)/3`.
+    /// Pent roof: part of the roof volume above the offset plane, exact. Hemispherical: spherical cap `πH²(3R − H)/3`.
     pub fn dome_volume(&self) -> f64 {
         let h = self.dome_top();
         if h <= 0.0 {
@@ -136,11 +248,7 @@ impl Chamber {
         let r = self.radius();
         match self.roof {
             RoofShape::Flat => 0.0,
-            RoofShape::PentRoof { roof_angle } => {
-                let t = roof_angle.si().tan();
-                let a = (h / t).min(r);
-                4.0 * t * (a * strip_area_quarter(r, a) - strip_moment_quarter(r, a))
-            }
+            RoofShape::PentRoof { .. } => self.pent().map_or(0.0, |p| p.volume_above(self.dome_offset())),
             RoofShape::Hemispherical => PI * h * h * (3.0 * r - h) / 3.0,
         }
     }
@@ -178,7 +286,7 @@ impl Chamber {
         let r = self.radius();
         match self.roof {
             RoofShape::Flat => 0.0,
-            RoofShape::PentRoof { roof_angle } => r * roof_angle.si().tan(),
+            RoofShape::PentRoof { .. } => self.pent().map_or(0.0, |p| p.top()),
             RoofShape::Hemispherical => r,
         }
     }
@@ -189,7 +297,7 @@ impl Chamber {
         let r = self.radius();
         match self.roof {
             RoofShape::Flat => 0.0,
-            RoofShape::PentRoof { roof_angle } => (r - x.abs()).max(0.0) * roof_angle.si().tan(),
+            RoofShape::PentRoof { .. } => self.pent().map_or(0.0, |p| p.height(x)),
             RoofShape::Hemispherical => (r * r - x * x - y * y).max(0.0).sqrt(),
         }
     }
@@ -206,7 +314,7 @@ impl Chamber {
         let r = self.radius();
         match self.roof {
             RoofShape::Flat => 1.0,
-            RoofShape::PentRoof { roof_angle } => 1.0 / roof_angle.si().cos(),
+            RoofShape::PentRoof { .. } => self.pent().map_or(1.0, |p| secant(p.slope(x))),
             RoofShape::Hemispherical => {
                 let d2 = r * r - x * x - y * y;
                 if d2 <= 0.0 { f64::INFINITY } else { r / d2.sqrt() }
@@ -216,13 +324,13 @@ impl Chamber {
 
     /// Volume between the roof surface and the deck plane, inside the bore (m³).
     ///
-    /// Flat: 0. Pent roof: `tan θ · B³/8 · (π − 4/3)` [exact integral of `(B/2 − |x|) tan θ` over the
-    /// bore disc]. Hemispherical: `(2/3)π (B/2)³`.
+    /// Flat: 0. Pent roof: exact integral of [`PentProfile::height`] over the bore disc (equal angles:
+    /// `tan θ · B³/8 · (π − 4/3)`). Hemispherical: `(2/3)π (B/2)³`.
     pub fn roof_volume(&self) -> f64 {
         let r = self.radius();
         match self.roof {
             RoofShape::Flat => 0.0,
-            RoofShape::PentRoof { roof_angle } => roof_angle.si().tan() * r.powi(3) * (PI - 4.0 / 3.0),
+            RoofShape::PentRoof { .. } => self.pent().map_or(0.0, |p| p.volume_above(0.0)),
             RoofShape::Hemispherical => 2.0 / 3.0 * PI * r.powi(3),
         }
     }
@@ -269,7 +377,7 @@ impl Chamber {
 
     /// Wetted wall areas at gap `gap` (m²).
     ///
-    /// - `head`: roof surface (flat: `πB²/4`; pent: `πB²/4 · sec θ`; hemispherical: `2π(B/2)²`).
+    /// - `head`: roof surface (flat: `πB²/4`; pent: footprint of each face `· sec θ`; hemispherical: `2π(B/2)²`).
     /// - `piston`: crown `πB²/4` (the bowl opening is replaced by the bowl floor) plus bowl wall
     ///   `π d · depth`; with a dome, the dome surface replaces its footprint (pent: footprint
     ///   `· sec θ`; hemispherical cap: `2πRH`).
@@ -281,7 +389,7 @@ impl Chamber {
         let r = self.radius();
         let head = match self.roof {
             RoofShape::Flat => PI * r * r,
-            RoofShape::PentRoof { roof_angle } => PI * r * r / roof_angle.si().cos(),
+            RoofShape::PentRoof { .. } => self.pent().map_or(0.0, |p| p.area_above(0.0).1),
             RoofShape::Hemispherical => 2.0 * PI * r * r,
         };
         let bowl_wall = match self.bowl_dims() {
@@ -294,10 +402,10 @@ impl Chamber {
         } else {
             match self.roof {
                 RoofShape::Flat => 0.0,
-                RoofShape::PentRoof { roof_angle } => {
-                    let a = (h / roof_angle.si().tan()).min(r);
-                    4.0 * strip_area_quarter(r, a) * (1.0 / roof_angle.si().cos() - 1.0)
-                }
+                RoofShape::PentRoof { .. } => self.pent().map_or(0.0, |p| {
+                    let (flat, area) = p.area_above(self.dome_offset());
+                    area - flat
+                }),
                 RoofShape::Hemispherical => {
                     let s = r - h;
                     2.0 * PI * r * h - PI * (r * r - s * s)
@@ -305,19 +413,8 @@ impl Chamber {
             }
         };
         let piston = PI * r * r + bowl_wall + dome_extra;
-        // Exposed liner height at the bore edge, angle φ: gap + min(h_edge(φ), s), with
-        // h_edge = r(1 − |cos φ|) tan α for a pent roof (s = r tan α without a dome). Integral over φ:
-        // 4 [r tan α (φ₀ − sin φ₀) + s (π/2 − φ₀)], cos φ₀ = 1 − s / (r tan α); without a dome this is
-        // r · tan α · r · (2π − 4).
-        let edge_extra = match self.roof {
-            RoofShape::PentRoof { roof_angle } => {
-                let rt = r * roof_angle.si().tan();
-                let s = self.dome_offset();
-                let phi0 = if rt > 0.0 { (1.0 - s / rt).clamp(-1.0, 1.0).acos() } else { 0.0 };
-                r * 4.0 * (rt * (phi0 - phi0.sin()) + s * (0.5 * PI - phi0))
-            }
-            _ => 0.0,
-        };
+        // Exposed liner height at the bore edge: gap + min(roof height, s).
+        let edge_extra = self.pent().map_or(0.0, |p| p.edge_area(self.dome_offset()));
         let liner = 2.0 * PI * r * gap + edge_extra;
         SurfaceAreas { head, piston, liner }
     }
@@ -329,15 +426,15 @@ impl Chamber {
     }
 }
 
-/// `∫₀^a √(R² − x²) dx`: a quarter of the area of the strip `|x| < a` of the disc of radius `R`.
-fn strip_area_quarter(r: f64, a: f64) -> f64 {
-    let a = a.clamp(0.0, r);
+/// `∫₀^a √(R² − x²) dx`, `−R ≤ a ≤ R`: half the area of the strip `0 < x < a` of the disc of radius `R`.
+fn strip_area(r: f64, a: f64) -> f64 {
+    let a = a.clamp(-r, r);
     0.5 * (a * (r * r - a * a).max(0.0).sqrt() + r * r * (a / r).asin())
 }
 
-/// `∫₀^a x √(R² − x²) dx`.
-fn strip_moment_quarter(r: f64, a: f64) -> f64 {
-    let a = a.clamp(0.0, r);
+/// `∫₀^a x √(R² − x²) dx`, `−R ≤ a ≤ R`.
+fn strip_moment(r: f64, a: f64) -> f64 {
+    let a = a.clamp(-r, r);
     (r.powi(3) - (r * r - a * a).max(0.0).powf(1.5)) / 3.0
 }
 
@@ -379,7 +476,7 @@ mod tests {
     fn pent_roof_volume_matches_analytic_and_numeric() {
         let c = Chamber {
             bore: Length::from_mm(86.0),
-            roof: RoofShape::PentRoof { roof_angle: Angle::from_deg(15.0) },
+            roof: RoofShape::pent(Angle::from_deg(15.0)),
             crown: PistonCrown::Flat,
         };
         let r = c.radius();
@@ -426,7 +523,7 @@ mod tests {
     fn gap_for_volume_is_inverse_of_volume() {
         for roof in [
             RoofShape::Flat,
-            RoofShape::PentRoof { roof_angle: Angle::from_deg(12.0) },
+            RoofShape::pent(Angle::from_deg(12.0)),
             RoofShape::Hemispherical,
         ] {
             let c = Chamber {
@@ -455,7 +552,7 @@ mod tests {
 
         let p = Chamber {
             bore: Length::from_mm(86.0),
-            roof: RoofShape::PentRoof { roof_angle: Angle::from_deg(15.0) },
+            roof: RoofShape::pent(Angle::from_deg(15.0)),
             crown: PistonCrown::Flat,
         };
         let sp = p.surface_areas(gap);
@@ -507,8 +604,11 @@ mod tests {
     #[test]
     fn dome_volume_and_area_match_numeric() {
         for (roof, h) in [
-            (RoofShape::PentRoof { roof_angle: Angle::from_deg(18.0) }, 11.5),
-            (RoofShape::PentRoof { roof_angle: Angle::from_deg(12.0) }, 3.0),
+            (RoofShape::pent(Angle::from_deg(18.0)), 11.5),
+            (RoofShape::pent(Angle::from_deg(12.0)), 3.0),
+            (uneven(12.0, 14.0), 6.0),
+            (uneven(10.0, 25.0), 9.0),
+            (uneven(25.0, 10.0), 2.0),
             (RoofShape::Hemispherical, 20.0),
         ] {
             let c = domed(roof, h);
@@ -518,10 +618,11 @@ mod tests {
             assert!((area - s.piston).abs() / s.piston < 2e-3, "{roof:?}: {area} vs {}", s.piston);
             // Gas layer over the dome top: s = roof height − dome height.
             let s_off = c.max_roof_height() - h * 1e-3;
-            assert!((c.roof_height(0.0, 0.0) - c.dome_height(0.0, 0.0) - s_off).abs() < 1e-12);
+            let x = c.pent().map_or(0.0, |p| p.ridge());
+            assert!((c.roof_height(x, 0.0) - c.dome_height(x, 0.0) - s_off).abs() < 1e-12);
         }
         // A dome filling the whole roof has the roof volume.
-        let p = Chamber { roof: RoofShape::PentRoof { roof_angle: Angle::from_deg(18.0) }, ..flat(97.0) };
+        let p = Chamber { roof: RoofShape::pent(Angle::from_deg(18.0)), ..flat(97.0) };
         let full = Chamber { crown: PistonCrown::Dome { height: Length::new(p.max_roof_height()) }, ..p };
         assert!((full.dome_volume() - p.roof_volume()).abs() / p.roof_volume() < 1e-12);
         assert!(full.volume(0.0).abs() < 1e-15);
@@ -531,25 +632,57 @@ mod tests {
 
     #[test]
     fn dome_liner_area_matches_numeric() {
-        let c = domed(RoofShape::PentRoof { roof_angle: Angle::from_deg(18.0) }, 11.5);
-        let r = c.radius();
-        let gap = 0.002;
-        let n = 200_000;
-        let mut num = 0.0;
-        for i in 0..n {
-            let th = (i as f64 + 0.5) / n as f64 * 2.0 * PI;
-            let (x, y) = (r * th.cos(), r * th.sin());
-            num += (gap - c.dome_height(x, y) - c.roof_z(x, y)) * r * (2.0 * PI / n as f64);
+        for (roof, h) in [(uneven(18.0, 18.0), 11.5), (uneven(12.0, 14.0), 6.0), (uneven(10.0, 25.0), 9.0), (uneven(10.0, 25.0), 0.0)] {
+            let c = domed(roof, h);
+            let r = c.radius();
+            let gap = 0.002;
+            let n = 200_000;
+            let mut num = 0.0;
+            for i in 0..n {
+                let th = (i as f64 + 0.5) / n as f64 * 2.0 * PI;
+                let (x, y) = (r * th.cos(), r * th.sin());
+                num += (gap - c.dome_height(x, y) - c.roof_z(x, y)) * r * (2.0 * PI / n as f64);
+            }
+            let s = c.surface_areas(gap);
+            assert!((s.liner - num).abs() / num < 1e-5, "{} vs {num}", s.liner);
         }
-        let s = c.surface_areas(gap);
-        assert!((s.liner - num).abs() / num < 1e-5, "{} vs {num}", s.liner);
+    }
+
+    fn uneven(intake: f64, exhaust: f64) -> RoofShape {
+        RoofShape::PentRoof { intake_angle: Angle::from_deg(intake), exhaust_angle: Angle::from_deg(exhaust) }
+    }
+
+    #[test]
+    fn uneven_valve_angles_shift_the_ridge() {
+        let c = Chamber { roof: uneven(12.0, 20.0), ..flat(86.0) };
+        let (r, ti, te) = (c.radius(), 12f64.to_radians().tan(), 20f64.to_radians().tan());
+        let p = c.pent().unwrap();
+        // Both faces start at the bore edge; the ridge moves towards the steeper one.
+        assert!(p.ridge() > 0.0 && (ti * (r + p.ridge()) - te * (r - p.ridge())).abs() < 1e-15);
+        assert!((c.max_roof_height() - 2.0 * r * ti * te / (ti + te)).abs() < 1e-15);
+        assert!(c.roof_height(r, 0.0).abs() < 1e-15 && c.roof_height(-r, 0.0).abs() < 1e-15);
+        assert!((numeric_roof_volume(&c, 1200) / c.roof_volume() - 1.0).abs() < 1e-3);
+        let s = c.surface_areas(0.0);
+        // Swapping the sides mirrors the chamber.
+        let m = Chamber { roof: uneven(20.0, 12.0), ..c };
+        let q = m.surface_areas(0.0);
+        assert!((c.roof_volume() / m.roof_volume() - 1.0).abs() < 1e-12);
+        assert!((s.head / q.head - 1.0).abs() < 1e-12 && (s.liner / q.liner - 1.0).abs() < 1e-12);
+        // Equal angles: the closed forms of the symmetric roof.
+        let e = Chamber { roof: uneven(18.0, 18.0), ..flat(86.0) };
+        let t = 18f64.to_radians().tan();
+        let a = e.surface_areas(0.0);
+        assert_eq!(e.pent().unwrap().ridge(), 0.0);
+        assert!((e.roof_volume() / (t * r.powi(3) * (PI - 4.0 / 3.0)) - 1.0).abs() < 1e-12);
+        assert!((a.head / (PI * r * r / 18f64.to_radians().cos()) - 1.0).abs() < 1e-12);
+        assert!((a.liner / (t * r * r * (2.0 * PI - 4.0)) - 1.0).abs() < 1e-12);
     }
 
     #[test]
     fn dome_lowers_clearance_and_is_solved_for() {
         // 450 cc single: bore 97, stroke 60, CR 13.1, 18° pent roof. Clearance 36.6 cc is below the
         // roof volume (67 cc): impossible with a flat crown, possible with a dome.
-        let p = Chamber { roof: RoofShape::PentRoof { roof_angle: Angle::from_deg(18.0) }, ..flat(97.0) };
+        let p = Chamber { roof: RoofShape::pent(Angle::from_deg(18.0)), ..flat(97.0) };
         let vd = PI / 4.0 * 0.097f64.powi(2) * 0.060;
         let vc = vd / 12.1;
         assert!(p.gap_for_volume(vc).is_none());

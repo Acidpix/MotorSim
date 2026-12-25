@@ -354,7 +354,7 @@ fn to_diesel(c: &mut EngineConfig, fuel: FuelSpec) -> Result<(), String> {
 /// cannot hold the roof), 18° pent roof, one plug, port injection, throttle.
 fn to_spark_ignition(c: &mut EngineConfig, fuel: FuelSpec) -> Result<(), String> {
     c.chamber.crown = PistonCrown::Flat;
-    c.chamber.roof = RoofShape::PentRoof { roof_angle: Angle::new(18f64.to_radians()) };
+    c.chamber.roof = RoofShape::pent(Angle::new(18f64.to_radians()));
     let mut ratio = 10.5;
     loop {
         c.kin = with_ratio(c, ratio)?;

@@ -50,7 +50,7 @@ pub(crate) fn device() -> Option<TestGpu> {
 #[test]
 fn raster_view_draws_the_engine_over_the_background() {
     let Some(gpu) = device() else { return };
-    let g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35), 4, 0.0);
+    let g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35, 0.35), 4, 0.0);
     let scene = EngineScene::new(&g);
     let mut r = RasterRenderer::new(&gpu);
     r.set_meshes(&gpu, &scene.meshes);
@@ -82,7 +82,7 @@ fn background_is_independent_of_the_lighting() {
     use crate::env::{EnvMap, EnvPreset};
     use crate::raster::Background;
     let Some(gpu) = device() else { return };
-    let mut g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35), 1, 0.0);
+    let mut g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35, 0.35), 1, 0.0);
     g.pipes.clear();
     g.links.clear();
     let scene = EngineScene::new(&g);
@@ -187,7 +187,7 @@ fn hardware_and_software_rays_agree() {
     }
     for bank in [0.0, std::f64::consts::FRAC_PI_2] {
         // The V has mirrored instances on one bank.
-        let g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35), 2, bank);
+        let g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35, 0.35), 2, bank);
         let scene = EngineScene::new(&g);
         let mut orbit = Orbit::default();
         let (lo, hi) = scene.core_bounds();
@@ -231,7 +231,7 @@ fn particles_follow_the_simulated_flow() {
     use crate::gas::{GasFrame, GasOptions};
     use crate::particles::{FlowFrame, ParticleOptions, Particles};
     let Some(gpu) = device() else { return };
-    let g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35), 1, 0.0);
+    let g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35, 0.35), 1, 0.0);
     let scene = EngineScene::new(&g);
     let mut p = Particles::new(&gpu, crate::gpu::HDR_FORMAT, None, 1);
     p.set_paths(&gpu, &scene.flow_paths());
@@ -300,7 +300,7 @@ fn black_body_look_has_no_colour_of_its_own() {
             [1234.0; 3]
         }
     }
-    let g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35), 2, 0.0);
+    let g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35, 0.35), 2, 0.0);
     let scene = EngineScene::new(&g);
     let mut snap = crate::scene::tests::snapshot(&g, 200.0);
     for c in &mut snap.cylinders {
@@ -379,7 +379,7 @@ fn cut_faces_follow_the_solid() {
 fn dump_raster_png() {
     let Some(gpu) = device() else { return };
     let path = std::env::var("MOTORSIM_SHOT").unwrap_or_else(|_| "raster.png".into());
-    let g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35), 4, 0.0);
+    let g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35, 0.35), 4, 0.0);
     let scene = EngineScene::new(&g);
     let mut r = RasterRenderer::new(&gpu);
     r.set_meshes(&gpu, &scene.meshes);
@@ -498,7 +498,7 @@ fn furnace(gpu: &Gpu, mut pt: crate::pathtrace::PathTracer, meshes: &[crate::mes
 #[test]
 fn path_tracer_renders_the_engine() {
     let Some(gpu) = device() else { return };
-    let g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35), 2, 0.0);
+    let g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35, 0.35), 2, 0.0);
     let scene = EngineScene::new(&g);
     let mut pt = crate::pathtrace::PathTracer::new(&gpu);
     pt.set_meshes(&gpu, &scene.meshes);
@@ -535,7 +535,7 @@ fn dump_pathtrace_png() {
         _ => crate::env::EnvPreset::Studio,
     };
     let spp: u32 = std::env::var("MOTORSIM_SPP").ok().and_then(|s| s.parse().ok()).unwrap_or(128);
-    let g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35), 4, 0.0);
+    let g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35, 0.35), 4, 0.0);
     let scene = EngineScene::new(&g);
     let mut pt = crate::pathtrace::PathTracer::new(&gpu);
     pt.set_meshes(&gpu, &scene.meshes);
@@ -569,7 +569,7 @@ fn realtime_follows_the_scene_and_converges() {
             return;
         }
     };
-    let g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35), 2, 0.0);
+    let g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35, 0.35), 2, 0.0);
     let scene = EngineScene::new(&g);
     let env = crate::env::EnvMap::preset(crate::env::EnvPreset::Studio, 256);
     let render = RenderSettings { ev100: crate::env::ev100_for_illuminance(env.incident_illuminance()), ..Default::default() };

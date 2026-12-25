@@ -96,7 +96,7 @@ impl GasFrame {
         let row = |i: usize| [m[0][i], m[1][i], m[2][i], m[3][i]];
         let kind = match g.roof {
             RoofGeom::Flat => 0.0,
-            RoofGeom::PentRoof(_) => 1.0,
+            RoofGeom::PentRoof(..) => 1.0,
             RoofGeom::Hemispherical => 2.0,
         };
         let glow = |t: f64| if t.is_finite() { let e = emission_rgb(t, 1.0); [e[0], e[1], e[2], t as f32] } else { [0.0; 4] };
@@ -105,6 +105,8 @@ impl GasFrame {
             let (x, y) = (p[0] as f32, p[1] as f32);
             *q = [x, y, d.roof_at(g.roof, x, y) - 0.002, 0.0];
         }
+        // Place of the ridge of a pent roof, in the free number of the first plug.
+        plugs[0][3] = g.roof.pent(0.5 * d.b as f64 * 0.998).map_or(0.0, |p| p.ridge() as f32);
         let fin = |x: f64| if x.is_finite() { x as f32 } else { 0.0 };
         self.cyl[k] = CylGas {
             w: [row(0), row(1), row(2)],
