@@ -1994,7 +1994,7 @@ pub(crate) mod tests {
     macro_rules! clear_presets {
         ($($test:ident $name:ident),*) => { $(#[test] fn $test() { check_contacts(stringify!($name)); })* };
     }
-    clear_presets!(nothing_collides_in_the_turbo_four inline4_4t_si_turbo, nothing_collides_in_the_four inline4_4t_si, nothing_collides_in_the_v8 v8_4t_si, nothing_collides_in_the_v12 v12_4t_si, nothing_collides_in_the_diesel single_cylinder_4t_diesel, nothing_collides_in_the_two_stroke single_cylinder_2t_125_gp);
+    clear_presets!(nothing_collides_in_the_inline_twin inline2_4t_si, nothing_collides_in_the_triple inline3_4t_si, nothing_collides_in_the_inline_six inline6_4t_si, nothing_collides_in_the_v_twin v2_4t_si, nothing_collides_in_the_v6 v6_4t_si, nothing_collides_in_the_flat_twin flat2_4t_si, nothing_collides_in_the_flat_four flat4_4t_si, nothing_collides_in_the_turbo_four inline4_4t_si_turbo, nothing_collides_in_the_four inline4_4t_si, nothing_collides_in_the_v8 v8_4t_si, nothing_collides_in_the_v12 v12_4t_si, nothing_collides_in_the_diesel single_cylinder_4t_diesel, nothing_collides_in_the_two_stroke single_cylinder_2t_125_gp);
 
     #[test]
     fn a_section_leaves_nothing_in_the_air_and_keeps_the_particles() {

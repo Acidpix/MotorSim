@@ -27,11 +27,11 @@ use sim_core::params::{self, ParamSpec};
 use crate::theme::{Slot, bad, color, good, mix};
 
 /// Sheet background.
-fn paper() -> Color32 {
+pub(crate) fn paper() -> Color32 {
     color(Slot::SheetBg)
 }
 /// Ordinary line work.
-fn ink() -> Color32 {
+pub(crate) fn ink() -> Color32 {
     color(Slot::SheetInk)
 }
 /// Dimension lines and secondary text.
@@ -39,7 +39,7 @@ fn dim_ink() -> Color32 {
     mix(color(Slot::SheetInk), color(Slot::SheetBg), 0.28)
 }
 /// Highlight of the zone changed by the active parameter.
-fn hot_ink() -> Color32 {
+pub(crate) fn hot_ink() -> Color32 {
     color(Slot::SheetHot)
 }
 
@@ -628,7 +628,7 @@ fn tag(p: &egui::Painter, rect: Rect, at: Pos2, text: &str, col: Color32) {
     p.galley(r.min + vec2(6.0, 4.0), g, col);
 }
 
-fn background(p: &egui::Painter, r: Rect) {
+pub(crate) fn background(p: &egui::Painter, r: Rect) {
     p.rect_filled(r, 4.0, paper());
     let minor = 22.0;
     let mut x = r.min.x;

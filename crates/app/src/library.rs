@@ -1,0 +1,1239 @@
+//! Preset library (architecture §33.9): every engine of the presets folder with its isometric
+//! drawing, as large or small tiles, a list or a table. A click selects and shows the engine beside the
+//! list; a double click, or the button of the preview, loads it.
+
+use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+
+use eframe::egui::{self, Align2, Color32, FontId, Key, Painter, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
+use egui_phosphor::regular as ic;
+use sim_core::engine::Arrangement;
+use sim_core::engine::config::{CombustionKind, EngineConfig};
+use sim_core::fuel::FuelSystemKind;
+use sim_core::{t, tf};
+
+use crate::App;
+use crate::blueprint;
+use crate::iso;
+use crate::theme::{BUTTON_RADIUS, accent, accent2, bad, bg, card, good, line, mix, muted, raised, soft, strong, text, warn};
+use crate::ui_kit::{icon_button, text_button};
+
+const RPM: f64 = 60.0 / std::f64::consts::TAU;
+
+/// Room left for the scroll bar on the right.
+const SCROLL_BAR: f32 = 8.0;
+
+/// How the engines are shown.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum View {
+    /// Drawing, names and tags.
+    #[default]
+    Tiles,
+    /// Small drawing and short name.
+    SmallTiles,
+    /// One row per engine.
+    List,
+    /// Figures side by side.
+    Table,
+}
+
+impl View {
+    pub const ALL: [View; 4] = [View::Tiles, View::SmallTiles, View::List, View::Table];
+
+    fn icon(self) -> &'static str {
+        match self {
+            View::Tiles => ic::SQUARES_FOUR,
+            View::SmallTiles => ic::GRID_NINE,
+            View::List => ic::LIST,
+            View::Table => ic::TABLE,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            View::Tiles => t!("Grandes tuiles", "Large tiles"),
+            View::SmallTiles => t!("Petites tuiles", "Small tiles"),
+            View::List => t!("Liste", "List"),
+            View::Table => t!("Tableau comparatif", "Comparison table"),
+        }
+    }
+}
+
+/// Order of the engines; also the columns of the table.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Sort {
+    /// Single cylinder, in line, V, flat; then by number of cylinders.
+    #[default]
+    Layout,
+    /// Full name.
+    Name,
+    /// Total displacement.
+    Displacement,
+    Bore,
+    Stroke,
+    Compression,
+    /// Total number of valves.
+    Valves,
+    /// Highest speed.
+    Speed,
+}
+
+impl Sort {
+    const COLUMNS: [Sort; 8] = [Sort::Layout, Sort::Name, Sort::Displacement, Sort::Bore, Sort::Stroke, Sort::Compression, Sort::Valves, Sort::Speed];
+
+    fn label(self) -> &'static str {
+        match self {
+            Sort::Layout => t!("Architecture", "Layout"),
+            Sort::Name => t!("Nom", "Name"),
+            Sort::Displacement => t!("Cylindrée", "Displacement"),
+            Sort::Bore => t!("Alésage", "Bore"),
+            Sort::Stroke => t!("Course", "Stroke"),
+            Sort::Compression => t!("Rapport vol.", "Compression"),
+            Sort::Valves => t!("Soupapes", "Valves"),
+            Sort::Speed => t!("Régime max", "Max speed"),
+        }
+    }
+
+    /// Share of the table width.
+    fn share(self) -> f32 {
+        match self {
+            Sort::Layout => 1.75,
+            Sort::Name => 2.6,
+            _ => 1.0,
+        }
+    }
+
+    fn compare(self, a: &EngineConfig, b: &EngineConfig) -> Ordering {
+        let by = |f: fn(&EngineConfig) -> f64| f(a).total_cmp(&f(b));
+        match self {
+            Sort::Layout => rank(a).total_cmp(&rank(b)),
+            Sort::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            Sort::Displacement => by(displacement),
+            Sort::Bore => by(|c| c.kin.bore.si()),
+            Sort::Stroke => by(|c| c.kin.stroke.si()),
+            Sort::Compression => by(|c| c.kin.compression_ratio),
+            Sort::Valves => by(|c| valves(c) as f64),
+            Sort::Speed => by(|c| c.rev_limit),
+        }
+    }
+
+    /// Value shown in the table.
+    fn value(self, c: &EngineConfig) -> String {
+        match self {
+            Sort::Layout => title(c),
+            Sort::Name => c.name.clone(),
+            Sort::Displacement => size(c),
+            Sort::Bore => format!("{:.1} mm", c.kin.bore.si() * 1e3),
+            Sort::Stroke => format!("{:.1} mm", c.kin.stroke.si() * 1e3),
+            Sort::Compression => format!("{:.1} : 1", c.kin.compression_ratio),
+            Sort::Valves if c.two_stroke.is_some() => t!("lumières", "ports").into(),
+            Sort::Valves => valves(c).to_string(),
+            Sort::Speed => max_speed(c),
+        }
+    }
+}
+
+/// What engines can be filtered by. Every engine has one value of each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Facet {
+    Layout,
+    Cylinders,
+    Size,
+    Cycle,
+    Ignition,
+    Aspiration,
+    Fuelling,
+    Cooling,
+}
+
+impl Facet {
+    const ALL: [Facet; 8] = [Facet::Layout, Facet::Cylinders, Facet::Size, Facet::Cycle, Facet::Ignition, Facet::Aspiration, Facet::Fuelling, Facet::Cooling];
+
+    fn label(self) -> &'static str {
+        match self {
+            Facet::Layout => t!("Architecture", "Layout"),
+            Facet::Cylinders => t!("Cylindres", "Cylinders"),
+            Facet::Size => t!("Cylindrée", "Displacement"),
+            Facet::Cycle => "Cycle",
+            Facet::Ignition => t!("Allumage", "Ignition"),
+            Facet::Aspiration => t!("Suralimentation", "Aspiration"),
+            Facet::Fuelling => t!("Alimentation", "Fuel system"),
+            Facet::Cooling => t!("Refroidissement", "Cooling"),
+        }
+    }
+
+    /// Names of its values, in the order of [`Facet::value`].
+    fn values(self) -> Vec<&'static str> {
+        match self {
+            Facet::Layout => vec![t!("Mono", "Single"), t!("En ligne", "Inline"), t!("En V", "V"), t!("À plat", "Flat")],
+            Facet::Cylinders => vec!["1", "2", "3", "4", "5 – 6", "7 – 8", t!("9 et plus", "9 and more")],
+            Facet::Size => vec![t!("moins de 250 cm³", "below 250 cm³"), "250 – 750 cm³", "750 – 1500 cm³", "1500 – 3000 cm³", t!("plus de 3000 cm³", "above 3000 cm³")],
+            Facet::Cycle => vec![t!("2 temps", "2-stroke"), t!("4 temps", "4-stroke")],
+            Facet::Ignition => vec![t!("Commandé (bougie)", "Spark"), "Diesel", t!("Sans combustion", "No combustion")],
+            Facet::Aspiration => vec![t!("Atmosphérique", "Natural"), "Turbo"],
+            Facet::Fuelling => vec![t!("Mélange préparé", "Premixed charge"), t!("Carburateur", "Carburettor"), t!("Injection indirecte", "Port injection"), t!("Injection directe", "Direct injection")],
+            Facet::Cooling => vec!["Air", t!("Eau", "Water")],
+        }
+    }
+
+    /// Value of an engine: place in [`Facet::values`].
+    fn value(self, c: &EngineConfig) -> usize {
+        let n = c.cylinders.len();
+        match self {
+            Facet::Layout if n == 1 => 0,
+            Facet::Layout => match c.arrangement {
+                Arrangement::Inline => 1,
+                Arrangement::V { .. } => 2,
+                Arrangement::Flat => 3,
+            },
+            Facet::Cylinders => match n {
+                0..=4 => n.max(1) - 1,
+                5..=6 => 4,
+                7..=8 => 5,
+                _ => 6,
+            },
+            Facet::Size => [250.0, 750.0, 1500.0, 3000.0].iter().filter(|&&v| displacement(c) * 1e6 >= v).count(),
+            Facet::Cycle => usize::from(c.two_stroke.is_none()),
+            Facet::Ignition => match c.combustion {
+                CombustionKind::Diesel => 1,
+                CombustionKind::Motoring => 2,
+                _ => 0,
+            },
+            Facet::Aspiration => usize::from(turbo(c)),
+            Facet::Fuelling => match c.fuel_system.kind {
+                FuelSystemKind::Premixed => 0,
+                FuelSystemKind::Carburettor(_) => 1,
+                FuelSystemKind::PortInjection => 2,
+                FuelSystemKind::DirectInjection => 3,
+            },
+            Facet::Cooling => usize::from(!air_cooled(c)),
+        }
+    }
+}
+
+/// Chosen values: any of those of one facet, and all the facets together.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct Filter {
+    /// Bits of the values kept, per facet of [`Facet::ALL`]; none: all of them.
+    kept: [u32; Facet::ALL.len()],
+    favourites: bool,
+}
+
+impl Filter {
+    fn is_on(&self, f: Facet, value: usize) -> bool {
+        self.kept[f as usize] >> value & 1 == 1
+    }
+
+    fn toggle(&mut self, f: Facet, value: usize) {
+        self.kept[f as usize] ^= 1 << value;
+    }
+
+    /// Whether an engine passes, `but` one facet.
+    fn passes(&self, c: &EngineConfig, but: Option<Facet>) -> bool {
+        Facet::ALL.iter().all(|&f| but == Some(f) || self.kept[f as usize] == 0 || self.is_on(f, f.value(c)))
+    }
+}
+
+/// Display choices kept between sessions.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct LibraryPrefs {
+    pub view: View,
+    pub sort: Sort,
+    pub descending: bool,
+}
+
+/// One file of the presets folder.
+pub struct Entry {
+    /// Path as written in the favourites.
+    pub path: String,
+    /// The same file, in the form used to compare paths.
+    id: PathBuf,
+    /// The engine, or why it cannot be read.
+    pub cfg: Result<EngineConfig, String>,
+}
+
+/// A finished drawing and its file.
+type Drawn = (PathBuf, Option<iso::Drawing>);
+
+/// Textures of the drawings: one per size of [`iso::SIZES`], none if the drawing failed.
+type Drawings = HashMap<PathBuf, Option<Vec<egui::TextureHandle>>>;
+
+/// State of the library page.
+#[derive(Default)]
+pub struct Library {
+    entries: Vec<Entry>,
+    loaded: bool,
+    loading: Option<Receiver<Vec<Entry>>>,
+    /// Isometric drawings, as they get ready.
+    drawings: Drawings,
+    drawing: Option<Receiver<Drawn>>,
+    /// Engine shown in the preview (none: the running one).
+    selected: Option<PathBuf>,
+    /// Preset the running engine was loaded from.
+    current: Option<PathBuf>,
+    /// The same as given, to read it again.
+    current_path: String,
+    /// Why the last engine could not be loaded.
+    error: Option<String>,
+    search: String,
+    filter: Filter,
+    /// Bring the selection into sight at the next frame.
+    reveal: bool,
+}
+
+/// One form for every way of writing a path.
+fn canonical(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn read(dir: &Path) -> Vec<Entry> {
+    let files = std::fs::read_dir(dir).into_iter().flatten().filter_map(|e| Some(e.ok()?.path()));
+    files
+        .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        .map(|p| {
+            let path = p.to_string_lossy().into_owned();
+            Entry { cfg: crate::host::load_config(&path), id: canonical(&p), path }
+        })
+        .collect()
+}
+
+impl Library {
+    /// Reads the presets folder in the background.
+    fn refresh(&mut self, ctx: &egui::Context) {
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(read(&crate::host::presets_dir()));
+            ctx.request_repaint();
+        });
+        self.loading = Some(rx);
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        if !self.loaded && self.loading.is_none() {
+            self.refresh(ctx);
+        }
+        match self.loading.as_ref().map(Receiver::try_recv) {
+            Some(Ok(v)) => {
+                (self.entries, self.loaded, self.loading) = (v, true, None);
+                self.drawings.clear();
+                self.add_current();
+                self.draw_missing(ctx);
+            }
+            Some(Err(TryRecvError::Disconnected)) => (self.loaded, self.loading) = (true, None),
+            _ => {}
+        }
+        while let Some((id, d)) = self.drawing.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            let textures = d.map(|d| {
+                let texture = |(alpha, (size, _)): (&Vec<u8>, ([usize; 2], usize))| {
+                    // White with the ink density as opacity: tinted with the ink colour when drawn.
+                    let pixels = alpha.iter().map(|&a| Color32::from_white_alpha(a)).collect();
+                    ctx.load_texture("engine", egui::ColorImage::new(size, pixels), egui::TextureOptions::LINEAR)
+                };
+                d.0.iter().zip(iso::SIZES).map(texture).collect()
+            });
+            self.drawings.insert(id, textures);
+        }
+    }
+
+    /// A preset opened from another folder joins the list.
+    fn add_current(&mut self) {
+        let Some(id) = self.current.clone().filter(|c| !self.entries.iter().any(|e| e.id == *c)) else { return };
+        let path = self.current_path.clone();
+        self.entries.push(Entry { cfg: crate::host::load_config(&path), id, path });
+    }
+
+    /// Draws the engines that have no drawing yet, on a few threads: the simulation keeps the others.
+    fn draw_missing(&mut self, ctx: &egui::Context) {
+        if cfg!(test) {
+            return;
+        }
+        let mut todo: Vec<(PathBuf, EngineConfig)> = self.entries.iter().filter(|e| !self.drawings.contains_key(&e.id)).filter_map(|e| Some((e.id.clone(), e.cfg.as_ref().ok()?.clone()))).collect();
+        // Taken from the end: the running engine, then the shortest to draw.
+        todo.sort_by_key(|(id, c)| (Some(id) == self.current.as_ref(), std::cmp::Reverse(c.cylinders.len())));
+        let todo = std::sync::Arc::new(std::sync::Mutex::new(todo));
+        let (tx, rx) = channel();
+        // Threads of an earlier list stop at their next result.
+        self.drawing = Some(rx);
+        for _ in 0..(std::thread::available_parallelism().map_or(4, |n| n.get()) / 4).clamp(1, 4) {
+            let (todo, tx, ctx) = (todo.clone(), tx.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                iso::lower_priority();
+                let next = || todo.lock().ok()?.pop();
+                while let Some((id, cfg)) = next() {
+                    // An engine that cannot be drawn must not take the others with it.
+                    let d = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| iso::cached(&id, &cfg))).ok().flatten();
+                    if tx.send((id, d)).is_err() {
+                        return;
+                    }
+                    ctx.request_repaint();
+                }
+            });
+        }
+    }
+
+    /// Reads the presets folder at once.
+    #[cfg(test)]
+    pub fn load(&mut self) {
+        (self.entries, self.loaded) = (read(&crate::host::presets_dir()), true);
+    }
+
+    /// The running engine now comes from this file.
+    pub fn opened(&mut self, path: &str, ctx: Option<&egui::Context>) {
+        self.current = Some(canonical(Path::new(path)));
+        self.current_path = path.into();
+        (self.selected, self.error) = (self.current.clone(), None);
+        if self.loaded {
+            let n = self.entries.len();
+            self.add_current();
+            if let Some(ctx) = ctx.filter(|_| self.entries.len() > n) {
+                self.draw_missing(ctx);
+            }
+        }
+    }
+
+    /// The file could not be loaded.
+    pub fn failed(&mut self, error: String) {
+        self.error = Some(error);
+    }
+
+    /// Entries that pass the filter and the search, in order.
+    fn shown(&self, prefs: &LibraryPrefs, favourites: &[String]) -> Vec<usize> {
+        let words: Vec<String> = self.search.to_lowercase().split_whitespace().map(str::to_owned).collect();
+        let keep = |e: &Entry| {
+            // An unreadable file has no properties: only an empty filter shows it.
+            let kept = (!self.filter.favourites || favourites.contains(&e.path)) && match &e.cfg {
+                Ok(c) => self.filter.passes(c, None),
+                Err(_) => self.filter.kept == Filter::default().kept,
+            };
+            if !kept || words.is_empty() {
+                return kept;
+            }
+            let mut all = file_name(&e.path).to_lowercase();
+            if let Ok(c) = &e.cfg {
+                all += &format!(" {} {} {}", title(c), c.name, tags(c).iter().map(|t| t.0.as_str()).collect::<Vec<_>>().join(" ")).to_lowercase();
+            }
+            words.iter().all(|w| all.contains(w))
+        };
+        let mut v: Vec<usize> = (0..self.entries.len()).filter(|&i| keep(&self.entries[i])).collect();
+        v.sort_by(|&a, &b| {
+            let (a, b) = (&self.entries[a], &self.entries[b]);
+            match (&a.cfg, &b.cfg) {
+                (Ok(x), Ok(y)) => {
+                    let o = prefs.sort.compare(x, y);
+                    // Engines alike in this respect: by architecture, then by name.
+                    (if prefs.descending { o.reverse() } else { o }).then_with(|| Sort::Layout.compare(x, y)).then_with(|| a.path.cmp(&b.path))
+                }
+                // Unreadable files last.
+                (x, y) => x.is_err().cmp(&y.is_err()).then_with(|| a.path.cmp(&b.path)),
+            }
+        });
+        v
+    }
+}
+
+fn file_name(path: &str) -> String {
+    Path::new(path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// Total displacement, m³.
+fn displacement(c: &EngineConfig) -> f64 {
+    c.kin.displacement() * c.cylinders.len() as f64
+}
+
+fn size(c: &EngineConfig) -> String {
+    format!("{:.0} cm³", displacement(c) * 1e6)
+}
+
+fn valves(c: &EngineConfig) -> usize {
+    if c.two_stroke.is_some() { 0 } else { c.layout.valves.len() * c.cylinders.len() }
+}
+
+fn turbo(c: &EngineConfig) -> bool {
+    c.ducts.as_ref().is_some_and(|d| !d.turbos.is_empty())
+}
+
+fn air_cooled(c: &EngineConfig) -> bool {
+    matches!(c.cooling.cooling, sim_core::thermal::engine_walls::Cooling::Air(_))
+}
+
+fn max_speed(c: &EngineConfig) -> String {
+    if c.rev_limit.is_finite() { tf!("{:.0} tr/min", "{:.0} rpm", c.rev_limit * RPM) } else { "—".into() }
+}
+
+/// Order of the architectures.
+fn rank(c: &EngineConfig) -> f64 {
+    let n = c.cylinders.len() as f64;
+    let kind = match c.arrangement {
+        Arrangement::Inline => 0.0,
+        Arrangement::V { bank_angle } => 1.0 + bank_angle * 1e-6,
+        Arrangement::Flat => 2.0,
+    };
+    // Displacement last, below any difference of architecture.
+    kind * 1000.0 + n + displacement(c).min(0.1)
+}
+
+/// Usual name of the architecture.
+pub fn title(c: &EngineConfig) -> String {
+    let n = c.cylinders.len();
+    match (c.arrangement, n) {
+        (_, 1) => t!("Monocylindre", "Single-cylinder").into(),
+        (Arrangement::Inline, 2) => t!("Bicylindre en ligne", "Inline twin").into(),
+        (Arrangement::Inline, _) => tf!("{n} en ligne", "Inline-{n}"),
+        (Arrangement::V { bank_angle }, 2) => tf!("Bicylindre en V {:.0}°", "V-twin {:.0}°", bank_angle.to_degrees()),
+        (Arrangement::V { bank_angle }, _) => format!("V{n} {:.0}°", bank_angle.to_degrees()),
+        (Arrangement::Flat, 2) => "Flat-twin".into(),
+        (Arrangement::Flat, _) => format!("Flat-{n}"),
+    }
+}
+
+/// What sets the engine apart, with a colour.
+fn tags(c: &EngineConfig) -> Vec<(String, Color32)> {
+    let mut v = vec![if c.two_stroke.is_some() { (t!("2 temps", "2-stroke").to_string(), warn()) } else { (t!("4 temps", "4-stroke").to_string(), muted()) }];
+    if turbo(c) {
+        v.push(("Turbo".into(), accent()));
+    }
+    if c.combustion == CombustionKind::Diesel {
+        v.push(("Diesel".into(), accent2()));
+    }
+    match &c.fuel_system.kind {
+        FuelSystemKind::Carburettor(_) => v.push((t!("Carburateur", "Carburettor").into(), good())),
+        FuelSystemKind::PortInjection => v.push((t!("Injection indirecte", "Port injection").into(), muted())),
+        FuelSystemKind::DirectInjection => v.push((t!("Injection directe", "Direct injection").into(), muted())),
+        FuelSystemKind::Premixed => {}
+    }
+    v.push((if air_cooled(c) { t!("Refroidi par air", "Air-cooled") } else { t!("Refroidi par eau", "Water-cooled") }.into(), muted()));
+    v
+}
+
+/// One line of text cut with an ellipsis at `width`; returns its width and whether it was cut.
+fn cut(p: &Painter, at: Pos2, align: Align2, s: &str, font: FontId, col: Color32, width: f32) -> (f32, bool) {
+    let mut job = egui::text::LayoutJob::simple_singleline(s.replace('\n', " "), font, col);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(1.0));
+    let g = p.layout_job(job);
+    let r = align.anchor_size(at, g.size());
+    let out = (g.size().x, g.elided);
+    p.galley(r.min, g, col);
+    out
+}
+
+/// Tags side by side from `at` (left centre), as many as fit in `width`.
+fn chips(p: &Painter, at: Pos2, c: &EngineConfig, width: f32) {
+    let mut x = at.x;
+    for (label, col) in tags(c) {
+        let g = p.layout_no_wrap(label, FontId::proportional(11.0), mix(col, text(), 0.25));
+        let r = Rect::from_min_size(pos2(x, at.y - 9.0), vec2(g.size().x + 12.0, 18.0));
+        if r.max.x > at.x + width {
+            break;
+        }
+        p.rect(r, 9.0, col.gamma_multiply(0.14), Stroke::new(1.0_f32, col.gamma_multiply(0.45)), StrokeKind::Inside);
+        p.galley(pos2(r.min.x + 6.0, r.center().y - g.size().y / 2.0), g, col);
+        x = r.max.x + 5.0;
+    }
+}
+
+/// "Running" badge with its left centre at `at`; returns its width.
+fn badge(p: &Painter, at: Pos2) -> f32 {
+    let g = p.layout_no_wrap(t!("En cours", "Current").into(), strong(11.0), bg());
+    let r = Rect::from_min_size(pos2(at.x, at.y - 9.0), vec2(g.size().x + 14.0, 18.0));
+    p.rect_filled(r, 9.0, good());
+    p.galley(pos2(r.min.x + 7.0, r.center().y - g.size().y / 2.0), g, bg());
+    r.width()
+}
+
+/// Isometric drawing of an engine on blueprint paper, squared for a large one.
+fn picture(p: &Painter, r: Rect, e: &Entry, drawings: &Drawings, squared: bool) {
+    let Ok(cfg) = &e.cfg else {
+        p.rect_filled(r, 4.0, raised());
+        p.text(r.center(), Align2::CENTER_CENTER, ic::WARNING, FontId::proportional((0.4 * r.height()).min(34.0)), bad());
+        return;
+    };
+    let p = &p.with_clip_rect(r.intersect(p.clip_rect()));
+    if squared {
+        blueprint::background(p, r);
+    } else {
+        p.rect_filled(r, 4.0, blueprint::paper());
+    }
+    match drawings.get(&e.id) {
+        Some(Some(sizes)) => {
+            let room = r.shrink(if squared { 11.0 } else { 3.0 });
+            let [w, h] = iso::SIZES[0].0.map(|v| v as f32);
+            let size = vec2(w, h) * (room.width() / w).min(room.height() / h);
+            // The smallest size with a texel per pixel.
+            let px = size.x * p.pixels_per_point();
+            let best = iso::SIZES.iter().position(|s| s.0[0] as f32 >= 0.85 * px).unwrap_or(iso::SIZES.len() - 1);
+            p.image(sizes[best].id(), Rect::from_center_size(room.center(), size), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), blueprint::ink());
+        }
+        // No drawing: the paper stays blank under a sign, faint while it is being made.
+        found => {
+            let sign = if found.is_some() { ic::ENGINE } else { ic::HOURGLASS };
+            p.text(r.center(), Align2::CENTER_CENTER, sign, FontId::proportional((0.35 * r.height()).min(30.0)), blueprint::ink().gamma_multiply(0.35));
+        }
+    }
+    if turbo(cfg) {
+        volute(p, r.right_bottom() - if squared { vec2(24.0, 23.0) } else { vec2(12.0, 10.0) }, if squared { 11.0 } else { 6.0 });
+    }
+}
+
+/// Sign of a turbocharger: a spiral that opens into the outlet, around the wheel.
+fn volute(p: &Painter, c: Pos2, r: f32) {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let mut pts: Vec<Pos2> = (0..=28).map(|i| i as f32 / 28.0).map(|q| c + egui::Vec2::angled(-FRAC_PI_2 - 1.8 * PI * (1.0 - q)) * r * (0.55 + 0.45 * q)).collect();
+    pts.push(c + vec2(1.1 * r, -r));
+    p.circle_filled(c, 1.1 * r, blueprint::paper());
+    p.add(egui::Shape::line(pts, Stroke::new(1.4_f32, blueprint::hot_ink())));
+    p.circle_stroke(c, 0.3 * r, Stroke::new(1.2_f32, blueprint::hot_ink()));
+}
+
+/// What a preset name adds to the architecture and the size: the part after its first comma, if any.
+fn details(name: &str) -> &str {
+    let d = name.split_once(',').map_or(name, |x| x.1);
+    d.trim().trim_end_matches("(generic)").trim_end()
+}
+
+/// Title and second line of an entry.
+fn names(e: &Entry) -> (String, String) {
+    match &e.cfg {
+        Ok(c) => (title(c), details(&c.name).to_string()),
+        Err(m) => (file_name(&e.path), m.clone()),
+    }
+}
+
+/// What the user did on an entry.
+#[derive(Default)]
+struct Actions {
+    select: Option<usize>,
+    open: Option<usize>,
+    favourite: Option<usize>,
+}
+
+impl App {
+    pub(crate) fn pane_library(&mut self, ui: &mut egui::Ui) {
+        self.library.poll(ui.ctx());
+        self.library_toolbar(ui);
+        ui.add_space(4.0);
+        if !self.library.loaded {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(t!("Lecture des préréglages…", "Reading the presets…"));
+            });
+            return;
+        }
+        let shown = self.library.shown(&self.prefs.library, &self.prefs.favorites);
+        if shown.is_empty() {
+            ui.add_space(30.0);
+            ui.vertical_centered(|ui| ui.label(RichText::new(t!("Aucun moteur ne correspond.", "No engine matches.")).color(muted())));
+            return;
+        }
+        let view = self.prefs.library.view;
+        if view == View::Table {
+            self.library_header(ui);
+        }
+        let mut act = Actions::default();
+        egui::ScrollArea::vertical().id_salt(("library", view as usize)).auto_shrink([false, false]).show(ui, |ui| self.library_items(ui, &shown, view, &mut act));
+        if let Some(i) = act.favourite {
+            let path = self.library.entries[i].path.clone();
+            self.toggle_favourite(path);
+        }
+        if let Some(i) = act.select {
+            self.library.selected = Some(self.library.entries[i].id.clone());
+            self.library.error = None;
+        }
+        if let Some(i) = act.open {
+            let path = self.library.entries[i].path.clone();
+            self.open_preset_path(&path);
+        }
+    }
+
+    fn toggle_favourite(&mut self, path: String) {
+        let f = &mut self.prefs.favorites;
+        match f.iter().position(|x| *x == path) {
+            Some(i) => drop(f.remove(i)),
+            None => f.push(path),
+        }
+        let _ = self.prefs.save();
+    }
+
+    fn library_toolbar(&mut self, ui: &mut egui::Ui) {
+        let before = self.prefs.library;
+        ui.horizontal_wrapped(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.library.search).hint_text(tf!("{}  rechercher un moteur", "{}  search an engine", ic::MAGNIFYING_GLASS)).desired_width(190.0));
+            let p = &mut self.prefs.library;
+            egui::ComboBox::from_id_salt("library_sort").width(120.0).selected_text(p.sort.label()).show_ui(ui, |ui| {
+                for s in Sort::COLUMNS {
+                    ui.selectable_value(&mut p.sort, s, s.label());
+                }
+            });
+            let (icon, tip) = if p.descending { (ic::SORT_DESCENDING, t!("Ordre décroissant", "Descending order")) } else { (ic::SORT_ASCENDING, t!("Ordre croissant", "Ascending order")) };
+            if icon_button(ui, icon, tip, false).clicked() {
+                p.descending = !p.descending;
+            }
+            ui.separator();
+            for v in View::ALL {
+                if icon_button(ui, v.icon(), v.label(), p.view == v).clicked() {
+                    p.view = v;
+                    self.library.reveal = true;
+                }
+            }
+            ui.separator();
+            if icon_button(ui, ic::ARROWS_CLOCKWISE, t!("Relire le dossier des préréglages", "Read the presets folder again"), false).clicked() {
+                self.library.refresh(ui.ctx());
+            }
+            if ui.button(tf!("{}  Ouvrir un fichier…", "{}  Open a file…", ic::FOLDER_OPEN)).clicked() {
+                self.open_preset();
+            }
+        });
+        self.library_filters(ui);
+        if self.prefs.library != before {
+            let _ = self.prefs.save();
+        }
+    }
+
+    /// Filters: the architectures at hand, the other properties in menus, each value with the number of engines it
+    /// would show.
+    fn library_filters(&mut self, ui: &mut egui::Ui) {
+        let shown = self.library.shown(&self.prefs.library, &self.prefs.favorites).len();
+        let Library { entries, filter, search, .. } = &mut self.library;
+        let count = |filter: &Filter, f: Facet, v: usize| entries.iter().filter_map(|e| e.cfg.as_ref().ok()).filter(|c| f.value(c) == v && filter.passes(c, Some(f))).count();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if text_button(ui, &format!("{} {}", ic::STAR, t!("Favoris", "Favourites")), t!("Les favoris seulement", "Favourites only"), filter.favourites).clicked() {
+                filter.favourites = !filter.favourites;
+            }
+            ui.separator();
+            for (v, name) in Facet::Layout.values().into_iter().enumerate() {
+                let n = count(filter, Facet::Layout, v);
+                if text_button(ui, name, &tf!("{n} moteur(s)", "{n} engine(s)"), filter.is_on(Facet::Layout, v)).clicked() {
+                    filter.toggle(Facet::Layout, v);
+                }
+            }
+            ui.separator();
+            for f in Facet::ALL.into_iter().filter(|f| *f != Facet::Layout) {
+                let names = f.values();
+                let on: Vec<&str> = names.iter().enumerate().filter(|(v, _)| filter.is_on(f, *v)).map(|(_, n)| *n).collect();
+                let label = match on[..] {
+                    [] => f.label().to_string(),
+                    [one] => tf!("{} : {one}", "{}: {one}", f.label()),
+                    _ => format!("{} ({})", f.label(), on.len()),
+                };
+                let mut button = egui::Button::new(RichText::new(format!("{label}  {}", ic::CARET_DOWN)).color(if on.is_empty() { soft() } else { accent() }));
+                if !on.is_empty() {
+                    button = button.fill(accent().gamma_multiply(0.22)).stroke(Stroke::new(1.0_f32, accent()));
+                }
+                // Several values can be ticked in a row.
+                let config = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                egui::containers::menu::MenuButton::from_button(button).config(config).ui(ui, |ui| {
+                    for (v, name) in names.into_iter().enumerate() {
+                        let (n, mut ticked) = (count(filter, f, v), filter.is_on(f, v));
+                        let text = RichText::new(format!("{name}   ({n})")).color(if n == 0 { muted() } else { text() });
+                        if ui.add_enabled(n > 0 || ticked, egui::Checkbox::new(&mut ticked, text)).changed() {
+                            filter.toggle(f, v);
+                        }
+                    }
+                });
+            }
+            if (*filter != Filter::default() || !search.is_empty()) && text_button(ui, &format!("{} {}", ic::X, t!("Effacer", "Clear")), t!("Efface les filtres et la recherche", "Clears the filters and the search"), false).clicked() {
+                (*filter, *search) = (Filter::default(), String::new());
+            }
+            ui.add_space(4.0);
+            ui.label(RichText::new(tf!("{shown} sur {} moteurs", "{shown} of {} engines", entries.len())).color(muted()));
+        });
+    }
+
+    /// Titles of the table; a click sorts, a second one reverses.
+    fn library_header(&mut self, ui: &mut egui::Ui) {
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width() - SCROLL_BAR, 28.0), Sense::hover());
+        let prefs = &mut self.prefs.library;
+        let before = *prefs;
+        ui.painter().rect_filled(r, BUTTON_RADIUS as f32, raised());
+        for (s, c) in columns(r) {
+            let resp = ui.interact(c, ui.scope_id().with(("library_column", s as usize)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let on = prefs.sort == s;
+            let p = ui.painter_at(c);
+            let label = if on { format!("{} {}", s.label(), if prefs.descending { ic::CARET_DOWN } else { ic::CARET_UP }) } else { s.label().into() };
+            cut(&p, pos2(c.min.x + 6.0, c.center().y), Align2::LEFT_CENTER, &label, strong(12.5), if on { accent() } else if resp.hovered() { text() } else { soft() }, c.width() - 8.0);
+            if resp.clicked() {
+                (prefs.descending, prefs.sort) = (on && !prefs.descending, s);
+            }
+        }
+        if *prefs != before {
+            let _ = self.prefs.save();
+        }
+    }
+
+    fn library_items(&mut self, ui: &mut egui::Ui, shown: &[usize], view: View, act: &mut Actions) {
+        const GAP: f32 = 10.0;
+        let w = ui.available_width() - SCROLL_BAR;
+        let (min, h) = match view {
+            View::Tiles => (236.0, 214.0),
+            View::SmallTiles => (132.0, 122.0),
+            View::List => (w, 60.0),
+            View::Table => (w, 30.0),
+        };
+        let grid = matches!(view, View::Tiles | View::SmallTiles);
+        let gap = if grid { GAP } else if view == View::List { 5.0 } else { 0.0 };
+        let cols = if grid { (((w + gap) / (min + gap)).floor() as usize).max(1) } else { 1 };
+        let tile = vec2((w - gap * (cols - 1) as f32) / cols as f32, h);
+        let rows = shown.len().div_ceil(cols);
+        let (area, _) = ui.allocate_exact_size(vec2(w, rows as f32 * (h + gap)), Sense::hover());
+        let place = |k: usize| Rect::from_min_size(area.min + vec2((k % cols) as f32 * (tile.x + gap), (k / cols) as f32 * (h + gap)), tile);
+        let selected = self.library.selected.as_ref().or(self.library.current.as_ref());
+        let at = shown.iter().position(|&i| Some(&self.library.entries[i].id) == selected);
+        // The whole page takes the keyboard, so that the arrows do not drive the engine meanwhile.
+        let keys = ui.interact(area.union(ui.clip_rect()), ui.scope_id().with("library_keys"), Sense::click());
+        if ui.input(|i| i.pointer.any_pressed()) && !ui.rect_contains_pointer(ui.clip_rect()) {
+            keys.surrender_focus();
+        }
+        if keys.has_focus() {
+            ui.memory_mut(|m| m.set_focus_lock_filter(keys.id, egui::EventFilter { tab: false, horizontal_arrows: true, vertical_arrows: true, escape: true }));
+            for (key, step) in [(Key::ArrowLeft, -1), (Key::ArrowRight, 1), (Key::ArrowUp, -(cols as i32)), (Key::ArrowDown, cols as i32)] {
+                if ui.input(|i| i.key_pressed(key)) {
+                    let k = at.map_or(0, |k| k as i32 + step);
+                    if (0..shown.len() as i32).contains(&k) {
+                        act.select = Some(shown[k as usize]);
+                        ui.scroll_to_rect(place(k as usize), None);
+                    }
+                }
+            }
+            if ui.input(|i| i.key_pressed(Key::Enter)) {
+                act.open = at.map(|k| shown[k]);
+            }
+            if ui.input(|i| i.key_pressed(Key::Escape)) {
+                keys.surrender_focus();
+            }
+        }
+        if std::mem::take(&mut self.library.reveal)
+            && let Some(k) = at
+        {
+            ui.scroll_to_rect(place(k), None);
+        }
+        for (k, &i) in shown.iter().enumerate() {
+            let r = place(k);
+            if !ui.is_rect_visible(r) {
+                continue;
+            }
+            let e = &self.library.entries[i];
+            #[cfg(test)]
+            ui.data_mut(|d| d.insert_temp(egui::Id::unique(("library_item", file_name(&e.path))), r));
+            // Not focusable one by one: the page has the keyboard.
+            let resp = ui.interact(r, ui.scope_id().with(("library_item", &e.path)), Sense::CLICK).on_hover_cursor(egui::CursorIcon::PointingHand);
+            if resp.clicked() || resp.double_clicked() {
+                keys.request_focus();
+                act.select = Some(i);
+            }
+            if resp.double_clicked() {
+                act.open = Some(i);
+            }
+            let state = State { selected: at == Some(k), current: self.library.current.as_ref() == Some(&e.id), hovered: resp.hovered(), odd: k % 2 == 1 };
+            let star = item(&ui.painter_at(r.expand(1.0)), r, e, &self.library.drawings, view, &state);
+            let favourite = self.prefs.favorites.contains(&e.path);
+            if let Some(c) = star {
+                let hit = ui.interact(Rect::from_center_size(c, vec2(26.0, 26.0)), ui.scope_id().with(("library_star", &e.path)), Sense::CLICK);
+                if hit.clicked() {
+                    act.favourite = Some(i);
+                }
+                let col = if favourite { warn() } else if hit.hovered() { text() } else { muted() };
+                let p = ui.painter();
+                if view == View::Tiles {
+                    p.circle_filled(c, 12.0, card().gamma_multiply(0.85));
+                }
+                if favourite {
+                    // The icon font has outlines only: a filled centre marks a favourite from afar.
+                    p.circle_filled(c, 3.5, warn());
+                }
+                p.text(c, Align2::CENTER_CENTER, ic::STAR, FontId::proportional(16.0), col);
+                hit.on_hover_text(if favourite { t!("Retirer des favoris", "Remove from the favourites") } else { t!("Ajouter aux favoris", "Add to the favourites") });
+            }
+            resp.on_hover_text(e.cfg.as_ref().map_or_else(|m| m, |c| &c.name));
+        }
+    }
+
+    /// Selected engine: large drawing, figures, and the button that loads it.
+    pub(crate) fn pane_library_preview(&mut self, ui: &mut egui::Ui) {
+        self.library.poll(ui.ctx());
+        let id = self.library.selected.clone().or_else(|| self.library.current.clone());
+        let entry = self.library.entries.iter().find(|e| Some(&e.id) == id.as_ref());
+        let is_current = id == self.library.current;
+        // The running engine as it is now, settings changed since included.
+        let cfg = match entry {
+            Some(Entry { cfg: Err(e), path, .. }) => {
+                ui.label(RichText::new(format!("{}  {}", ic::WARNING, file_name(path))).font(strong(16.0)).color(bad()));
+                ui.label(e);
+                return;
+            }
+            Some(Entry { cfg: Ok(c), .. }) if !is_current => c,
+            _ => &self.cfg,
+        };
+        let w = ui.available_width();
+        let (r, _) = ui.allocate_exact_size(vec2(w, (0.66 * w).clamp(120.0, 380.0)), Sense::hover());
+        if let Some(e) = entry {
+            picture(ui.painter(), r, e, &self.library.drawings, true);
+            crate::layout::round_corners(ui.painter(), r, 8.0);
+        }
+        ui.add_space(6.0);
+        ui.label(RichText::new(title(cfg)).font(strong(20.0)).color(text()));
+        ui.add(egui::Label::new(RichText::new(&cfg.name).color(soft())).wrap());
+        let (mut open, mut favourite) = (false, false);
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            if let Some(e) = entry {
+                let label = if is_current { tf!("{}  Recharger", "{}  Reload", ic::ARROWS_CLOCKWISE) } else { tf!("{}  Ouvrir ce moteur", "{}  Open this engine", ic::ARROW_SQUARE_OUT) };
+                let b = egui::Button::new(RichText::new(label).font(strong(14.0)).color(if is_current { text() } else { bg() })).min_size(vec2(0.0, 32.0));
+                let b = if is_current { b } else { b.fill(accent()) };
+                open = ui.add(b).on_hover_text(t!("Remplace le moteur en cours et ses réglages.", "Replaces the running engine and its settings.")).clicked();
+                let on = self.prefs.favorites.contains(&e.path);
+                favourite = icon_button(ui, ic::STAR, t!("Favori", "Favourite"), on).clicked();
+            }
+            if is_current {
+                let (r, _) = ui.allocate_exact_size(vec2(74.0, 32.0), Sense::hover());
+                badge(ui.painter(), r.left_center());
+            }
+        });
+        if let Some(e) = &self.library.error {
+            ui.colored_label(bad(), e);
+        }
+        ui.add_space(6.0);
+        crate::panes::engine_sheet(ui, cfg);
+        let path = entry.map(|e| e.path.clone()).unwrap_or_default();
+        if favourite {
+            self.toggle_favourite(path);
+        } else if open {
+            self.open_preset_path(&path);
+        }
+    }
+}
+
+/// Columns of the table inside a row; a narrow table drops the full name.
+fn columns(r: Rect) -> impl Iterator<Item = (Sort, Rect)> {
+    let list: Vec<Sort> = Sort::COLUMNS.into_iter().filter(|s| *s != Sort::Name || r.width() > 840.0).collect();
+    // The first 30 px hold the star.
+    let (x0, w) = (r.min.x + 30.0, r.width() - 30.0);
+    let total: f32 = list.iter().map(|s| s.share()).sum();
+    let mut x = x0;
+    list.into_iter().map(move |s| {
+        let c = Rect::from_min_max(pos2(x, r.min.y), pos2(x + w * s.share() / total, r.max.y));
+        x = c.max.x;
+        (s, c)
+    })
+}
+
+struct State {
+    selected: bool,
+    current: bool,
+    hovered: bool,
+    odd: bool,
+}
+
+/// Draws an entry and returns the place of its star.
+fn item(p: &Painter, r: Rect, e: &Entry, drawings: &Drawings, view: View, st: &State) -> Option<Pos2> {
+    let (title, name) = names(e);
+    let edge = if st.selected { Stroke::new(2.0_f32, accent()) } else { Stroke::new(1.0_f32, if st.hovered { mix(line(), accent(), 0.6) } else { line() }) };
+    let fill = if st.selected { mix(card(), accent(), 0.12) } else if st.hovered { mix(card(), raised(), 0.6) } else { card() };
+    let c = e.cfg.as_ref().ok();
+    match view {
+        View::Tiles => {
+            p.rect(r, 9.0, fill, edge, StrokeKind::Inside);
+            let pic = Rect::from_min_max(r.min + vec2(6.0, 6.0), pos2(r.max.x - 6.0, r.max.y - 78.0));
+            picture(p, pic, e, drawings, true);
+            if st.current {
+                badge(p, pic.min + vec2(10.0, 18.0));
+            }
+            let (x, w) = (r.min.x + 11.0, r.width() - 22.0);
+            let y = pic.max.y;
+            let taken = c.map_or(0.0, |c| cut(p, pos2(r.max.x - 11.0, y + 16.0), Align2::RIGHT_CENTER, &size(c), FontId::proportional(12.5), soft(), 90.0).0 + 8.0);
+            cut(p, pos2(x, y + 16.0), Align2::LEFT_CENTER, &title, strong(15.0), text(), w - taken);
+            cut(p, pos2(x, y + 36.0), Align2::LEFT_CENTER, &name, FontId::proportional(11.5), muted(), w);
+            if let Some(c) = c {
+                chips(p, pos2(x, y + 59.0), c, w);
+            }
+            Some(pos2(pic.max.x - 18.0, pic.min.y + 18.0))
+        }
+        View::SmallTiles => {
+            p.rect(r, 8.0, fill, edge, StrokeKind::Inside);
+            let pic = Rect::from_min_max(r.min + vec2(5.0, 5.0), pos2(r.max.x - 5.0, r.max.y - 38.0));
+            picture(p, pic, e, drawings, false);
+            if st.current {
+                p.circle(pic.min + vec2(9.0, 9.0), 4.5, good(), Stroke::new(1.5_f32, bg()));
+            }
+            let w = r.width() - 12.0;
+            cut(p, pos2(r.center().x, r.max.y - 26.0), Align2::CENTER_CENTER, &title, strong(12.5), text(), w);
+            if let Some(c) = c {
+                // What tells apart engines of the same architecture.
+                let special = tags(c).into_iter().map(|t| t.0).find(|t| ["Turbo", "Diesel", t!("Carburateur", "Carburettor"), t!("2 temps", "2-stroke")].contains(&t.as_str()));
+                let line = special.map_or(size(c), |s| format!("{} · {s}", size(c)));
+                cut(p, pos2(r.center().x, r.max.y - 11.0), Align2::CENTER_CENTER, &line, FontId::proportional(11.0), muted(), w);
+            }
+            None
+        }
+        View::List => {
+            p.rect(r, 8.0, fill, edge, StrokeKind::Inside);
+            let pic = Rect::from_min_size(r.min + vec2(5.0, 5.0), vec2(96.0, r.height() - 10.0));
+            picture(p, pic, e, drawings, false);
+            let star = pos2(r.max.x - 20.0, r.center().y);
+            let mut right = star.x - 20.0;
+            if let Some(c) = c {
+                if r.width() > 460.0 {
+                    p.text(pos2(right, r.center().y), Align2::RIGHT_CENTER, max_speed(c), FontId::proportional(12.5), soft());
+                    right -= 96.0;
+                }
+                p.text(pos2(right, r.center().y), Align2::RIGHT_CENTER, size(c), strong(13.5), text());
+                right -= 88.0;
+                if r.width() > 760.0 {
+                    let w = (0.36 * r.width()).min(330.0);
+                    chips(p, pos2(right - w, r.center().y), c, w);
+                    right -= w + 10.0;
+                }
+            }
+            let (x, w) = (pic.max.x + 12.0, right - pic.max.x - 12.0);
+            let room = if st.current { 74.0 } else { 0.0 };
+            let used = cut(p, pos2(x, r.min.y + 20.0), Align2::LEFT_CENTER, &title, strong(14.5), text(), w - room).0;
+            if st.current {
+                badge(p, pos2(x + used + 8.0, r.min.y + 20.0));
+            }
+            cut(p, pos2(x, r.min.y + 41.0), Align2::LEFT_CENTER, &name, FontId::proportional(11.5), muted(), w);
+            Some(star)
+        }
+        View::Table => {
+            if st.selected || st.hovered || st.odd {
+                p.rect_filled(r, 4.0, if st.selected { mix(card(), accent(), 0.2) } else if st.hovered { raised() } else { mix(card(), raised(), 0.35) });
+            }
+            for (s, cell) in columns(r) {
+                let first = s == Sort::Layout;
+                let value = match c {
+                    Some(c) => s.value(c),
+                    None if first => title.clone(),
+                    None => "—".into(),
+                };
+                let dot = if first && st.current { 14.0 } else { 0.0 };
+                if dot > 0.0 {
+                    p.circle_filled(pos2(cell.min.x + 9.0, cell.center().y), 4.0, good());
+                }
+                cut(p, pos2(cell.min.x + 6.0 + dot, cell.center().y), Align2::LEFT_CENTER, &value, if first { strong(13.0) } else { FontId::proportional(13.0) }, if c.is_none() { bad() } else if first { text() } else { soft() }, cell.width() - 10.0 - dot);
+            }
+            Some(pos2(r.min.x + 15.0, r.center().y))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::LANGUAGE;
+    use sim_core::lang::{self, Lang};
+
+    fn preset(name: &str) -> String {
+        crate::host::presets_dir().join(name).to_string_lossy().into_owned()
+    }
+
+    fn app() -> App {
+        let path = preset("inline4_4t_si.toml");
+        let mut app = App::new(crate::host::load_config(&path).unwrap(), false);
+        app.library.opened(&path, None);
+        app.library.load();
+        app.prefs.library = LibraryPrefs::default();
+        app.workspace = crate::layout::Workspace::Library;
+        app
+    }
+
+    /// One frame at time `t` (s).
+    fn frame(ctx: &egui::Context, app: &mut App, t: f64, events: Vec<egui::Event>) -> egui::FullOutput {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1500.0, 900.0))), time: Some(t), events, ..Default::default() };
+        ctx.run_ui(input, |ui| app.draw(ui))
+    }
+
+    fn button(pos: Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }
+    }
+
+    fn click(ctx: &egui::Context, app: &mut App, t: f64, name: &str) {
+        let r: Rect = ctx.data(|d| d.get_temp(egui::Id::unique(("library_item", name.to_string())))).unwrap_or_else(|| panic!("{name} is not on screen"));
+        let q = r.center();
+        frame(ctx, app, t, vec![egui::Event::PointerMoved(q)]);
+        frame(ctx, app, t + 0.02, vec![button(q, true)]);
+        frame(ctx, app, t + 0.04, vec![button(q, false)]);
+    }
+
+    #[test]
+    fn architectures_have_their_usual_names() {
+        let _alone = LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        lang::set(Lang::Fr);
+        for (file, want) in [
+            ("single_cylinder_4t_si", "Monocylindre"),
+            ("inline2_4t_si", "Bicylindre en ligne"),
+            ("v2_4t_si", "Bicylindre en V 90°"),
+            ("flat2_4t_si", "Flat-twin"),
+            ("inline4_4t_si", "4 en ligne"),
+            ("flat4_4t_si", "Flat-4"),
+            ("v6_4t_si", "V6 60°"),
+            ("v8_4t_si", "V8 90°"),
+        ] {
+            assert_eq!(title(&crate::host::load_config(&preset(&format!("{file}.toml"))).unwrap()), want);
+        }
+    }
+
+    #[test]
+    fn the_catalogue_reads_every_preset_and_sorts_and_filters() {
+        let _alone = LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        lang::set(Lang::Fr);
+        let mut lib = Library::default();
+        lib.load();
+        assert!(lib.entries.len() >= 17);
+        for e in &lib.entries {
+            assert!(e.cfg.is_ok(), "{}: {:?}", e.path, e.cfg.as_ref().err());
+        }
+        let files = |lib: &Library, p: LibraryPrefs| lib.shown(&p, &[]).into_iter().map(|i| file_name(&lib.entries[i].path)).collect::<Vec<_>>();
+        let p = LibraryPrefs::default();
+        let all = files(&lib, p);
+        assert!(all[0].starts_with("single") && all.last().unwrap().starts_with("flat4"), "{all:?}");
+        for s in Sort::COLUMNS {
+            for descending in [false, true] {
+                assert_eq!(files(&lib, LibraryPrefs { sort: s, descending, ..p }).len(), all.len());
+            }
+        }
+        assert_eq!(files(&lib, LibraryPrefs { sort: Sort::Displacement, descending: true, ..p })[0], "v24_4t_si.toml");
+        lib.filter.toggle(Facet::Layout, 3);
+        assert_eq!(files(&lib, p), ["flat2_4t_si.toml", "flat4_4t_si.toml"]);
+        // Two values of a facet add up, two facets restrict each other.
+        lib.filter.toggle(Facet::Layout, 2);
+        lib.filter.toggle(Facet::Cylinders, 1);
+        assert_eq!(files(&lib, p), ["v2_4t_si.toml", "flat2_4t_si.toml"]);
+        lib.filter = Filter::default();
+        lib.filter.toggle(Facet::Ignition, 1);
+        assert_eq!(files(&lib, p), ["single_cylinder_4t_diesel.toml"]);
+        lib.filter = Filter { favourites: true, ..Filter::default() };
+        assert!(files(&lib, p).is_empty());
+        lib.filter = Filter::default();
+        // Every engine has a value with a name.
+        for f in Facet::ALL {
+            assert!(lib.entries.iter().all(|e| f.value(e.cfg.as_ref().unwrap()) < f.values().len()), "{f:?}");
+        }
+        lib.search = "turbo ligne".into();
+        assert_eq!(files(&lib, p), ["inline4_4t_si_turbo.toml"]);
+    }
+
+    /// Every display of every engine, wide or narrow: no text leaves its frame.
+    #[test]
+    fn texts_stay_inside_their_item() {
+        let _alone = LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        lang::set(Lang::Fr);
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, &Default::default());
+        let _ = ctx.run_ui(Default::default(), |_| {});
+        let mut entries = read(&crate::host::presets_dir());
+        entries.push(Entry { path: "broken.toml".into(), id: PathBuf::new(), cfg: Err("key 'geometry.bore': unit missing, a rather long message".into()) });
+        for (view, sizes) in [(View::Tiles, [(236.0, 214.0), (400.0, 214.0)]), (View::SmallTiles, [(132.0, 122.0), (200.0, 122.0)]), (View::List, [(330.0, 60.0), (1000.0, 60.0)]), (View::Table, [(420.0, 30.0), (1000.0, 30.0)])] {
+            for (w, h) in sizes {
+                for e in &entries {
+                    let r = Rect::from_min_size(pos2(20.0, 20.0), vec2(w, h));
+                    let st = State { selected: true, current: true, hovered: false, odd: true };
+                    let out = ctx.run_ui(Default::default(), |ui| {
+                        item(ui.painter(), r, e, &Drawings::new(), view, &st);
+                    });
+                    for s in &out.shapes {
+                        if let egui::Shape::Text(t) = &s.shape {
+                            let b = Rect::from_min_size(t.pos, t.galley.size());
+                            assert!(r.expand(0.5).contains_rect(b), "{view:?} {w}: '{}' {b:?} outside {r:?}", t.galley.text());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_click_selects_and_a_double_click_opens() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        for t in 0..3 {
+            frame(&ctx, &mut app, 0.1 * t as f64, vec![]);
+        }
+        let (name, throttle) = (app.cfg.name.clone(), app.throttle);
+        click(&ctx, &mut app, 1.0, "inline2_4t_si.toml");
+        assert_eq!(app.library.selected, Some(canonical(Path::new(&preset("inline2_4t_si.toml")))));
+        assert_eq!(app.cfg.name, name, "a click does not touch the running engine");
+        // The arrows move the selection and leave the throttle alone.
+        let key = |key, pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+        let before = app.library.selected.clone();
+        frame(&ctx, &mut app, 3.0, vec![key(Key::ArrowRight, true)]);
+        frame(&ctx, &mut app, 3.1, vec![key(Key::ArrowRight, false)]);
+        frame(&ctx, &mut app, 3.2, vec![key(Key::ArrowUp, true)]);
+        frame(&ctx, &mut app, 3.4, vec![key(Key::ArrowUp, false)]);
+        assert_ne!(app.library.selected, before);
+        assert_eq!(app.throttle, throttle);
+        click(&ctx, &mut app, 5.0, "v2_4t_si.toml");
+        click(&ctx, &mut app, 5.1, "v2_4t_si.toml");
+        assert!(app.cfg.name.starts_with("V2"), "{}", app.cfg.name);
+        assert_eq!(app.library.current, app.library.selected);
+        // Enter opens the selection.
+        click(&ctx, &mut app, 8.0, "inline2_4t_si.toml");
+        frame(&ctx, &mut app, 9.0, vec![key(Key::Enter, true)]);
+        assert!(app.cfg.name.starts_with("Inline-2"), "{}", app.cfg.name);
+    }
+
+    /// A menu stays open while several values are ticked, and the page follows.
+    #[test]
+    fn filter_menus_take_several_values() {
+        let _alone = LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        lang::set(Lang::Fr);
+        let ctx = egui::Context::default();
+        let mut app = app();
+        let mut time = 0.0;
+        let mut press = |app: &mut App, start: &str| {
+            let mut at = None;
+            for _ in 0..3 {
+                time += 0.1;
+                let out = frame(&ctx, app, time, vec![]);
+                at = out.shapes.iter().rev().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text().starts_with(start) => Some(t.pos + 0.5 * t.galley.size()),
+                    _ => None,
+                });
+            }
+            let q = at.unwrap_or_else(|| panic!("'{start}' is not on screen"));
+            for (k, events) in [vec![egui::Event::PointerMoved(q)], vec![button(q, true)], vec![button(q, false)]].into_iter().enumerate() {
+                frame(&ctx, app, time + 0.02 * (k + 1) as f64, events);
+            }
+            // Not a double click with the next one.
+            time += 1.0;
+        };
+        press(&mut app, "Cylindres");
+        press(&mut app, "2   (");
+        press(&mut app, "3   (");
+        assert!(app.library.filter.is_on(Facet::Cylinders, 1) && app.library.filter.is_on(Facet::Cylinders, 2));
+        assert_eq!(app.library.shown(&app.prefs.library, &[]).len(), 4);
+        press(&mut app, "En ligne");
+        assert_eq!(app.library.shown(&app.prefs.library, &[]).len(), 2);
+    }
+
+    #[test]
+    fn an_unreadable_file_is_listed_with_its_error() {
+        let dir = std::env::temp_dir().join(format!("motorsim_library_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("broken.toml"), "name = \"x\"\n[geometry]\nbore = 86\n").unwrap();
+        let ctx = egui::Context::default();
+        let mut app = app();
+        let mut found = read(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(found.len() == 1 && found[0].cfg.is_err());
+        let (id, path) = (found[0].id.clone(), found[0].path.clone());
+        app.library.entries.append(&mut found);
+        app.library.selected = Some(id);
+        for view in View::ALL {
+            app.prefs.library.view = view;
+            for _ in 0..3 {
+                frame(&ctx, &mut app, 0.0, vec![]);
+            }
+        }
+        let name = app.cfg.name.clone();
+        app.open_preset_path(&path);
+        assert!(app.library.error.is_some() && app.cfg.name == name);
+    }
+
+    #[test]
+    fn older_preferences_open_the_large_tiles() {
+        let old: crate::Prefs = serde_json::from_str(r#"{"favorites":["a.toml"]}"#).unwrap();
+        assert_eq!((old.library, old.favorites.len()), (LibraryPrefs::default(), 1));
+    }
+}

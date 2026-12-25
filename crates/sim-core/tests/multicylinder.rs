@@ -239,3 +239,61 @@ fn coarser_cells_keep_the_cycle() {
     assert!(nb < na && ok, "{nb} vs {na} cells");
     assert!((b.imep / a.imep - 1.0).abs() < 0.02, "IMEP {} vs {}", b.imep, a.imep);
 }
+
+const SMALL: [&str; 7] = ["inline2_4t_si", "inline3_4t_si", "inline6_4t_si", "v2_4t_si", "v6_4t_si", "flat2_4t_si", "flat4_4t_si"];
+
+fn preset(name: &str) -> EngineConfig {
+    EngineConfig::load(format!("{}/../../presets/{name}.toml", env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
+/// The crankshafts of the generic presets are usual ones, with the firing intervals of their kind.
+#[test]
+fn the_generic_presets_have_usual_crankshafts() {
+    use sim_core::engine::firing::{crank_index, crank_phase, usual_cranks};
+    let gaps = [vec![360, 360], vec![240; 3], vec![120; 6], vec![450, 270], vec![120; 6], vec![360, 360], vec![180; 4]];
+    for (name, want) in SMALL.iter().zip(gaps) {
+        let c = preset(name);
+        assert!(crank_index(&c) < usual_cranks(&c).len(), "{name}: custom crankshaft");
+        let mut a: Vec<i32> = c.cylinders.iter().map(|p| p.firing_angle.to_degrees().round() as i32).collect();
+        a.sort_unstable();
+        a.push(720);
+        assert_eq!(a.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>(), want, "{name}");
+    }
+    // Boxers: pins of a facing pair opposed. V-twin: one pin.
+    for (name, phase) in [("flat2_4t_si", 180.0), ("flat4_4t_si", 180.0), ("v2_4t_si", 360.0)] {
+        assert!((crank_phase(&preset(name), 1).to_degrees() - phase).abs() < 1e-6, "{name}");
+    }
+}
+
+/// Cold start on the starter with the throttle released, then idle on the idle stop.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn the_generic_presets_start_and_idle() {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| while let Some(name) = SMALL.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                let mut c = preset(name);
+                (c.throttle, c.threads) = (0.0, 1);
+                let mut e = Engine::new(c, 0.0).unwrap();
+                e.load = sim_core::load::Load::Free;
+                e.starter.engaged = true;
+                let n = (4.0 / e.dt()) as usize;
+                let (mut sum, mut low) = (0.0, f64::INFINITY);
+                for i in 0..n {
+                    e.step().unwrap();
+                    if e.omega() > rpm(1000.0) {
+                        e.starter.engaged = false;
+                    }
+                    if i >= n * 3 / 4 {
+                        sum += e.omega() / (n - n * 3 / 4) as f64;
+                        low = low.min(e.omega());
+                    }
+                }
+                let idle = sum / rpm(1.0);
+                println!("{name}: idle {idle:.0} rpm, lowest {:.0} rpm", low / rpm(1.0));
+                assert!(!e.starter.engaged && idle > 700.0 && idle < 2500.0, "{name}: idle speed {idle:.0} rpm");
+            });
+        }
+    });
+}

@@ -64,6 +64,8 @@ pub enum Pane {
     Spectrum,
     /// Preset library.
     Library,
+    /// Engine selected in the library.
+    LibraryPreview,
     /// Blueprint sheet of the selected settings category.
     Blueprint,
     /// Lighting, exposure and display of the 3D view.
@@ -91,7 +93,7 @@ pub enum Pane {
 impl Pane {
     /// Every pane (checks).
     #[cfg(test)]
-    pub const ALL: [Pane; 31] = [
+    pub const ALL: [Pane; 32] = [
         Pane::EngineSheet,
         Pane::ConfigMenu,
         Pane::View,
@@ -112,6 +114,7 @@ impl Pane {
         Pane::Mixer,
         Pane::Spectrum,
         Pane::Library,
+        Pane::LibraryPreview,
         Pane::Blueprint,
         Pane::Render3d,
         Pane::Cinema,
@@ -149,6 +152,7 @@ impl Pane {
             Pane::Mixer => ic::SLIDERS,
             Pane::Spectrum => ic::WAVEFORM,
             Pane::Library => ic::BOOKS,
+            Pane::LibraryPreview => ic::ENGINE,
             Pane::Blueprint => ic::BLUEPRINT,
             Pane::Render3d => ic::APERTURE,
             Pane::Cinema => ic::FILM_SLATE,
@@ -186,6 +190,7 @@ impl Pane {
             Pane::Mixer => t!("Pistes audio", "Audio tracks"),
             Pane::Spectrum => t!("Spectre", "Spectrum"),
             Pane::Library => t!("Bibliothèque", "Library"),
+            Pane::LibraryPreview => t!("Aperçu", "Preview"),
             Pane::Blueprint => t!("Planche technique", "Technical sheet"),
             Pane::Render3d => t!("Rendu 3D", "3D rendering"),
             Pane::Cinema => t!("Cinématique", "Cinematics"),
@@ -311,7 +316,7 @@ impl Workspace {
                 (0.7, Col(&[(0.8, Card(&[Pane::View])), (0.2, Card(&[Pane::Instruments]))])),
                 (0.3, Col(&[(0.55, Card(&[Pane::Cinema])), (0.45, Card(&[Pane::Render3d]))])),
             ]),
-            Workspace::Library => Row(&[(0.62, Card(&[Pane::Library])), (0.38, Card(&[Pane::EngineSheet]))]),
+            Workspace::Library => Row(&[(0.7, Card(&[Pane::Library])), (0.3, Card(&[Pane::LibraryPreview]))]),
             Workspace::Preferences => Card(&[Pane::Preferences]),
         }
     }
@@ -346,6 +351,7 @@ fn body(p: Pane) -> Body {
     match p {
         Pane::View => Body::Fill(vec2(300.0, 200.0)),
         Pane::Blueprint => Body::Fill(vec2(420.0, 300.0)),
+        Pane::Library => Body::Fill(vec2(330.0, 220.0)),
         Pane::HeadTop | Pane::Timing => Body::Fill(vec2(130.0, 130.0)),
         Pane::DuctsWaves => Body::Fill(vec2(320.0, 120.0)),
         Pane::BenchSummary | Pane::RealTime => Body::Fill(vec2(240.0, 110.0)),

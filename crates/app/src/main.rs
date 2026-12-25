@@ -17,7 +17,9 @@ mod cinema;
 mod ecu_pane;
 mod host;
 mod input;
+mod iso;
 mod layout;
+mod library;
 mod load_pane;
 mod panels;
 mod panes;
@@ -50,6 +52,9 @@ struct Prefs {
     /// 3D view display choices.
     #[serde(default)]
     view3d: view3d::View3dPrefs,
+    /// Display of the preset library.
+    #[serde(default)]
+    library: library::LibraryPrefs,
     /// Camera shot of the cinematic mode.
     #[serde(default)]
     shot: render3d::cinema::Shot,
@@ -179,6 +184,9 @@ struct App {
     silencer_site: Option<String>,
     history: VecDeque<HistorySample>,
     prefs: Prefs,
+    library: library::Library,
+    /// Interface context, for the threads that ask for a repaint.
+    ctx: Option<egui::Context>,
     last_frame: Instant,
     /// CPU time of one interface frame, ms (smoothed).
     frame_ms: f64,
@@ -262,6 +270,8 @@ impl App {
             silencer_site: None,
             history: VecDeque::new(),
             prefs: Prefs::load(),
+            library: library::Library::default(),
+            ctx: None,
             last_frame: Instant::now(),
             frame_ms: 0.0,
             muted_all: std::env::args().any(|a| a == "--mute"), // `--mute`: start silent (tests, screenshots)
@@ -403,9 +413,13 @@ impl App {
                 (self.calibration, self.ecu_msg) = (None, None);
                 self.bench_points.clear();
                 self.bench = None;
+                self.library.opened(path, self.ctx.as_ref());
                 self.start_host();
             }
-            Err(e) => self.settings_error = Some(e),
+            Err(e) => {
+                self.library.failed(e.clone());
+                self.settings_error = Some(e);
+            }
         }
     }
 
@@ -566,6 +580,7 @@ impl App {
             ctx.request_repaint();
             return;
         }
+        self.ctx.get_or_insert_with(|| ctx.clone());
         self.dev_shot(ctx);
         let frame_start = Instant::now();
         self.poll();
@@ -626,7 +641,8 @@ impl App {
     /// after `MOTORSIM_SHOT_FRAMES` frames (default 150) and quits. `MOTORSIM_SHOT_WS` selects the
     /// workspace by its label, `MOTORSIM_SHOT_GROUP` the settings category, `MOTORSIM_SHOT_TAB=n` the
     /// tab shown by the cards (0 first), `MOTORSIM_SHOT_VIEW=3d`
-    /// the 3D engine view, `MOTORSIM_SHOT_SET=id=value;…` parameters (SI) applied with a rebuild.
+    /// the 3D engine view, `MOTORSIM_SHOT_SET=id=value;…` parameters (SI) applied with a rebuild,
+    /// `MOTORSIM_SHOT_LIB=n` the display of the library (0 to 3), `MOTORSIM_SHOT_SIZE=1000x700` the window size.
     fn dev_shot(&mut self, ctx: &egui::Context) {
         let Ok(path) = std::env::var("MOTORSIM_SHOT") else { return };
         let frame = ctx.cumulative_frame_nr();
@@ -647,6 +663,12 @@ impl App {
             if let Ok(g) = std::env::var("MOTORSIM_SHOT_GROUP") {
                 let groups = settings::config_groups(&sim_core::params::registry(&self.cfg));
                 self.settings_filter = groups.into_iter().find(|x| *x == g);
+            }
+            if let Some(v) = std::env::var("MOTORSIM_SHOT_LIB").ok().and_then(|v| v.parse::<usize>().ok()).and_then(|i| library::View::ALL.get(i).copied()) {
+                self.prefs.library.view = v;
+            }
+            if let Some((w, h)) = std::env::var("MOTORSIM_SHOT_SIZE").ok().and_then(|v| v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
             }
             if std::env::var("MOTORSIM_SHOT_VIEW").is_ok_and(|v| v == "3d") {
                 self.view_kind = ViewKind::Scene3d;
@@ -892,6 +914,7 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| {
             let mut app = App::new(cfg, true);
+            app.library.opened(&preset, None);
             theme::apply(&cc.egui_ctx, &app.prefs.colors);
             app.gpu = cc.wgpu_render_state.clone();
             app.render_gpu = render_gpu;
@@ -1039,8 +1062,14 @@ pub(crate) mod tests {
                     out.shapes.iter().for_each(|s| texts(&s.shape, &mut left));
                 }
             };
+            app.library.load();
             for w in Workspace::ALL {
                 app.workspace = w;
+                show(&mut app);
+            }
+            app.workspace = Workspace::Library;
+            for v in library::View::ALL {
+                app.prefs.library.view = v;
                 show(&mut app);
             }
             app.workspace = Workspace::Config;

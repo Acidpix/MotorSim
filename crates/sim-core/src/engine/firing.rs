@@ -112,7 +112,15 @@ pub fn usual_cranks(cfg: &EngineConfig) -> Vec<Crank> {
             }
             v
         }
-        (Arrangement::Flat, ..) => vec![(t!("réguliers", "even"), even), (t!("manetons communs", "common pins"), common(std::f64::consts::PI))],
+        (Arrangement::Flat, ..) => {
+            let mut v = vec![(t!("réguliers", "even"), even), (t!("manetons communs", "common pins"), common(std::f64::consts::PI))];
+            // Boxer: the two pistons of a facing pair reach top dead centre together and fire one turn apart.
+            if !two_stroke {
+                let left = ordered(&firing_order(Arrangement::Inline, n / 2), cycle / n as f64);
+                v.push(("boxer", (0..n).map(|c| (left[c / 2] + (c % 2) as f64 * TAU).rem_euclid(cycle)).collect()));
+            }
+            v
+        }
     };
     // Same firing angles under two names (a V whose even firing already has common pins): one entry.
     let mut seen: Vec<Vec<f64>> = Vec::new();

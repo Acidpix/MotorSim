@@ -1860,7 +1860,7 @@ mod tests {
     macro_rules! presets {
         ($($name:ident),*) => { $(#[test] fn $name() { check(stringify!($name)); })* };
     }
-    presets!(inline4_4t_si, inline4_4t_si_turbo, single_cylinder_2t_125_gp, single_cylinder_4t_diesel, single_cylinder_4t_si, single_cylinder_4t_si_carb, single_cylinder_4t_si_ducts, v8_4t_si, v12_4t_si, v24_4t_si);
+    presets!(inline2_4t_si, inline3_4t_si, inline6_4t_si, v2_4t_si, v6_4t_si, flat2_4t_si, flat4_4t_si, inline4_4t_si, inline4_4t_si_turbo, single_cylinder_2t_125_gp, single_cylinder_4t_diesel, single_cylinder_4t_si, single_cylinder_4t_si_carb, single_cylinder_4t_si_ducts, v8_4t_si, v12_4t_si, v24_4t_si);
 
     #[test]
     fn hermite_reaches_the_length_asked_for() {

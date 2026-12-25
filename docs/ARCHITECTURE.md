@@ -2092,6 +2092,30 @@ Non représentés : raies de la turbine, bruit de « scie » au-delà de Mach 1 
   aucun texte français ne doit y rester, infobulles des paramètres comprises. Les autres infobulles n'y passent pas.
 - Non traduits : noms des préréglages (anglais), erreurs de lecture des préréglages (anglais), ce document (français).
 
+### 33.5 Bibliothèque (demande du 25/12/2026)
+
+- **Quatre affichages**, mémorisés avec le tri : grandes tuiles, petites tuiles, liste, tableau comparatif (clic sur un
+  en-tête : tri, second clic : ordre inverse). Le nom usuel (« Bicylindre en V 90° ») est déduit de la configuration ; le
+  nom du préréglage donne le détail.
+- **Un clic sélectionne** : dessin, fiche et bouton d'ouverture à droite. Un double-clic ou Entrée charge le moteur. Les
+  flèches déplacent la sélection ; tant que la page a le clavier, elles ne commandent pas le moteur.
+- **Filtres** cumulables : favoris, architecture, cylindres, cylindrée, cycle, allumage, suralimentation, alimentation,
+  refroidissement. Plusieurs valeurs d'un même critère s'ajoutent, les critères se combinent ; chaque valeur annonce le
+  nombre de moteurs qu'elle donnerait.
+- **Dessins isométriques** (`iso.rs`) : modèle 3D de la simulation en projection isométrique vraie, en plan « rayons X »
+  (carters transparents, pièces mobiles ombrées). Tracés sur le processeur, sans carte graphique, à quatre tailles qui
+  ont chacune leurs traits. Seule la densité d'encre est gardée : les couleurs suivent le thème. Moteur sans ses conduits
+  **[S]** : il serait minuscule, et leur tracé prend l'essentiel du temps (V24 : 32 s, contre 3 s). Un turbo est signalé
+  par une volute.
+- Calcul en tâche de fond à basse priorité (environ 1 s par moteur), puis gardé dans le dossier `library` de la
+  configuration ; un préréglage modifié est redessiné.
+- **Préréglages ajoutés** : 2, 3 et 6 en ligne, V2 à 90°, V6 à 60°, flat-twin et flat-4, produits par
+  `tools/gen_multicyl.py` avec le cylindre du 4 en ligne. Volant, démarreur, papillon et tubes communs : tailles typiques,
+  à vérifier. Le script n'écrit que les moteurs nommés : le V8, le V12 et le V24 livrés sont antérieurs à l'injection du
+  4 en ligne, et les régénérer les changerait.
+- Vilebrequin usuel « boxer » (§37.6) : les pistons d'une paire en vis-à-vis passent au PMH ensemble et allument à un tour
+  d'écart (flat-4 : 1-3-2-4).
+
 ## 34. Rendu 3D, photoréaliste et cinématique
 
 Trois jalons, un commit chacun : **R1** vue 3D temps réel, **R2** path tracer GPU avec HDRI, **R3** mode
@@ -2929,7 +2953,7 @@ modulo 360°, c'est le calage du maneton ; le tour choisi donne la séquence.
 
 - **Vilebrequin** (`engine.crank`) : bicylindre en ligne 360°, 180° ou 270° ; trois cylindres 120° ou en T ; quatre en
   ligne plan ou croisé (1-3-2-4, tous les 270-180-90-180°) ; V à allumages réguliers ou à manetons communs ; V8 à 90°
-  croisé. Sinon « personnalisé ».
+  croisé ; à plat : réguliers, manetons communs ou boxer. Sinon « personnalisé ».
 - **Calage** (`crank.k`, 0 à 360°) : retard du maneton sur celui du cylindre 1, angle des rangées déduit. Le cylindre
   s'allume au tour le plus proche de l'actuel. **Allumage** (`firing.k`) : l'angle lui-même.
 - **Ordre d'allumage** : texte « 1-3-4-2 », à intervalles inchangés.

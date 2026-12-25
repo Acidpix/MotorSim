@@ -66,6 +66,46 @@ pub struct HistorySample {
     pub road_speed: Option<f64>,
 }
 
+/// Figures of an engine, from its configuration.
+pub(crate) fn engine_sheet(ui: &mut egui::Ui, c: &sim_core::engine::EngineConfig) {
+    let n = c.cylinders.len();
+    let disp = c.kin.displacement() * n as f64 * 1e6;
+    row(ui, None, "Cycle", if c.two_stroke.is_some() { t!("deux temps", "two-stroke") } else { t!("quatre temps", "four-stroke") }, None);
+    row(ui, None, t!("Architecture", "Layout"), &crate::library::title(c), None);
+    row(ui, None, t!("Cylindrée", "Displacement"), &format!("{disp:.0} cm³"), None);
+    row(ui, None, t!("Alésage", "Bore"), &format!("{:.1} mm", c.kin.bore.si() * 1e3), None);
+    row(ui, None, t!("Course", "Stroke"), &format!("{:.1} mm", c.kin.stroke.si() * 1e3), None);
+    row(ui, None, t!("Rapport volumétrique", "Compression ratio"), &format!("{:.1} : 1", c.kin.compression_ratio), None);
+    let dist = if c.two_stroke.is_some() {
+        t!("lumières", "ports").to_string()
+    } else {
+        tf!("{} adm. + {} éch. / cyl.", "{} int. + {} exh. / cyl.", c.layout.intake_valves().count(), c.layout.exhaust_valves().count())
+    };
+    row(ui, None, t!("Distribution", "Valve gear"), &dist, None);
+    let comb = match c.combustion {
+        CombustionKind::Flame => tf!("allumage commandé, {} bougie(s)", "spark ignition, {} plug(s)", c.layout.plugs.len()),
+        CombustionKind::Wiebe => t!("allumage commandé (Wiebe)", "spark ignition (Wiebe)").into(),
+        CombustionKind::Motoring => t!("entraîné", "motored").into(),
+        CombustionKind::Diesel => "diesel".into(),
+    };
+    row(ui, None, "Combustion", &comb, None);
+    let feed = match &c.fuel_system.kind {
+        FuelSystemKind::Premixed => t!("mélange préparé", "premixed charge"),
+        FuelSystemKind::PortInjection => t!("injection indirecte", "port injection"),
+        FuelSystemKind::DirectInjection => t!("injection directe", "direct injection"),
+        FuelSystemKind::Carburettor(_) => t!("carburateur", "carburettor"),
+    };
+    row(ui, None, t!("Alimentation", "Fuel system"), feed, None);
+    row(ui, None, t!("Carburant", "Fuel"), sim_core::params::fuel_name(&c.fuel), None);
+    let turbos = c.ducts.as_ref().map(|d| d.turbos.len()).unwrap_or(0);
+    row(ui, None, t!("Suralimentation", "Aspiration"), &if turbos > 0 { format!("{turbos} turbo(s)") } else { t!("atmosphérique", "natural").into() }, None);
+    let air = matches!(c.cooling.cooling, sim_core::thermal::engine_walls::Cooling::Air(_));
+    row(ui, None, t!("Refroidissement", "Cooling"), if air { "air" } else { t!("liquide", "liquid") }, None);
+    if c.rev_limit.is_finite() {
+        row(ui, None, t!("Régime max", "Max speed"), &tf!("{:.0} tr/min", "{:.0} rpm", c.rev_limit * RPM), None);
+    }
+}
+
 impl App {
     /// Dispatches a pane.
     pub(crate) fn pane(&mut self, ui: &mut egui::Ui, pane: Pane) {
@@ -95,6 +135,7 @@ impl App {
             Pane::Mixer => self.pane_mixer(ui),
             Pane::Spectrum => self.spectrum.ui(ui),
             Pane::Library => self.pane_library(ui),
+            Pane::LibraryPreview => self.pane_library_preview(ui),
             Pane::Blueprint => self.pane_blueprint(ui),
             Pane::Render3d => self.pane_render3d(ui),
             Pane::Cinema => self.pane_cinema(ui),
@@ -270,58 +311,17 @@ impl App {
     }
 
     fn pane_engine_sheet(&mut self, ui: &mut egui::Ui) {
-        let c = &self.cfg;
-        let n = c.cylinders.len();
-        let arr = match c.arrangement {
-            sim_core::engine::config::Arrangement::Inline => tf!("{n} en ligne", "Inline {n}"),
-            sim_core::engine::config::Arrangement::V { bank_angle } => format!("V{n} ({:.0}°)", bank_angle.to_degrees()),
-            sim_core::engine::config::Arrangement::Flat => tf!("{n} à plat", "Flat {n}"),
-        };
         // Header: engine pictogram and name.
         ui.horizontal(|ui| {
             ui.label(RichText::new(ic::ENGINE).size(38.0).color(soft()));
             ui.add_space(6.0);
             ui.vertical(|ui| {
                 ui.add_space(4.0);
-                ui.add(egui::Label::new(RichText::new(&c.name).font(strong(15.5)).color(text())).wrap());
+                ui.add(egui::Label::new(RichText::new(&self.cfg.name).font(strong(15.5)).color(text())).wrap());
             });
         });
         ui.add_space(4.0);
-        let disp = c.kin.displacement() * n as f64 * 1e6;
-        row(ui, None, "Cycle", if c.two_stroke.is_some() { t!("deux temps", "two-stroke") } else { t!("quatre temps", "four-stroke") }, None);
-        row(ui, None, t!("Architecture", "Layout"), &arr, None);
-        row(ui, None, t!("Cylindrée", "Displacement"), &format!("{disp:.0} cm³"), None);
-        row(ui, None, t!("Alésage", "Bore"), &format!("{:.1} mm", c.kin.bore.si() * 1e3), None);
-        row(ui, None, t!("Course", "Stroke"), &format!("{:.1} mm", c.kin.stroke.si() * 1e3), None);
-        row(ui, None, t!("Rapport volumétrique", "Compression ratio"), &format!("{:.1} : 1", c.kin.compression_ratio), None);
-        let dist = if c.two_stroke.is_some() {
-            t!("lumières", "ports").to_string()
-        } else {
-            tf!("{} adm. + {} éch. / cyl.", "{} int. + {} exh. / cyl.", c.layout.intake_valves().count(), c.layout.exhaust_valves().count())
-        };
-        row(ui, None, t!("Distribution", "Valve gear"), &dist, None);
-        let comb = match c.combustion {
-            CombustionKind::Flame => tf!("allumage commandé, {} bougie(s)", "spark ignition, {} plug(s)", c.layout.plugs.len()),
-            CombustionKind::Wiebe => t!("allumage commandé (Wiebe)", "spark ignition (Wiebe)").into(),
-            CombustionKind::Motoring => t!("entraîné", "motored").into(),
-            CombustionKind::Diesel => "diesel".into(),
-        };
-        row(ui, None, "Combustion", &comb, None);
-        let feed = match &c.fuel_system.kind {
-            FuelSystemKind::Premixed => t!("mélange préparé", "premixed charge"),
-            FuelSystemKind::PortInjection => t!("injection indirecte", "port injection"),
-            FuelSystemKind::DirectInjection => t!("injection directe", "direct injection"),
-            FuelSystemKind::Carburettor(_) => t!("carburateur", "carburettor"),
-        };
-        row(ui, None, t!("Alimentation", "Fuel system"), feed, None);
-        row(ui, None, t!("Carburant", "Fuel"), sim_core::params::fuel_name(&c.fuel), None);
-        let turbos = c.ducts.as_ref().map(|d| d.turbos.len()).unwrap_or(0);
-        row(ui, None, t!("Suralimentation", "Aspiration"), &if turbos > 0 { format!("{turbos} turbo(s)") } else { t!("atmosphérique", "natural").into() }, None);
-        let air = matches!(c.cooling.cooling, sim_core::thermal::engine_walls::Cooling::Air(_));
-        row(ui, None, t!("Refroidissement", "Cooling"), if air { "air" } else { t!("liquide", "liquid") }, None);
-        if c.rev_limit.is_finite() {
-            row(ui, None, t!("Régime max", "Max speed"), &tf!("{:.0} tr/min", "{:.0} rpm", c.rev_limit * RPM), None);
-        }
+        engine_sheet(ui, &self.cfg);
     }
 
     /// Ends the automatic start once the engine runs (1000 rpm) or after 5 s; called every frame.
@@ -1152,79 +1152,6 @@ impl App {
 
     fn pane_mixer(&mut self, ui: &mut egui::Ui) {
         self.tab_sound_tracks(ui);
-    }
-
-    fn pane_library(&mut self, ui: &mut egui::Ui) {
-        if ui.button(tf!("{}  Ouvrir un fichier…", "{}  Open a file…", ic::FOLDER_OPEN)).clicked() {
-            self.open_preset();
-        }
-        ui.add_space(4.0);
-        let dir = crate::host::presets_dir();
-        let mut entries: Vec<(String, String)> = std::fs::read_dir(dir)
-            .map(|rd| {
-                rd.filter_map(|e| e.ok())
-                    .map(|e| e.path())
-                    .filter(|p| p.extension().is_some_and(|x| x == "toml"))
-                    .map(|p| {
-                        let name = std::fs::read_to_string(&p)
-                            .ok()
-                            .and_then(|s| {
-                                s.lines().find(|l| l.starts_with("name =")).map(|l| {
-                                    l.trim_start_matches("name =")
-                                        .trim()
-                                        .trim_matches('"')
-                                        .to_string()
-                                })
-                            })
-                            .unwrap_or_default();
-                        (p.to_string_lossy().to_string(), name)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        // Favourites first.
-        entries.sort_by_key(|(p, n)| (!self.prefs.favorites.contains(p), n.clone()));
-        let mut open = None;
-        let mut toggle = None;
-        egui::Grid::new("library")
-            .num_columns(3)
-            .striped(true)
-            .spacing([10.0, 6.0])
-            .show(ui, |ui| {
-                for (path, name) in &entries {
-                    let fav = self.prefs.favorites.contains(path);
-                    if ui
-                        .add(egui::Button::new(RichText::new(ic::STAR).size(16.0).color(if fav { warn() } else { muted() })).frame(false))
-                        .on_hover_text(t!("Favori", "Favourite"))
-                        .clicked()
-                    {
-                        toggle = Some(path.clone());
-                    }
-                    let file = std::path::Path::new(path)
-                        .file_name()
-                        .map(|f| f.to_string_lossy().to_string())
-                        .unwrap_or_default();
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(name).strong());
-                        ui.label(RichText::new(file).color(muted()).size(11.5));
-                    });
-                    if ui.button(tf!("{}  Ouvrir", "{}  Open", ic::ARROW_SQUARE_OUT)).clicked() {
-                        open = Some(path.clone());
-                    }
-                    ui.end_row();
-                }
-            });
-        if let Some(p) = toggle {
-            if let Some(i) = self.prefs.favorites.iter().position(|x| *x == p) {
-                self.prefs.favorites.remove(i);
-            } else {
-                self.prefs.favorites.push(p);
-            }
-            let _ = self.prefs.save();
-        }
-        if let Some(p) = open {
-            self.open_preset_path(&p);
-        }
     }
 
     fn pane_controls(&mut self, ui: &mut egui::Ui) {

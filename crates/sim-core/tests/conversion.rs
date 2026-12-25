@@ -45,7 +45,7 @@ fn each<T: Sync>(cases: &[T], f: impl Fn(&T) + Sync) {
 
 #[test]
 fn every_cylinder_count_gives_a_complete_network() {
-    for name in ["single_cylinder_4t_si", "single_cylinder_4t_si_ducts", "single_cylinder_4t_si_carb", "single_cylinder_4t_diesel", "single_cylinder_2t_125_gp", "inline4_4t_si", "inline4_4t_si_turbo", "v8_4t_si", "v12_4t_si"] {
+    for name in ["single_cylinder_4t_si", "single_cylinder_4t_si_ducts", "single_cylinder_4t_si_carb", "single_cylinder_4t_diesel", "single_cylinder_2t_125_gp", "inline4_4t_si", "inline4_4t_si_turbo", "v8_4t_si", "v12_4t_si", "inline2_4t_si", "inline3_4t_si", "inline6_4t_si", "v2_4t_si", "v6_4t_si", "flat2_4t_si", "flat4_4t_si"] {
         let c0 = preset(name);
         for n in 1..=16 {
             let mut c = c0.clone();
@@ -57,7 +57,8 @@ fn every_cylinder_count_gives_a_complete_network() {
             let mut angles: Vec<f64> = c.cylinders.iter().map(|p| p.firing_angle).collect();
             angles.sort_by(f64::total_cmp);
             for (k, a) in angles.iter().enumerate() {
-                assert!((a - k as f64 * c.cycle_angle() / n as f64).abs() < 1e-9, "{name} × {n}: uneven firing");
+                // Left as it is, an engine keeps its own crankshaft (the V-twin fires unevenly).
+                assert!(n == c0.cylinders.len() || (a - k as f64 * c.cycle_angle() / n as f64).abs() < 1e-9, "{name} × {n}: uneven firing");
             }
             if let Some(d) = &c.ducts {
                 d.validate(n).unwrap();
