@@ -396,7 +396,7 @@ impl Dims {
         let deck = s_tdc + pin_to_crown + dc;
         let roof_h = match g.roof {
             RoofGeom::Flat => 0.0,
-            RoofGeom::PentRoof(a) => 0.5 * b * (if a.is_finite() { a as f32 } else { 0.3 }).clamp(0.0, 1.2).tan(),
+            RoofGeom::PentRoof(..) => g.roof.pent(0.5 * b as f64).map_or(0.0, |p| p.top() as f32),
             RoofGeom::Hemispherical => 0.5 * b,
         };
         let mut axial: Vec<f32> = g.cylinders.iter().filter(|c| c.bank == 0).map(|c| c.axial as f32).collect();
@@ -454,7 +454,7 @@ impl Dims {
         let rb = 0.5 * self.b;
         match roof {
             RoofGeom::Flat => 0.0,
-            RoofGeom::PentRoof(_) => (rb - x.abs()).max(0.0) * if rb > 0.0 { self.roof_h / rb } else { 0.0 },
+            RoofGeom::PentRoof(..) => roof.pent(rb as f64).map_or(0.0, |p| p.height(x as f64) as f32),
             RoofGeom::Hemispherical => (rb * rb - x * x - y * y).max(0.0).sqrt(),
         }
     }
@@ -464,11 +464,10 @@ impl Dims {
         match roof {
             RoofGeom::Flat => Vec3::Z,
             // On the ridge (central plug): along the bore.
-            RoofGeom::PentRoof(_) if x.abs() < 0.01 * self.b => Vec3::Z,
-            RoofGeom::PentRoof(_) => {
-                let t = self.roof_h / (0.5 * self.b).max(1e-6);
-                Vec3::new(x.signum() * t, 0.0, 1.0).normalize()
-            }
+            RoofGeom::PentRoof(..) => roof.pent(0.5 * self.b as f64).map_or(Vec3::Z, |p| {
+                let off = x - p.ridge() as f32;
+                if off.abs() < 0.01 * self.b { Vec3::Z } else { Vec3::new(off.signum() * p.slope(x as f64) as f32, 0.0, 1.0).normalize() }
+            }),
             RoofGeom::Hemispherical => Vec3::new(x, y, self.roof_at(roof, x, y)).normalize_or(Vec3::Z),
         }
     }
@@ -632,14 +631,21 @@ fn dome_cap(d: &Dims, roof: RoofGeom, dome: f32, rr: f32, z0: f32) -> Mesh {
         let hy = (h(x, y + e) - h(x, y - e)) / (2.0 * e);
         Vec3::new(-hx, -hy, 1.0).normalize()
     };
+    // Centred on the ridge, which rays at right angles then follow; `edge`: end of a ray on the rim.
+    let cx = roof.pent(0.5 * d.b as f64).map_or(0.0, |p| p.ridge() as f32).clamp(-0.9 * rr, 0.9 * rr);
+    let edge = |a: f32| {
+        let l = (rr * rr - (cx * a.sin()).powi(2)).max(0.0).sqrt() - cx * a.cos();
+        (cx + l * a.cos(), l * a.sin())
+    };
     // Top surface: centre vertex, then rings.
-    let c = m.vertex(Vec3::new(0.0, 0.0, z0 + h(0.0, 0.0)), Vec3::Z);
+    let c = m.vertex(Vec3::new(cx, 0.0, z0 + h(cx, 0.0)), Vec3::Z);
     let mut idx = vec![vec![0u32; segs]; rings];
     for (i, row) in idx.iter_mut().enumerate() {
-        let r = rr * (i + 1) as f32 / rings as f32;
+        let t = (i + 1) as f32 / rings as f32;
         for (j, v) in row.iter_mut().enumerate() {
             let a = j as f32 / segs as f32 * std::f32::consts::TAU;
-            let (x, y) = (r * a.cos(), r * a.sin());
+            let (ex, ey) = edge(a);
+            let (x, y) = (cx + (ex - cx) * t, ey * t);
             *v = m.vertex(Vec3::new(x, y, z0 + h(x, y) + 1e-5 * d.b), normal(x, y));
         }
     }
@@ -654,12 +660,12 @@ fn dome_cap(d: &Dims, roof: RoofGeom, dome: f32, rr: f32, z0: f32) -> Mesh {
     for j in 0..segs {
         let k = (j + 1) % segs;
         let (a0, a1) = (j as f32 / segs as f32 * std::f32::consts::TAU, k as f32 / segs as f32 * std::f32::consts::TAU);
-        let (x0, y0, x1, y1) = (rr * a0.cos(), rr * a0.sin(), rr * a1.cos(), rr * a1.sin());
+        let ((x0, y0), (x1, y1)) = (edge(a0), edge(a1));
         let (h0, h1) = (h(x0, y0), h(x1, y1));
         if h0 <= 0.0 && h1 <= 0.0 {
             continue;
         }
-        let (n0, n1) = (Vec3::new(a0.cos(), a0.sin(), 0.0), Vec3::new(a1.cos(), a1.sin(), 0.0));
+        let (n0, n1) = (Vec3::new(x0, y0, 0.0) / rr, Vec3::new(x1, y1, 0.0) / rr);
         let b0 = m.vertex(Vec3::new(x0, y0, z0), n0);
         let b1 = m.vertex(Vec3::new(x1, y1, z0), n1);
         let t1 = m.vertex(Vec3::new(x1, y1, z0 + h1), n1);
@@ -1122,7 +1128,9 @@ impl EngineScene {
             push(ids.rod, frame * Mat4::from_translation(pin) * Mat4::from_rotation_y(beta), mt.forged);
             push(ids.rod_bolts, frame * Mat4::from_translation(pin) * Mat4::from_rotation_y(beta), mt.zinc);
             let piston_t = Self::wall(snap, "piston");
-            push(ids.piston, frame * Mat4::from_translation(pin), wall_mat(mt.aluminium, piston_t, WallMaterial::AluminiumAlloy.emissivity()));
+            // The dome faces its roof: half a turn where the head is mirrored.
+            let turn = Mat4::from_rotation_z(if side < 0.0 { std::f32::consts::PI } else { 0.0 });
+            push(ids.piston, frame * Mat4::from_translation(pin) * turn, wall_mat(mt.aluminium, piston_t, WallMaterial::AluminiumAlloy.emissivity()));
             push(ids.rings, frame * Mat4::from_translation(pin), Material::metal([0.4, 0.4, 0.42], 0.35));
             push(ids.cylinder_lo, frame * segment(pin - Vec3::new(0.0, 0.22 * b, 0.0), pin + Vec3::new(0.0, 0.22 * b, 0.0), 0.11 * b), mt.polished_steel);
 
@@ -1552,7 +1560,7 @@ pub(crate) mod tests {
 
     #[test]
     fn every_roof_and_arrangement_builds_and_poses() {
-        for roof in [RoofGeom::Flat, RoofGeom::PentRoof(0.35), RoofGeom::Hemispherical] {
+        for roof in [RoofGeom::Flat, RoofGeom::PentRoof(0.35, 0.35), RoofGeom::PentRoof(0.2, 0.4), RoofGeom::Hemispherical] {
             for (n, ba) in [(1, 0.0), (4, 0.0), (4, std::f64::consts::FRAC_PI_2), (2, std::f64::consts::PI)] {
                 let g = geometry(roof, n, ba);
                 let s = EngineScene::new(&g);
@@ -1589,9 +1597,40 @@ pub(crate) mod tests {
         assert!(((shell - hole) / 5e-3 - 1.0).abs() < 0.02, "volume {}", shell - hole);
     }
 
+    /// Uneven valve angles in a V: on both banks the valves stand square to the roof of the casting, and
+    /// the dome of the piston has its ridge under that of the roof.
+    #[test]
+    fn uneven_roof_is_mirrored_on_the_second_bank() {
+        let mut g = geometry(RoofGeom::PentRoof(0.2, 0.4), 4, std::f64::consts::FRAC_PI_2);
+        g.dome_height = 0.004;
+        let s = EngineScene::new(&g);
+        let d = &s.dims;
+        let ridge = g.roof.pent(0.5 * g.bore).unwrap().ridge() as f32;
+        assert!(ridge > 0.0);
+        let f = s.frame(&snapshot(&g, 0.0), &SceneOptions::default(), &Grey);
+        let pistons: Vec<_> = f.instances.iter().filter(|i| i.mesh == s.ids.piston).collect();
+        assert_eq!(pistons.len(), 4);
+        let mut sides = Vec::new();
+        for (c, piston) in pistons.iter().enumerate() {
+            let (frame, side) = s.cylinder_frame(c);
+            sides.push(side);
+            let to_bank = frame.inverse() * piston.transform;
+            let m = &s.meshes[s.ids.piston as usize];
+            let top = m.positions.iter().map(|&p| to_bank.transform_point3(p)).max_by(|a, b| a.z.total_cmp(&b.z)).unwrap();
+            assert!((top.x - d.e - side * ridge).abs() < 1e-3 * d.b, "cylinder {c}: dome ridge at {}", top.x - d.e);
+            // Chamber cut out of the casting: its surface passes through the seats of both sides.
+            let cut = crate::engine_parts::chamber(&g, d, Vec3::new(d.e, 0.0, d.deck), side).unwrap();
+            for v in &g.valves {
+                let p = Vec3::new(d.e + side * v.x as f32, v.y as f32, d.deck + d.roof_at(g.roof, v.x as f32, v.y as f32));
+                assert!(cut.distance(p).abs() < 1e-6, "cylinder {c}: seat {} off the roof", cut.distance(p));
+            }
+        }
+        assert!(sides.contains(&1.0) && sides.contains(&-1.0));
+    }
+
     #[test]
     fn piston_dome_follows_the_roof_without_crossing_it() {
-        for roof in [RoofGeom::PentRoof(0.35), RoofGeom::Hemispherical] {
+        for roof in [RoofGeom::PentRoof(0.35, 0.35), RoofGeom::PentRoof(0.2, 0.4), RoofGeom::Hemispherical] {
             for frac in [0.5f64, 1.0] {
                 let mut g = geometry(roof, 1, 0.0);
                 let flat = EngineScene::new(&g);
@@ -1916,7 +1955,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_section_leaves_nothing_in_the_air_and_keeps_the_particles() {
-        let g = geometry(RoofGeom::PentRoof(0.35), 4, 0.0);
+        let g = geometry(RoofGeom::PentRoof(0.35, 0.35), 4, 0.0);
         let s = EngineScene::new(&g);
         let opt = SceneOptions { section: Section::Transverse, look: Look::Realistic, cut: SectionCut { cylinder: Some(1), ..SectionCut::default() }, ..SceneOptions::default() };
         let f = s.frame(&snapshot(&g, 40.0), &opt, &Grey);
@@ -1933,7 +1972,7 @@ pub(crate) mod tests {
 
     #[test]
     fn hot_exhaust_glows_and_cold_parts_do_not() {
-        let g = geometry(RoofGeom::PentRoof(0.3), 1, 0.0);
+        let g = geometry(RoofGeom::PentRoof(0.3, 0.3), 1, 0.0);
         let s = EngineScene::new(&g);
         let f = s.frame(&snapshot(&g, 10.0), &SceneOptions { gas: false, ..SceneOptions::default() }, &Grey);
         let glow = |pipe: usize| {

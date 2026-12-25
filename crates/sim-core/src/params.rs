@@ -241,6 +241,15 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
         plugs.push(p("ignition.plug_hole_diameter", "Allumage", t!("Diamètre du trou de bougie", "Plug hole diameter"), "mm", 1e3, 6e-3, 20e-3, Rebuild, t!("Encombrement de la bougie dans la culasse (filetage courant : 10, 12 ou 14 mm). Plus petit : plus de place pour les soupapes.", "Room taken by the plug in the head (usual threads: 10, 12 or 14 mm). Smaller: more room for the valves.")));
         r.splice(at..at, plugs);
     }
+    // Valve angles: those of the faces of a pent roof.
+    if cfg.chamber.pent().is_some() {
+        let at = r.iter().position(|q| q.id == "valves.exhaust_diameter").map_or(r.len(), |i| i + 1);
+        let (lo, hi) = (2f64.to_radians(), 35f64.to_radians());
+        r.splice(at..at, [
+            p("valves.intake_angle", "Distribution", t!("Angle soupapes adm.", "Intake valve angle"), "°", DEG, lo, hi, Rebuild, t!("Inclinaison des soupapes d'admission par rapport à l'axe du cylindre. L'angle inclus est la somme des angles d'admission et d'échappement. Le toit de la chambre est perpendiculaire aux soupapes : plus d'angle donne une chambre plus haute, avec plus de volume et de surface. À taux de compression élevé, il faut alors un dôme de piston. Sans effet sur les coefficients de débit et de tumble [S].", "Inclination of the intake valves to the cylinder axis. The included angle is the sum of the intake and exhaust angles. The chamber roof is square to the valves: a larger angle makes a taller chamber, with more volume and surface. High compression ratios then need a piston dome. No effect on the flow and tumble coefficients [S].")),
+            p("valves.exhaust_angle", "Distribution", t!("Angle soupapes éch.", "Exhaust valve angle"), "°", DEG, lo, hi, Rebuild, t!("Inclinaison des soupapes d'échappement par rapport à l'axe du cylindre. Si elle diffère de celle de l'admission, l'arête du toit se décale vers le côté le plus incliné.", "Inclination of the exhaust valves to the cylinder axis. If it differs from the intake side, the ridge of the roof moves towards the steeper side.")),
+        ]);
+    }
     // Piston dome: offered when the roof leaves room for one and the crown has no bowl.
     let roof_h = cfg.chamber.max_roof_height();
     if roof_h > 0.0 && !matches!(cfg.chamber.crown, crate::head::chamber::PistonCrown::Bowl { .. }) {
@@ -392,6 +401,12 @@ pub fn get(cfg: &EngineConfig, id: &str) -> Option<f64> {
         "valves.intake_diameter" => cfg.layout.intake_valves().next()?.head_diameter.si(),
         "valves.exhaust_diameter" => cfg.layout.exhaust_valves().next()?.head_diameter.si(),
         "ignition.plug_hole_diameter" => cfg.layout.plug_hole_diameter.si(),
+        "valves.intake_angle" | "valves.exhaust_angle" => match cfg.chamber.roof {
+            crate::head::chamber::RoofShape::PentRoof { intake_angle, exhaust_angle } if cfg.two_stroke.is_none() => {
+                if id == "valves.intake_angle" { intake_angle.si() } else { exhaust_angle.si() }
+            }
+            _ => return None,
+        },
         "valves.intake_opening" => cfg.intake_law.opening.si(),
         "valves.intake_duration" => cfg.intake_law.duration.si(),
         "valves.intake_max_lift" => cfg.intake_law.max_lift.si(),
@@ -716,6 +731,27 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
             check_chamber(&c)?;
             *cfg = c;
         }
+        "valves.intake_angle" | "valves.exhaust_angle" => {
+            use crate::head::chamber::{PistonCrown, RoofShape};
+            if !(1f64.to_radians()..=60f64.to_radians()).contains(&v) {
+                return Err("the valve angle must be between 1 and 60°".into());
+            }
+            let mut c = cfg.clone();
+            match &mut c.chamber.roof {
+                RoofShape::PentRoof { intake_angle, exhaust_angle } if c.two_stroke.is_none() => {
+                    *(if id == "valves.intake_angle" { intake_angle } else { exhaust_angle }) = Angle::new(v);
+                }
+                _ => return Err("the valve angles need a pent roof".into()),
+            }
+            // The dome stays under the new roof.
+            let top = c.chamber.max_roof_height();
+            if let PistonCrown::Dome { height } = &mut c.chamber.crown {
+                *height = Length::new(height.si().min(top));
+            }
+            crate::engine::config::check_ridge(&c.chamber, &c.layout).map_err(|e| e.to_string())?;
+            check_chamber(&c)?;
+            *cfg = c;
+        }
         "valves.intake_opening" => cfg.intake_law.opening = Angle::new(v),
         "valves.intake_duration" => cfg.intake_law.duration = Angle::new(v),
         "valves.intake_max_lift" => cfg.intake_law.max_lift = Length::new(v),
@@ -983,6 +1019,50 @@ mod tests {
         set(&mut c, "chamber.dome_height", 0.0).unwrap();
         assert_eq!(c.chamber.crown, crate::head::chamber::PistonCrown::Flat);
         assert!(registry(&c).iter().any(|p| p.id == "chamber.dome_height"));
+    }
+
+    #[test]
+    fn valve_angles_shape_the_roof() {
+        let deg = |x: f64| x.to_radians();
+        let mut c = cfg();
+        let (v0, gap0) = (c.chamber.roof_volume(), c.chamber.gap_for_volume(c.kin.clearance_volume()).unwrap());
+        assert!((get(&c, "valves.intake_angle").unwrap() - deg(18.0)).abs() < 1e-12);
+        set(&mut c, "valves.intake_angle", deg(12.0)).unwrap();
+        assert!((get(&c, "valves.intake_angle").unwrap() - deg(12.0)).abs() < 1e-12);
+        assert!((get(&c, "valves.exhaust_angle").unwrap() - deg(18.0)).abs() < 1e-12, "the other side is unchanged");
+        // Flatter roof at the same compression ratio: the piston stops lower.
+        assert!(c.chamber.roof_volume() < v0);
+        assert!(c.chamber.gap_for_volume(c.kin.clearance_volume()).unwrap() > gap0);
+        // Roof larger than the clearance volume: refused with the dome that would do, nothing changes.
+        let before = c.clone();
+        set(&mut c, "valves.exhaust_angle", deg(18.0)).unwrap();
+        let mut tall = cfg();
+        set(&mut tall, "valves.intake_angle", deg(19.0)).unwrap();
+        let err = set(&mut tall, "valves.exhaust_angle", deg(30.0)).unwrap_err();
+        assert!(err.contains("piston dome"), "{err}");
+        assert_eq!(c.chamber, before.chamber);
+        // Ridge over a valve centre: refused.
+        let err = set(&mut c, "valves.intake_angle", deg(3.0)).unwrap_err();
+        assert!(err.contains("ridge"), "{err}");
+        assert_eq!(c.chamber, before.chamber);
+        // A dome follows the roof down.
+        set(&mut c, "geometry.compression_ratio", 9.0).unwrap();
+        let top = c.chamber.max_roof_height();
+        set(&mut c, "chamber.dome_height", top).unwrap();
+        set(&mut c, "valves.exhaust_angle", deg(12.0)).unwrap();
+        assert!(c.chamber.max_roof_height() < top);
+        assert!((get(&c, "chamber.dome_height").unwrap() - c.chamber.max_roof_height()).abs() < 1e-12);
+        // Flat heads and ported engines have no such setting.
+        for text in [include_str!("../../../presets/single_cylinder_4t_diesel.toml"), include_str!("../../../presets/single_cylinder_2t_125_gp.toml")] {
+            let mut c = EngineConfig::from_toml(text).unwrap();
+            assert!(!registry(&c).iter().any(|p| p.id == "valves.intake_angle"));
+            assert!(get(&c, "valves.intake_angle").is_none() && set(&mut c, "valves.intake_angle", deg(10.0)).is_err());
+        }
+        // Preset keys: one per side over the common one.
+        let text = include_str!("../../../presets/single_cylinder_4t_si.toml").replace("roof_angle =", "exhaust_valve_angle = \"14 deg\"\nroof_angle =");
+        let c = EngineConfig::from_toml(&text).unwrap();
+        assert!((get(&c, "valves.intake_angle").unwrap() - deg(18.0)).abs() < 1e-12);
+        assert!((get(&c, "valves.exhaust_angle").unwrap() - deg(14.0)).abs() < 1e-12);
     }
 
     /// The thread count changes live (no rebuild): results do not depend on it.

@@ -299,6 +299,25 @@ pub fn clearance_message(chamber: &Chamber, clearance: f64) -> String {
     }
 }
 
+/// Checks that every valve stands on the roof face of its side: unequal valve angles move the ridge of a
+/// pent roof off the bore axis.
+pub fn check_ridge(chamber: &Chamber, layout: &HeadLayout) -> Result<(), PresetError> {
+    let Some(p) = chamber.pent() else { return Ok(()) };
+    let ridge = p.ridge();
+    if ridge == 0.0 {
+        return Ok(());
+    }
+    // Room between the ridge and the centre of the valve that stands nearest to it.
+    let room = layout.valves.iter().map(|v| if v.kind == crate::flow::valve::ValveKind::Intake { ridge - v.x.si() } else { v.x.si() - ridge }).fold(f64::MAX, f64::min);
+    if room < 0.01 * chamber.bore.si() {
+        return Err(PresetError::Invalid {
+            key: "chamber".into(),
+            msg: format!("valve angles too different: the ridge of the roof, {:.1} mm off the bore axis, reaches the centre of a valve", ridge.abs() * 1e3),
+        });
+    }
+    Ok(())
+}
+
 impl EngineConfig {
     /// Builds the configuration from a preset text.
     pub fn from_toml(text: &str) -> Result<Self, PresetError> {
@@ -314,7 +333,18 @@ impl EngineConfig {
         .map_err(|e| PresetError::Invalid { key: "geometry".into(), msg: e.to_string() })?;
 
         let roof = match t.choice_or("chamber.roof", &["flat", "pent_roof", "hemispherical"], "flat")?.as_str() {
-            "pent_roof" => RoofShape::PentRoof { roof_angle: deg(t.quantity("chamber.roof_angle", Dim::Angle)?) },
+            "pent_roof" => {
+                // One angle for both faces, or one per side.
+                let side = |key: &str| -> Result<Angle, PresetError> {
+                    let key = if t.has(key) { key } else { "chamber.roof_angle" };
+                    let a = t.quantity(key, Dim::Angle)?;
+                    if !(0.0..=std::f64::consts::FRAC_PI_3).contains(&a) {
+                        return Err(PresetError::Invalid { key: key.into(), msg: "the valve angle must be between 0 and 60°".into() });
+                    }
+                    Ok(deg(a))
+                };
+                RoofShape::PentRoof { intake_angle: side("chamber.intake_valve_angle")?, exhaust_angle: side("chamber.exhaust_valve_angle")? }
+            }
             "hemispherical" => RoofShape::Hemispherical,
             _ => RoofShape::Flat,
         };
@@ -393,6 +423,7 @@ impl EngineConfig {
             min_bridge,
         };
             let layout = default_layout(&spec).map_err(|e| PresetError::Invalid { key: "valves".into(), msg: e.to_string() })?;
+            check_ridge(&chamber, &layout)?;
             let cycle = Angle::new(4.0 * std::f64::consts::PI);
             let law = |side: &str| -> Result<LiftLaw, PresetError> {
             Ok(LiftLaw {
@@ -599,6 +630,7 @@ impl EngineConfig {
         };
         let mut c = self.clone();
         c.layout = default_layout(&spec).map_err(|e| PresetError::Invalid { key: "valves".into(), msg: e.to_string() })?;
+        check_ridge(&c.chamber, &c.layout)?;
         Ok(c)
     }
 }

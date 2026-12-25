@@ -184,7 +184,7 @@ pub fn plug_frame(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, side: f32, axia
     let (x, y) = (p[0] as f32, p[1] as f32);
     let z = d.roof_at(g.roof, x, y);
     let u = match (g.roof, &plan.cams[..]) {
-        (RoofGeom::PentRoof(_) | RoofGeom::Flat, [a, .., c]) => Vec3::new(0.5 * (a.x + c.x) - d.e - x, 0.0, 0.5 * (a.z + c.z) - d.deck - z).normalize_or(Vec3::Z),
+        (RoofGeom::PentRoof(..) | RoofGeom::Flat, [a, .., c]) => Vec3::new(0.5 * (a.x + c.x) - d.e - x, 0.0, 0.5 * (a.z + c.z) - d.deck - z).normalize_or(Vec3::Z),
         _ => d.roof_axis(g.roof, x, y),
     };
     (Vec3::new(d.e + side * x, y - axial, d.deck + z), Vec3::new(side * u.x, u.y, u.z))
@@ -311,11 +311,12 @@ fn cast_head(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, ports: &[P
     let mine: Vec<usize> = (0..ports.len()).filter(|&i| ports[i].bank == k).collect();
     let (ax, ..) = bank(g, k);
     let z0 = d.deck + GAP;
+    let side = if d.tilt[k] > 1e-6 { -1.0 } else { 1.0 };
     let near = 0.25 * cell;
     let class = |c: Vec3| {
         for &a in &ax {
             let at = Vec3::new(d.e, -a, d.deck);
-            let on = match chamber(g, d, at) {
+            let on = match chamber(g, d, at, side) {
                 Some(p) => p.distance(c).abs() < near && c.z > z0 + near,
                 None => (c.z - z0).abs() < near && (c - at).truncate().length() < 0.5 * d.b,
             };
@@ -353,11 +354,16 @@ fn cast_head(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, ports: &[P
     (casting, chambers, ports)
 }
 
-/// Combustion chamber over the bore whose deck centre is `at`; none under a flat head.
-fn chamber(g: &EngineGeometry, d: &Dims, at: Vec3) -> Option<Prim> {
+/// Combustion chamber over the bore whose deck centre is `at`; none under a flat head. `side`: sign of
+/// the head layout of the bank.
+pub(crate) fn chamber(g: &EngineGeometry, d: &Dims, at: Vec3, side: f32) -> Option<Prim> {
     let rb = 0.5 * d.b;
     match g.roof {
-        RoofGeom::PentRoof(_) => Some(Prim::Roof { inv: Mat4::from_translation(-at), r: rb, h: d.roof_h, r0: rb, z0: -0.02, grow: 0.0 }),
+        RoofGeom::PentRoof(..) => g.roof.pent(rb as f64).map(|p| {
+            let (i, e) = (p.intake_slope as f32, p.exhaust_slope as f32);
+            let slopes = if side < 0.0 { [e, i] } else { [i, e] };
+            Prim::Roof { inv: Mat4::from_translation(-at), r: rb, slopes, r0: rb, z0: -0.02, grow: 0.0 }
+        }),
         RoofGeom::Hemispherical => Some(Prim::Round { a: at, b: at + Vec3::Z * 1e-5, ra: rb, rb }),
         RoofGeom::Flat => None,
     }
@@ -681,7 +687,7 @@ fn head(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, ports: &[Port])
         s.hollow.push(port_cavity(g, d, plan, k, port));
     }
     for &a in &ax {
-        s.cut.extend(chamber(g, d, Vec3::new(d.e, -a, d.deck)));
+        s.cut.extend(chamber(g, d, Vec3::new(d.e, -a, d.deck), side));
         for v in &g.valves {
             let (seat, u) = seat_frame(g, d, side, a, v);
             let dh = v.head_diameter as f32;

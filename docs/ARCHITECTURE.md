@@ -152,9 +152,17 @@ Bielle à deux masses ponctuelles **[S]**. m_alt = m_piston + m_bielle,pied.
 - Implantations par défaut calculées pour chaque combinaison ; positions modifiables.
 - **Contrôle de faisabilité géométrique** : têtes de soupapes et bougies dans l'alésage, pontets minimaux entre
   elles (paramètre, défaut 3 mm). Une configuration impossible est refusée avec un message explicite.
-- **Géométrie de chambre** : culasse plate, toit (pent-roof, angle réglable) ou hémisphérique ; piston plat,
+- **Angle des soupapes** (`valves.intake_angle`, `valves.exhaust_angle`, 2 à 35°) : angle entre la soupape et l'axe
+  du cylindre, réglé par côté ; l'angle inclus est leur somme. Les soupapes sont perpendiculaires à leur face du
+  toit, donc l'angle d'une face avec le plan de joint est celui de ses soupapes. Les deux faces partent du bord de
+  l'alésage (x = ±R) : h(x) = min(t_A (R + x), t_E (R − x)), t = tan θ. L'arête est à x_r = R (t_E − t_A)/(t_E + t_A),
+  vers le côté le plus incliné, à la hauteur 2R·t_A·t_E/(t_A + t_E). Volume, dôme et surfaces : intégrales exactes par
+  face. Refus si l'arête atteint le centre d'une soupape. Préréglages : `chamber.roof_angle` pour les deux faces,
+  ou `chamber.intake_valve_angle` et `chamber.exhaust_valve_angle`. **[S]** : sans effet sur les coefficients de débit
+  ni sur le tumble (pas de loi sourcée) ; implantation calculée en projection sur le plan de joint.
+- **Géométrie de chambre** : culasse plate, toit à deux pentes (pent-roof) ou hémisphérique ; piston plat,
   à bol ou bombé. Le dôme suit le toit, décalé vers le vilebrequin [S] (sans encoches de soupapes) : dôme en toit
-  de même angle sous un pent-roof, calotte de la sphère de culasse sous un toit hémisphérique ; volume et surfaces
+  de mêmes angles sous un pent-roof, calotte de la sphère de culasse sous un toit hémisphérique ; volume et surfaces
   exacts. Le volume de la forme et le taux de compression fixent la garde piston-culasse (refus si négative, avec
   la hauteur de dôme qui suffirait ; refus aussi si le dôme touche une bougie au PMH).
   Cette géométrie sert au front de flamme (§5.2) et aux surfaces d'échange thermique (§6.2).

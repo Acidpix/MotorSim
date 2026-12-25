@@ -29,7 +29,7 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
     let deck = crown_tdc + dc;
     let roof_h = match geom.roof {
         RoofGeom::Flat => 0.0,
-        RoofGeom::PentRoof(a) => (b / 2.0) * finite(a, 0.3).clamp(0.0, 1.2).tan(),
+        RoofGeom::PentRoof(..) => geom.roof.pent(b / 2.0).map_or(0.0, |p| p.top()),
         RoofGeom::Hemispherical => b / 2.0,
     };
     let head_top = deck + roof_h + 0.35 * b;
@@ -49,7 +49,7 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
         let ax = x.abs().min(b / 2.0);
         match geom.roof {
             RoofGeom::Flat => deck,
-            RoofGeom::PentRoof(a) => deck + (b / 2.0 - ax) * finite(a, 0.3).clamp(0.0, 1.2).tan(),
+            RoofGeom::PentRoof(..) => deck + geom.roof.pent(b / 2.0).map_or(0.0, |p| p.height(x)),
             RoofGeom::Hemispherical => deck + ((b / 2.0).powi(2) - ax * ax).max(0.0).sqrt(),
         }
     };
@@ -86,10 +86,7 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
     // Ports and valves geometry.
     let first = |exhaust: bool| geom.valves.iter().enumerate().find(|(_, v)| v.exhaust == exhaust);
     let port_x = b / 2.0 + wall_t;
-    let tilt = match geom.roof {
-        RoofGeom::PentRoof(a) => finite(a, 0.3).clamp(0.0, 1.2),
-        _ => 0.0,
-    };
+    let tilt = |exhaust: bool| geom.roof.pent(b / 2.0).map_or(0.0, |p| if exhaust { p.exhaust_slope } else { p.intake_slope }.atan());
     struct VPlace {
         idx: usize,
         sx: f64,
@@ -109,6 +106,7 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
             ax = ax.min(0.4 * b);
             let sgn = if exhaust { 1.0 } else { -1.0 };
             let sx = sgn * ax;
+            let tilt = tilt(exhaust);
             let n = Vec2::new((sgn * tilt.sin()) as f32, tilt.cos() as f32);
             let t = Vec2::new(n.y, -n.x);
             vplaces.push(VPlace { idx, sx, n, t, dh: finite(v.head_diameter, 0.3 * b).clamp(0.1 * b, 0.45 * b), stem: finite(v.stem_diameter, 0.006), exhaust });

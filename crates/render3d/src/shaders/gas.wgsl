@@ -18,6 +18,7 @@ struct Cyl {
     // black-body radiance of the burned and unburned zones, cd/m²; w: their temperature
     glow_b: vec4<f32>,
     glow_u: vec4<f32>,
+    // tips of the plugs; plugs[0].w: x of the ridge of a pent roof
     plugs: array<vec4<f32>, 4>,
 };
 
@@ -66,7 +67,8 @@ fn roof_z(c: Cyl, p: vec2<f32>) -> f32 {
         return sqrt(max(rb * rb - dot(p, p), 0.0));
     }
     if (c.dims.w > 0.5) {
-        return max(rb - abs(p.x), 0.0) / rb * c.dims.z;
+        let ridge = c.plugs[0].w;
+        return max(min((rb + p.x) / (rb + ridge), (rb - p.x) / (rb - ridge)), 0.0) * c.dims.z;
     }
     return 0.0;
 }

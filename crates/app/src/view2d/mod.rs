@@ -139,7 +139,7 @@ mod tests {
 
     #[test]
     fn smoke_all_roofs_and_counts() {
-        for roof in [RoofGeom::Flat, RoofGeom::PentRoof(0.3), RoofGeom::Hemispherical] {
+        for roof in [RoofGeom::Flat, RoofGeom::PentRoof(0.3, 0.3), RoofGeom::PentRoof(0.2, 0.4), RoofGeom::Hemispherical] {
             for (v, p) in [(1, 1), (2, 2), (3, 4), (5, 3)] {
                 run_all(&geometry(roof, v, p), &snapshot(-5.0, true));
             }
@@ -154,7 +154,7 @@ mod tests {
         g.links.clear();
         g.volumes.clear();
         run_all(&g, &EngineSnapshot::default());
-        let mut g = geometry(RoofGeom::PentRoof(f64::NAN), 1, 1);
+        let mut g = geometry(RoofGeom::PentRoof(f64::NAN, f64::NAN), 1, 1);
         g.bore = f64::NAN;
         g.stroke = 0.0;
         let mut s = snapshot(f64::NAN, true);

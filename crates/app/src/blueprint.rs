@@ -352,7 +352,7 @@ pub fn sheet(ui: &mut egui::Ui, cfg: &EngineConfig, group: &str, hl: Option<High
         "Architecture" => ([-215.0, 228.0, -132.0, 130.0], architecture),
         "Calculateur" => ([-212.0, 212.0, -134.0, 100.0], control_unit),
         "Géométrie" => (geometry_bounds(cfg), geometry),
-        "Distribution" => (two_panel_bounds(cfg), distribution),
+        "Distribution" => (distribution_bounds(cfg), distribution),
         "Allumage" => (ignition_bounds(cfg), ignition),
         "Carburant" if cfg.fuel_system.delivers() => ([-200.0, 200.0, -326.0, 128.0], fuel_sheet),
         "Carburant" => ([-200.0, 200.0, -108.0, 128.0], intake),
@@ -794,10 +794,59 @@ fn geometry(sh: &Sheet) {
 // ---------------------------------------------------------------------------------------------
 // Distribution: head layout from above (left) and valve lift curves over the cycle (right).
 
-fn two_panel_bounds(cfg: &EngineConfig) -> [f32; 4] {
+fn distribution_bounds(cfg: &EngineConfig) -> [f32; 4] {
     let b = cfg.kin.bore.si() as f32 * 1e3;
     let w = b * 1.3;
-    [-w - 10.0, w * 2.4, -w * 0.75, w * 0.85]
+    // Room for the section of the head under its top view.
+    let low = if cfg.chamber.pent().is_some() { SECTION_DECK * b - 0.24 * b } else { -w * 0.75 };
+    [-w - 10.0, w * 2.4, low, w * 0.85]
+}
+
+/// Height of the deck plane in the section of the head, over the bore.
+const SECTION_DECK: f32 = -1.95;
+
+/// Section of a pent-roof head: roof and valves at their angle. The tip of a stem is dragged around
+/// its seat.
+fn head_section(sh: &Sheet) {
+    let Some(p) = sh.cfg.chamber.pent() else { return };
+    let b = sh.cfg.kin.bore.si() as f32 * 1e3;
+    let deck = SECTION_DECK * b;
+    let roof = |x: f32| deck + p.height(x as f64 * 1e-3) as f32 * 1e3;
+    let ridge = p.ridge() as f32 * 1e3;
+    let both: &[&str] = &["valves.intake_angle", "valves.exhaust_angle"];
+    let h = b / 2.0;
+    // Chamber, deck plane and cylinder axis.
+    sh.fill(&[[-h, deck], [ridge, roof(ridge)], [h, deck]], both, 0.08);
+    sh.poly(&[[-h - 0.12 * b, deck], [-h, deck]], false, &[]);
+    sh.poly(&[[h, deck], [h + 0.12 * b, deck]], false, &[]);
+    sh.dashed([-h, deck], [h, deck], &[]);
+    sh.dashed([0.0, deck - 0.05 * b], [0.0, deck + 0.92 * b], &[]);
+    let mut included = 0.0;
+    for (kind, id, name, sgn) in [(ValveKind::Intake, "valves.intake_angle", t!("adm.", "int."), -1.0f32), (ValveKind::Exhaust, "valves.exhaust_angle", t!("éch.", "exh."), 1.0)] {
+        let ids: &[&str] = &[id];
+        sh.poly(&[[sgn * h, deck], [ridge, roof(ridge)]], false, ids);
+        let mean = |f: &dyn Fn(&sim_core::flow::valve::Valve) -> f64| {
+            let v: Vec<f64> = sh.cfg.layout.valves.iter().filter(|v| v.kind == kind).map(f).collect();
+            (v.iter().sum::<f64>() / v.len().max(1) as f64) as f32 * 1e3
+        };
+        let (x, r, rs) = (mean(&|v| v.x.si()), 0.5 * mean(&|v| v.head_diameter.si()), 0.5 * mean(&|v| v.stem_diameter.si()));
+        let y = roof(x);
+        let a = sh.num(id) as f32;
+        included += a.to_degrees();
+        // Valve frame: `u` along the stem, `w` along the face of the roof.
+        let (u, w) = ([sgn * a.sin(), a.cos()], [a.cos(), -sgn * a.sin()]);
+        let at = |along: f32, across: f32| [x + u[0] * along + w[0] * across, y + u[1] * along + w[1] * across];
+        let len = 0.66 * b;
+        sh.poly(&[at(0.0, -r), at(0.0, r), at(0.03 * b, r), at(0.13 * b, rs), at(len, rs), at(len, -rs), at(0.13 * b, -rs), at(0.03 * b, -r)], true, ids);
+        // Angle between the stem and a parallel to the cylinder axis.
+        sh.dashed([x, y], [x, y + 0.62 * b], ids);
+        sh.arc(x, y, 0.55 * b, FRAC_PI_2, FRAC_PI_2 - sgn * a, ids);
+        let tip = at(len, 0.0);
+        let align = if sgn < 0.0 { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER };
+        sh.text(tip[0] + sgn * 0.09 * b, tip[1], align, format!("{name} {}", sh.val(id)), ids, 11.0);
+        sh.handle(tip[0], tip[1], id, move |px, py| (sgn * (px - x)).atan2((py - y).max(1e-3)) as f64);
+    }
+    sh.text(0.0, deck - 0.08 * b, Align2::CENTER_TOP, tf!("coupe de la culasse · angle inclus {included:.1}°", "section of the head · included angle {included:.1}°"), both, 11.0);
 }
 
 /// Head seen from above: bore circle, valves and plugs. `ids_of` gives the zone of each valve kind.
@@ -844,6 +893,7 @@ fn distribution(sh: &Sheet) {
     sh.text(0.0, b * 0.76, Align2::CENTER_BOTTOM, t!("culasse vue de dessus", "cylinder head from above"), &[], 11.0);
     sh.text(0.0, b * 0.69, Align2::CENTER_BOTTOM, tf!("adm. {} × Ø {}", "int. {} × Ø {}", sh.val("valves.n_intake"), sh.val("valves.intake_diameter")), &["valves.n_intake", "valves.intake_diameter"], 11.0);
     sh.text(0.0, b * 0.62, Align2::CENTER_BOTTOM, tf!("éch. {} × Ø {}", "exh. {} × Ø {}", sh.val("valves.n_exhaust"), sh.val("valves.exhaust_diameter")), &["valves.n_exhaust", "valves.exhaust_diameter"], 11.0);
+    head_section(sh);
     // Lift diagram.
     let (x0, x1) = (b * 0.95, b * 3.05);
     let (y0, y1) = (-b * 0.55, b * 0.6);
@@ -2233,6 +2283,8 @@ mod tests {
             ("Géométrie", "geometry.rod_length", vec2(0.0, -8.0)),
             ("Distribution", "valves.intake_max_lift", vec2(0.0, 12.0)),
             ("Distribution", "valves.exhaust_duration", vec2(9.0, 0.0)),
+            ("Distribution", "valves.intake_angle", vec2(6.0, 0.0)),
+            ("Distribution", "valves.exhaust_angle", vec2(-6.0, 0.0)),
             ("Allumage", "ignition.advance", vec2(-12.0, 4.0)),
             ("Allumage", "ignition.rev_limit", vec2(20.0, -20.0)),
             ("Carburant", "mixture.phi", vec2(15.0, 0.0)),

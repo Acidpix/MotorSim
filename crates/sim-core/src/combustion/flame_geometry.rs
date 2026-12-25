@@ -567,7 +567,7 @@ mod tests {
     fn domed_piston_full_flame_covers_chamber_and_wets_everything() {
         // 97 mm bore, 18° pent roof, 11.5 mm dome (450 cc single, CR ≈ 13): the sampled volume and
         // wall areas must match the exact dome geometry of `Chamber`.
-        for roof in [RoofShape::PentRoof { roof_angle: Angle::from_deg(18.0) }, RoofShape::Hemispherical] {
+        for roof in [RoofShape::pent(Angle::from_deg(18.0)), RoofShape::Hemispherical] {
             let ch = Chamber { bore: Length::from_mm(97.0), roof, crown: PistonCrown::Dome { height: Length::from_mm(11.5) } };
             let plug = ch.plug_point(0.0, 0.0, 0.002);
             let gap = 0.002;
@@ -588,7 +588,7 @@ mod tests {
     fn pent_roof_compute_runs_and_is_monotonic() {
         let ch = Chamber {
             bore: Length::new(BORE),
-            roof: RoofShape::PentRoof { roof_angle: Angle::from_deg(15.0) },
+            roof: RoofShape::pent(Angle::from_deg(15.0)),
             crown: PistonCrown::Flat,
         };
         let plug = ch.plug_point(0.0, 0.0, 0.0);
@@ -616,7 +616,7 @@ mod timing {
     fn table_64x32_is_fast_in_release() {
         let ch = Chamber {
             bore: Length::new(0.086),
-            roof: RoofShape::PentRoof { roof_angle: Angle::from_deg(15.0) },
+            roof: RoofShape::pent(Angle::from_deg(15.0)),
             crown: PistonCrown::Bowl { diameter: Length::new(0.05), depth: Length::new(0.008) },
         };
         let plugs = [ch.plug_point(-0.012, 0.0, 0.0), ch.plug_point(0.012, 0.0, 0.0)];
