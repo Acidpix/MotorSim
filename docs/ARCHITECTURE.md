@@ -3055,8 +3055,8 @@ origine de chaque valeur : dossier `validation/`.
 - À partir de 5 bar, la consommation est juste à 3 % près. Au-dessus de 3200 tr/min, le débit d'air l'est aussi (3,1 %).
 - **Débit d'air** à pleine charge : −14 % vers 2000 tr/min, +10 à +13 % vers 2500 à 3000. C'est l'accord des ondes ; les
   longueurs d'admission et d'échappement de ce moteur ne sont pas publiées, elles sont estimées.
-- **Faible charge** : le moteur simulé rend trop peu. L'écart est de 0,4 bar de PME, qui pèse lourd sur 2 bar. Les pertes aux
-  parois simulées y dépassent un tiers du carburant ; la loi de Woschni n'a pas été ajustée.
+- **Faible charge** : le moteur simulé rend trop peu. L'écart suit le croisement des soupapes, pas la charge : presque nul
+  sans croisement, même à 2 bar, il atteint 50 % quand il reste 20 à 27 % de gaz brûlés, avec 15 à 20 % d'air en moins.
 - **Température d'échappement** : une centaine de degrés de trop. Une partie vient du thermocouple (rayonnement et
   conduction vers le conduit), non corrigé ici ; le reste n'est pas expliqué.
 - **Cliquetis** : Douaud et Eyzat en prédisent à pleine charge aux avances réelles, donc trop tôt pour ce moteur.

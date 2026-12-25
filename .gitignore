@@ -4,5 +4,6 @@
 *.wav
 *.csv
 !presets/**/*.csv
+!validation/**/*.csv
 .claude/settings.local.json
 /.claude/
