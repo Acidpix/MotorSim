@@ -62,9 +62,11 @@ struct Params {
     envp: vec4<f32>,
     // per motion slice: TLAS root
     slices: array<vec4<u32>, 16>,
-    // bottom colour, 1: replaces the environment; top colour, blur of the environment
+    // bottom colour, mode (0: the environment); top colour, blur of the environment
     bg0: vec4<f32>,
     bg1: vec4<f32>,
+    // place, gain and mip level of a decor or picture (backdrop.wgsl)
+    bg2: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -286,8 +288,8 @@ struct Guide {
 var<private> guide_on: bool;
 var<private> guide: Guide;
 
-// Radiance along a camera ray; `jy`: height on the screen, for a gradient background.
-fn path(ro0: vec3<f32>, rd0: vec3<f32>, jy: f32, slice: u32) -> vec3<f32> {
+// Radiance along a camera ray; `ndc`: place on the screen, for a background fixed to it.
+fn path(ro0: vec3<f32>, rd0: vec3<f32>, ndc: vec2<f32>, slice: u32) -> vec3<f32> {
     var ro = ro0;
     var rd = rd0;
     var radiance = vec3<f32>(0.0);
@@ -316,7 +318,7 @@ fn path(ro0: vec3<f32>, rd0: vec3<f32>, jy: f32, slice: u32) -> vec3<f32> {
         }
         if (h.inst == NONE) {
             if (direct && P.bg0.w > 0.5) {
-                radiance += thr * mix(P.bg0.rgb, P.bg1.rgb, 0.5 * (jy + 1.0));
+                radiance += thr * backdrop(rd, ndc, P.bg0, P.bg1, P.bg2);
                 break;
             }
             if (direct && P.bg1.w > 0.0) {
@@ -519,7 +521,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         rd = normalize(focus - ro);
     }
 
-    let radiance = path(ro, rd, jy, slice);
+    let radiance = path(ro, rd, vec2<f32>(jx, jy), slice);
     var acc = vec4<f32>(radiance, 1.0);
     if (P.info.z > 0u) {
         acc += accum[idx];

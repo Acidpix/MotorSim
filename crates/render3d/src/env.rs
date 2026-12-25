@@ -257,6 +257,34 @@ impl EnvMap {
         Ok(EnvMap::from_image(&img, scale))
     }
 
+    /// The same environment as a backdrop: exposed for itself at `ev100`, 1 being the display white.
+    pub fn as_backdrop(&self, ev100: f32) -> EnvMap {
+        let k = exposure_scale(ev100);
+        EnvMap { width: self.width, height: self.height, texels: self.texels.iter().map(|c| c.map(|v| v * k)).collect() }
+    }
+
+    /// Loads a picture (PNG, JPEG, WebP, BMP) as a backdrop: shown on the screen as it is, in spite of
+    /// the tone mapping. Turned as its EXIF data say, reduced to at most 2560 pixels.
+    pub fn picture(path: &Path) -> Result<EnvMap, String> {
+        use image::ImageDecoder;
+        let read = || -> image::ImageResult<image::DynamicImage> {
+            let mut d = image::ImageReader::open(path)?.with_guessed_format()?.into_decoder()?;
+            let turn = d.orientation()?;
+            let mut img = image::DynamicImage::from_decoder(d)?;
+            img.apply_orientation(turn);
+            Ok(img)
+        };
+        let mut img = read().map_err(|e| format!("{}: {e}", path.display()))?;
+        if img.width() > 2560 || img.height() > 2560 {
+            img = img.resize(2560, 2560, image::imageops::FilterType::Triangle);
+        }
+        let rgba = img.to_rgba8();
+        let linear: Vec<f32> = (0..=255).map(|v| srgb_to_linear(v as f32 / 255.0)).collect();
+        // Transparent pixels over black.
+        let texels = rgba.pixels().map(|p| exposed_value([p[0], p[1], p[2]].map(|v| linear[v as usize] * p[3] as f32 / 255.0))).collect();
+        Ok(EnvMap { width: rgba.width(), height: rgba.height(), texels })
+    }
+
     fn from_image(img: &image::DynamicImage, scale: f32) -> EnvMap {
         let rgb = img.to_rgb32f();
         let (w, h) = rgb.dimensions();
@@ -425,9 +453,48 @@ pub fn exposure_scale(ev100: f32) -> f32 {
     1.0 / (1.2 * 2f32.powf(ev100))
 }
 
+/// sRGB transfer function (IEC 61966-2-1), encoded to linear.
+fn srgb_to_linear(v: f32) -> f32 {
+    if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+}
+
+/// Exposed radiance that the tone mapping of the views (`tonemap.wgsl`) shows as the linear sRGB
+/// colour `c`: its inverse. Whites stop at 96 % (251 of 255), where the curve is still steep, and
+/// colours too saturated for it lose a little of their saturation.
+pub fn exposed_value(c: [f32; 3]) -> [f32; 3] {
+    use glam::{Mat3, Vec3};
+    let rows = |r: [[f32; 3]; 3]| Mat3::from_cols_array_2d(&r).transpose();
+    let into = rows([[0.59719, 0.35458, 0.04823], [0.07600, 0.90834, 0.01566], [0.02840, 0.13383, 0.83777]]);
+    let out = rows([[1.60475, -0.53108, -0.07367], [-0.10208, 1.10813, -0.00605], [-0.00327, -0.07276, 1.07602]]);
+    let b = out.inverse() * Vec3::from(c.map(|v| v.clamp(0.0, 0.96)));
+    // b = (a² + p a − q) / (r a² + s a + t), its positive root.
+    let a = b.to_array().map(|b| {
+        let (k2, k1, k0) = (1.0 - 0.983729 * b, 0.0245786 - 0.432951 * b, -0.000090537 - 0.238081 * b);
+        ((k1 * k1 - 4.0 * k2 * k0).max(0.0).sqrt() - k1) / (2.0 * k2)
+    });
+    if c == [0.0; 3] { c } else { (into.inverse() * Vec3::from(a)).max(Vec3::ZERO).to_array() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A colour of the background goes through the tone mapping of the views and comes out as chosen.
+    #[test]
+    fn exposed_values_survive_the_tone_mapping() {
+        let aces = |c: [f32; 3]| {
+            let dot = |r: [f32; 3], c: [f32; 3]| r[0] * c[0] + r[1] * c[1] + r[2] * c[2];
+            let b = [[0.59719, 0.35458, 0.04823], [0.07600, 0.90834, 0.01566], [0.02840, 0.13383, 0.83777]].map(|r| { let a = dot(r, c); (a * (a + 0.0245786) - 0.000090537) / (a * (0.983729 * a + 0.432951) + 0.238081) });
+            [[1.60475, -0.53108, -0.07367], [-0.10208, 1.10813, -0.00605], [-0.00327, -0.07276, 1.07602]].map(|r| dot(r, b))
+        };
+        for c in [[0.0, 0.0, 0.0], [0.01, 0.012, 0.016], [0.18; 3], [0.6, 0.3, 0.2], [0.1, 0.3, 0.7], [0.96; 3]] {
+            let seen = aces(exposed_value(c));
+            for k in 0..3 {
+                assert!((seen[k] - c[k]).abs() < 2e-3, "{c:?} shown as {seen:?}");
+            }
+        }
+        assert!(exposed_value([1.0; 3])[0] < 10.0);
+    }
 
     #[test]
     fn overcast_sky_gives_the_cie_illuminance() {

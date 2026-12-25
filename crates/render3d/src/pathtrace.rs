@@ -51,7 +51,7 @@ struct Params {
     opts: [u32; 4],
     envp: [f32; 4],
     slices: [[u32; 4]; MAX_SLICES],
-    background: [[f32; 4]; 2],
+    background: [[f32; 4]; 3],
 }
 
 /// Path-tracing options.
@@ -101,6 +101,7 @@ pub struct PathTracer {
     n_slices: u32,
     plane: Option<[f32; 4]>,
     env: Option<(wgpu::Texture, wgpu::TextureView, wgpu::Buffer, [u32; 2], f32)>,
+    backdrop: crate::gpu::EnvTexture,
     targets: Option<Targets>,
     samples: u32,
 }
@@ -244,7 +245,7 @@ impl PathTracer {
     pub fn with_backend(gpu: &Gpu, hardware: bool) -> PathTracer {
         let hw = hardware && gpu.ray_query;
         let d = &gpu.device;
-        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("pathtrace"), source: wgpu::ShaderSource::Wgsl(if hw { concat!("enable wgpu_ray_query;\n", include_str!("shaders/gas.wgsl"), include_str!("shaders/pathtrace.wgsl"), include_str!("shaders/trace_hw.wgsl")) } else { concat!(include_str!("shaders/gas.wgsl"), include_str!("shaders/pathtrace.wgsl"), include_str!("shaders/trace_sw.wgsl")) }.into()) });
+        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("pathtrace"), source: wgpu::ShaderSource::Wgsl(if hw { concat!("enable wgpu_ray_query;\n", include_str!("shaders/gas.wgsl"), include_str!("shaders/backdrop.wgsl"), include_str!("shaders/pathtrace.wgsl"), include_str!("shaders/trace_hw.wgsl")) } else { concat!(include_str!("shaders/gas.wgsl"), include_str!("shaders/backdrop.wgsl"), include_str!("shaders/pathtrace.wgsl"), include_str!("shaders/trace_sw.wgsl")) }.into()) });
         let storage = |binding: u32, read_only: bool| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -276,6 +277,13 @@ impl PathTracer {
                     count: None,
                 },
                 storage(10, true),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 13,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry { binding: 14, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
                 wgpu::BindGroupLayoutEntry {
                     binding: 11,
                     visibility: wgpu::ShaderStages::COMPUTE,
@@ -320,6 +328,7 @@ impl PathTracer {
             n_slices: 0,
             plane: None,
             env: None,
+            backdrop: crate::gpu::EnvTexture::black(gpu),
             targets: None,
             samples: 0,
         }
@@ -431,6 +440,13 @@ impl PathTracer {
         self.samples = 0;
     }
 
+    /// Sets the decor or picture shown by [`crate::Background::Decor`] and
+    /// [`crate::Background::Picture`].
+    pub fn set_backdrop(&mut self, backdrop: crate::gpu::EnvTexture) {
+        self.backdrop = backdrop;
+        self.samples = 0;
+    }
+
     /// Sets the scene: one frame per motion-blur pose (all with the same instances in the same
     /// order, at successive instants of the shutter interval). Restarts the accumulation.
     pub fn set_frames(&mut self, gpu: &Gpu, frames: &[Frame]) {
@@ -453,7 +469,8 @@ impl PathTracer {
                         hw.push(wgpu::TlasInstance::new(blas, std::array::from_fn(|k| t[k]), (all_insts.len() + items.len()) as u32, mask));
                     }
                     if k == 0 {
-                        placed.push((i.mesh, i.transform));
+                        // The poses of a spring are one object that moves.
+                        placed.push((f.pose_sets.iter().find(|s| s.contains(&i.mesh)).map_or(i.mesh, |s| s.start), i.transform));
                     }
                     items.push((p, world_box(&m.bounds, i.transform)));
                 }
@@ -529,7 +546,7 @@ impl PathTracer {
     /// Pipeline of the real-time entry and the layout of its second group (hardware rays only).
     pub(crate) fn realtime_pipeline(&self, gpu: &Gpu) -> (wgpu::ComputePipeline, wgpu::BindGroupLayout) {
         let d = &gpu.device;
-        let src = concat!("enable wgpu_ray_query;\n", include_str!("shaders/gas.wgsl"), include_str!("shaders/pathtrace.wgsl"), include_str!("shaders/trace_hw.wgsl"), include_str!("shaders/realtime.wgsl"));
+        let src = concat!("enable wgpu_ray_query;\n", include_str!("shaders/gas.wgsl"), include_str!("shaders/backdrop.wgsl"), include_str!("shaders/pathtrace.wgsl"), include_str!("shaders/trace_hw.wgsl"), include_str!("shaders/realtime.wgsl"));
         let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("realtime"), source: wgpu::ShaderSource::Wgsl(src.into()) });
         let buffer = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None }, count: None };
         let mut entries = vec![buffer(0, wgpu::BufferBindingType::Uniform), buffer(1, wgpu::BufferBindingType::Storage { read_only: true })];
@@ -606,6 +623,8 @@ impl PathTracer {
                 let mut e: Vec<wgpu::BindGroupEntry> = buffers.into_iter().map(|(binding, b)| wgpu::BindGroupEntry { binding, resource: b.as_entire_binding() }).collect();
                 e.push(wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(env_view) });
                 e.push(wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(radiance) });
+                e.push(wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(&self.backdrop.view) });
+                e.push(wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::Sampler(&self.backdrop.sampler) });
                 if self.hw {
                     e.push(wgpu::BindGroupEntry { binding: 12, resource: self.hw_tlas[k].0.as_binding() });
                 } else {
@@ -633,7 +652,7 @@ impl PathTracer {
                 opts: [settings.max_bounces.clamp(1, 64), self.plane.is_some() as u32, env_size[0], env_size[1]],
                 envp: [settings.render.env_intensity, settings.render.env_yaw, *mean, 0.0],
                 slices: self.slices,
-                background: settings.render.background.uniform(settings.render.ev100, settings.render.background_blur),
+                background: settings.render.background_uniform(size, camera.vfov(), self.backdrop.size()),
             };
             gpu.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&p));
     }

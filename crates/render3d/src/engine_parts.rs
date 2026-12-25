@@ -12,7 +12,7 @@ use crate::scene::{Dims, bank_frame};
 use crate::sdf::{Cavity, Prim, Solid};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use sim_core::engine::snapshot::{EngineGeometry, RoofGeom, ValveGeom};
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 /// Valve train of one side (intake or exhaust) of a head, in the bank frame of cylinder 0 of the
 /// crankshaft (x lateral, z along the bores).
@@ -1171,27 +1171,120 @@ pub fn lobe(rest: Vec2, roller: f32, curve: &[f64], w: f32) -> Mesh {
     bevelled(&outline, -0.5 * w, 0.5 * w, 0.06 * w)
 }
 
-/// Compression spring of mean coil radius `r` and wire radius `wire`, from z = 0 to `height`, with
-/// closed ends.
-pub fn spring(r: f32, wire: f32, height: f32) -> Mesh {
-    let per = 28;
-    // Active coils with a clear gap between them, and a dead one at each end.
-    let turns = (1.0 + (height - 4.0 * wire) / (3.0 * wire)).clamp(3.0, 8.0).floor() + 1.0;
-    let n = (turns * per as f32) as usize;
-    // Pitch of the dead coils: one wire diameter; the rest is shared by the active ones.
-    let dead = 2.0 * wire;
-    let pitch = (height - 2.0 * wire - 2.0 * dead) / (turns - 2.0);
-    let rise = |t: f32| if t < 1.0 { dead * t } else if t > turns - 1.0 { dead + pitch * (turns - 2.0) + dead * (t - turns + 1.0) } else { dead + pitch * (t - 1.0) };
-    let path: Vec<Vec3> = (0..=n)
-        .map(|i| {
+/// Valve spring: a coil of round wire with closed ends ground flat **[S]** (proportions; the simulation
+/// only knows the lift).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spring {
+    /// Mean radius of the coil, m.
+    pub r: f32,
+    /// Radius of the wire, m.
+    pub wire: f32,
+    /// Number of turns, the two dead ones included.
+    pub turns: f32,
+}
+
+/// Thickness of the cup the spring stands on, over the valve head diameter.
+const CUP: f32 = 0.022;
+
+impl Spring {
+    /// Spring of a valve of head diameter `dh`, `height` long when it is closed, whose coils stay
+    /// apart at the largest lift.
+    pub fn new(dh: f32, height: f32, lift: f32) -> Spring {
+        let wire = 0.042 * dh;
+        // Coil-bound height: (2 turns − 1) wire radii, the ends being ground.
+        let room = (height - lift - 0.04 * dh).max(0.2 * height);
+        let turns = (((room / wire + 1.0) * 0.5 * 4.0).floor() / 4.0).clamp(4.5, 7.0);
+        Spring { r: 0.305 * dh, wire: wire.min(room / (2.0 * turns - 1.0)), turns }
+    }
+
+    /// The spring pressed to `height`, from z = 0. Only the active turns close up: the wire stays
+    /// round and the dead coils keep their shape.
+    pub fn mesh(&self, height: f32) -> Mesh {
+        const ARC: usize = 16;
+        let Spring { r, wire: w, turns } = *self;
+        let n = (turns * 40.0).ceil() as usize;
+        // Dead coils: turns that touch, the tip ground to a quarter of the wire over three
+        // quarters of a turn.
+        let pitch = (height - 3.0 * w) / (turns - 2.0);
+        let low = |t: f32| w * (2.0 * t - 0.5);
+        let rise = |t: f32| if t < 1.0 { low(t) } else if t > turns - 1.0 { height - low(turns - t) } else { low(1.0) + pitch * (t - 1.0) };
+        let z = |t: f32| [-0.15, -0.05, 0.05, 0.15].map(|e| rise(t + e)).iter().sum::<f32>() / 4.0;
+        let mut m = Mesh::default();
+        let row = (ARC + 3) as u32;
+        let mut cut = vec![false; n + 1];
+        for (i, cut) in cut.iter_mut().enumerate() {
             let t = turns * i as f32 / n as f32;
-            // Rounded change of pitch.
-            let z = [-0.12, -0.04, 0.04, 0.12].map(|e| rise((t + e).clamp(0.0, turns))).iter().sum::<f32>() / 4.0;
-            (Vec2::from_angle(TAU * t) * r).extend(z + wire)
-        })
-        .collect();
-    // Ends ground flat: drawn as rounded tips.
-    Mesh::sweep(&path, |i| wire * [0.0, 0.7, 0.93].get(i.min(n - i)).copied().unwrap_or(1.0), 14)
+            let out = Vec2::from_angle(TAU * t).extend(0.0);
+            let c = out * r + Vec3::Z * z(t);
+            let along = (Vec3::Z.cross(out) * TAU * r + Vec3::Z * (z(t + 0.01) - z(t - 0.01)) / 0.02).normalize();
+            let down = along.cross(out);
+            // Section of the wire: the arc left by the ground plane, then its chord.
+            let q = (w * -down.z).max(1e-9);
+            let (kb, kt) = ((c.z / q).clamp(-1.0, 1.0).asin(), ((height - c.z) / q).clamp(-1.0, 1.0).asin());
+            // Start of the arc: opposite sides at both ends, turned slowly in between.
+            let f = ((t - 1.0) / (turns - 2.0)).clamp(0.0, 1.0);
+            let start = (PI - kb) * (1.0 - f) - kt * f;
+            let span = PI + 2.0 * if f < 0.5 { kb } else { kt };
+            *cut = span < TAU - 1e-3;
+            let at = |a: f32| out * a.cos() + down * a.sin();
+            for k in 0..=ARC {
+                let d = at(start + span * k as f32 / ARC as f32);
+                m.vertex(c + d * w, d);
+            }
+            let flat = if f < 0.5 { -Vec3::Z } else { Vec3::Z };
+            m.vertex(c + at(start + span) * w, flat);
+            m.vertex(c + at(start) * w, flat);
+        }
+        for i in 0..n {
+            let (a, b) = (i as u32 * row, (i + 1) as u32 * row);
+            for k in 0..ARC as u32 {
+                m.quad(a + k, a + k + 1, b + k + 1, b + k);
+            }
+            if cut[i] || cut[i + 1] {
+                let k = ARC as u32 + 1;
+                m.quad(a + k, a + k + 1, b + k + 1, b + k);
+            }
+        }
+        // Sheared ends of the wire.
+        for (i, last) in [(0, false), (n, true)] {
+            let base = i * row as usize;
+            let ring: Vec<Vec3> = m.positions[base..=base + ARC].to_vec();
+            let c = ring.iter().copied().sum::<Vec3>() / ring.len() as f32;
+            let mut nn = (ring[0] - c).cross(ring[ARC / 3] - c).normalize_or(Vec3::Y);
+            if !last {
+                nn = -nn;
+            }
+            let o = m.vertex(c, nn);
+            let ids: Vec<u32> = ring.iter().map(|&p| m.vertex(p, nn)).collect();
+            for k in 0..ids.len() {
+                let (a, b) = (ids[k], ids[(k + 1) % ids.len()]);
+                if last { m.tri(o, a, b) } else { m.tri(o, b, a) }
+            }
+        }
+        m
+    }
+}
+
+/// What a valve spring stands on (local: spring pocket at z = 0): the steel cup that centres it, with
+/// the garter spring of the stem seal, and the rubber of that seal. `rs`: radius of the stem.
+pub fn spring_cup(dh: f32, rs: f32) -> (Mesh, Mesh) {
+    let (t, bore) = (CUP * dh, rs + 0.0018);
+    let (rim, c) = (0.385 * dh, 0.25 * CUP * dh);
+    let mut steel = Mesh::lathe(&[(bore, 0.0002), (rim - c, 0.0002), (rim, 0.0002 + c), (rim, 0.075 * dh), (rim - c, 0.08 * dh), (rim - 0.6 * t, 0.075 * dh), (rim - t, t + c), (rim - 1.3 * t, t), (bore, t), (bore, 0.0002)], 64);
+    // Lip seal pressed on the guide, closed on the stem above it.
+    let (ro, h) = ((rs + 0.0034).min(0.24 * dh), 0.27 * dh);
+    let (foot, neck) = (t + 0.0002, 0.17 * dh);
+    let rubber = Mesh::lathe(&[(bore, foot), (ro, foot), (ro, neck), (0.45 * ro + 0.55 * rs, neck + 0.025 * dh), (0.45 * ro + 0.55 * rs, neck + 0.05 * dh), (0.75 * ro + 0.25 * rs, neck + 0.075 * dh), (0.7 * ro + 0.3 * rs, h), (rs + 0.0002, h), (rs + 0.0002, neck), (bore, neck - 0.01 * dh), (bore, foot)], 40);
+    let g = 0.013 * dh;
+    let rg = 0.45 * ro + 0.55 * rs + 0.8 * g;
+    let ring: Vec<(f32, f32)> = (0..=10).map(|k| { let a = TAU * k as f32 / 10.0; (rg + g * a.cos(), neck + 0.0375 * dh + g * a.sin()) }).collect();
+    steel.append(&Mesh::lathe_smooth(&ring, 40));
+    (steel, rubber)
+}
+
+/// Height of the spring of a valve whose place is `length` tall: what the cup leaves.
+pub fn spring_height(dh: f32, length: f32) -> f32 {
+    length - CUP * dh - 0.0002
 }
 
 /// Valve with its retainer and roller tappet (local: face at z = 0, stem along +z, camshaft
@@ -1240,4 +1333,32 @@ pub fn cam_pose(at: Vec3, dir: Vec2, angle: f32) -> Mat4 {
     let x = Vec3::new(u.x, 0.0, u.y);
     let z = -Vec3::Y;
     Mat4::from_cols(x.extend(0.0), z.cross(x).extend(0.0), z.extend(0.0), at.extend(1.0))
+}
+
+#[cfg(test)]
+mod spring_tests {
+    use super::*;
+
+    /// The wire of a valve spring stays round when it is pressed, its coils apart, its ends flat on
+    /// their seats.
+    #[test]
+    fn a_pressed_spring_keeps_its_wire() {
+        for (dh, height, lift) in [(0.033, 0.0273, 0.0095), (0.040, 0.033, 0.012), (0.018, 0.0147, 0.006)] {
+            let s = Spring::new(dh, height, lift);
+            let volume = |m: &Mesh| m.indices.chunks(3).map(|t| { let [a, b, c] = [t[0], t[1], t[2]].map(|i| m.positions[i as usize]); a.dot(b.cross(c)) }).sum::<f32>() / 6.0;
+            let (open, pressed) = (s.mesh(height), s.mesh(height - lift));
+            for (m, h) in [(&open, height), (&pressed, height - lift)] {
+                let (lo, hi) = m.bounds();
+                assert!(lo.z.abs() < 1e-6 && (hi.z - h).abs() < 1e-6, "{lo} {hi} {h}");
+                // Flat ends: a good part of a turn lies in each seat plane.
+                let flat = |z: f32| m.positions.iter().zip(&m.normals).filter(|(p, n)| (p.z - z).abs() < 1e-7 && n.z.abs() > 0.999).count();
+                assert!(flat(0.0) > 50 && flat(h) > 50, "{} {}", flat(0.0), flat(h));
+                assert!(m.indices.chunks(3).all(|t| t.iter().all(|&i| m.normals[i as usize].is_finite())));
+            }
+            let (a, b) = (volume(&open), volume(&pressed));
+            let wire = PI * s.wire * s.wire * TAU * s.r * s.turns;
+            assert!((a / b - 1.0).abs() < 0.03 && a < wire && a > 0.8 * wire, "{a:e} {b:e} {wire:e}");
+            assert!((height - lift - 3.0 * s.wire) / (s.turns - 2.0) > 2.0 * s.wire, "coils bind: {s:?}");
+        }
+    }
 }
