@@ -1300,12 +1300,20 @@ impl App {
         );
         section(ui, t!("Gâchette de la manette", "Gamepad trigger"));
         egui::ComboBox::from_label(t!("axe", "axis"))
-            .selected_text(b.pad_axis.clone())
+            .selected_text(pad_axis_label(&b.pad_axis))
             .show_ui(ui, |ui| {
                 for ax in ["RightZ", "LeftZ", "RightStickY", "LeftStickY"] {
-                    ui.selectable_value(&mut b.pad_axis, ax.to_string(), ax);
+                    ui.selectable_value(&mut b.pad_axis, ax.to_string(), pad_axis_label(ax));
                 }
             });
+        if pad.is_some() {
+            let raw = self.input.pad_raw;
+            ui.add(
+                egui::ProgressBar::new(raw.clamp(0.0, 1.0) as f32)
+                    .desired_width(200.0)
+                    .text(tf!("position lue : {} %", "position read: {} %", fig(raw * 100.0, 3, 0))),
+            );
+        }
         ui.add(egui::Slider::new(&mut b.dead_zone, 0.0..=0.4).text(t!("zone morte", "dead zone")));
         ui.add(egui::Slider::new(&mut b.curve, 0.3..=4.0).text(t!("courbe (exposant)", "curve (exponent)")));
         ui.horizontal(|ui| {
@@ -1322,6 +1330,16 @@ impl App {
             }
         });
         let _ = PAD_HINT;
+    }
+}
+
+/// Label of a throttle axis (gilrs axis name).
+fn pad_axis_label(axis: &str) -> &'static str {
+    match axis {
+        "LeftZ" => t!("gâchette gauche", "left trigger"),
+        "LeftStickY" => t!("stick gauche (vers le haut)", "left stick (up)"),
+        "RightStickY" => t!("stick droit (vers le haut)", "right stick (up)"),
+        _ => t!("gâchette droite", "right trigger"),
     }
 }
 

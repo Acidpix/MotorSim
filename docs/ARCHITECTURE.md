@@ -2019,7 +2019,9 @@ ces conduits feraient des sous-pas avec des faces de jonction figées.
   « . » pas de 1°, N un cycle, Origine début de cycle, M coupure. Montée et descente du papillon en %/s,
   retour automatique optionnel au relâchement.
 - Manette (`gilrs`) : gâchette droite analogique pour le papillon, avec zone morte et courbe de réponse
-  (exposant) ; boutons assignables (A démarreur, Y contact, Start pause, B un cycle par défaut).
+  (exposant) ; boutons assignables (A démarreur, Y contact, Start pause, B un cycle par défaut). Axe au choix :
+  gâchettes, ou sticks poussés vers le haut. Le papillon suit l'axe et se referme au relâchement ; au repos, le
+  curseur et le clavier gardent la main. Avec plusieurs manettes, la dernière utilisée commande.
 - Panneau « Commandes » : assignation « appuyez sur une touche » ; profil sauvegardé dans `controls.toml`.
 - Les touches sont ignorées pendant la saisie dans un champ de texte.
 

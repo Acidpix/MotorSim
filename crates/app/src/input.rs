@@ -197,9 +197,10 @@ impl Bindings {
         self.keys.get(&a).and_then(|n| Key::from_name(n))
     }
 
-    /// Trigger value (0..1) shaped by the dead zone and the response curve.
+    /// Axis value (0..1) shaped by the dead zone and the response curve; a stick pulled down (negative)
+    /// does not open the throttle.
     pub fn shape_trigger(&self, raw: f64) -> f64 {
-        let x = ((raw.abs() - self.dead_zone) / (1.0 - self.dead_zone).max(1e-6)).clamp(0.0, 1.0);
+        let x = ((raw - self.dead_zone) / (1.0 - self.dead_zone).max(1e-6)).clamp(0.0, 1.0);
         x.powf(self.curve.max(0.1))
     }
 }
@@ -224,8 +225,44 @@ pub struct InputState {
     gilrs: Option<gilrs::Gilrs>,
     /// Name of the connected gamepad, if any.
     pub pad_name: Option<String>,
+    /// Raw position of the throttle axis (0 at rest, 1 fully pressed or pushed up).
+    pub pad_raw: f64,
+    /// Pad last used, when several are connected.
+    active_pad: Option<gilrs::GamepadId>,
+    /// The pad axis currently holds the throttle open.
+    pad_driving: bool,
     starter_held: bool,
     pad_buttons: Vec<String>,
+}
+
+/// Position of the throttle axis `name` of a pad.
+fn read_pad_axis(pad: &gilrs::Gamepad<'_>, name: &str) -> f64 {
+    use gilrs::{Axis, Button};
+    // Most pads (all XInput ones) report the triggers as button values instead of axes.
+    let (axis, button) = match name {
+        "LeftZ" => (Axis::LeftZ, Some(Button::LeftTrigger2)),
+        "LeftStickY" => (Axis::LeftStickY, None),
+        "RightStickY" => (Axis::RightStickY, None),
+        _ => (Axis::RightZ, Some(Button::RightTrigger2)),
+    };
+    button
+        .and_then(|b| pad.button_data(b).map(|d| d.value()))
+        .or_else(|| pad.axis_data(axis).map(|d| d.value()))
+        .unwrap_or(0.0) as f64
+}
+
+/// Throttle after the pad axis (`v`, shaped, 0..1): the throttle follows the axis and closes when it
+/// is released; an axis at rest leaves the slider and the keyboard alone. A held opening key can
+/// only open further.
+fn pad_throttle(thr: f64, v: f64, driving: &mut bool, key_opening: bool) -> f64 {
+    let was_driving = std::mem::replace(driving, v > 0.0);
+    if key_opening {
+        thr.max(v)
+    } else if v > 0.0 || was_driving {
+        v
+    } else {
+        thr
+    }
 }
 
 impl InputState {
@@ -236,6 +273,9 @@ impl InputState {
             capture: None,
             gilrs: gilrs::Gilrs::new().ok(),
             pad_name: None,
+            pad_raw: 0.0,
+            active_pad: None,
+            pad_driving: false,
             starter_held: false,
             pad_buttons: Vec::new(),
         }
@@ -272,6 +312,7 @@ impl InputState {
         let typing = ctx.egui_wants_keyboard_input();
         let mut thr = throttle;
         let mut starter = self.starter_held;
+        let mut key_opening = false;
         if !typing && self.capture.is_none() {
             ctx.input(|i| {
                 let down = |a: Action| b.key(a).is_some_and(|k| i.key_down(k));
@@ -281,6 +322,7 @@ impl InputState {
                     down(Action::ThrottleDown),
                     down(Action::ThrottleFull),
                 );
+                key_opening = full || up;
                 if full {
                     thr = 1.0;
                 } else if up {
@@ -308,6 +350,17 @@ impl InputState {
         // Gamepad.
         if let Some(g) = &mut self.gilrs {
             while let Some(ev) = g.next_event() {
+                match ev.event {
+                    gilrs::EventType::ButtonPressed(..) => self.active_pad = Some(ev.id),
+                    // Large moves only: a drifting stick must not take over.
+                    gilrs::EventType::AxisChanged(_, v, _) | gilrs::EventType::ButtonChanged(_, v, _)
+                        if v.abs() > 0.5 =>
+                    {
+                        self.active_pad = Some(ev.id)
+                    }
+                    gilrs::EventType::Disconnected => self.pad_buttons.clear(),
+                    _ => {}
+                }
                 if let gilrs::EventType::ButtonPressed(btn, _) = ev.event {
                     let name = format!("{btn:?}");
                     if let Some((action, true)) = self.capture {
@@ -325,27 +378,15 @@ impl InputState {
                     self.pad_buttons.retain(|n| *n != name);
                 }
             }
-            if let Some((_, pad)) = g.gamepads().next() {
+            // The pad last used, else the first one connected.
+            let pad = self
+                .active_pad
+                .and_then(|id| g.connected_gamepad(id))
+                .or_else(|| g.gamepads().next().map(|(_, p)| p));
+            self.pad_raw = 0.0;
+            if let Some(pad) = pad {
                 self.pad_name = Some(pad.name().to_string());
-                let axis = match b.pad_axis.as_str() {
-                    "LeftZ" => gilrs::Axis::LeftZ,
-                    "LeftStickY" => gilrs::Axis::LeftStickY,
-                    "RightStickY" => gilrs::Axis::RightStickY,
-                    _ => gilrs::Axis::RightZ,
-                };
-                let raw = pad.axis_data(axis).map(|d| d.value() as f64).unwrap_or(0.0);
-                // Many pads report the trigger as a button value instead of an axis.
-                let raw = if raw.abs() < 1e-6 {
-                    pad.button_data(gilrs::Button::RightTrigger2)
-                        .map(|d| d.value() as f64)
-                        .unwrap_or(0.0)
-                } else {
-                    raw
-                };
-                let v = b.shape_trigger(raw);
-                if v > 0.0 {
-                    thr = thr.max(v);
-                }
+                self.pad_raw = read_pad_axis(&pad, &b.pad_axis);
                 if let Some(btn) = b.pad.get(&Action::Starter) {
                     starter |= self.pad_buttons.iter().any(|n| n == btn);
                 }
@@ -353,6 +394,8 @@ impl InputState {
                 self.pad_name = None;
             }
         }
+        let v = b.shape_trigger(self.pad_raw);
+        thr = pad_throttle(thr, v, &mut self.pad_driving, key_opening);
         let thr = thr.clamp(0.0, 1.0);
         if (thr - throttle).abs() > 1e-9 {
             out.throttle = Some(thr);
@@ -368,6 +411,20 @@ impl InputState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn throttle_follows_the_pad_axis_and_closes_on_release() {
+        let mut driving = false;
+        // At rest: the slider value is kept.
+        assert_eq!(pad_throttle(0.3, 0.0, &mut driving, false), 0.3);
+        assert_eq!(pad_throttle(0.3, 0.8, &mut driving, false), 0.8);
+        assert_eq!(pad_throttle(0.8, 0.4, &mut driving, false), 0.4);
+        assert_eq!(pad_throttle(0.4, 0.0, &mut driving, false), 0.0);
+        // Released: the slider is free again; a held key wins over a smaller axis value.
+        assert_eq!(pad_throttle(0.5, 0.0, &mut driving, false), 0.5);
+        assert_eq!(pad_throttle(1.0, 0.2, &mut driving, true), 1.0);
+        assert_eq!(Bindings::default().shape_trigger(-1.0), 0.0);
+    }
 
     #[test]
     fn defaults_round_trip_and_trigger_shape() {
