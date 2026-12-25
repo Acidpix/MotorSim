@@ -11,7 +11,8 @@
 //! - [`apply_hot`] applies a [`ApplyKind::Hot`] parameter to a running engine without rebuilding it.
 
 use crate::{t, tf};
-use crate::engine::config::EngineConfig;
+use crate::engine::config::{Arrangement, EngineConfig};
+use crate::engine::{conversion, firing};
 use crate::engine::Engine;
 use crate::kinematics::SliderCrank;
 use crate::units::{Angle, Length};
@@ -47,6 +48,8 @@ pub struct ParamSpec {
     pub max: f64,
     /// Integer-valued parameter (counts).
     pub integer: bool,
+    /// Names of the values of a choice, in the current language: value `min + i` for the i-th (empty: a number).
+    pub choices: Vec<&'static str>,
     /// Tooltip, in the current language.
     pub tooltip: String,
     /// How a change is applied.
@@ -77,6 +80,7 @@ pub fn group_label(group: &str) -> &str {
         return group;
     }
     match group {
+        "Architecture" => "Layout",
         "Carburant" => "Fuel",
         "Allumage" => "Ignition",
         "Démarreur" => "Starter",
@@ -107,6 +111,7 @@ fn p(id: &str, group: &'static str, label: &str, unit: &'static str, scale: f64,
         min,
         max,
         integer: false,
+        choices: Vec::new(),
         tooltip: tooltip.into(),
         apply,
     }
@@ -116,10 +121,55 @@ fn count(id: &str, group: &'static str, label: &str, min: f64, max: f64, tooltip
     ParamSpec { integer: true, ..p(id, group, label, "", 1.0, min, max, ApplyKind::Rebuild, tooltip) }
 }
 
+/// One of several named values.
+fn choice(id: &str, group: &'static str, label: &str, choices: &[&'static str], tooltip: &str) -> ParamSpec {
+    ParamSpec { choices: choices.to_vec(), ..count(id, group, label, 0.0, (choices.len() - 1) as f64, tooltip) }
+}
+
+/// Fuel names in the order of [`crate::thermo::mixture::FuelSpec::KEYS`], in the current language.
+fn fuel_names() -> [&'static str; 5] {
+    [t!("essence", "gasoline"), t!("éthanol", "ethanol"), t!("méthanol", "methanol"), t!("propane (GPL)", "propane (LPG)"), t!("gazole", "diesel")]
+}
+
+/// Name of a fuel in the current language.
+pub fn fuel_name(f: &crate::thermo::mixture::FuelSpec) -> &'static str {
+    fuel_names()[f.index()]
+}
+
+/// Architecture, fuel and fuel system (architecture §37).
+fn architecture(cfg: &EngineConfig) -> Vec<ParamSpec> {
+    const G: &str = "Architecture";
+    let most = (cfg.cylinders.len() as f64).max(24.0);
+    let mut r = vec![
+        count("engine.cylinders", G, t!("Nombre de cylindres", "Number of cylinders"), 1.0, most, t!("Chaque cylindre ajouté reçoit une copie des conduits d'un cylindre. Papillon, plénum, collecteur, silencieux, turbo, volant et démarreur sont redimensionnés. Allumages remis à intervalles réguliers. Nombre impair : en ligne. Le calcul est d'autant plus lourd qu'il y a de cylindres.", "Each added cylinder gets a copy of the ducts of one cylinder. Throttle, plenum, collector, silencer, turbo, flywheel and starter are resized. Firing goes back to even intervals. Odd number: inline. The more cylinders, the heavier the computation.")),
+        choice("engine.arrangement", G, t!("Disposition", "Arrangement"), &[t!("en ligne", "inline"), t!("en V", "V"), t!("à plat", "flat")], t!("Place des cylindres autour du vilebrequin : elle change l'ordre d'allumage, le partage des collecteurs et le dessin. Deux rangées demandent un nombre pair de cylindres.", "Place of the cylinders around the crankshaft: it changes the firing order, the sharing of the manifolds and the drawing. Two banks need an even number of cylinders.")),
+    ];
+    if matches!(cfg.arrangement, crate::engine::Arrangement::V { .. }) {
+        r.push(p("engine.bank_angle", G, t!("Angle du V", "Bank angle"), "°", DEG, 15f64.to_radians(), 170f64.to_radians(), ApplyKind::Rebuild, t!("Angle entre les deux rangées. Avec des manetons communs, les intervalles d'allumage suivent l'angle ; sinon les manetons se décalent et les allumages restent en place.", "Angle between the two banks. With common crank pins, the firing intervals follow the angle; otherwise the pins shift and the firings stay in place.")));
+    }
+    let n = cfg.cylinders.len();
+    if n > 1 {
+        let mut names: Vec<&'static str> = firing::usual_cranks(cfg).iter().map(|c| c.0).collect();
+        names.push(t!("personnalisé", "custom"));
+        r.push(choice("engine.crank", G, t!("Vilebrequin", "Crankshaft"), &names, t!("Vilebrequins usuels de cette architecture. Un calage différent change l'écart entre les allumages, donc le couple, les ondes et le son. « Personnalisé » : réglez le calage ou l'allumage de chaque cylindre.", "Usual crankshafts of this architecture. Another phasing changes the intervals between firings, hence the torque, the waves and the sound. “Custom”: set the phase or the firing of each cylinder.")));
+        for k in 2..=n {
+            r.push(p(&format!("crank.{k}"), G, &tf!("Cylindre {k} : calage du maneton", "Cylinder {k}: crank pin phase"), "°", DEG, 0.0, TAU, ApplyKind::Rebuild, t!("Angle du maneton derrière celui du cylindre 1. Bicylindre : 360, 180, 270… Deux cylindres d'un V sur le même maneton ont le même calage.", "Angle of the crank pin behind that of cylinder 1. Twin: 360, 180, 270… Two cylinders of a V on the same pin have the same phase.")));
+        }
+        for k in 2..=n {
+            r.push(p(&format!("firing.{k}"), G, &tf!("Cylindre {k} : allumage après le 1", "Cylinder {k}: firing after no. 1"), "°", DEG, 0.0, cfg.cycle_angle(), ApplyKind::Rebuild, t!("Angle de vilebrequin entre l'allumage du cylindre 1 et celui-ci. En quatre temps, 360° de plus gardent le même calage et changent la séquence.", "Crank angle between the firing of cylinder 1 and this one. On a four-stroke, 360° more keeps the same pin phase and changes the sequence.")));
+        }
+    }
+    const F: &str = "Carburant";
+    r.push(choice("mixture.fuel", F, t!("Carburant", "Fuel"), &fuel_names(), t!("Change le pouvoir calorifique, le dosage stœchiométrique, la vaporisation, la vitesse de flamme et l'indice d'octane ; injecteurs et gicleurs sont redimensionnés à richesse égale. Gazole : le moteur devient un diesel (rapport 18, piston à bol, injection directe, sans bougie). Retour à un autre carburant : allumage commandé, rapport 10,5.", "Changes the heating value, stoichiometric ratio, vaporisation, flame speed and octane number; injectors and jets are resized for the same equivalence ratio. Diesel: the engine becomes a compression-ignition one (ratio 18, bowl piston, direct injection, no plug). Back to another fuel: spark ignition, ratio 10.5.")));
+    r.push(choice("fuel_system.type", F, t!("Alimentation", "Fuel system"), &[t!("mélange préparé", "premixed charge"), t!("injection indirecte", "port injection"), t!("injection directe", "direct injection"), t!("carburateur", "carburettor")], t!("Mélange préparé : richesse idéale dès l'entrée d'air. Injection indirecte : un injecteur par conduit d'admission. Directe : dans le cylindre, à 100 bar pendant l'admission. Carburateur : venturi et gicleurs devant le papillon (un seul papillon, sans turbo). Les pièces sont dimensionnées pour ce moteur.", "Premixed charge: ideal mixture from the air inlet on. Port injection: one injector per intake port. Direct: in the cylinder, at 100 bar during the intake stroke. Carburettor: venturi and jets ahead of the throttle (a single throttle, no turbo). The parts are sized for this engine.")));
+    r
+}
+
 /// Parameters of an engine configuration.
 pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
     use ApplyKind::{Hot, Rebuild};
-    let mut r = vec![
+    let mut r = architecture(cfg);
+    r.extend([
         p("controls.throttle", "Carburant", t!("Papillon", "Throttle"), "%", 100.0, 0.0, 1.0, Hot, t!("Ouverture commandée du papillon.", "Commanded throttle opening.")),
         p("controls.idle_throttle", "Carburant", t!("Butée de ralenti", "Idle stop"), "%", 100.0, 0.0, 0.3, Hot, t!("Ouverture laissée par la vis de butée quand le papillon est relâché.", "Opening left by the stop screw when the throttle is released.")),
         p("ignition.advance", "Allumage", t!("Avance", "Advance"), t!("° av. PMH", "° BTDC"), DEG, (-10f64).to_radians(), 60f64.to_radians(), Hot, t!("Avance à l'allumage au-dessus du régime d'avance complète.", "Ignition advance above the speed of full advance.")),
@@ -138,7 +188,7 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
         p("geometry.bore", "Géométrie", t!("Alésage", "Bore"), "mm", 1e3, 40e-3, 140e-3, Rebuild, t!("Diamètre du cylindre.", "Diameter of the cylinder.")),
         p("geometry.stroke", "Géométrie", t!("Course", "Stroke"), "mm", 1e3, 30e-3, 140e-3, Rebuild, t!("Course du piston.", "Stroke of the piston.")),
         p("geometry.rod_length", "Géométrie", t!("Longueur de bielle", "Rod length"), "mm", 1e3, 60e-3, 300e-3, Rebuild, t!("Entraxe de la bielle.", "Centre distance of the connecting rod.")),
-        p("geometry.compression_ratio", "Géométrie", t!("Taux de compression", "Compression ratio"), "", 1.0, 6.0, 16.0, Rebuild, "(V_d + V_c)/V_c."),
+        p("geometry.compression_ratio", "Géométrie", t!("Taux de compression", "Compression ratio"), "", 1.0, 6.0, if cfg.combustion == crate::engine::config::CombustionKind::Diesel { 24.0 } else { 16.0 }, Rebuild, "(V_d + V_c)/V_c."),
         count("valves.n_intake", "Distribution", t!("Soupapes d'admission", "Intake valves"), 1.0, 5.0, t!("Soupapes d'admission par cylindre.", "Intake valves per cylinder.")),
         count("valves.n_exhaust", "Distribution", t!("Soupapes d'échappement", "Exhaust valves"), 1.0, 4.0, t!("Soupapes d'échappement par cylindre.", "Exhaust valves per cylinder.")),
         p("valves.intake_diameter", "Distribution", t!("Diamètre soupape adm.", "Intake valve diameter"), "mm", 1e3, 10e-3, 70e-3, Rebuild, t!("Diamètre de tête des soupapes d'admission. Les soupapes et les bougies restent en place tant que les ponts minimaux tiennent, sinon la culasse est réagencée. La masse des soupapes ne change pas.", "Head diameter of the intake valves. Valves and plugs stay in place as long as the minimum bridges hold, otherwise the head is laid out again. The mass of the valves does not change.")),
@@ -161,7 +211,7 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
         p("simulation.cell_scale", "Simulation", t!("Taille des mailles des conduits", "Duct cell size"), "×", 1.0, crate::engine::config::MIN_CELL_SCALE, crate::engine::config::MAX_CELL_SCALE, Rebuild, t!("Facteur sur la longueur des mailles de tous les conduits. Le coût des conduits varie comme 1/facteur² : × 1,5 le divise par environ 2,2 (gros moteurs en temps réel), mais les ondes ne sont bien résolues que jusqu'à une fréquence divisée par le facteur (environ 1,2 kHz à l'admission et 1,6 kHz à l'échappement pour les presets à × 1).", "Factor on the cell length of all ducts. The cost of the ducts varies as 1/factor²: × 1.5 divides it by about 2.2 (large engines in real time), but the waves are well resolved only up to a frequency divided by the factor (about 1.2 kHz in the intake and 1.6 kHz in the exhaust for the presets at × 1).")),
         p("simulation.rate_multiplier", "Simulation", t!("Fréquence interne", "Internal rate"), "kHz", 48.0, crate::engine::config::MIN_RATE_MULTIPLIER, crate::engine::config::MAX_RATE_MULTIPLIER, Rebuild, t!("Fréquence du calcul physique, de 20 à 192 kHz. Plus basse : calcul moins coûteux (gros moteurs en temps réel), son limité à 0,45 × la fréquence, précision moindre (PMI à 20 kHz : -0,3 % sur le monocylindre, -3 % sur le 4 cylindres, par rapport à 48 kHz ; 48 kHz lui-même est à environ -1,7 % de la valeur extrapolée sur le 4 cylindres, voir l'étude de convergence). 48 kHz : défaut. Plus haute : plus fin, plus lent (hors ligne). 24, 48, 96 et 192 kHz utilisent des filtres exacts.", "Rate of the physical computation, from 20 to 192 kHz. Lower: cheaper computation (large engines in real time), sound limited to 0.45 × the rate, less accurate (IMEP at 20 kHz: -0.3 % on the single cylinder, -3 % on the four-cylinder, compared with 48 kHz; 48 kHz itself is about -1.7 % from the extrapolated value on the four-cylinder, see the convergence study). 48 kHz: default. Higher: finer, slower (offline). 24, 48, 96 and 192 kHz use exact filters.")),
         ParamSpec { apply: Hot, ..count("simulation.threads", "Simulation", t!("Fils de calcul (0 = automatique)", "Computing threads (0 = automatic)"), 0.0, 16.0, t!("Nombre de fils qui calculent les conduits et les cylindres en parallèle. Résultats identiques au bit près quel que soit ce nombre ; seule la vitesse change. Automatique : un fil pour 40 cellules, de 3 à 6, en laissant deux fils logiques à l'audio et à l'interface (4 cylindres : 6). Moins de fils libère des cœurs pour l'interface et les autres programmes, mais chaque pas est plus long : surveiller la charge et le facteur temps réel dans la barre d'état.", "Number of threads that compute the ducts and cylinders in parallel. Results are identical to the bit whatever this number; only the speed changes. Automatic: one thread per 40 cells, from 3 to 6, leaving two logical threads to the audio and the interface (4 cylinders: 6). Fewer threads free cores for the interface and other programs, but every step takes longer: watch the load and the real-time factor in the status bar.")) },
-    ];
+    ]);
     if crate::ecu::has_ignition(cfg) {
         const G: &str = "Calculateur";
         r.push(ParamSpec { apply: Hot, ..count("ecu.enabled", G, t!("Cartes actives (0/1)", "Maps enabled (0/1)"), 0.0, 1.0, t!("Le moteur suit les cartes du calculateur. 0 : commande idéale (injection d'après l'air exact du cycle précédent, avance selon le régime seul).", "The engine follows the maps of the control unit. 0: ideal control (injection from the exact air of the previous cycle, advance from the speed alone).")) });
@@ -221,17 +271,17 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
     use crate::fuel::FuelSystemKind as K;
     let fs = &cfg.fuel_system;
     if let K::Carburettor(_) = fs.kind {
-        r.push(p("fuel_system.main_jet", "Carburant", t!("Gicleur principal", "Main jet"), "mm", 1e3, 0.3e-3, 4e-3, Hot, t!("Diamètre du gicleur principal (débouche au col du venturi). Plus gros : plus riche à charge moyenne et forte.", "Diameter of the main jet (opens at the venturi throat). Larger: richer at medium and high load.")));
-        r.push(p("fuel_system.idle_jet", "Carburant", t!("Gicleur de ralenti", "Idle jet"), "mm", 1e3, 0.0, 1.5e-3, Hot, t!("Alimente le circuit de ralenti et les trous de progression (0 = pas de circuit de ralenti).", "Feeds the idle circuit and the progression holes (0 = no idle circuit).")));
-        r.push(p("fuel_system.idle_screw", "Carburant", t!("Vis de richesse (diamètre effectif)", "Mixture screw (effective diameter)"), "mm", 1e3, 0.0, 0.6e-3, Hot, t!("Section effective de l'orifice de ralenti réglée par la vis de richesse.", "Effective area of the idle orifice set by the mixture screw.")));
+        r.push(p("fuel_system.main_jet", "Carburant", t!("Gicleur principal", "Main jet"), "mm", 1e3, 0.3e-3, 8e-3, Hot, t!("Diamètre du gicleur principal (débouche au col du venturi). Plus gros : plus riche à charge moyenne et forte.", "Diameter of the main jet (opens at the venturi throat). Larger: richer at medium and high load.")));
+        r.push(p("fuel_system.idle_jet", "Carburant", t!("Gicleur de ralenti", "Idle jet"), "mm", 1e3, 0.0, 3e-3, Hot, t!("Alimente le circuit de ralenti et les trous de progression (0 = pas de circuit de ralenti).", "Feeds the idle circuit and the progression holes (0 = no idle circuit).")));
+        r.push(p("fuel_system.idle_screw", "Carburant", t!("Vis de richesse (diamètre effectif)", "Mixture screw (effective diameter)"), "mm", 1e3, 0.0, 1.5e-3, Hot, t!("Section effective de l'orifice de ralenti réglée par la vis de richesse.", "Effective area of the idle orifice set by the mixture screw.")));
         r.push(p("fuel_system.float_head", "Carburant", t!("Hauteur au-dessus de la cuve", "Height above the float bowl"), "mm", 1e3, 0.0, 20e-3, Hot, t!("Hauteur de la sortie des gicleurs au-dessus du niveau de cuve : dépression d'amorçage ρ g h.", "Height of the jet outlet above the fuel level of the bowl: priming depression ρ g h.")));
-        r.push(p("fuel_system.pump_volume", "Carburant", t!("Pompe de reprise", "Accelerator pump"), "cm³", 1e6, 0.0, 3e-6, Hot, t!("Volume injecté pour une ouverture complète du papillon (proportionnel à l'ouverture).", "Volume injected for a full opening of the throttle (proportional to the opening).")));
+        r.push(p("fuel_system.pump_volume", "Carburant", t!("Pompe de reprise", "Accelerator pump"), "cm³", 1e6, 0.0, 20e-6, Hot, t!("Volume injecté pour une ouverture complète du papillon (proportionnel à l'ouverture).", "Volume injected for a full opening of the throttle (proportional to the opening).")));
     }
     if matches!(fs.kind, K::PortInjection | K::DirectInjection) {
         let direct = matches!(fs.kind, K::DirectInjection);
         r.push(p("fuel_system.start_of_injection", "Carburant", t!("Début d'injection", "Start of injection"), t!("° ap. PMH", "° ATDC"), DEG, 0.0, 720f64.to_radians(), Hot, t!("Angle de début d'injection après le PMH combustion du cylindre.", "Angle of the start of injection after the firing TDC of the cylinder.")));
         r.push(p("fuel_system.rail_pressure", "Carburant", t!("Pression d'injection", "Injection pressure"), "bar", 1e-5, if direct { 20e5 } else { 1e5 }, if direct { 350e5 } else { 10e5 }, Hot, if direct { t!("Pression de la rampe ; la différence avec la pression du cylindre fixe le débit (loi d'orifice).", "Rail pressure; the difference with the cylinder pressure sets the flow (orifice law).") } else { t!("Différence de pression aux bornes de l'injecteur (régulateur référencé au collecteur).", "Pressure difference across the injector (regulator referenced to the manifold).") }));
-        r.push(p("fuel_system.injector_flow", "Carburant", t!("Débit des injecteurs", "Injector flow"), "cm³/min", 6e7, 30.0 / 6e7, 3000.0 / 6e7, Hot, t!("Débit d'un injecteur ouvert en permanence, à sa pression nominale. Trop petit : il reste ouvert tout le cycle et le mélange s'appauvrit à haut régime.", "Flow of an injector held open, at its rated pressure. Too small: it stays open all the cycle and the mixture goes lean at high speed.")));
+        r.push(p("fuel_system.injector_flow", "Carburant", t!("Débit des injecteurs", "Injector flow"), "cm³/min", 6e7, 30.0 / 6e7, if direct { 10_000.0 } else { 3000.0 } / 6e7, Hot, t!("Débit d'un injecteur ouvert en permanence, à sa pression nominale. Trop petit : il reste ouvert tout le cycle et le mélange s'appauvrit à haut régime.", "Flow of an injector held open, at its rated pressure. Too small: it stays open all the cycle and the mixture goes lean at high speed.")));
         r.push(p("fuel_system.dead_time", "Carburant", t!("Temps mort injecteur", "Injector dead time"), "ms", 1e3, 0.0, 3e-3, Hot, t!("Retard d'ouverture de l'injecteur, compensé par le calculateur.", "Opening delay of the injector, compensated by the control unit.")));
     }
     if matches!(fs.kind, K::PortInjection | K::Carburettor(_)) {
@@ -285,6 +335,20 @@ pub fn get(cfg: &EngineConfig, id: &str) -> Option<f64> {
     Some(match id {
         "controls.throttle" => cfg.throttle,
         "controls.idle_throttle" => cfg.idle_throttle,
+        "engine.cylinders" => cfg.cylinders.len() as f64,
+        "engine.arrangement" => match cfg.arrangement {
+            Arrangement::Inline => 0.0,
+            Arrangement::V { .. } => 1.0,
+            Arrangement::Flat => 2.0,
+        },
+        "engine.bank_angle" => if let Arrangement::V { bank_angle } = cfg.arrangement { bank_angle } else { return None },
+        "engine.crank" => firing::crank_index(cfg) as f64,
+        id if id.starts_with("crank.") || id.starts_with("firing.") => {
+            let c = crank_cylinder(cfg, id)?;
+            if id.starts_with("crank.") { firing::crank_phase(cfg, c) } else { cfg.cylinders[c].firing_angle }
+        }
+        "mixture.fuel" => cfg.fuel.index() as f64,
+        "fuel_system.type" => conversion::fuel_system_index(&cfg.fuel_system.kind) as f64,
         "ignition.advance" => cfg.advance,
         "ignition.cranking_advance" => cfg.cranking_advance,
         "ignition.rev_limit" => cfg.rev_limit.min(20_000.0 / RPM),
@@ -403,6 +467,12 @@ pub fn get(cfg: &EngineConfig, id: &str) -> Option<f64> {
     })
 }
 
+/// Cylinder (0-based, not the first) of a `crank.<k>` or `firing.<k>` id.
+fn crank_cylinder(cfg: &EngineConfig, id: &str) -> Option<usize> {
+    let k: usize = id.split_once('.')?.1.parse().ok()?;
+    (2..=cfg.cylinders.len()).contains(&k).then(|| k - 1)
+}
+
 /// Plug index (0-based) and axis (false: x, true: y) of a `plug.<k>.<x|y>` id (k 1-based).
 fn plug_id(id: &str) -> Option<(usize, bool)> {
     let mut it = id.split('.');
@@ -506,6 +576,24 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
     match id {
         "controls.throttle" => cfg.throttle = v.clamp(0.0, 1.0),
         "controls.idle_throttle" => cfg.idle_throttle = v.clamp(0.0, 1.0),
+        "engine.cylinders" => conversion::set_cylinders(cfg, v.round().max(0.0) as usize, cfg.arrangement)?,
+        "engine.arrangement" => {
+            let a = match v.round() as i64 {
+                1 if matches!(cfg.arrangement, Arrangement::V { .. }) => cfg.arrangement,
+                1 => Arrangement::V { bank_angle: std::f64::consts::FRAC_PI_2 },
+                2 => Arrangement::Flat,
+                _ => Arrangement::Inline,
+            };
+            conversion::set_cylinders(cfg, cfg.cylinders.len(), a)?;
+        }
+        "engine.bank_angle" => firing::set_bank_angle(cfg, v)?,
+        "engine.crank" => firing::set_crank(cfg, v.round().max(0.0) as usize),
+        id if id.starts_with("crank.") || id.starts_with("firing.") => {
+            let c = crank_cylinder(cfg, id).ok_or_else(|| format!("unknown parameter '{id}'"))?;
+            if id.starts_with("crank.") { firing::set_crank_phase(cfg, c, v) } else { firing::set_firing_angle(cfg, c, v) }
+        }
+        "mixture.fuel" => conversion::set_fuel(cfg, v.round().max(0.0) as usize)?,
+        "fuel_system.type" => conversion::set_fuel_system(cfg, v.round().max(0.0) as usize)?,
         "mixture.misfire" => cfg.misfire = v >= 0.5,
         id if id.starts_with("plug.") => {
             let (k, axis) = plug_id(id).ok_or_else(|| format!("unknown parameter '{id}'"))?;

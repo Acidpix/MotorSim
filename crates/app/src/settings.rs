@@ -273,7 +273,55 @@ impl App {
             return;
         }
         let specs: Vec<&ParamSpec> = all.iter().filter(|s| s.group == group).collect();
-        self.rows(ui, &specs, cols, false);
+        if group != "Architecture" || self.cfg.cylinders.len() < 2 {
+            self.rows(ui, &specs, cols, false);
+            return;
+        }
+        let per_cylinder = |s: &&&ParamSpec| s.id.starts_with("crank.") || s.id.starts_with("firing.");
+        let (each, main): (Vec<&ParamSpec>, Vec<&ParamSpec>) = specs.iter().partition(|s| per_cylinder(s));
+        self.rows(ui, &main, cols, false);
+        self.firing_order_row(ui);
+        ui.add_space(6.0);
+        let (pins, firings): (Vec<&ParamSpec>, Vec<&ParamSpec>) = each.into_iter().partition(|s| s.id.starts_with("crank."));
+        for (title, specs) in [(t!("Calage du vilebrequin", "Crank phasing"), pins), (t!("Angles d'allumage", "Firing angles"), firings)] {
+            ui.label(egui::RichText::new(title).font(strong(13.5)).color(text()));
+            let short: Vec<ParamSpec> = specs.iter().map(|s| ParamSpec { label: tf!("Cylindre {}", "Cylinder {}", s.id.rsplit('.').next().unwrap_or_default()), ..(*s).clone() }).collect();
+            self.rows(ui, &short.iter().collect::<Vec<_>>(), 1, false);
+            ui.add_space(6.0);
+        }
+    }
+
+    /// Firing sequence typed as `1-3-4-2`; Enter or a click elsewhere applies it.
+    fn firing_order_row(&mut self, ui: &mut egui::Ui) {
+        use sim_core::engine::firing;
+        let now = firing::sequence(&self.cfg).iter().map(|c| c.to_string()).collect::<Vec<_>>().join("-");
+        let id = egui::Id::unique("firing_order");
+        let mut typed: String = ui.data(|d| d.get_temp(id)).unwrap_or_else(|| now.clone());
+        let label = format!("{}  {}", t!("Ordre d'allumage", "Firing order"), egui_phosphor::regular::ARROWS_CLOCKWISE);
+        let mut done = false;
+        let mut editing = false;
+        let row = crate::ui_kit::row_split(ui, None, &label, 0.5, |ui| {
+            let r = ui.add(egui::TextEdit::singleline(&mut typed).desired_width(ui.available_width() - 8.0));
+            done = r.lost_focus();
+            editing = r.has_focus();
+        });
+        row.on_hover_text(t!("Numéros des cylindres dans l'ordre où ils s'allument, par exemple 1-3-4-2. Les intervalles entre allumages ne changent pas ; le calage des manetons suit.", "Numbers of the cylinders in the order they fire, for example 1-3-4-2. The intervals between firings do not change; the crank pins follow."));
+        if editing {
+            ui.data_mut(|d| d.insert_temp(id, typed));
+            return;
+        }
+        ui.data_mut(|d| d.remove::<String>(id));
+        if done && typed != now && !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            // A word that is not a number makes the order invalid, and is reported as such.
+            let order: Vec<usize> = typed.split(|c: char| !c.is_alphanumeric()).filter(|s| !s.is_empty()).map(|s| s.parse().unwrap_or(0)).collect();
+            match firing::set_sequence(&mut self.cfg, &order) {
+                Ok(()) => {
+                    self.settings_error = None;
+                    self.rebuild_pending = true;
+                }
+                Err(e) => self.settings_error = Some(e),
+            }
+        }
     }
 
     /// Search results across every configuration group.
@@ -566,6 +614,7 @@ fn rule(ui: &mut egui::Ui) {
 pub(crate) fn group_icon(group: &str) -> &'static str {
     use egui_phosphor::regular as ic;
     match group {
+        "Architecture" => ic::ENGINE,
         "Carburant" => ic::GAS_PUMP,
         "Allumage" => ic::LIGHTNING,
         "Démarreur" => ic::BATTERY_FULL,
@@ -623,6 +672,29 @@ fn value_row(ui: &mut egui::Ui, s: &ParamSpec, si: f64, label: &str, tooltip: &s
             if ui.checkbox(&mut on, "").changed() {
                 out = Some(if on { 1.0 } else { 0.0 });
             }
+        });
+        let hovered = row.contains_pointer();
+        row.on_hover_text(tooltip);
+        return (out, hovered);
+    }
+    // Named values, and the number of cylinders: a list, so that no intermediate engine is built on the way.
+    let listed: Vec<(f64, String)> = if s.id == "engine.cylinders" {
+        (s.min as usize..=s.max as usize).map(|n| (n as f64, n.to_string())).collect()
+    } else {
+        s.choices.iter().enumerate().map(|(i, c)| (s.min + i as f64, c.to_string())).collect()
+    };
+    if !listed.is_empty() {
+        let mut out = None;
+        let label = format!("{label}  {}", egui_phosphor::regular::ARROWS_CLOCKWISE);
+        let row = crate::ui_kit::row_split(ui, None, &label, 0.56, |ui| {
+            let now = listed.iter().find(|c| c.0 == si.round()).map_or("—", |c| c.1.as_str());
+            egui::ComboBox::from_id_salt(("choice", &s.id)).selected_text(now).width(ui.available_width() - 8.0).show_ui(ui, |ui| {
+                for (v, name) in &listed {
+                    if ui.selectable_label(*v == si.round(), name).clicked() && *v != si.round() {
+                        out = Some(*v);
+                    }
+                }
+            });
         });
         let hovered = row.contains_pointer();
         row.on_hover_text(tooltip);

@@ -294,7 +294,17 @@ impl<'a> Sheet<'a> {
 
 /// On/off parameter (0 or 1).
 pub(crate) fn is_switch(s: &ParamSpec) -> bool {
-    s.integer && s.min == 0.0 && s.max == 1.0
+    s.integer && s.min == 0.0 && s.max == 1.0 && s.choices.is_empty()
+}
+
+/// Name of the value of a choice.
+pub(crate) fn choice_name(s: &ParamSpec, si: f64) -> &'static str {
+    s.choices.get((si - s.min).round().max(0.0) as usize).copied().unwrap_or("—")
+}
+
+/// Parameter that rebuilds the engine's architecture at each change: chosen or typed, never dragged.
+fn is_structural(s: &ParamSpec) -> bool {
+    !s.choices.is_empty() || s.id == "engine.cylinders"
 }
 
 /// Decimals shown for a display value.
@@ -303,6 +313,9 @@ fn decimals(s: &ParamSpec, d: f64) -> usize {
 }
 
 fn format_value(s: &ParamSpec, si: f64) -> String {
+    if !s.choices.is_empty() {
+        return choice_name(s, si).into();
+    }
     if is_switch(s) {
         return if si >= 0.5 { t!("oui", "yes") } else { t!("non", "no") }.into();
     }
@@ -336,6 +349,8 @@ pub fn sheet(ui: &mut egui::Ui, cfg: &EngineConfig, group: &str, hl: Option<High
     let t = time as f32;
     // World extents of the drawing (mm), fitted into the sheet with a margin.
     let (mut bounds, draw): ([f32; 4], fn(&Sheet)) = match group {
+        "Architecture" => ([-215.0, 228.0, -132.0, 130.0], architecture),
+        "Calculateur" => ([-212.0, 212.0, -134.0, 100.0], control_unit),
         "Géométrie" => (geometry_bounds(cfg), geometry),
         "Distribution" => (two_panel_bounds(cfg), distribution),
         "Allumage" => (ignition_bounds(cfg), ignition),
@@ -361,7 +376,7 @@ pub fn sheet(ui: &mut egui::Ui, cfg: &EngineConfig, group: &str, hl: Option<High
     let list_id = egui::Id::unique(("sheet_list", group));
     let listed: Vec<String> = ui.data(|d| d.get_temp(list_id)).unwrap_or_default();
     let specs = Rc::new(params::registry(cfg));
-    let block_w = title_block(&p, rect, group, cylinder.map(|c| tf!("cylindre {}", "cylinder {}", c + 1)));
+    let block_w = title_block(&p, rect, group, cylinder.filter(|_| group == "Conduits").map(|c| tf!("cylindre {}", "cylinder {}", c + 1)));
     let chips = chip_rows(&p, cfg, &specs, &listed, rect.width() - block_w - 60.0);
     let foot = 34.0f32.max(chips.len() as f32 * CHIP_H + 6.0);
     let area = Rect::from_min_max(rect.min + vec2(18.0, 18.0), rect.max - vec2(18.0, 18.0 + foot));
@@ -511,14 +526,14 @@ fn edit(ui: &mut egui::Ui, sh: &Sheet, rect: Rect, bounds: [f32; 4], drag: Optio
         let Some(s) = sh.specs.iter().find(|s| s.id == h.id) else { continue };
         let key = egui::Id::unique(("sheet_value", &h.id, i));
         let r = h.rect.expand2(vec2(3.0, 2.0)).intersect(rect);
-        let switch = is_switch(s);
-        let resp = ui.interact(r, key, if switch { egui::Sense::click() } else { egui::Sense::click_and_drag() });
+        let switch = is_switch(s) || !s.choices.is_empty();
+        let resp = ui.interact(r, key, if switch || is_structural(s) { egui::Sense::click() } else { egui::Sense::click_and_drag() });
         let active = drag.as_ref().is_some_and(|d| d.key == key);
         let faint = if resp.hovered() || active { hot_ink() } else { ink().gamma_multiply(0.35) };
         sh.p.line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0_f32, faint));
         if resp.hovered() || active {
             sh.p.rect_filled(r, 3.0, hot_ink().gamma_multiply(0.16));
-            ui.ctx().set_cursor_icon(if switch { egui::CursorIcon::PointingHand } else { egui::CursorIcon::ResizeHorizontal });
+            ui.ctx().set_cursor_icon(if switch || is_structural(s) { egui::CursorIcon::PointingHand } else { egui::CursorIcon::ResizeHorizontal });
             action = Some(SheetAction::Touch(h.id.clone()));
         }
         let v0 = params::get(sh.cfg, &h.id).unwrap_or(0.0);
@@ -534,7 +549,12 @@ fn edit(ui: &mut egui::Ui, sh: &Sheet, rect: Rect, bounds: [f32; 4], drag: Optio
             }
         }
         if resp.clicked() {
-            if switch {
+            if !s.choices.is_empty() {
+                // Next choice this engine accepts.
+                let n = s.choices.len();
+                let next = (1..n).map(|k| s.min + ((v0 - s.min).round() as usize + k).rem_euclid(n) as f64).find(|v| params::set(&mut sh.cfg.clone(), &h.id, *v).is_ok());
+                action = next.map(|v| SheetAction::Set { values: vec![(h.id.clone(), v)], base: None }).or(action);
+            } else if switch {
                 action = Some(SheetAction::Set { values: vec![(h.id.clone(), 1.0 - v0.round())], base: None });
             } else {
                 let d = s.to_display(v0);
@@ -542,7 +562,7 @@ fn edit(ui: &mut egui::Ui, sh: &Sheet, rect: Rect, bounds: [f32; 4], drag: Optio
             }
         }
         if !ui.ctx().dragged_id().is_some_and(|d| d == key) {
-            resp.on_hover_text(if switch { tf!("{}\nCliquer pour changer.", "{}\nClick to change.", s.label) } else { tf!("{}\nGlisser à gauche ou à droite, ou cliquer pour taper une valeur.", "{}\nDrag left or right, or click to type a value.", s.label) });
+            resp.on_hover_text(if switch { tf!("{}\nCliquer pour changer.", "{}\nClick to change.", s.label) } else if is_structural(s) { tf!("{}\nCliquer pour taper une valeur.", "{}\nClick to type a value.", s.label) } else { tf!("{}\nGlisser à gauche ou à droite, ou cliquer pour taper une valeur.", "{}\nDrag left or right, or click to type a value.", s.label) });
         }
     }
     match &drag {
@@ -1238,7 +1258,10 @@ fn intake(sh: &Sheet) {
     let (x0, x1, y) = (-190.0f32, 190.0f32, -84.0f32);
     let gx = |phi: f32| x0 + (x1 - x0) * ((phi - 0.4) / 1.6);
     sh.poly(&[[x0, y], [x1, y]], false, &[]);
-    sh.fill(&[[gx(0.66), y - 3.0], [gx(1.6), y - 3.0], [gx(1.6), y + 3.0], [gx(0.66), y + 3.0]], &["mixture.misfire"], 0.12);
+    let gas = sim_core::thermo::mixture::GasModel::new(cfg.fuel.clone());
+    let (lean, rich) = sim_core::combustion::flammability::phi_limits(&gas);
+    let (xl, xr) = (gx((lean as f32).max(0.4)), gx((rich as f32).min(2.0)));
+    sh.fill(&[[xl, y - 3.0], [xr, y - 3.0], [xr, y + 3.0], [xl, y + 3.0]], &["mixture.misfire"], 0.12);
     for phi in [0.5f32, 1.0, 1.5, 2.0] {
         sh.poly(&[[gx(phi), y - 4.0], [gx(phi), y + 4.0]], false, &[]);
         sh.text(gx(phi), y - 6.0, Align2::CENTER_TOP, format!("{phi:.1}"), &[], 9.5);
@@ -1297,8 +1320,10 @@ fn fuel(sh: &Sheet) {
         // Port with the injector aimed at the valve, wall film on the port floor.
         sh.poly(&[[-150.0, 70.0], [40.0, 70.0], [90.0, 20.0]], false, &[]);
         sh.poly(&[[-150.0, 20.0], [20.0, 20.0], [60.0, -10.0]], false, &[]);
-        sh.fill(&[[-60.0, 20.0], [20.0, 20.0], [20.0, 26.0], [-60.0, 26.0]], &["fuel_system.film_fraction", "fuel_system.film_time_constant"], 0.18);
-        sh.text(-20.0, 14.0, Align2::CENTER_TOP, tf!("film pariétal {} · τ {}", "wall film {} · τ {}", sh.val("fuel_system.film_fraction"), sh.val("fuel_system.film_time_constant")), &["fuel_system.film_fraction", "fuel_system.film_time_constant"], 10.0);
+        if sh.cfg.fuel_system.kind == sim_core::fuel::FuelSystemKind::PortInjection {
+            sh.fill(&[[-60.0, 20.0], [20.0, 20.0], [20.0, 26.0], [-60.0, 26.0]], &["fuel_system.film_fraction", "fuel_system.film_time_constant"], 0.18);
+            sh.text(-20.0, 14.0, Align2::CENTER_TOP, tf!("film pariétal {} · τ {}", "wall film {} · τ {}", sh.val("fuel_system.film_fraction"), sh.val("fuel_system.film_time_constant")), &["fuel_system.film_fraction", "fuel_system.film_time_constant"], 10.0);
+        }
         // Injector body and spray cone.
         sh.poly(&[[-70.0, 105.0], [-55.0, 105.0], [-40.0, 72.0], [-48.0, 70.0]], true, &["fuel_system.rail_pressure", "fuel_system.dead_time"]);
         for k in 0..12 {
@@ -1512,6 +1537,360 @@ fn two_stroke(sh: &Sheet) {
 
 fn generic(sh: &Sheet) {
     cylinder_section(sh, sh.t * 0.5, false);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Architecture: front view of the banks, top view of the cylinders with their firing order.
+
+/// Units of the architecture sheet: front view on the left, top view on the right.
+fn architecture(sh: &Sheet) {
+    use sim_core::engine::Arrangement;
+    let cfg = sh.cfg;
+    let n = cfg.cylinders.len();
+    let cycle = cfg.cycle_angle() as f32;
+    let count: &[&str] = &["engine.cylinders"];
+    let shape: &[&str] = &["engine.arrangement", "engine.bank_angle"];
+    let theta = (sh.t * SHEET_OMEGA).rem_euclid(cycle);
+    // --- Front view: crankcase, and one cylinder per bank ---
+    let (cx, cy) = (-125.0f32, -35.0f32);
+    let half = match cfg.arrangement {
+        Arrangement::Inline => None,
+        Arrangement::V { bank_angle } => Some(0.5 * bank_angle as f32),
+        Arrangement::Flat => Some(FRAC_PI_2),
+    };
+    let (b, s, l, _, _, _) = kin_mm(cfg);
+    // The whole bank, head and axis included, stays within 82 units of the crankshaft.
+    let k = (46.0 / b.max(0.6 * s)).min(82.0 / (0.5 * s + l + 0.225 * b + 0.25 * b));
+    let (hb, r, rod) = (0.5 * b * k, 0.5 * s * k, l * k);
+    let deck = r + rod + 0.45 * hb;
+    let tilts: Vec<f32> = half.map_or(vec![0.0], |h| vec![-h, h]);
+    sh.circle(cx, cy, 1.5 * r + 7.0, &[], 0.06);
+    sh.circle(cx, cy, 5.0, &[], 0.4);
+    for (bank, &a) in tilts.iter().enumerate() {
+        let (ax, nx) = ([a.sin(), a.cos()], [a.cos(), -a.sin()]);
+        let pt = |u: f32, v: f32| [cx + nx[0] * u + ax[0] * v, cy + nx[1] * u + ax[1] * v];
+        let quad = |u0: f32, v0: f32, u1: f32, v1: f32, d: f32, ids: &[&str]| {
+            let q = [pt(u0, v0), pt(u1, v0), pt(u1, v1), pt(u0, v1)];
+            sh.fill(&q, ids, d);
+            sh.poly(&q, true, ids);
+        };
+        let v0 = 1.5 * r + 4.0;
+        quad(-hb - 5.0, v0, -hb, deck, 0.12, shape);
+        quad(hb, v0, hb + 5.0, deck, 0.12, shape);
+        quad(-hb - 5.0, deck, hb + 5.0, deck + 16.0, 0.10, shape);
+        // First cylinder of the bank on the sheet clock; its crank pin follows its firing angle.
+        let first = cfg.cylinders.iter().find(|c| c.bank == bank).map_or(0.0, |c| c.firing_angle as f32);
+        let q = theta - first;
+        let pin_v = r * q.cos() + (rod * rod - (r * q.sin()).powi(2)).max(0.0).sqrt();
+        let top = pin_v + 0.35 * hb;
+        quad(-hb + 0.8, top - 0.75 * hb, hb - 0.8, top, 0.16, &[]);
+        let big = pt(r * q.sin(), r * q.cos());
+        sh.poly(&[pt(0.0, pin_v), big], false, &[]);
+        sh.poly(&[[cx, cy], big], false, &[]);
+        sh.circle(big[0], big[1], 3.0, &[], 0.4);
+        sh.dashed([cx, cy], pt(0.0, deck + 22.0), shape);
+    }
+    if let (Some(h), Arrangement::V { .. }) = (half, cfg.arrangement) {
+        let ra = deck + 20.0;
+        sh.arc(cx, cy, ra, FRAC_PI_2 - h, FRAC_PI_2 + h, &["engine.bank_angle"]);
+        sh.text(cx, cy + ra + 4.0, Align2::CENTER_BOTTOM, sh.val("engine.bank_angle"), &["engine.bank_angle"], 12.0);
+        sh.handle(cx + ra * h.sin(), cy + ra * h.cos(), "engine.bank_angle", move |x, y| 2.0 * (x - cx).atan2(y - cy).abs() as f64);
+    }
+    sh.text(cx, -108.0, Align2::CENTER_TOP, if n == 1 { tf!("{} cylindre · {}", "{} cylinder · {}", sh.val("engine.cylinders"), sh.val("engine.arrangement")) } else { tf!("{} cylindres · {}", "{} cylinders · {}", sh.val("engine.cylinders"), sh.val("engine.arrangement")) }, &["engine.cylinders", "engine.arrangement"], 13.0);
+    let total = cfg.kin.displacement() * n as f64 * 1e6;
+    sh.text(cx, -121.0, Align2::CENTER_TOP, tf!("cylindrée {total:.0} cm³", "displacement {total:.0} cm³"), count, 10.5);
+    // --- Top view: bores along the crankshaft, numbered, lit while they fire ---
+    let end = cfg.cylinders.iter().map(|c| c.axial as f32).fold(0.0, f32::max) * 1e3;
+    let banks = tilts.len();
+    let f = (215.0 / (end + 1.25 * b)).min(if banks == 2 { 52.0 } else { 80.0 } / b);
+    let (x0, y0) = (112.0 - 0.5 * f * end, 45.0f32);
+    let rad = 0.5 * b * f;
+    let row = |bank: usize| if banks == 1 { y0 } else if bank == 0 { y0 + 1.25 * rad } else { y0 - 1.25 * rad };
+    let (xa, xb) = (x0 - 1.25 * rad, x0 + f * end + 1.25 * rad);
+    let (ya, yb) = (row(banks - 1) - 1.25 * rad, row(0) + 1.25 * rad);
+    sh.rect(xa, ya, xb, yb, count, 0.05);
+    sh.dashed([xa - 6.0, y0], [xb + 6.0, y0], &[]);
+    let small = (0.5 * rad * sh.k).clamp(7.0, 15.0);
+    for (i, c) in cfg.cylinders.iter().enumerate() {
+        let (x, y) = (x0 + f * c.axial as f32 * 1e3, row(c.bank));
+        let since = (theta - c.firing_angle as f32).rem_euclid(cycle);
+        let glow = (1.0 - since / PI).max(0.0);
+        if glow > 0.0 {
+            sh.p.circle_filled(sh.s(x, y), rad * sh.k, hot_ink().gamma_multiply(0.45 * glow));
+        }
+        sh.circle(x, y, rad, count, 0.08);
+        sh.text(x, y, Align2::CENTER_CENTER, i + 1, count, small);
+    }
+    // --- Firings over the cycle ---
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|a, b| cfg.cylinders[*a].firing_angle.total_cmp(&cfg.cylinders[*b].firing_angle));
+    // Crank pins seen from the front, cylinder 1 at top dead centre; a pin is dragged around the shaft.
+    let (vx, vy, vr) = (-20.0f32, -68.0f32, 17.0f32);
+    let tilt = |i: usize| tilts[cfg.cylinders[i].bank.min(tilts.len() - 1)];
+    sh.circle(vx, vy, 4.0, &[], 0.4);
+    let mut places: Vec<(f32, u32)> = Vec::new();
+    for (i, c) in cfg.cylinders.iter().enumerate() {
+        let a = tilt(i) - c.firing_angle as f32;
+        let id = format!("crank.{}", i + 1);
+        let ids: &[&str] = if i == 0 { &["engine.crank"] } else { &["engine.crank", &id] };
+        let (px, py) = (vx + vr * a.sin(), vy + vr * a.cos());
+        sh.poly(&[[vx, vy], [px, py]], false, ids);
+        sh.circle(px, py, 3.2, ids, 0.35);
+        if i > 0 {
+            let a1 = tilt(0);
+            sh.handle(px, py, &id, move |x, y| (a1 - (x - vx).atan2(y - vy)).rem_euclid(TAU) as f64);
+        }
+        // Numbers of the cylinders on the same pin side by side, outwards.
+        let near = |p: &&mut (f32, u32)| (p.0 - a).cos() > 0.999;
+        let rank = match places.iter_mut().find(near) {
+            Some(p) => {
+                p.1 += 1;
+                p.1
+            }
+            None => {
+                places.push((a, 0));
+                0
+            }
+        };
+        let d = vr + 8.0 + 7.5 * rank as f32;
+        if rank < 3 {
+            sh.text(vx + d * a.sin(), vy + d * a.cos(), Align2::CENTER_CENTER, if rank == 2 && n > 6 { "…".into() } else { (i + 1).to_string() }, ids, 10.0);
+        }
+    }
+    if n > 1 {
+        sh.text(vx, -108.0, Align2::CENTER_TOP, tf!("vilebrequin : {}", "crankshaft: {}", sh.val("engine.crank")), &["engine.crank"], 10.5);
+    }
+    if n == 2 {
+        sh.text(vx, -121.0, Align2::CENTER_TOP, tf!("calage {}", "phase {}", sh.val("crank.2")), &["crank.2"], 10.5);
+    }
+    let (gx, gw, gy) = (30.0f32, 185.0f32, -66.0f32);
+    sh.poly(&[[gx, gy], [gx + gw, gy]], false, &[]);
+    for (j, &c) in order.iter().enumerate() {
+        let x = gx + gw * cfg.cylinders[c].firing_angle as f32 / cycle;
+        let id = format!("firing.{}", c + 1);
+        let ids: &[&str] = &["engine.cylinders", "engine.crank", &id];
+        sh.poly(&[[x, gy], [x, gy + 12.0]], false, ids);
+        if c > 0 {
+            sh.handle(x, gy + 5.0, &id, move |x, _| ((x - gx) / gw).clamp(0.0, 1.0) as f64 * cycle as f64);
+        }
+        // Two levels when the numbers would touch.
+        let up = if n > 12 && j % 2 == 1 { 9.0 } else { 0.0 };
+        sh.text(x, gy + 14.0 + up, Align2::CENTER_BOTTOM, c + 1, count, if n > 12 { 9.0 } else { 11.0 });
+    }
+    let x = gx + gw * theta / cycle;
+    sh.poly(&[[x, gy - 4.0], [x, gy + 12.0]], false, shape);
+    sh.text(gx, gy - 6.0, Align2::LEFT_TOP, "0°", &[], 9.5);
+    sh.text(gx + gw, gy - 6.0, Align2::RIGHT_TOP, format!("{:.0}°", cycle.to_degrees()), &[], 9.5);
+    // Intervals between successive firings.
+    let at = |j: usize| cfg.cylinders[order[j % n]].firing_angle as f32 + if j >= n { cycle } else { 0.0 };
+    let gaps: Vec<i32> = (0..n).map(|j| (at(j + 1) - at(j)).to_degrees().round() as i32).collect();
+    let list = if n <= 12 { format!(" {}", order.iter().map(|c| (c + 1).to_string()).collect::<Vec<_>>().join("-")) } else { String::new() };
+    let gap = if gaps.iter().all(|g| (g - gaps[0]).abs() <= 1) {
+        tf!("tous les {}°", "every {}°", gaps[0])
+    } else if n <= 8 {
+        tf!("intervalles {}°", "intervals {}°", gaps.iter().map(|g| g.to_string()).collect::<Vec<_>>().join("-"))
+    } else {
+        t!("intervalles irréguliers", "uneven intervals").into()
+    };
+    sh.text(gx + gw / 2.0, gy - 18.0, Align2::CENTER_TOP, tf!("ordre d'allumage{list}", "firing order{list}"), count, 10.5);
+    sh.text(gx + gw / 2.0, gy - 29.0, Align2::CENTER_TOP, gap, count, 10.5);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Calculateur: the opened housing with its board, the sensors on the left, the actuators on the right.
+
+fn control_unit(sh: &Sheet) {
+    let cfg = sh.cfg;
+    let e = &cfg.ecu;
+    let inj = sim_core::ecu::has_injection(cfg);
+    let on: &[&str] = &["ecu.enabled"];
+    let looped: &[&str] = &["ecu.closed_loop", "ecu.gain", "ecu.limit"];
+    let learn: &[&str] = &["ecu.learning"];
+    let probe: &[&str] = &["ecu.switching", "ecu.sensor_time", "ecu.sensor_heating"];
+    let flow: &[&str] = &["ecu.injector_error"];
+    // --- Housing: cast aluminium with fins, four ears, cover cut open on the board ---
+    let (x0, x1, y0, y1) = (-88.0f32, 88.0f32, -48.0f32, 72.0f32);
+    for (x, s) in [(x0, -1.0f32), (x1, 1.0)] {
+        for y in [y0 + 14.0, y1 - 14.0] {
+            sh.poly(&[[x, y - 8.0], [x + s * 9.0, y - 8.0], [x + s * 14.0, y - 4.0], [x + s * 14.0, y + 4.0], [x + s * 9.0, y + 8.0], [x, y + 8.0]], false, &[]);
+            sh.circle(x + s * 7.0, y, 3.0, &[], 0.0);
+        }
+    }
+    let c = 6.0;
+    let shell = [[x0 + c, y0], [x1 - c, y0], [x1, y0 + c], [x1, y1 - c], [x1 - c, y1], [x0 + c, y1], [x0, y1 - c], [x0, y0 + c]];
+    sh.fill(&shell, &[], 0.05);
+    sh.poly(&shell, true, &[]);
+    // Cooling fins along the upper edge.
+    for i in 0..21 {
+        let x = x0 + 14.0 + i as f32 * 7.4;
+        sh.rect(x - 1.4, y1, x + 1.4, y1 + 7.0, &[], 0.12);
+    }
+    let (bx0, bx1, by0, by1) = (x0 + 7.0, x1 - 7.0, y0 + 7.0, y1 - 7.0);
+    sh.rect(bx0, by0, bx1, by1, &[], 0.06);
+    for (x, y) in [(bx0 + 5.0, by0 + 5.0), (bx1 - 5.0, by0 + 5.0), (bx0 + 5.0, by1 - 5.0), (bx1 - 5.0, by1 - 5.0)] {
+        sh.circle(x, y, 2.2, &[], 0.3);
+    }
+    // --- Connector: two rows of pins below the board, with its two locking tabs ---
+    sh.rect(-62.0, y0 - 17.0, 62.0, y0, &[], 0.14);
+    for x in [-66.0f32, 62.0] {
+        sh.rect(x, y0 - 13.0, x + 4.0, y0 - 4.0, &[], 0.2);
+    }
+    for r in 0..2 {
+        for i in 0..22 {
+            let (x, y) = (-57.75 + i as f32 * 5.5, y0 - 5.5 - r as f32 * 6.5);
+            sh.rect(x - 1.1, y - 1.6, x + 1.1, y + 1.6, &[], 0.45);
+        }
+    }
+    // --- Microcontroller, pins on its four sides ---
+    let (mx, my, mh) = (-2.0f32, 22.0f32, 17.0f32);
+    for i in 0..11 {
+        let u = -mh + 3.0 + i as f32 * (2.0 * mh - 6.0) / 10.0;
+        for q in [[[mx + u, my + mh], [mx + u, my + mh + 4.0]], [[mx + u, my - mh], [mx + u, my - mh - 4.0]], [[mx + mh, my + u], [mx + mh + 4.0, my + u]], [[mx - mh, my + u], [mx - mh - 4.0, my + u]]] {
+            sh.poly(&q, false, on);
+        }
+    }
+    sh.rect(mx - mh, my - mh, mx + mh, my + mh, on, 0.22);
+    sh.circle(mx - mh + 4.0, my + mh - 4.0, 1.4, on, 0.6);
+    sh.text(mx, my + 6.0, Align2::CENTER_CENTER, t!("cartes", "maps"), on, 10.0);
+    sh.text(mx, my - 5.0, Align2::CENTER_CENTER, sh.val("ecu.enabled"), on, 12.0);
+    // --- Memory with the filling and advance maps of this engine ---
+    let maps = [(&e.ve, t!("remplissage", "filling"), inj), (&e.advance, t!("avance", "advance"), true)];
+    for (i, (m, name, used)) in maps.into_iter().enumerate() {
+        let (x, y, w, h) = (-72.0f32, 27.0 - i as f32 * 41.0, 38.0f32, 28.0f32);
+        let (nx, ny) = (m.speeds().len(), m.loads().len());
+        let (lo, hi) = m.values().iter().fold((f64::MAX, f64::MIN), |a, v| (a.0.min(*v), a.1.max(*v)));
+        for (q, v) in m.values().iter().enumerate() {
+            let (cx, cy) = ((q % nx) as f32, (q / nx) as f32);
+            let level = ((v - lo) / (hi - lo).max(1e-9)) as f32;
+            let a = sh.s(x + w * cx / nx as f32, y + h * (cy + 1.0) / ny as f32);
+            let b = sh.s(x + w * (cx + 1.0) / nx as f32, y + h * cy / ny as f32);
+            let col = if used && e.enabled { hot_ink() } else { ink() };
+            sh.p.rect_filled(Rect::from_min_max(a, b).shrink(0.4), 0.0, col.gamma_multiply(0.08 + 0.55 * level));
+        }
+        sh.rect(x, y, x + w, y + h, on, 0.0);
+        sh.text(x + w / 2.0, y - 1.5, Align2::CENTER_TOP, name, on, 9.0);
+        // Bus to the microcontroller.
+        for j in 0..3 {
+            let d = j as f32 * 3.0;
+            let ym = my + 8.0 - i as f32 * 14.0 - d;
+            sh.poly(&[[x + w, y + h - 6.0 - d], [x + w + 5.0 + d, y + h - 6.0 - d], [x + w + 5.0 + d, ym], [mx - mh - 4.0, ym]], false, on);
+        }
+    }
+    // --- Power stage: drivers, capacitors, coil, tracks to the connector ---
+    for i in 0..4 {
+        let x = 34.0 + (i % 2) as f32 * 20.0;
+        let y = 30.0 - (i / 2) as f32 * 20.0;
+        let ids: &[&str] = if i < 2 { flow } else { &[] };
+        sh.rect(x, y, x + 14.0, y + 11.0, ids, 0.16);
+        for j in 0..4 {
+            let u = x + 2.2 + j as f32 * 3.2;
+            sh.poly(&[[u, y], [u, y - 2.6]], false, ids);
+        }
+    }
+    for x in [38.0f32, 52.0, 66.0] {
+        sh.circle(x, 54.0, 5.2, &[], 0.12);
+        sh.poly(&[[x - 3.7, 57.7], [x + 3.7, 57.7]], false, &[]);
+    }
+    for i in 0..6 {
+        let x = 34.0 + i as f32 * 6.0;
+        sh.poly(&[[x, 7.0], [x, -12.0 - i as f32 * 2.5], [x - 22.0, -30.0 - i as f32], [x - 22.0, y0]], false, if i < 3 { flow } else { &[] });
+    }
+    for i in 0..5 {
+        let x = -14.0 + i as f32 * 6.0;
+        sh.poly(&[[x, my - mh - 4.0], [x, -20.0], [x - 26.0, -34.0], [x - 26.0, y0]], false, if i < 2 { probe } else { &[] });
+    }
+    // Quartz.
+    sh.rect(14.0, -14.0, 26.0, -8.0, &[], 0.25);
+    // --- Signals running along the harness ---
+    let wire = |pts: &[[f32; 2]], ids: &[&str], live: bool, inward: bool| {
+        sh.poly(pts, false, ids);
+        let len = |a: [f32; 2], b: [f32; 2]| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
+        let total: f32 = pts.windows(2).map(|w| len(w[0], w[1])).sum();
+        if !live {
+            return;
+        }
+        for k in 0..3 {
+            let mut f = (sh.t * 0.22 + k as f32 / 3.0).fract();
+            if !inward {
+                f = 1.0 - f;
+            }
+            let mut d = f * total;
+            for w in pts.windows(2) {
+                let l = len(w[0], w[1]);
+                if d <= l {
+                    let q = d / l.max(1e-3);
+                    sh.p.circle_filled(sh.s(w[0][0] + (w[1][0] - w[0][0]) * q, w[0][1] + (w[1][1] - w[0][1]) * q), 2.4, hot_ink());
+                    break;
+                }
+                d -= l;
+            }
+        }
+    };
+    let live = e.enabled;
+    let plug = y0 - 17.0;
+    // Crank sensor on its toothed wheel (two teeth missing).
+    let (wx, wy) = (-176.0f32, 62.0f32);
+    let teeth = 24;
+    for i in 0..teeth - 2 {
+        let a = i as f32 / teeth as f32 * TAU - sh.t * 0.6;
+        let h = 0.5 * PI / teeth as f32;
+        let p = |r: f32, a: f32| [wx + r * a.cos(), wy + r * a.sin()];
+        sh.poly(&[p(18.0, a - h), p(22.0, a - h), p(22.0, a + h), p(18.0, a + h)], true, &[]);
+    }
+    sh.circle(wx, wy, 18.0, &[], 0.05);
+    sh.circle(wx, wy, 4.0, &[], 0.3);
+    sh.rect(wx + 24.0, wy - 4.0, wx + 40.0, wy + 4.0, &[], 0.2);
+    wire(&[[wx + 40.0, wy], [-112.0, wy], [-112.0, -92.0], [-50.0, -92.0], [-50.0, plug]], &[], live, true);
+    sh.text(wx, wy + 25.0, Align2::CENTER_BOTTOM, t!("régime et position", "speed and position"), &[], 10.0);
+    // Intake pressure and temperature sensor.
+    let (px, py) = (-170.0f32, 8.0f32);
+    sh.rect(px - 13.0, py - 9.0, px + 13.0, py + 9.0, &[], 0.12);
+    sh.rect(px - 4.0, py - 17.0, px + 4.0, py - 9.0, &[], 0.2);
+    sh.rect(px + 13.0, py - 5.0, px + 22.0, py + 5.0, &[], 0.2);
+    wire(&[[px + 22.0, py], [-118.0, py], [-118.0, -98.0], [-38.0, -98.0], [-38.0, plug]], &[], live, true);
+    sh.text(px, py - 19.0, Align2::CENTER_TOP, if e.load_axis == sim_core::ecu::LoadAxis::Pressure { t!("pression d'admission", "intake pressure") } else { t!("position du papillon", "throttle position") }, &[], 10.0);
+    // Ignition: one coil on its plug, lit on the sheet clock.
+    let (sx, sy) = (170.0f32, 20.0f32);
+    let spark = (sh.t * 1.3).fract() < 0.15;
+    sh.rect(sx - 9.0, sy + 18.0, sx + 9.0, sy + 34.0, &[], 0.14);
+    sh.rect(sx - 4.0, sy - 2.0, sx + 4.0, sy + 18.0, &[], 0.08);
+    sh.rect(sx - 6.0, sy - 9.0, sx + 6.0, sy - 2.0, &[], 0.25);
+    sh.rect(sx - 3.5, sy - 20.0, sx + 3.5, sy - 9.0, &[], 0.12);
+    sh.poly(&[[sx + 3.5, sy - 20.0], [sx + 3.5, sy - 26.0], [sx - 1.0, sy - 26.0]], false, &[]);
+    if spark && live {
+        star(sh, sx, sy - 23.0, 6.0, on);
+    }
+    wire(&[[38.0, plug], [38.0, -98.0], [118.0, -98.0], [118.0, sy + 26.0], [sx - 9.0, sy + 26.0]], &[], live, true);
+    sh.text(sx, sy + 38.0, Align2::CENTER_BOTTOM, t!("bobine et bougie", "coil and plug"), &[], 10.0);
+    if !inj {
+        sh.text(0.0, -108.0, Align2::CENTER_TOP, t!("sans injecteurs : seule l'avance suit sa carte", "no injectors: only the advance follows its map"), &[], 10.5);
+        return;
+    }
+    // Lambda sensor in the exhaust wall.
+    let (lx, ly) = (-170.0f32, -62.0f32);
+    sh.poly(&[[lx - 34.0, ly - 14.0], [lx + 30.0, ly - 14.0]], false, &[]);
+    sh.poly(&[[lx - 34.0, ly - 34.0], [lx + 30.0, ly - 34.0]], false, &[]);
+    sh.rect(lx - 3.5, ly - 25.0, lx + 3.5, ly - 14.0, probe, 0.3);
+    sh.rect(lx - 7.0, ly - 14.0, lx + 7.0, ly - 7.0, probe, 0.25);
+    sh.rect(lx - 5.0, ly - 7.0, lx + 5.0, ly + 9.0, probe, 0.12);
+    wire(&[[lx, ly + 9.0], [lx, ly + 17.0], [-124.0, ly + 17.0], [-124.0, -104.0], [-26.0, -104.0], [-26.0, plug]], probe, live && e.closed_loop, true);
+    sh.text(lx + 34.0, ly - 37.0, Align2::RIGHT_TOP, tf!("sonde étroite : {}", "switching sensor: {}", sh.val("ecu.switching")), &["ecu.switching"], 10.0);
+    sh.text(lx + 34.0, ly - 48.0, Align2::RIGHT_TOP, tf!("réponse {} · chauffe {}", "response {} · heating {}", sh.val("ecu.sensor_time"), sh.val("ecu.sensor_heating")), &["ecu.sensor_time", "ecu.sensor_heating"], 10.0);
+    // Injector.
+    let tip = [150.0f32, -92.0f32];
+    injector(sh, tip, [0.5, 0.866], flow);
+    if (sh.t * 1.3 + 0.4).fract() < 0.35 && live {
+        for k in 0..9 {
+            let f = ((k as f32 * 0.21) + sh.t * 1.7).fract();
+            let side = (k as f32 * 2.3).sin() * f * 6.0;
+            sh.circle(tip[0] - f * 9.0 + side, tip[1] - f * 15.0 - side * 0.5, 0.9, flow, 0.6);
+        }
+    }
+    wire(&[[50.0, plug], [50.0, -92.0], [112.0, -92.0], [112.0, -50.0], [171.0, -50.0]], flow, live, true);
+    sh.text(206.0, -112.0, Align2::RIGHT_TOP, tf!("débit réel / déclaré {}", "real / declared flow {}", sh.val("ecu.injector_error")), flow, 10.0);
+    // Loop and learning, under the harness.
+    sh.text(0.0, -110.0, Align2::CENTER_TOP, tf!("correction lambda : {} · vivacité {} · limite ± {}", "lambda correction: {} · speed {} · limit ± {}", sh.val("ecu.closed_loop"), sh.val("ecu.gain"), sh.val("ecu.limit")), looped, 10.5);
+    sh.text(0.0, -122.0, Align2::CENTER_TOP, tf!("apprentissage : {} · vitesse {}", "learning: {} · speed {}", sh.val("ecu.learning"), sh.val("ecu.learning_rate")), learn, 10.5);
 }
 
 // ---------------------------------------------------------------------------------------------

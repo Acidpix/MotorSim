@@ -16,6 +16,8 @@
 //! 298.15 K releases exactly `lhv + h_fg`, and 1 kg of liquid fuel entering the gas at
 //! [`GasModel::fuel_h_liquid`] releases exactly `lhv` once evaporated and burned.
 
+use crate::combustion::laminar_speed::FlameSpeedFit;
+
 use super::species::{self, molar_mass, FuelCpFit, Nasa7, R_UNIVERSAL, T_REF};
 
 /// Index of the fresh-air lump.
@@ -53,6 +55,13 @@ pub struct FuelSpec {
     pub cp: FuelCpFit,
     /// Flammability limits in air, fuel mole fraction (lower, upper; upper `None` if unknown).
     pub flammability: (f64, Option<f64>),
+    /// Laminar burning velocity in air.
+    pub flame: FlameSpeedFit,
+    /// Normal boiling point, K, when the vapour pressure limits how much of the fuel the intake air can evaporate
+    /// (alcohols: see [`GasModel::fuel_h_delivered`]); `None`: the gas supplies all the heat of vaporization.
+    pub boiling_point: Option<f64>,
+    /// Research octane number given to an engine that receives this fuel (spark ignition only).
+    pub octane: f64,
 }
 
 impl FuelSpec {
@@ -77,6 +86,10 @@ impl FuelSpec {
             cp: species::ISOOCTANE_CP,
             // ICSC 0496: 1.1 to 6.0 % by volume.
             flammability: (0.011, Some(0.060)),
+            flame: FlameSpeedFit::ISOOCTANE,
+            // Pump gasoline (EN 228: at least 95), which iso-octane stands for here, not iso-octane itself (100).
+            boiling_point: None,
+            octane: 95.0,
         }
     }
 
@@ -101,7 +114,107 @@ impl FuelSpec {
             cp_liquid: 375.3e3 / m,
             cp: species::NDODECANE_CP,
             flammability: (0.006, None),
+            // No spark ignition: only the combustion in the ducts uses it **[S]**.
+            flame: FlameSpeedFit::ISOOCTANE,
+            boiling_point: None,
+            octane: 95.0,
         }
+    }
+
+    /// Ethanol C₂H₅OH, anhydrous (NIST Chemistry WebBook, <https://webbook.nist.gov/cgi/cbook.cgi?ID=C64175>):
+    /// * ΔcH°(liquid) = −1367.6 kJ/mol (Chao & Rossini 1965) minus 3 mol of water at 43.99 kJ/mol: 26.82 MJ/kg;
+    /// * heat of vaporization 42.3 kJ/mol (average of 12 values), liquid c_p 112.4 J/(mol·K);
+    /// * relative density 0.79 and explosive limits 3.1 to 27.7 % (ICSC 0044, 2018);
+    /// * octane number 109 (108.6 in the reviews; the methods disagree on alcohols, to verify).
+    pub fn ethanol() -> Self {
+        let m = 46.069;
+        Self {
+            name: "ethanol",
+            c: 2.0,
+            h: 6.0,
+            o: 1.0,
+            lhv: (1367.6e6 - 3.0 * 43.99e6) / m,
+            h_fg: 42.3e6 / m,
+            rho_liquid: 790.0,
+            cp_liquid: 112.4e3 / m,
+            cp: species::ETHANOL_CP,
+            flammability: (0.031, Some(0.277)),
+            flame: FlameSpeedFit::Ethanol,
+            // NIST: 351.5 K.
+            boiling_point: Some(351.5),
+            octane: 109.0,
+        }
+    }
+
+    /// Methanol CH₃OH (NIST Chemistry WebBook, <https://webbook.nist.gov/cgi/cbook.cgi?ID=C67561>):
+    /// * ΔcH°(liquid) = −725.7 kJ/mol (Chao & Rossini 1965) minus 2 mol of water: 19.90 MJ/kg;
+    /// * heat of vaporization 37.6 kJ/mol (average of 11 values), liquid c_p 81.1 J/(mol·K);
+    /// * relative density 0.79 and explosive limits 6 to 50 % (ICSC 0057, 2018);
+    /// * octane number 109 (to verify, as for ethanol).
+    pub fn methanol() -> Self {
+        let m = 32.042;
+        Self {
+            name: "methanol",
+            c: 1.0,
+            h: 4.0,
+            o: 1.0,
+            lhv: (725.7e6 - 2.0 * 43.99e6) / m,
+            h_fg: 37.6e6 / m,
+            rho_liquid: 790.0,
+            cp_liquid: 81.1e3 / m,
+            cp: species::METHANOL_CP,
+            flammability: (0.06, Some(0.50)),
+            flame: FlameSpeedFit::METHANOL,
+            // NIST: 337.8 K.
+            boiling_point: Some(337.8),
+            octane: 109.0,
+        }
+    }
+
+    /// Propane C₃H₈ for liquefied petroleum gas, injected liquid (NIST Chemistry WebBook,
+    /// <https://webbook.nist.gov/cgi/cbook.cgi?ID=C74986>):
+    /// * ΔcH°(gas) = −2219.2 kJ/mol (Pittam & Pilcher 1972) minus 4 mol of water and the heat of vaporization:
+    ///   45.97 MJ/kg of liquid;
+    /// * heat of vaporization 16.25 kJ/mol (Majer & Svoboda 1985), liquid c_p 119.6 J/(mol·K) (Goodwin 1978);
+    /// * relative density 0.5 and explosive limits 2.1 to 9.5 % (ICSC 0319);
+    /// * octane number 110 (sources from 109 to 112, to verify).
+    pub fn propane() -> Self {
+        let m = 44.097;
+        Self {
+            name: "propane",
+            c: 3.0,
+            h: 8.0,
+            o: 0.0,
+            lhv: (2219.2e6 - 4.0 * 43.99e6 - 16.25e6) / m,
+            h_fg: 16.25e6 / m,
+            rho_liquid: 500.0,
+            cp_liquid: 119.6e3 / m,
+            cp: species::PROPANE_CP,
+            flammability: (0.021, Some(0.095)),
+            flame: FlameSpeedFit::PROPANE,
+            boiling_point: None,
+            octane: 110.0,
+        }
+    }
+
+    /// Keys of `mixture.fuel` in the presets, in the order of the settings.
+    pub const KEYS: [&str; 5] = ["isooctane", "ethanol", "methanol", "propane", "ndodecane"];
+
+    /// Fuel of a key of [`FuelSpec::KEYS`].
+    pub fn by_key(key: &str) -> Option<Self> {
+        Some(match key {
+            "isooctane" => Self::isooctane(),
+            "ethanol" => Self::ethanol(),
+            "methanol" => Self::methanol(),
+            "propane" => Self::propane(),
+            "ndodecane" => Self::ndodecane(),
+            _ => return None,
+        })
+    }
+
+    /// Place of the fuel in [`FuelSpec::KEYS`].
+    pub fn index(&self) -> usize {
+        Self::KEYS.iter().position(|k| Self::by_key(k).is_some_and(|f| f.name == self.name)).unwrap_or(0)
     }
 
     /// Molar mass, kg/kmol.
@@ -282,6 +395,23 @@ impl GasModel {
         };
         let fast = FastTables { t_mid, tab: [range(true), range(false)], fuel: FuelTab::new(&fuel.cp, fuel_h_ref, fuel_m) };
         Self { air, burned, fuel_cp: fuel.cp, fuel_r: R_UNIVERSAL / fuel_m, fuel_m, fuel_h_ref, fuel, afr_st, fast }
+    }
+
+    /// Enthalpy the fuel brings when it enters the gas, J/kg: liquid at `t_fuel`, plus the part of its heat of
+    /// vaporization that the air, at `t_air`, cannot supply.
+    ///
+    /// The air cools by evaporating the fuel until the vapour of a stoichiometric charge at 1 atm is saturated
+    /// (Clausius–Clapeyron from the boiling point). Gasoline stays above that point. The alcohols, with two to four
+    /// times its heat of vaporization and twice the fuel, reach it after a few kelvins: the rest evaporates on the
+    /// hot ports, valves and cylinder walls, whose heat loss is not counted **[S]**.
+    pub fn fuel_h_delivered(&self, t_fuel: f64, t_air: f64) -> f64 {
+        let h = self.fuel_h_liquid(t_fuel);
+        let Some(tb) = self.fuel.boiling_point else { return h };
+        // Vapour mole fraction of the stoichiometric charge.
+        let x = 1.0 / (1.0 + self.fuel.o2_per_mole() * (1.0 + species::AIR_N2_PER_O2));
+        let t_sat = 1.0 / (1.0 / tb - x.ln() * self.fuel_r / self.fuel.h_fg);
+        let from_air = self.afr_st * self.cp(&[1.0, 0.0, 0.0], t_air) * (t_air - t_sat).max(0.0);
+        h + (self.fuel.h_fg - from_air).max(0.0)
     }
 
     /// Specific gas constants of the lumps, J/(kg·K).
@@ -552,6 +682,27 @@ mod tests {
         let g = GasModel::new(f);
         // Stoichiometric air/fuel ratio of C12H26: 18.5 mol O2 → 14.9.
         assert!((g.afr_st - 14.94).abs() < 0.05, "{}", g.afr_st);
+    }
+
+    #[test]
+    fn alternative_fuels_match_their_references() {
+        // Stoichiometric air/fuel ratios (Heywood 1988, Table D.4: 9.00, 6.47, 15.67) and vapour c_p at 500 K
+        // (NIST: 95.78, 59.70, 112.59 J/(mol·K)).
+        for (f, m, lhv, afr, cp) in [(FuelSpec::ethanol(), 46.07, 26.8e6, 9.0, 95.78), (FuelSpec::methanol(), 32.04, 19.9e6, 6.47, 59.70), (FuelSpec::propane(), 44.10, 46.0e6, 15.67, 112.59)] {
+            assert!((f.molar_mass() - m).abs() < 0.01, "{}", f.name);
+            assert!((f.lhv / lhv - 1.0).abs() < 0.005, "{}: {}", f.name, f.lhv);
+            assert!((f.cp.cp_molar(500.0) / 1e3 / cp - 1.0).abs() < 0.004, "{}", f.name);
+            let g = GasModel::new(f);
+            assert!((g.afr_st / afr - 1.0).abs() < 0.01, "{}: {}", g.fuel.name, g.afr_st);
+        }
+        // Methanol vapour at 20 °C: 12.9 kPa (ICSC 0057), about the 12.3 % of a stoichiometric charge: the air cools by
+        // a few kelvins only, instead of 180.
+        let g = GasModel::new(FuelSpec::methanol());
+        let kept = 1.0 - (g.fuel_h_delivered(298.15, 298.15) - g.fuel_h_liquid(298.15)) / g.fuel.h_fg;
+        assert!((0.01..0.08).contains(&kept), "{kept}");
+        for (i, k) in FuelSpec::KEYS.iter().enumerate() {
+            assert_eq!(FuelSpec::by_key(k).unwrap().index(), i);
+        }
     }
 
     #[test]

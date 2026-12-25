@@ -51,6 +51,8 @@
 //! absorbent_thickness = "25 mm"
 //! ```
 
+pub mod resize;
+
 use crate::flow::face::End;
 use crate::flow::valve::ValveKind;
 use crate::network::{Absorbent, AirFilter, Perforate};
