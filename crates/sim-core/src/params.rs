@@ -247,6 +247,13 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
         let at = r.iter().position(|q| q.id == "geometry.compression_ratio").map_or(r.len(), |i| i + 1);
         r.insert(at, p("chamber.dome_height", "Géométrie", t!("Hauteur du dôme de piston", "Piston dome height"), "mm", 1e3, 0.0, roof_h, Rebuild, t!("Hauteur du sommet du dôme au-dessus du plan du piston (0 = piston plat). Le dôme suit la forme du toit de culasse, décalé vers le bas : il remplit le toit pour atteindre les taux de compression élevés des culasses à 4 soupapes [S] (sans encoches de soupapes). Maximum : hauteur du toit.", "Height of the top of the dome above the piston plane (0 = flat piston). The dome follows the shape of the chamber roof, shifted down: it fills the roof to reach the high compression ratios of 4-valve heads [S] (without valve pockets). Maximum: height of the roof.")));
     }
+    let at = r.iter().position(|q| q.id == "geometry.compression_ratio").map_or(r.len(), |i| i + 1);
+    let mut motion = vec![choice("charge_motion.model", "Géométrie", t!("Turbulence", "Turbulence"), &[t!("corrélation", "correlation"), t!("swirl et tumble", "swirl and tumble")], t!("Swirl et tumble : mouvement créé par les jets d'admission et d'injection directe, qui se dégrade en turbulence. Corrélation : turbulence proportionnelle à la vitesse du piston, sans effet des conduits.", "Swirl and tumble: motion made by the intake and direct-injection jets, which breaks down into turbulence. Correlation: turbulence proportional to the piston speed, blind to the ports."))];
+    if cfg.charge_motion.enabled {
+        motion.push(p("charge_motion.tumble", "Géométrie", t!("Coefficient de tumble", "Tumble coefficient"), "", 1.0, 0.0, 0.6, Hot, t!("Part de la quantité de mouvement du jet d'admission qui fait rouler la charge (rouleau transversal), à une levée de 0,25 diamètre. Se mesure au banc de soufflage : 2T/(ṁ v B). Plus fort : combustion plus rapide.", "Share of the momentum of the intake jet that rolls the charge over (transverse vortex), at a lift of 0.25 diameter. Measured on a flow bench: 2T/(ṁ v B). Higher: faster combustion.")));
+        motion.push(p("charge_motion.swirl", "Géométrie", t!("Coefficient de swirl", "Swirl coefficient"), "", 1.0, -0.6, 0.6, Hot, t!("Part de la quantité de mouvement du jet d'admission qui fait tourner la charge autour de l'axe du cylindre (conduit hélicoïdal), en plus du swirl dû à des soupapes d'admission inégales.", "Share of the momentum of the intake jet that turns the charge about the cylinder axis (helical port), in addition to the swirl made by unequal intake valves.")));
+    }
+    r.splice(at..at, motion);
     if let Some(ts) = &cfg.two_stroke {
         use crate::twostroke::PortKind;
         r.retain(|p| !p.id.starts_with("valves."));
@@ -280,7 +287,7 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
     if matches!(fs.kind, K::PortInjection | K::DirectInjection) {
         let direct = matches!(fs.kind, K::DirectInjection);
         r.push(p("fuel_system.start_of_injection", "Carburant", t!("Début d'injection", "Start of injection"), t!("° ap. PMH", "° ATDC"), DEG, 0.0, 720f64.to_radians(), Hot, t!("Angle de début d'injection après le PMH combustion du cylindre.", "Angle of the start of injection after the firing TDC of the cylinder.")));
-        r.push(p("fuel_system.rail_pressure", "Carburant", t!("Pression d'injection", "Injection pressure"), "bar", 1e-5, if direct { 20e5 } else { 1e5 }, if direct { 350e5 } else { 10e5 }, Hot, if direct { t!("Pression de la rampe ; la différence avec la pression du cylindre fixe le débit (loi d'orifice).", "Rail pressure; the difference with the cylinder pressure sets the flow (orifice law).") } else { t!("Différence de pression aux bornes de l'injecteur (régulateur référencé au collecteur).", "Pressure difference across the injector (regulator referenced to the manifold).") }));
+        r.push(p("fuel_system.rail_pressure", "Carburant", t!("Pression d'injection", "Injection pressure"), "bar", 1e-5, if direct { 20e5 } else { 1e5 }, if cfg.combustion == crate::engine::config::CombustionKind::Diesel { 2500e5 } else if direct { 350e5 } else { 10e5 }, Hot, if direct { t!("Pression de la rampe ; la différence avec la pression du cylindre fixe le débit (loi d'orifice).", "Rail pressure; the difference with the cylinder pressure sets the flow (orifice law).") } else { t!("Différence de pression aux bornes de l'injecteur (régulateur référencé au collecteur).", "Pressure difference across the injector (regulator referenced to the manifold).") }));
         r.push(p("fuel_system.injector_flow", "Carburant", t!("Débit des injecteurs", "Injector flow"), "cm³/min", 6e7, 30.0 / 6e7, if direct { 10_000.0 } else { 3000.0 } / 6e7, Hot, t!("Débit d'un injecteur ouvert en permanence, à sa pression nominale. Trop petit : il reste ouvert tout le cycle et le mélange s'appauvrit à haut régime.", "Flow of an injector held open, at its rated pressure. Too small: it stays open all the cycle and the mixture goes lean at high speed.")));
         r.push(p("fuel_system.dead_time", "Carburant", t!("Temps mort injecteur", "Injector dead time"), "ms", 1e3, 0.0, 3e-3, Hot, t!("Retard d'ouverture de l'injecteur, compensé par le calculateur.", "Opening delay of the injector, compensated by the control unit.")));
     }
@@ -359,6 +366,9 @@ pub fn get(cfg: &EngineConfig, id: &str) -> Option<f64> {
             if axis { pl.y.si() } else { pl.x.si() }
         }
         "ignition.cyclic_variability" => cfg.cyclic_variability,
+        "charge_motion.model" => f64::from(cfg.charge_motion.enabled),
+        "charge_motion.tumble" => cfg.charge_motion.tumble,
+        "charge_motion.swirl" => cfg.charge_motion.swirl,
         id if id.starts_with("ecu.") => {
             let e = &cfg.ecu;
             let on = |b: bool| f64::from(u8::from(b));
@@ -627,6 +637,9 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
         "ignition.cranking_advance" => cfg.cranking_advance = v,
         "ignition.rev_limit" => cfg.rev_limit = v,
         "ignition.cyclic_variability" => cfg.cyclic_variability = v.max(0.0),
+        "charge_motion.model" => cfg.charge_motion.enabled = v > 0.5,
+        "charge_motion.tumble" => cfg.charge_motion.tumble = v,
+        "charge_motion.swirl" => cfg.charge_motion.swirl = v,
         "mixture.octane" => cfg.octane = v,
         "mixture.phi" => cfg.phi = v,
         "starter.free_speed" => cfg.starter.free_speed = v,

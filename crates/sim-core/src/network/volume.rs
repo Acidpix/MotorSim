@@ -138,5 +138,5 @@ pub fn volume_pipe_flux_hinted(gas: &GasModel, vol: &VolumeState, end: &EndState
         return super::boundary::closed_end(end);
     }
     let h0 = end.h + 0.5 * end.u_in * end.u_in;
-    FaceFlux { mass: m, momentum: m * u + ap * vol.p, energy: m * h0, species: [m * end.y[0], m * end.y[1], m * end.y[2]] }
+    super::common::supersonic_outflow(FaceFlux { mass: m, momentum: m * u + ap * vol.p, energy: m * h0, species: [m * end.y[0], m * end.y[1], m * end.y[2]] }, end)
 }

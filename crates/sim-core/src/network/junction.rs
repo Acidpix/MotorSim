@@ -8,7 +8,7 @@
 //!
 //! Directional losses [SE] are not implemented (off by default in the architecture).
 
-use super::common::{flux, isentropic_pair, outgoing_invariant};
+use super::common::{flux, isentropic_pair, outgoing_invariant, supersonic_outflow};
 use super::solve::illinois;
 use crate::flow::face::{EndState, FaceFlux};
 use crate::thermo::mixture::GasModel;
@@ -174,7 +174,7 @@ fn assemble(ends: &[EndState], out: &mut [FaceFlux], p_j: f64) {
         let (m, u) = get(k);
         let h_total = e.h + 0.5 * e.u_in * e.u_in;
         *o = if m < 0.0 {
-            flux(m, &e.y, h_total, u, p_j, e.area)
+            supersonic_outflow(flux(m, &e.y, h_total, u, p_j, e.area), e)
         } else if leaving > 0.0 {
             flux(m * scale, &y_mix, h_mix, u, p_j, e.area)
         } else {

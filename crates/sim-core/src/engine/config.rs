@@ -1,6 +1,7 @@
 //! Engine configuration built from a TOML preset.
 
 use super::ducts::DuctSystem;
+use crate::cylinder::charge_motion::ChargeMotionConfig;
 use crate::combustion::entrainment::TurbulenceModel;
 use crate::crank::CrankTrain;
 use crate::flow::valve::{CdTable, LiftLaw};
@@ -225,6 +226,8 @@ pub struct EngineConfig {
     pub fuel: FuelSpec,
     /// Turbulence correlation of the flame model.
     pub turbulence: TurbulenceModel,
+    /// Swirl, tumble and turbulence of the charge (architecture §38).
+    pub charge_motion: ChargeMotionConfig,
     /// In-cylinder heat transfer.
     pub woschni: Woschni,
     /// Target cycle-mean split of the gas-side wall heat over head (with valves), piston and liner, or
@@ -288,6 +291,13 @@ pub struct EngineConfig {
     /// Flame table resolution (radius, gap).
     pub flame_table_size: (usize, usize),
 }
+
+/// Tumble coefficient of the intake ports of a spark-ignition engine **[S]**.
+pub const DEFAULT_TUMBLE: f64 = 0.15;
+/// Entrainment speed over turbulence intensity.
+pub const DEFAULT_ENTRAINMENT: f64 = 1.95;
+/// Swirl coefficient of the intake port of a diesel **[S]**.
+pub const DEFAULT_SWIRL: f64 = 0.12;
 
 /// Error text when the clearance volume is smaller than the chamber's fixed volume, with the piston
 /// dome height that would make the compression ratio fit (if one can).
@@ -467,6 +477,17 @@ impl EngineConfig {
             duct_combustion: bool_or(&t, "mixture.duct_combustion", true),
             fuel,
             turbulence: TurbulenceModel::default(),
+            charge_motion: {
+                // Port coefficients **[S]**, to be measured on a flow bench: tumble ports for spark ignition,
+                // a swirl port for the diesel (tumble ratio 1–1.5 and swirl ratio about 2 at valve closing).
+                let diesel = combustion == CombustionKind::Diesel;
+                ChargeMotionConfig {
+                    enabled: t.choice_or("charge_motion.model", &["cascade", "algebraic"], "cascade")? == "cascade",
+                    tumble: t.number_or("charge_motion.tumble_coefficient", if diesel { 0.0 } else { DEFAULT_TUMBLE })?,
+                    swirl: t.number_or("charge_motion.swirl_coefficient", if diesel { DEFAULT_SWIRL } else { 0.0 })?,
+                    entrainment: t.number_or("charge_motion.entrainment", DEFAULT_ENTRAINMENT)?,
+                }
+            },
             woschni: Woschni::default(),
             surface_split: if bool_or(&t, "heat.surface_split", true) { Some(SURFACE_SPLIT_LITERATURE) } else { None },
             friction: ChenFlynn::default(),

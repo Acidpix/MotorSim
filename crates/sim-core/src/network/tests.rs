@@ -399,3 +399,43 @@ fn near_full_area_orifice_into_vacuum_chokes_the_pipe_end() {
     let full = valve_flux(&g, area, &vol, &end);
     assert!((-full.mass - sonic).abs() < 1e-6 * sonic, "outflow {} vs sonic {sonic}", -full.mass);
 }
+
+/// A back-pressure never accelerates a supersonic outflow: the thrust at the face stays at least that of the gas
+/// arriving (junction, scalar and by four, and volume).
+#[test]
+fn supersonic_outflow_is_not_drawn_out_by_a_back_pressure() {
+    let g = gas();
+    let area = 9e-4;
+    let a = end_state(&g, 1.6e5, 1300.0, -900.0, area); // Mach 1.3 towards the face
+    assert!(-a.u_in > 1.2 * a.sound_speed());
+    let own = (a.rho * a.u_in * a.u_in + a.p) * area;
+    for p in [1.2e5, 1.7e5, 2.0e5, 2.6e5] {
+        let b = end_state(&g, p, 1500.0, 500.0, 1.13e-3);
+        let mut f = [FaceFlux::zero(); 2];
+        junction_fluxes(&g, &[a, b], &mut f);
+        assert!(f[0].mass < 0.0 && f[0].momentum >= own * (1.0 - 1e-12), "junction at {p}: {} vs {own}", f[0].momentum);
+        assert!(rel(f[1].mass, -f[0].mass) < 1e-9 && rel(f[1].energy, -f[0].energy) < 1e-9);
+        let four = batch::junctions(&g, &[&a; 4], &[&b; 4], &mut batch::Warm::default());
+        assert!(rel(four[0][0].momentum, f[0].momentum) < 1e-8);
+        let v = volume_pipe_flux(&g, &vol_state(&g, p, 1500.0), &a, 0.0);
+        assert!(v.mass < 0.0 && v.momentum >= own * (1.0 - 1e-12), "volume at {p}");
+    }
+}
+
+/// A restriction takes at most a quarter of the end cell it empties, and gives the other pipe exactly that.
+#[test]
+fn limited_exchange_conserves_and_leaves_ordinary_flows_alone() {
+    let g = gas();
+    let hot = end_state(&g, 1.7e5, 2500.0, 0.0, 1.5e-3);
+    let cold = end_state(&g, 1.0e5, 300.0, 0.0, 1.5e-3);
+    let (fa, fb) = orifice_between(&g, 1.4e-3, &cold, &hot);
+    let dt = 4e-5;
+    let (la, lb) = limit_exchange(fa, fb, &cold, &hot, [dt; 2]);
+    let cell = hot.rho * hot.area * hot.dx;
+    assert!(-fb.mass * dt > valve::MAX_OUTFLOW_FRACTION * cell, "the case must need the limit");
+    assert!(rel(-lb.mass * dt, valve::MAX_OUTFLOW_FRACTION * cell) < 1e-12);
+    assert!(la.mass == -lb.mass && rel(la.energy, -lb.energy) < 1e-12 && rel(lb.energy / lb.mass, fb.energy / fb.mass) < 1e-12);
+    assert_consistent(&la);
+    let same = limit_exchange(fa, fb, &cold, &hot, [1e-6; 2]);
+    assert_eq!(same, (fa, fb));
+}

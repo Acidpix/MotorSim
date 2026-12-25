@@ -454,6 +454,29 @@ pub fn limit_outflow(f: FaceFlux, end: &EndState, dt: f64) -> FaceFlux {
     }
 }
 
+/// [`limit_outflow`] for a restriction between the ends `a` and `b` of two pipes: the flow takes at most
+/// [`MAX_OUTFLOW_FRACTION`] of the end cell it leaves, and both sides are scaled alike, so that what leaves one
+/// pipe still enters the other. It acts after an explosion of the mixture in a duct (backfire): at 2500 K the end
+/// cell is light, and a flux held over the step would empty it. `dt`: time over which each pipe holds its flux, s.
+pub fn limit_exchange(fa: FaceFlux, fb: FaceFlux, a: &EndState, b: &EndState, dt: [f64; 2]) -> (FaceFlux, FaceFlux) {
+    let (from, out) = if fa.mass < 0.0 { (a, -fa.mass * dt[0]) } else { (b, -fb.mass * dt[1]) };
+    let most = MAX_OUTFLOW_FRACTION * from.rho * from.area * from.dx;
+    if out <= most {
+        return (fa, fb);
+    }
+    let s = most / out;
+    let scaled = |f: FaceFlux, e: &EndState| {
+        let u = (f.mass / (e.rho * e.area)).clamp(-e.sound_speed(), e.sound_speed());
+        FaceFlux {
+            mass: f.mass * s,
+            momentum: f.momentum - (1.0 - s) * f.mass * u,
+            energy: f.energy * s,
+            species: f.species.map(|x| x * s),
+        }
+    };
+    (scaled(fa, a), scaled(fb, b))
+}
+
 #[cfg(test)]
 mod fast_law_tests {
     use super::*;

@@ -244,7 +244,7 @@ Blizard et Keck 1974 (SAE 740191) ; Tabaczynski, Ferguson, Radhakrishnan 1977 (S
   B_m ≈ 26,3 cm/s, B_φ ≈ −84,7 cm/s, φ_m ≈ 1,13 (à vérifier).
 - Turbulence (algébrique) [SE] : u′ = C_u S̄_p (ρ_u/ρ_FA)^⅓ (distorsion rapide), C_u réglé pour u′(PMH) ≈ 0,5 S̄_p
   (Heywood §8.2, à vérifier) ; l_T ∝ hauteur de chambre ; λ = l_T (15/Re_T)^½ (turbulence isotrope, Tennekes et
-  Lumley 1972). Convection du front par swirl/tumble négligée **[S]**.
+  Lumley 1972). Convection du front par swirl/tumble négligée **[S]**. Remplacée par défaut par la cascade du §38.
 - Désactivation : `SparkWiebe`.
 
 ### 5.3 Loi de Wiebe (option) [SE]
@@ -2866,3 +2866,83 @@ modulo 360°, c'est le calage du maneton ; le tour choisi donne la séquence.
 - Le V8 livré a un vilebrequin plan. Le croisé est l'image miroir de 1-8-4-3-6-5-7-2 : ici, le vilebrequin passe de la
   rangée impaire à la rangée paire.
 - Planche « Architecture » : manetons vus de face et repères d'allumage, tous à glisser.
+
+## 38. Swirl, tumble et turbulence de la charge
+
+Module `cylinder/charge_motion.rs`, zéro dimension, réglable par `charge_motion.*` (groupe Géométrie). Il remplace
+par défaut la corrélation algébrique du §5.2, qui reste disponible (`model = "algebraic"`). Une CFD 3D du cylindre
+fera l'objet d'un modèle à part, plus tard.
+
+### 38.1 Cascade
+
+Jets d'admission et d'injection → swirl, tumble, mouvement désordonné K → turbulence k → chaleur. Quatre grandeurs
+par kilogramme de charge, avancées à chaque pas après les bilans du cylindre.
+
+- **Jet** : vitesse du débit dans la section efficace des soupapes, au plus sonique. Son énergie cinétique est
+  répartie sans perte ni gain entre les deux tourbillons et K (testé).
+- **Swirl** : rotation en bloc, moment cinétique conservé à la compression, accélération dans le bol, frottement
+  de plaque plane turbulente (0,074 Re^−0,2, Schlichting).
+- **Tumble** : une cellule de Taylor-Green B × H, H = V/(πB²/4) **[S]** (forme des modèles 0D de la lignée de Fogla
+  et al. 2017). Circulation conservée (Kelvin), donc accélération à la compression ; décroissance exacte de la cellule
+  sous une viscosité turbulente : dE/dt = −2π² ν_t (1/B² + 1/H²) E. L'effondrement près du PMH vient du 1/H², sans
+  fonction de décroissance ajustée. Les intégrales sont vérifiées numériquement.
+- **K → k** : 0,3307 c_β K √k / L_g, c_β = 1,5, L_g = min(H, B/2) (Poulos et Heywood 1983, SAE 830334 ;
+  coefficients à vérifier dans l'article).
+- **k** : production, compression (2/3 k d ln ρ/dt), dissipation ε = u′³/l_T, l_T = 0,1 min(H, B) : la même que dans
+  la micro-échelle de la flamme. ν_t = 0,09 k²/ε. Plancher u′ ≥ 0,2 S̄_p **[S]** (premier cycle après un démarrage).
+- **Gaz imbrûlés** pendant la combustion : u′ (ρ_u/ρ̄)^⅓ (distorsion rapide).
+- **Conduits** : coefficients de banc de soufflage C = 2T/(ṁ v B) à L/D = 0,25, proportionnels à L/D en dessous
+  **[S]** (tumble faible à petite levée : El-Adawy et al. 2017). La quantité de mouvement du tumble passe à côté de
+  l'axe selon la position de chaque soupape : une soupape d'admission fermée crée du swirl **[SE]**.
+- **Injection directe** : jet à √(2Δp/ρ_liq), toute son énergie va à K **[S]** (borne haute), sans swirl ni tumble.
+- **Deux temps** : les jets de transfert font rouler la charge comme des conduits à tumble (boucle) **[S]**.
+- **Parois** : terme de swirl de Woschni, C₁ + 0,417 (échange) ou 0,308 (soupapes fermées) v_s/S̄_p, v_s = Bω_s/2
+  (Heywood §12.4.3, à vérifier).
+
+Non représentés **[S]** : production par la chasse (squish), déplacement de la flamme par l'écoulement, énergie
+prise au gaz pour accélérer les tourbillons (de l'ordre de 10 J/kg).
+
+### 38.2 Valeurs
+
+- Tumble 0,15 (essence et deux temps), swirl 0,12 (diesel) **[S]** : choisis pour un rapport de tumble de 1 à 1,5 et
+  un rapport de swirl voisin de 2 à la fermeture. À remplacer par les mesures du conduit réel.
+- **Vitesse d'entraînement de la flamme = 1,95 u′ + S_L [calibré]**. Constat : la corrélation du §5.2 donne
+  u′(PMH) ≈ 1,0 S̄_p et non 0,5, car ρ_u/ρ_FA y vaut 8 à 10 ; elle compensait ainsi l'absence de ce facteur. Avec u′ au
+  niveau mesuré, le facteur doit être explicite. Il est calé sur un seul point (4 cylindres, 3000 tr/min, durée
+  10–90 % d'avant) et vaut pour tous les moteurs.
+
+### 38.3 Conséquences
+
+- Les cartes livrées des deux 4 cylindres ont été recalées (`ecu_calibrate`) : à charge partielle, leur avance réglée
+  au degré près faisait cliqueter le moteur avec la nouvelle turbulence. Le cliquetis à pleine charge, sans
+  calculateur, est le même qu'avant.
+- L'étude de convergence coupe la dispersion cycle à cycle : elle comparait des cycles tirés au hasard, dont l'écart
+  cachait l'erreur de maillage. Sans elle, la PMI du monocylindre tient à 0,2 % de ×1 à ×4 en fréquence.
+- **Deux défauts anciens des conduits corrigés**, qui faisaient diverger la simulation dans des cas rares que le nouveau
+  modèle atteint plus souvent. Sans effet en marche normale (PMI et durées identiques).
+  - Retour de flamme : le mélange restant du conduit explose à 2500 K contre le papillon ouvert ; le débit tenu pendant
+    le pas vidait la maille d'extrémité (un retour sur dix environ). `limit_exchange` le borne à un quart de la maille,
+    comme aux soupapes, des deux côtés à la fois (conservation exacte) : papillon, orifices, clapets. 256 essais,
+    88 retours, aucune divergence.
+  - Bouffée d'échappement à Mach 1,2 et plus à la sortie de la culasse : à débit constant, d(ṁu + pA)/dp = A(1 − M²)
+    est négatif, donc la contre-pression du collecteur accélérait la dernière maille jusqu'à épuiser son énergie.
+    `supersonic_outflow` garde au moins la poussée du gaz qui arrive (jonctions et volumes).
+- Vue : Analyse, onglet « Swirl et tumble » (rapports et u′ sur le cycle). Réglages : Configuration, Géométrie.
+
+### 38.4 Résultats (`tests/charge_motion.rs`, exemple `charge_motion`)
+
+| Moteur, pleine charge | tr/min | PMI corrélation → cascade (bar) | 10–90 % (°) | u′(PMH)/S̄_p |
+|---|---|---|---|---|
+| 4 cylindres | 1500 | 13,90 → 13,84 | 26,3 → 27,0 | 0,51 |
+| 4 cylindres | 3000 | 12,96 → 13,03 | 32,6 → 31,5 (calage) | 0,53 |
+| V8 | 3000 | 13,17 → 13,19 | 29,6 → 29,6 | 0,52 |
+| 125 deux temps | 12000 | 8,26 → 8,28 | 25,5 → 25,5 | 0,52 |
+| Diesel | 3000 | 8,71 → 8,49 | 6,2 → 6,0 | 0,57 |
+
+- Sans tumble, u′(PMH) = 0,49 S̄_p, non calé. Repères : au plus la moitié de S̄_p en chambre plate (Hayder, Varna et
+  Bracco 1985), 0,3 à 0,5 mesuré (cités par Hansen 1991).
+- Tumble 0 → 0,4 (monocylindre) : u′(PMH) +19 %, durée 37° → 29°. Des mesures PIV donnent jusqu'au double de
+  turbulence avec tumble : l'effet est donc plutôt sous-estimé.
+- Une soupape d'admission fermée : rapport de swirl 0,1 → 1,9.
+- Injection directe à 200 bar : à l'admission, effet oublié à l'allumage ; à 100° av. PMH, u′ +55 % à 20° av. PMH.
+- Diesel : swirl 2,3 à la fermeture, 4,5 dans le bol au PMH ; u′ maximal après PMH doublé de 200 à 800 bar.

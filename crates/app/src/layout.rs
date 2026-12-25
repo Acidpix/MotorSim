@@ -50,6 +50,8 @@ pub enum Pane {
     PTheta,
     /// Valve flows over the cycle.
     Flows,
+    /// Swirl, tumble and turbulence over the cycle.
+    ChargeMotion,
     /// Bench control and plots.
     Bench,
     /// Discretisation error study.
@@ -89,7 +91,7 @@ pub enum Pane {
 impl Pane {
     /// Every pane (checks).
     #[cfg(test)]
-    pub const ALL: [Pane; 30] = [
+    pub const ALL: [Pane; 31] = [
         Pane::EngineSheet,
         Pane::ConfigMenu,
         Pane::View,
@@ -103,6 +105,7 @@ impl Pane {
         Pane::PV,
         Pane::PTheta,
         Pane::Flows,
+        Pane::ChargeMotion,
         Pane::Bench,
         Pane::Convergence,
         Pane::Thermal,
@@ -139,6 +142,7 @@ impl Pane {
             Pane::PV => ic::CHART_SCATTER,
             Pane::PTheta => ic::CHART_LINE_UP,
             Pane::Flows => ic::WIND,
+            Pane::ChargeMotion => ic::SPIRAL,
             Pane::Bench => ic::FLASK,
             Pane::Convergence => ic::CROSSHAIR,
             Pane::Thermal => ic::THERMOMETER_HOT,
@@ -175,6 +179,7 @@ impl Pane {
             Pane::PV => t!("Diagramme p–V", "p–V diagram"),
             Pane::PTheta => t!("Pression p–θ", "p–θ pressure"),
             Pane::Flows => t!("Débits aux soupapes", "Valve flows"),
+            Pane::ChargeMotion => t!("Swirl et tumble", "Swirl and tumble"),
             Pane::Bench => t!("Banc de puissance", "Power dyno"),
             Pane::Convergence => t!("Étude de convergence", "Convergence study"),
             Pane::Thermal => t!("Thermique et bilan", "Thermal state and balance"),
@@ -298,7 +303,7 @@ impl Workspace {
                 (0.28, Col(&[(0.26, Card(&[Pane::Dials])), (0.46, Card(&[Pane::Thermal])), (0.28, Card(&[Pane::Cylinders]))])),
             ]),
             Workspace::Analysis => Col(&[
-                (0.5, Row(&[(0.5, Card(&[Pane::PV])), (0.5, Card(&[Pane::PTheta, Pane::Flows]))])),
+                (0.5, Row(&[(0.5, Card(&[Pane::PV])), (0.5, Card(&[Pane::PTheta, Pane::Flows, Pane::ChargeMotion]))])),
                 (0.5, Row(&[(0.55, Card(&[Pane::Bench, Pane::Convergence])), (0.45, Card(&[Pane::BenchSummary]))])),
             ]),
             Workspace::Sound => Row(&[(0.32, Card(&[Pane::Mixer])), (0.68, Card(&[Pane::Spectrum]))]),
@@ -344,7 +349,7 @@ fn body(p: Pane) -> Body {
         Pane::HeadTop | Pane::Timing => Body::Fill(vec2(130.0, 130.0)),
         Pane::DuctsWaves => Body::Fill(vec2(320.0, 120.0)),
         Pane::BenchSummary | Pane::RealTime => Body::Fill(vec2(240.0, 110.0)),
-        Pane::Dials | Pane::PV | Pane::PTheta | Pane::Flows => Body::Fill(vec2(220.0, 180.0)),
+        Pane::Dials | Pane::PV | Pane::PTheta | Pane::Flows | Pane::ChargeMotion => Body::Fill(vec2(220.0, 180.0)),
         Pane::Spectrum => Body::Fill(vec2(300.0, 270.0)),
         Pane::EcuMaps => Body::Fill(vec2(420.0, 260.0)),
         Pane::EcuHistory => Body::Fill(vec2(260.0, 170.0)),
@@ -383,7 +388,7 @@ impl App {
 
     fn card(&mut self, ui: &mut egui::Ui, rect: Rect, panes: &'static [Pane], id: egui::Id) {
         ui.painter().rect(rect, CornerRadius::same(CARD_RADIUS), card(), Stroke::new(1.0_f32, line()), StrokeKind::Inside);
-        let mut sel = ui.data(|d| d.get_temp::<usize>(id)).unwrap_or(0).min(panes.len() - 1);
+        let mut sel = ui.data(|d| d.get_temp::<usize>(id)).unwrap_or(self.shot_tab).min(panes.len() - 1);
         // Title row: one title, or tabs.
         let title = Rect::from_min_size(rect.min, vec2(rect.width(), TITLE_H));
         let p = ui.painter_at(title);

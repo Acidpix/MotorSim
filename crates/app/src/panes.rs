@@ -88,7 +88,7 @@ impl App {
                 }
                 None => wait(ui),
             },
-            Pane::PV | Pane::PTheta | Pane::Flows => self.pane_cycle_plot(ui, pane),
+            Pane::PV | Pane::PTheta | Pane::Flows | Pane::ChargeMotion => self.pane_cycle_plot(ui, pane),
             Pane::Bench => self.tab_bench(ui),
             Pane::Convergence => self.pane_convergence(ui),
             Pane::Thermal => self.gauges(ui),
@@ -1111,6 +1111,10 @@ impl App {
                 )),
             ),
             Pane::PTheta => plots::p_theta(ui, trace, Some(snap.angle_atdc_deg)),
+            Pane::ChargeMotion if !self.cfg.charge_motion.enabled => {
+                ui.label(t!("Modèle désactivé : Configuration, Géométrie, Turbulence.", "Model off: Configuration, Geometry, Turbulence."));
+            }
+            Pane::ChargeMotion => plots::charge_motion(ui, trace),
             _ => plots::flows(ui, trace),
         }
     }

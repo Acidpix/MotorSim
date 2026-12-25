@@ -14,7 +14,7 @@
 //! - combustion and expansion: C1 = 2.28, C2 = 3.24·10⁻³ m/(s·K).
 //!
 //! Simplifications **[S]**: single global `scale` factor, `w` clamped to ≥ 0 (w can become negative
-//! when p < p_mot in the expansion), no swirl or squish contribution, and the same geometry-based
+//! when p < p_mot in the expansion), no squish or tumble contribution, and the same geometry-based
 //! velocity for all surfaces of the chamber.
 
 /// Phase of the cycle, selecting the coefficients of the gas-velocity correlation.
@@ -83,6 +83,24 @@ impl Woschni {
         volume: f64,
         reference: Option<&WoschniReference>,
     ) -> f64 {
+        self.h_swirl(bore, p, t, mean_piston_speed, 0.0, phase, displacement, volume, reference)
+    }
+
+    /// [`Woschni::h`] with the swirl term: C1 grows by 0.417 v_s/S̄p in the gas exchange and by 0.308 v_s/S̄p
+    /// with the valves closed, `swirl_speed` v_s = B ω_s/2 (Heywood 1988, §12.4.3, value to verify).
+    #[allow(clippy::too_many_arguments)]
+    pub fn h_swirl(
+        &self,
+        bore: f64,
+        p: f64,
+        t: f64,
+        mean_piston_speed: f64,
+        swirl_speed: f64,
+        phase: WoschniPhase,
+        displacement: f64,
+        volume: f64,
+        reference: Option<&WoschniReference>,
+    ) -> f64 {
         let sp = mean_piston_speed;
         let w = match phase {
             WoschniPhase::GasExchange => self.c1_gas_exchange * sp,
@@ -98,6 +116,7 @@ impl Woschni {
                 self.c1_closed * sp + c2_term
             }
         };
+        let w = w + if phase == WoschniPhase::GasExchange { 0.417 } else { 0.308 } * swirl_speed;
         let w = w.max(0.0);
         let p_kpa = p * 1e-3;
         // h = 3.26 B^−0.2 p^0.8 T^−0.55 w^0.8, the powers merged into one exponential (w = 0 gives h = 0).

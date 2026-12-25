@@ -29,3 +29,17 @@ pub(crate) fn flux(mass: f64, y: &Composition, h_total: f64, u_in: f64, p: f64, 
         species: [mass * y[0], mass * y[1], mass * y[2]],
     }
 }
+
+/// Flux at the end of a pipe whose gas leaves it faster than sound: its thrust `ρu²A + pA` is at least that of the
+/// gas arriving, whatever the pressure beyond. Pressure waves cannot enter such a flow, and a back-pressure can
+/// only hold it back (shock). The isentropic face of the boundary models does the opposite: at a constant mass
+/// flow, `d(ṁu + pA)/dp = A(1 − M²)` is negative, so a back-pressure drew the last cell out faster and faster until
+/// its internal energy was gone (blowdown into the exhaust manifold, M ≈ 1.2 at the port outlet).
+#[inline]
+pub(crate) fn supersonic_outflow(mut f: FaceFlux, end: &EndState) -> FaceFlux {
+    let dynamic = end.rho * end.u_in * end.u_in;
+    if f.mass < 0.0 && end.u_in < 0.0 && dynamic > end.gamma * end.p {
+        f.momentum = f.momentum.max((dynamic + end.p) * end.area);
+    }
+    f
+}

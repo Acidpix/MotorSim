@@ -138,6 +138,35 @@ pub fn p_theta(ui: &mut egui::Ui, trace: &[TracePoint], current_angle: Option<f6
         });
 }
 
+/// Swirl and tumble ratios, and turbulence intensity, versus crank angle.
+pub fn charge_motion(ui: &mut egui::Ui, trace: &[TracePoint]) {
+    if trace.is_empty() {
+        ui.label(t!("aucun cycle enregistré", "no cycle recorded yet"));
+        return;
+    }
+    let total = ui.available_height().max(240.0);
+    let series = |f: &dyn Fn(&TracePoint) -> f64| -> Vec<[f64; 2]> { trace.iter().map(|t| [t.angle_deg, f(t)]).collect() };
+    let link = ui.scope_id().with("motion_link");
+    Plot::new("motion_ratios")
+        .y_axis_min_width(42.0)
+        .height(total * 0.45)
+        .y_axis_label(t!("rapport", "ratio"))
+        .legend(Legend::default())
+        .link_axis(link, [true, false])
+        .show(ui, |pui| {
+            pui.line(line("tumble", series(&|t| t.tumble_ratio), GREEN));
+            pui.line(line("swirl", series(&|t| t.swirl_ratio), RED));
+        });
+    Plot::new("motion_turbulence")
+        .y_axis_min_width(42.0)
+        .height(total * 0.45)
+        .x_axis_label(t!("° ap. PMH", "° ATDC"))
+        .y_axis_label("u′ (m/s)")
+        .include_y(0.0)
+        .link_axis(link, [true, false])
+        .show(ui, |pui| pui.line(line("u′", series(&|t| t.u_prime), BLUE)));
+}
+
 /// Valve lifts and mass flows versus crank angle.
 pub fn flows(ui: &mut egui::Ui, trace: &[TracePoint]) {
     if trace.is_empty() {

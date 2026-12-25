@@ -156,6 +156,8 @@ struct App {
     view: ViewOptions,
     view_kind: ViewKind,
     workspace: Workspace,
+    /// Tab first shown by the cards (`MOTORSIM_SHOT_TAB`, screenshots).
+    shot_tab: usize,
     /// Page of the software settings.
     pref_page: settings::PrefPage,
     /// Boost above ambient of each turbocharger, Pa, smoothed for the display.
@@ -245,6 +247,7 @@ impl App {
             view: ViewOptions::default(),
             view_kind: ViewKind::Cross,
             workspace: Workspace::Home,
+            shot_tab: std::env::var("MOTORSIM_SHOT_TAB").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
             pref_page: settings::PrefPage::default(),
             boost: Vec::new(),
             colors_dirty: false,
@@ -621,7 +624,8 @@ impl App {
 
     /// Development screenshots for interface checks: `MOTORSIM_SHOT=<file.png>` saves the window
     /// after `MOTORSIM_SHOT_FRAMES` frames (default 150) and quits. `MOTORSIM_SHOT_WS` selects the
-    /// workspace by its label, `MOTORSIM_SHOT_GROUP` the settings category, `MOTORSIM_SHOT_VIEW=3d`
+    /// workspace by its label, `MOTORSIM_SHOT_GROUP` the settings category, `MOTORSIM_SHOT_TAB=n` the
+    /// tab shown by the cards (0 first), `MOTORSIM_SHOT_VIEW=3d`
     /// the 3D engine view, `MOTORSIM_SHOT_SET=id=value;…` parameters (SI) applied with a rebuild.
     fn dev_shot(&mut self, ctx: &egui::Context) {
         let Ok(path) = std::env::var("MOTORSIM_SHOT") else { return };

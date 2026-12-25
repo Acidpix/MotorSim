@@ -13,6 +13,8 @@
 //!
 //! Because `U` itself is integrated, energy is conserved exactly whatever the zone split.
 
+pub mod charge_motion;
+
 use crate::thermo::mixture::{fractions, total, Composition, GasModel};
 use crate::thermo::species::P_REF;
 

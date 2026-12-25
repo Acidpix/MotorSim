@@ -16,6 +16,7 @@
 
 use wide::{f64x4, CmpEq, CmpGe, CmpGt, CmpLe, CmpLt};
 
+use super::common::supersonic_outflow;
 use super::filter::AirFilter;
 use super::perforate::{cell_exchange, limit_lateral, perforate_cell_to_volume, Perforate};
 use super::valve::FaceHint;
@@ -212,7 +213,7 @@ pub fn junctions(gas: &GasModel, a: &[&EndState; LANES], b: &[&EndState; LANES],
         } else {
             (0.0, 0.0, &a[i].y)
         };
-        [face(m, ua[i], pj[i], a[i].area, h0, y), face(-m, ub[i], pj[i], b[i].area, h0, y)]
+        [supersonic_outflow(face(m, ua[i], pj[i], a[i].area, h0, y), a[i]), supersonic_outflow(face(-m, ub[i], pj[i], b[i].area, h0, y), b[i])]
     });
     warm.store(root);
     out
@@ -364,7 +365,7 @@ pub fn volume_ends(gas: &GasModel, vol: &[&VolumeState; LANES], end: &[&EndState
             return face(mi[i], ui[i], pi[i], e.area, v.h, &v.y);
         }
         if m0[i] < 0.0 {
-            face(m0[i], u0[i], v.p, e.area, total_h(e), &e.y)
+            supersonic_outflow(face(m0[i], u0[i], v.p, e.area, total_h(e), &e.y), e)
         } else {
             super::boundary::closed_end(e)
         }

@@ -28,6 +28,7 @@ use crate::combustion::flame_geometry::FlameTables;
 use crate::combustion::knock::KnockIntegrator;
 use crate::combustion::laminar_speed::{laminar_flame_speed, laminar_flame_speed_raw};
 use crate::combustion::wiebe::Wiebe;
+use crate::cylinder::charge_motion::{ChamberShape, ChargeMotion, Inflow, REFERENCE_LIFT};
 use crate::cylinder::{CylinderState, Thermo, ZoneError, ZoneMode};
 use crate::ecu::{Ecu, EcuInputs};
 use crate::flow::face::{FaceFlux, VolumeState};
@@ -35,7 +36,7 @@ use crate::flow::orifice::{signed_mass_flow, GasState};
 use crate::flow::valve::{LiftLaw, ValveKind};
 use crate::friction::chen_flynn::ChenFlynn;
 use crate::fuel::{jet_flow_step, orifice_area, FuelSystemKind, Pulse};
-use crate::head::chamber::SurfaceAreas;
+use crate::head::chamber::{PistonCrown, SurfaceAreas};
 use crate::heat::woschni::{WoschniPhase, WoschniReference};
 use crate::load::Load;
 use crate::network;
@@ -357,6 +358,12 @@ pub struct TracePoint {
     pub mdot_intake: f64,
     /// Mass flow into the cylinder through the exhaust valves, kg/s (negative when exhausting).
     pub mdot_exhaust: f64,
+    /// Swirl and tumble ratios: angular speeds of the charge over the crank speed.
+    pub swirl_ratio: f64,
+    /// See `swirl_ratio`.
+    pub tumble_ratio: f64,
+    /// Turbulence intensity, m/s.
+    pub u_prime: f64,
 }
 
 /// Kind of a mechanical impact (structure-borne noise source, architecture §13.3).
@@ -593,6 +600,8 @@ struct Cyl {
     /// Second injection pulse (diesel pilot) and the compression-ignition state.
     pulse2: Pulse,
     dsl: crate::combustion::diesel::DieselState,
+    /// Swirl, tumble and turbulence of the charge.
+    motion: ChargeMotion,
 }
 
 /// Crank angle before firing TDC at which the advance of the next spark is read from the map, rad.
@@ -721,6 +730,8 @@ pub struct Engine {
     intake_timing: CamTiming,
     /// Wall areas of the chamber at zero gap (the liner area grows linearly with the gap).
     areas_at_deck: SurfaceAreas,
+    /// Chamber seen by the charge motion.
+    shape: ChamberShape,
     y_intake: Composition,
     h_intake: f64,
     y_exhaust: Composition,
@@ -957,6 +968,7 @@ impl Engine {
                 valve_seated: vec![true; cfg.layout.valves.len()],
                 ivc_ref: None,
                 rho_ivc: m0 / v0,
+                motion: ChargeMotion::initial(cfg.kin.mean_piston_speed(speed.abs())),
                 after_spark: false,
                 knock: KnockIntegrator::new(),
                 comb: comb.clone(),
@@ -1020,6 +1032,13 @@ impl Engine {
             deck_gap,
             intake_timing: CamTiming::new(&cfg.intake_law),
             areas_at_deck: cfg.chamber.surface_areas(0.0),
+            shape: ChamberShape {
+                bore: cfg.kin.bore.si(),
+                bowl: match cfg.chamber.crown {
+                    PistonCrown::Bowl { diameter, .. } => (diameter.si(), cfg.chamber.bowl_volume()),
+                    _ => (0.0, 0.0),
+                },
+            },
             y_intake,
             h_intake,
             y_exhaust,
@@ -1545,10 +1564,10 @@ impl Engine {
                     let rho_u = x.st.unburned_density(gas, &th);
                     let s_l = laminar_flame_speed(&gas.fuel.flame, gas.phi(&yu), th.t_u, th.p, yu[BURNED]);
                     let turb: &TurbulenceModel = &self.cfg.turbulence;
-                    let u_p = turb.u_prime(sp, rho_u, cy.rho_ivc) * cy.comb.u_factor;
+                    let u_p = self.turbulence(cy, sp, rho_u, v);
                     let l_t = turb.integral_scale(v / kin.piston_area(), rho_u, cy.rho_ivc);
                     let lambda = TurbulenceModel::taylor_microscale(l_t, u_p, air_viscosity(th.t_u) / rho_u);
-                    let inp = EntrainmentInputs { rho_u, flame_area: fl.area(r_f, gap), u_prime: u_p, laminar_speed: s_l, taylor_microscale: lambda };
+                    let inp = EntrainmentInputs { rho_u, flame_area: fl.area(r_f, gap), u_prime: u_p * if self.cfg.charge_motion.enabled { self.cfg.charge_motion.entrainment } else { 1.0 }, laminar_speed: s_l, taylor_microscale: lambda };
                     let (a, b) = entrainment_rates(x.m_e, mb, &inp);
                     dme = if x.m_e >= x.st.mass() { 0.0 } else { a };
                     dmb = b;
@@ -1597,7 +1616,7 @@ impl Engine {
             // Mixing-controlled: eddy dissipation of the fuel outside the premixed pool.
             let rho = x.st.mass() / v;
             let turb: &TurbulenceModel = &self.cfg.turbulence;
-            let u_p = turb.u_prime(sp, rho, cy.rho_ivc) * cy.comb.u_factor;
+            let u_p = self.turbulence(cy, sp, rho, v);
             let l_t = turb.integral_scale(v / kin.piston_area(), rho, cy.rho_ivc);
             let avail = (mu[FUEL] - pre_left).max(0.0).min(mu[AIR] / afr);
             let r_mix = dm.ebu_constant * u_p / l_t.max(1e-6) * avail;
@@ -1626,7 +1645,8 @@ impl Engine {
             WoschniPhase::Compression
         };
         let bore = kin.bore.si();
-        let h = self.cfg.woschni.h(bore, th.p, th.t_mean, sp, phase, kin.displacement(), v, cy.ivc_ref.as_ref());
+        let swirl = if self.cfg.charge_motion.enabled { 0.5 * bore * cy.motion.swirl_speed(&self.shape, v).abs() } else { 0.0 };
+        let h = self.cfg.woschni.h_swirl(bore, th.p, th.t_mean, sp, swirl, phase, kin.displacement(), v, cy.ivc_ref.as_ref());
         let sa = SurfaceAreas { liner: self.areas_at_deck.liner + PI * bore * gap, ..self.areas_at_deck };
         let wet = match (cy.mode, &self.flame) {
             (ZoneMode::Two, Some(f)) => {
@@ -1911,6 +1931,7 @@ impl Engine {
                     })?;
                     cy.hints = w.a.hints;
                     time(Slot::CylEvents, || {
+                        this.charge_motion(cy, &w.a, k.theta - cy.phase, k.omega, dt);
                         this.book_cylinder(cy, w, k.theta, dt, seated.get(c));
                         let p_in = match (&this.ducts, &duct_step) {
                             (Some(d), Some(st)) => st.new_end(d.valve_port[c][0]).p,
@@ -2435,6 +2456,7 @@ impl Engine {
         let first = |k: ValveKind| self.cfg.layout.valves.iter().position(|vv| vv.kind == k);
         let li = first(ValveKind::Intake).map(|i| self.lift_local(i, t1, omega)).unwrap_or(0.0);
         let le = first(ValveKind::Exhaust).map(|i| self.lift_local(i, t1, omega)).unwrap_or(0.0);
+        let [swirl_ratio, tumble_ratio, u_prime] = self.charge_motion_of(c);
         let point = TracePoint {
             angle_deg: self.angle_deg(t1),
             p: cy.th.p,
@@ -2447,9 +2469,98 @@ impl Engine {
             lift_exhaust: le,
             mdot_intake: total(&m_in[0]),
             mdot_exhaust: total(&m_in[1]),
+            swirl_ratio,
+            tumble_ratio,
+            u_prime,
         };
         self.trace.push(point);
         Ok(())
+    }
+
+    /// Turbulence intensity of the unburned gas of density `rho_u`, m/s, with the cyclic scatter.
+    fn turbulence(&self, cy: &Cyl, sp: f64, rho_u: f64, v: f64) -> f64 {
+        let u = if self.cfg.charge_motion.enabled {
+            cy.motion.u_prime_unburned(rho_u, cy.x.st.mass(), v)
+        } else {
+            self.cfg.turbulence.u_prime(sp, rho_u, cy.rho_ivc)
+        };
+        u * cy.comb.u_factor
+    }
+
+    /// Advances swirl, tumble and turbulence over the step `dt` that ends at `local`, with its mean flows.
+    fn charge_motion(&self, cy: &mut Cyl, a: &Aux, local: f64, omega: f64, dt: f64) {
+        let cfg = &self.cfg.charge_motion;
+        if !cfg.enabled {
+            return;
+        }
+        let v = self.cfg.kin.volume(local);
+        let m = cy.x.st.mass();
+        let mdot = [total(&a.m_in[0]), total(&a.m_in[1])];
+        let half = 0.5 * self.shape.bore;
+        // Jet through the effective area at the cylinder pressure, at most sonic.
+        let jet = |flow: f64, area: f64, y: &Composition, t: f64| {
+            let r = self.gas.r(y);
+            (flow * r * t / (cy.th.p * area.max(1e-9))).min((self.gas.gamma(y, t) * r * t).sqrt())
+        };
+        let mut inflows = [Inflow::default(); 3];
+        if let Some(ts) = &self.cfg.two_stroke {
+            // Loop scavenging: the transfer jets turn the charge over like tumble ports **[S]**.
+            if a.transfer_in > 0.0 {
+                let area = ts.port_area(crate::twostroke::PortKind::Transfer, self.cfg.kin.motion(local).distance, omega);
+                let speed = jet(a.transfer_in, area, &fractions(&cy.x.cc), cy.cc_t);
+                inflows[0] = Inflow { mass: a.transfer_in * dt, speed, tumble_arm: cfg.tumble * half, swirl_arm: cfg.swirl * half };
+            }
+        } else {
+            for (s, kind) in [ValveKind::Intake, ValveKind::Exhaust].into_iter().enumerate() {
+                if mdot[s] <= 0.0 {
+                    continue;
+                }
+                let cd = if s == 0 { &self.cfg.cd_intake } else { &self.cfg.cd_exhaust };
+                let (mut area, mut tumble, mut swirl) = (0.0, 0.0, 0.0);
+                for (i, valve) in self.cfg.layout.valves.iter().enumerate().filter(|(_, v)| v.kind == kind) {
+                    let lift = self.lift_local(i, local, omega);
+                    if lift <= 0.0 {
+                        continue;
+                    }
+                    let part = valve.effective_area(lift, cd);
+                    area += part;
+                    if s == 0 {
+                        let grown = (lift / (valve.head_diameter.si() * REFERENCE_LIFT)).min(1.0);
+                        // Directed momentum `C ṁ v` along +x, at the offset y of the valve.
+                        tumble += part * grown * cfg.tumble * half;
+                        swirl += part * grown * (cfg.swirl * half - cfg.tumble * valve.y.si());
+                    }
+                }
+                if area <= 0.0 {
+                    continue;
+                }
+                let (y, t) = match &self.ducts {
+                    Some(d) => (d.valve_end(cy.index, kind).y, d.valve_end(cy.index, kind).t),
+                    None if s == 0 => (self.y_intake, self.cfg.intake.t),
+                    None => (self.y_exhaust, self.cfg.exhaust.t),
+                };
+                let (mass, speed) = (mdot[s] * dt, jet(mdot[s], area, &y, t));
+                inflows[s] = Inflow { mass, speed, tumble_arm: tumble / area, swirl_arm: swirl / area };
+            }
+        }
+        if a.fuel_in > 0.0 {
+            let dp = (self.cfg.fuel_system.rail_pressure - cy.th.p).max(0.0);
+            inflows[2] = Inflow { mass: a.fuel_in * dt, speed: (2.0 * dp / self.gas.fuel.rho_liquid).sqrt(), ..Inflow::default() };
+        }
+        let nu = air_viscosity(cy.th.t_mean) * v / m;
+        cy.motion.step(&self.shape, m, v, nu, self.cfg.kin.mean_piston_speed(omega.abs()), &inflows, dt);
+    }
+
+    /// Swirl ratio, tumble ratio (angular speeds over the crank speed) and turbulence intensity (m/s) of
+    /// cylinder `c`; zero with the algebraic correlation.
+    pub fn charge_motion_of(&self, c: usize) -> [f64; 3] {
+        let cy = &self.cyl[c];
+        if !self.cfg.charge_motion.enabled {
+            return [0.0; 3];
+        }
+        let v = self.cfg.kin.volume(self.theta - cy.phase);
+        let w = self.omega.abs().max(1.0);
+        [cy.motion.swirl_speed(&self.shape, v) / w, cy.motion.tumble_speed(&self.shape, v) / w, cy.motion.u_prime()]
     }
 
     fn start_combustion(&self, cy: &mut Cyl, local: f64, v: f64) -> Result<(), SimError> {
