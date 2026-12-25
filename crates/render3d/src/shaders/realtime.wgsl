@@ -52,7 +52,7 @@ fn realtime(@builtin(global_invocation_id) gid: vec3<u32>) {
     var sum = vec3<f32>(0.0);
     let n = max(u32(R.a.z), 1u);
     for (var k = 0u; k < n; k += 1u) {
-        var c = path(ro, rd, jy, 0u) * R.a.w;
+        var c = path(ro, rd, vec2<f32>(jx, jy), 0u) * R.a.w;
         // A few very bright paths would flicker for many images: bounded, at the price of a
         // little energy (the accumulating renderer has no such bound).
         let l = lum(c);
@@ -71,7 +71,7 @@ fn realtime(@builtin(global_invocation_id) gid: vec3<u32>) {
         let now = to_pixel(rd, P.cam_right.xyz, P.cam_up.xyz, P.cam_fwd.xyz, th, P.lens.w);
         let was = to_pixel(rd, R.right.xyz, R.up.xyz, R.fwd.xyz, R.b.x, R.b.y);
         // A background tied to the screen does not move.
-        let still = P.bg0.w > 0.5;
+        let still = P.bg0.w > 0.5 && !(P.bg0.w > 1.5 && P.bg0.w < 2.5);
         textureStore(g_motion, px, vec4<f32>(select(was - now, vec2<f32>(0.0), still), 0.0, 0.0));
         return;
     }

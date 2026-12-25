@@ -121,8 +121,8 @@ pub const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSr
 /// Format of the linear radiance targets.
 pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
-/// Environment map on the GPU: mipmapped equirectangular texture.
-#[derive(Debug)]
+/// Environment map or backdrop on the GPU: mipmapped texture. Copies share it.
+#[derive(Debug, Clone)]
 pub struct EnvTexture {
     /// Texture.
     pub texture: wgpu::Texture,
@@ -137,6 +137,16 @@ pub struct EnvTexture {
 }
 
 impl EnvTexture {
+    /// One black texel, in place of a backdrop.
+    pub fn black(gpu: &Gpu) -> EnvTexture {
+        EnvTexture::new(gpu, &EnvMap { width: 1, height: 1, texels: vec![[0.0; 3]] })
+    }
+
+    /// Size in texels.
+    pub fn size(&self) -> [u32; 2] {
+        [self.texture.width(), self.texture.height()]
+    }
+
     /// Uploads `env` with its mip chain.
     pub fn new(gpu: &Gpu, env: &EnvMap) -> EnvTexture {
         let mips = env.mips();

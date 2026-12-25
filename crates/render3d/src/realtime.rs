@@ -154,6 +154,12 @@ impl Realtime {
         self.reset = true;
     }
 
+    /// Sets the decor or picture (see [`PathTracer::set_backdrop`]).
+    pub fn set_backdrop(&mut self, backdrop: crate::gpu::EnvTexture) {
+        self.tracer.set_backdrop(backdrop);
+        self.reset = true;
+    }
+
     /// Forgets the past images (after a jump of the camera or of the section).
     pub fn reset(&mut self) {
         self.reset = true;

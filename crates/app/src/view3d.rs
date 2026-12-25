@@ -8,7 +8,7 @@ use render3d::env::{EnvMap, EnvPreset, ev100_for_illuminance};
 use render3d::gpu::{EnvTexture, Gpu, Output};
 use render3d::scene::{EngineScene, Palette, SceneOptions, Section};
 use render3d::parts::Detail;
-use render3d::{Background, DlssQuality, Realtime, RealtimeSettings, GasOptions, Look, ParticleOptions, SectionCut, MeshData, PathTracer, RasterRenderer, RenderSettings, TraceSettings, Visible};
+use render3d::{Background, DlssQuality, Fit, Realtime, RealtimeSettings, GasOptions, Look, ParticleOptions, SectionCut, MeshData, PathTracer, RasterRenderer, RenderSettings, TraceSettings, Visible};
 use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -91,6 +91,24 @@ pub struct View3dPrefs {
     pub background: Background,
     /// Blur of a visible environment, 0..1.
     pub background_blur: f32,
+    /// Environment seen behind the engine with [`Background::Decor`].
+    pub decor: EnvPreset,
+    /// HDRI file of the decor, instead of the built-in one.
+    pub decor_hdri: Option<String>,
+    /// Rotation of the decor, degrees.
+    pub decor_yaw_deg: f32,
+    /// Its blur.
+    pub decor_blur: f32,
+    /// Picture file seen behind the engine with [`Background::Picture`].
+    pub picture: Option<String>,
+    /// Its framing.
+    pub picture_fit: Fit,
+    /// Its blur.
+    pub picture_blur: f32,
+    /// Brightness of the decor or picture.
+    pub backdrop_gain: f32,
+    /// Last picture files.
+    pub recent_pictures: Vec<String>,
     /// Multiplier of the environment light.
     pub env_intensity: f32,
     /// Fineness of the duct meshes (1: normal).
@@ -139,6 +157,15 @@ impl Default for View3dPrefs {
             freeze: false,
             background: Background::Environment,
             background_blur: 0.25,
+            decor: EnvPreset::PhotoMachineShop,
+            decor_hdri: None,
+            decor_yaw_deg: 0.0,
+            decor_blur: 0.03,
+            picture: None,
+            picture_fit: Fit::Cover,
+            picture_blur: 0.0,
+            backdrop_gain: 1.0,
+            recent_pictures: Vec::new(),
             env_intensity: 1.0,
             detail: 1.0,
             colour_opacity: 0.35,
@@ -170,29 +197,61 @@ impl View3dPrefs {
         }
     }
 
-    /// Chooses a built-in environment, with the background that suits it.
+    /// Chooses the built-in environment that lights the engine. A black room is seen over pure black; a
+    /// background chosen apart from the lights stays.
     pub fn choose_environment(&mut self, e: EnvPreset) {
         let was_black = self.background == Background::Black;
         self.env = e;
         self.hdri = None;
-        if e.black_background() {
+        if e.black_background() && self.background == Background::Environment {
             self.background = Background::Black;
-        } else if was_black {
+        } else if was_black && !e.black_background() {
             self.background = Background::Environment;
         }
     }
 
     /// Opens an HDRI file and remembers it.
     pub fn choose_hdri(&mut self, path: String) {
-        self.recent_hdri.retain(|p| *p != path);
-        self.recent_hdri.insert(0, path.clone());
-        self.recent_hdri.truncate(6);
+        remember(&mut self.recent_hdri, &path);
         self.hdri = Some(path);
+    }
+
+    /// Opens an HDRI file as the decor.
+    pub fn choose_decor_hdri(&mut self, path: String) {
+        remember(&mut self.recent_hdri, &path);
+        self.decor_hdri = Some(path);
+    }
+
+    /// Opens a picture file as the background.
+    pub fn choose_picture(&mut self, path: String) {
+        remember(&mut self.recent_pictures, &path);
+        self.picture = Some(path);
+    }
+
+    /// What the backdrop is made of: loaded again when it changes.
+    fn backdrop_key(&self) -> Option<String> {
+        match self.background {
+            Background::Decor => Some(format!("{:?} {:?}", self.decor, self.decor_hdri)),
+            Background::Picture => self.picture.as_ref().map(|p| format!("picture {p}")),
+            _ => None,
+        }
+    }
+
+    /// Loads the decor or picture behind the engine, `None` when there is none.
+    pub fn backdrop(&self) -> Result<Option<EnvMap>, String> {
+        let exposed = |m: EnvMap, bias: f32| m.as_backdrop(ev100_for_illuminance(m.incident_illuminance()) - bias);
+        match (self.background, &self.decor_hdri, &self.picture) {
+            // An HDRI is exposed for itself: its scale does not matter.
+            (Background::Decor, Some(f), _) => EnvMap::load(std::path::Path::new(f), 1000.0).map(|m| Some(exposed(m, 0.0))),
+            (Background::Decor, None, _) => Ok(Some(exposed(EnvMap::preset(self.decor, 1024), self.decor.exposure_bias()))),
+            (Background::Picture, _, Some(f)) => EnvMap::picture(std::path::Path::new(f)).map(Some),
+            _ => Ok(None),
+        }
     }
 
     /// Lighting settings of the renderers.
     pub fn render_settings(&self, env_lux: f32) -> RenderSettings {
-        RenderSettings { ev100: self.ev100(env_lux), env_intensity: self.env_intensity, env_yaw: self.env_yaw_deg.to_radians(), background: self.background, background_blur: self.background_blur }
+        RenderSettings { ev100: self.ev100(env_lux), env_intensity: self.env_intensity, env_yaw: self.env_yaw_deg.to_radians(), background: self.background, background_blur: match self.background { Background::Picture => self.picture_blur, Background::Decor => self.decor_blur, _ => self.background_blur }, decor_yaw: self.decor_yaw_deg.to_radians(), backdrop_gain: self.backdrop_gain, fit: self.picture_fit }
     }
 
     /// Scene options for a camera at `camera`.
@@ -227,6 +286,13 @@ impl View3dPrefs {
     }
 }
 
+/// Puts `path` first in a list of the last files.
+fn remember(list: &mut Vec<String>, path: &str) {
+    list.retain(|p| p != path);
+    list.insert(0, path.to_string());
+    list.truncate(6);
+}
+
 /// The data palette of the 2D views, in linear RGB.
 pub struct AppPalette(pub ColorBy);
 
@@ -249,6 +315,7 @@ struct Traced {
     tracer: PathTracer,
     scene_gen: u64,
     env_gen: u64,
+    backdrop_gen: u64,
     key: u64,
 }
 
@@ -267,6 +334,7 @@ struct Live {
     renderer: Result<Box<Realtime>, String>,
     scene_gen: u64,
     env_gen: u64,
+    backdrop_gen: u64,
     /// Section, look…: what makes the past images useless when it changes.
     key: u64,
 }
@@ -324,8 +392,13 @@ pub struct View3d {
     env_key: Option<(EnvPreset, Option<String>, u32)>,
     env_map: Option<EnvMap>,
     env_gen: u64,
+    backdrop_gen: u64,
     /// Last environment loading error.
     pub env_error: Option<String>,
+    backdrop: EnvTexture,
+    backdrop_key: Option<String>,
+    /// Why the decor or picture behind the engine cannot be shown.
+    pub backdrop_error: Option<String>,
     env_lux: f32,
     traced: Option<Traced>,
     live: Option<Live>,
@@ -357,6 +430,7 @@ impl View3d {
     pub fn new(rs: &egui_wgpu::RenderState, gpu: Option<Gpu>) -> View3d {
         let info = rs.adapter.get_info();
         let gpu = gpu.unwrap_or_else(|| Gpu::shared(rs.device.clone(), rs.queue.clone(), format!("{} ({:?})", info.name, info.backend)));
+        let backdrop = EnvTexture::black(&gpu);
         let raster = RasterRenderer::new(&gpu);
         View3d {
             gpu,
@@ -371,7 +445,11 @@ impl View3d {
             env_key: None,
             env_map: None,
             env_gen: 0,
+            backdrop_gen: 0,
             env_error: None,
+            backdrop,
+            backdrop_key: None,
+            backdrop_error: None,
             env_lux: 1000.0,
             traced: None,
             live: None,
@@ -432,7 +510,25 @@ impl View3d {
         self.env_lux
     }
 
+    /// Loads the decor or picture behind the engine when it changes.
+    fn sync_backdrop(&mut self, prefs: &View3dPrefs) {
+        let key = prefs.backdrop_key();
+        if self.backdrop_key == key {
+            return;
+        }
+        let (map, err) = match prefs.backdrop() {
+            Ok(m) => (m, None),
+            Err(e) => (None, Some(e)),
+        };
+        self.backdrop_error = err;
+        self.backdrop = map.map_or_else(|| EnvTexture::black(&self.gpu), |m| EnvTexture::new(&self.gpu, &m));
+        self.raster.set_backdrop(self.backdrop.clone());
+        self.backdrop_gen += 1;
+        self.backdrop_key = key;
+    }
+
     fn sync_environment(&mut self, prefs: &View3dPrefs) {
+        self.sync_backdrop(prefs);
         let key = (prefs.env, prefs.hdri.clone(), prefs.hdri_scale.to_bits());
         if self.env_key.as_ref() == Some(&key) {
             return;
@@ -583,7 +679,7 @@ impl View3d {
         // to the fast one.
         let mut renderer = if prefs.renderer == Renderer::Realtime && prefs.freeze { Renderer::Photo } else { prefs.renderer };
         if renderer == Renderer::Realtime {
-            let l = self.live.get_or_insert_with(|| Live { renderer: Realtime::new(&self.gpu).map(Box::new), scene_gen: 0, env_gen: 0, key: 0 });
+            let l = self.live.get_or_insert_with(|| Live { renderer: Realtime::new(&self.gpu).map(Box::new), scene_gen: 0, env_gen: 0, backdrop_gen: 0, key: 0 });
             match &mut l.renderer {
                 Ok(r) => {
                     if l.scene_gen != self.scene_gen {
@@ -596,8 +692,12 @@ impl View3d {
                         r.set_environment(&self.gpu, map);
                         l.env_gen = self.env_gen;
                     }
+                    if l.backdrop_gen != self.backdrop_gen {
+                        r.set_backdrop(self.backdrop.clone());
+                        l.backdrop_gen = self.backdrop_gen;
+                    }
                     let mut h = std::collections::hash_map::DefaultHasher::new();
-                    (prefs.section, prefs.look, prefs.visible, format!("{:?}{:?}{:?}{:?}{:?}", opts.cut.removed, prefs.cut.clear_ducts, prefs.background, prefs.surfaces, prefs.colour_opacity)).hash(&mut h);
+                    (prefs.section, prefs.look, prefs.visible, format!("{:?}{:?}{:?}{:?}{:?}", opts.cut.removed, prefs.cut.clear_ducts, (prefs.background, prefs.picture_fit), prefs.surfaces, prefs.colour_opacity)).hash(&mut h);
                     let key = h.finish();
                     if key != l.key {
                         r.reset();
@@ -627,7 +727,7 @@ impl View3d {
                 self.traced = None;
                 self.texture_stale = true;
             }
-            let t = self.traced.get_or_insert_with(|| Traced { tracer: PathTracer::with_backend(&self.gpu, hardware || !built.software), scene_gen: 0, env_gen: 0, key: 0 });
+            let t = self.traced.get_or_insert_with(|| Traced { tracer: PathTracer::with_backend(&self.gpu, hardware || !built.software), scene_gen: 0, env_gen: 0, backdrop_gen: 0, key: 0 });
             if t.scene_gen != self.scene_gen {
                 t.tracer.set_mesh_data(&self.gpu, &built.data);
                 t.scene_gen = self.scene_gen;
@@ -640,13 +740,18 @@ impl View3d {
                 t.env_gen = self.env_gen;
                 t.key = 0;
             }
+            if t.backdrop_gen != self.backdrop_gen {
+                t.tracer.set_backdrop(self.backdrop.clone());
+                t.backdrop_gen = self.backdrop_gen;
+                t.key = 0;
+            }
             let mut h = std::collections::hash_map::DefaultHasher::new();
             for v in [cam.position.x, cam.position.y, cam.position.z, cam.target.x, cam.target.y, cam.target.z, cam.focal_mm, cam.f_number, settings.ev100, settings.env_yaw] {
                 v.to_bits().hash(&mut h);
             }
             (snap.time.to_bits(), snap.theta.to_bits(), size, prefs.bounces, prefs.section, prefs.glow, prefs.flame, wall_colors, color_by as u8).hash(&mut h);
             (prefs.visible, prefs.gas, prefs.look, format!("{:?}{:?}{:?}{:?}", opts.cut, prefs.medium, prefs.surfaces, prefs.colour_opacity)).hash(&mut h);
-            (prefs.background_blur.to_bits(), settings.env_intensity.to_bits(), format!("{:?}", prefs.background)).hash(&mut h);
+            format!("{settings:?}").hash(&mut h);
             let key = h.finish() | 1;
             let changed = key != t.key;
             if changed {
@@ -780,9 +885,26 @@ mod tests {
 
     #[test]
     fn preferences_round_trip_and_read_older_files() {
-        let mut p = View3dPrefs { detail: 1.6, background: Background::Gradient([0.1; 3], [0.0; 3]), ..Default::default() };
+        let mut p = View3dPrefs { detail: 1.6, ..Default::default() };
         p.choose_environment(EnvPreset::BlackNeon);
         assert_eq!(p.background, Background::Black);
+        p.choose_environment(EnvPreset::Studio);
+        assert_eq!(p.background, Background::Environment);
+        // A background chosen apart from the lights stays when they change.
+        for b in [Background::Gradient([0.1; 3], [0.0; 3]), Background::Decor, Background::Picture] {
+            p.background = b;
+            p.choose_environment(EnvPreset::BlackNeon);
+            p.choose_environment(EnvPreset::Studio);
+            assert_eq!(p.background, b);
+        }
+        p.background = Background::Decor;
+        assert!(p.backdrop().unwrap().is_some());
+        p.background = Background::Picture;
+        assert!(p.backdrop().unwrap().is_none());
+        p.choose_picture("/nowhere/a.jpg".into());
+        assert!(p.backdrop().is_err());
+        p.background = Background::Environment;
+        p.choose_environment(EnvPreset::BlackNeon);
         p.choose_hdri("a.hdr".into());
         p.choose_hdri("b.hdr".into());
         p.choose_hdri("a.hdr".into());

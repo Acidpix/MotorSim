@@ -2369,6 +2369,20 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
 - **Conduits extérieurs** (`route.rs`) : si une longueur est manquée de plus de 1,5 %, le placement est repris avec
   un peu plus de place autour du moteur (jusqu'à 30 mm).
 
+### 34.15 F6 — ressorts de soupapes, fond indépendant (réalisé)
+
+- **Ressorts** (`engine_parts::Spring`) : fil rond, une spire morte jointive à chaque bout, extrémités meulées plates sur
+  trois quarts de tour. Le nombre de spires laisse un jeu entre elles à la levée maximale [S]. Seules les spires
+  actives se resserrent : 12 formes calculées entre fermé et levée maximale, la plus proche étant ajustée à la hauteur
+  exacte. Étirer un seul maillage aplatissait le fil. `Frame::pose_sets` les fait suivre comme une seule pièce par le DLSS.
+- **Sous chaque ressort** : coupelle d'appui en acier et joint de queue de soupape avec son ressort annulaire [S].
+- **Fond** (`Background`) : environnement d'éclairage, autre décor (intégré ou HDRI), image (PNG, JPEG, WebP, BMP), couleur,
+  dégradé ou noir. Lumières et reflets viennent toujours de l'environnement d'éclairage, et changer celui-ci ne change
+  plus un fond choisi à part.
+- **Couleurs exactes** : un décor est exposé pour lui-même ; image, couleur et dégradé passent par l'inverse de la courbe
+  de tons (`env::exposed_value`), pour ressortir comme choisis quelle que soit l'exposition (blancs limités à 251/255).
+- `shaders/backdrop.wgsl` est commun à la vue rapide, à la vue RTX, à la photo et aux films.
+
 ## 35. Passe d'optimisation de la simulation
 
 Mesures sur Ryzen 5 5600X (6 cœurs, 12 fils) : µs par pas interne, meilleur de trois, exemple `realtime`.

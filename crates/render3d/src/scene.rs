@@ -105,6 +105,11 @@ pub mod materials {
     pub const SEAT: Material = Material::metal([0.62, 0.52, 0.40], 0.30);
     /// Valve guides (copper alloy, F0 between copper and brass).
     pub const BRONZE: Material = Material::metal([0.80, 0.58, 0.36], 0.32);
+    /// Chrome-silicon spring wire, shot-peened and oiled: darker and more satin than machined steel
+    /// **[S]**.
+    pub const SPRING_WIRE: Material = Material::metal([0.33, 0.34, 0.37], 0.36);
+    /// Fluorocarbon rubber of the valve stem seals **[S]**.
+    pub const SEAL: Material = Material::dielectric([0.030, 0.060, 0.045], 0.45);
     /// Engine oil in the sump.
     pub const OIL: Material = Material::dielectric([0.30, 0.13, 0.015], 0.04);
     /// Cast iron (flywheel).
@@ -141,6 +146,10 @@ pub struct Instance {
     /// Bore radius at both ends of a duct wall with [`flags::GAS`], m.
     pub bore: [f32; 2],
 }
+
+/// Number of meshes of a valve spring between closed and the largest lift: scaling one mesh would
+/// flatten its wire.
+const SPRING_POSES: MeshId = 12;
 
 /// Surface of one pipe cell; neighbours are interpolated.
 #[repr(C)]
@@ -335,6 +344,8 @@ pub struct Frame {
     pub rim: f32,
     /// Colour transmitted by the clear parts in the traced views.
     pub glass: [f32; 3],
+    /// Meshes that are the successive shapes of one part.
+    pub pose_sets: Vec<std::ops::Range<MeshId>>,
 }
 
 /// Derived dimensions, m (f32).
@@ -489,7 +500,10 @@ struct Ids {
     throw: MeshId,
     flywheel: MeshId,
     /// Spring of each valve.
+    /// Springs, a set for each valve: first mesh of its poses, from closed to the largest lift.
     springs: Vec<MeshId>,
+    /// Cup and stem seal under each spring.
+    cups: Vec<(MeshId, MeshId)>,
     plug_metal: MeshId,
     plug_ceramic: MeshId,
     bore: MeshId,
@@ -553,8 +567,8 @@ pub struct EngineScene {
     plan: HeadPlan,
     /// Stem length of each valve, m.
     stem: Vec<f32>,
-    /// Closed spring length of each valve, m.
-    spring_len: Vec<f32>,
+    /// Closed spring height and largest lift of each valve, m.
+    spring_len: Vec<(f32, f32)>,
     /// Heads as closed solids.
     #[cfg(test)]
     solid_heads: Vec<Mesh>,
@@ -765,7 +779,7 @@ impl EngineScene {
 
         // Valves: head with seat face and tulip, stem, retainer (local: face at z = 0, stem along +z).
         let mut stem = Vec::new();
-        let mut spring_len = Vec::new();
+        let (mut spring_len, mut springs_of) = (Vec::new(), Vec::new());
         for v in &geometry.valves {
             let dh = (v.head_diameter as f32).max(0.004);
             let ds = (v.stem_diameter as f32).clamp(0.002, 0.5 * dh);
@@ -775,8 +789,20 @@ impl EngineScene {
             let (ring, guide) = ep::seat(geometry, v, foot + 0.05 * dh);
             ids.seats.push((add(ring), add(guide)));
             stem.push(len);
-            ids.springs.push(add(ep::spring(0.30 * dh, 0.050 * dh, l0)));
-            spring_len.push(l0);
+            let height = ep::spring_height(dh, l0);
+            let lift = geometry.lift_curves[usize::from(v.exhaust)].iter().fold(0.0, |m: f64, &x| m.max(x)) as f32;
+            let lift = if lift > 0.0 { lift } else { 0.28 * dh }.min(0.6 * height);
+            let shape = ep::Spring::new(dh, height, lift);
+            // The valves of a kind share their meshes.
+            let same = springs_of.iter().position(|s| *s == (shape, height, lift));
+            springs_of.push((shape, height, lift));
+            ids.springs.push(match same {
+                Some(k) => ids.springs[k],
+                None => (0..SPRING_POSES).map(|k| add(shape.mesh(height - lift * k as f32 / (SPRING_POSES - 1) as f32))).min().unwrap_or(0),
+            });
+            let (cup, seal) = ep::spring_cup(dh, 0.5 * ds);
+            ids.cups.push((add(cup), add(seal)));
+            spring_len.push((height, lift));
         }
 
         // Spark plug, M14×1.25 proportions (ISO 28741 thread; 20.8 mm hex) [S] (local: tip at the
@@ -1031,7 +1057,7 @@ impl EngineScene {
 
     /// Poses every object for `snap`.
     pub fn frame(&self, snap: &EngineSnapshot, opt: &SceneOptions, pal: &dyn Palette) -> Frame {
-        use materials::{BRONZE, CERAMIC, SEAT};
+        use materials::{BRONZE, CERAMIC, SEAL, SEAT, SPRING_WIRE};
         let su = &opt.surfaces;
         let mt = &su.palette();
         let d = &self.dims;
@@ -1148,9 +1174,16 @@ impl EngineScene {
                     push(guide, base, ghost(BRONZE));
                 }
                 let dh = vg.head_diameter as f32;
-                let (len, l0) = (self.stem[i], self.spring_len[i]);
-                let foot = ep::spring_place(len, dh).0;
-                push(ids.springs[i], base * Mat4::from_translation(Vec3::new(0.0, 0.0, foot)) * Mat4::from_scale(Vec3::new(1.0, 1.0, ((l0 - lift) / l0).max(0.2))), Material::metal([0.36, 0.36, 0.38], 0.3));
+                let (len, (height, top)) = (self.stem[i], self.spring_len[i]);
+                let foot = ep::spring_place(len, dh);
+                let seat = base * Mat4::from_translation(Vec3::Z * foot.0);
+                push(ids.cups[i].0, seat, mt.steel);
+                push(ids.cups[i].1, seat, SEAL);
+                // The nearest pose, stretched by what is left (a few percent).
+                let pose = (lift / top * (SPRING_POSES - 1) as f32).round().min((SPRING_POSES - 1) as f32);
+                let drawn = height - top * pose / (SPRING_POSES - 1) as f32;
+                let turn = Mat4::from_rotation_z(2.4 * (i as f32 + 1.0) + 1.1 * ax_h.y);
+                push(ids.springs[i] + pose as MeshId, seat * Mat4::from_translation(Vec3::Z * (foot.1 - height)) * Mat4::from_scale(Vec3::new(1.0, 1.0, ((height - lift) / drawn).max(0.2))) * turn, SPRING_WIRE);
             }
             // Camshafts: the lobe point of the current angle faces the tappet.
             let set = if side < 0.0 { self.plan.cams.len() } else { 0 };
@@ -1197,7 +1230,8 @@ impl EngineScene {
         // Families of moving parts: hidden, or cut with the rest on demand (they keep whole by
         // default: they are what a section is for).
         let crank = [ids.throw, ids.rod, ids.rod_bolts, ids.piston, ids.rings, ids.cylinder_lo, ids.flywheel, ids.pulley];
-        let gear = |m: MeshId| ids.valves.contains(&m) || ids.cams.contains(&m) || ids.springs.contains(&m) || m == ids.cam_shaft;
+        let spring = |m: MeshId| ids.springs.iter().any(|&s| (s..s + SPRING_POSES).contains(&m));
+        let gear = |m: MeshId| ids.valves.contains(&m) || ids.cams.contains(&m) || spring(m) || ids.cups.iter().any(|c| c.0 == m || c.1 == m) || m == ids.cam_shaft;
         out.retain(|i| (opt.visible.crank || !crank.contains(&i.mesh)) && (opt.visible.valve_gear || !gear(i.mesh)));
         if is_cut && opt.cut.housings && opt.section != Section::Longitudinal && !opt.cut.keep_loose {
             // The camshafts run along the whole bank.
@@ -1206,7 +1240,7 @@ impl EngineScene {
             }
         }
         if is_cut && opt.cut.moving {
-            for i in out.iter_mut().filter(|i| crank.contains(&i.mesh) || gear(i.mesh) && !ids.springs.contains(&i.mesh)) {
+            for i in out.iter_mut().filter(|i| crank.contains(&i.mesh) || gear(i.mesh) && !spring(i.mesh)) {
                 i.material.flags |= flags::CUT;
             }
         }
@@ -1416,7 +1450,7 @@ impl EngineScene {
         particles.on &= !data;
         particles.ducts &= opt.visible.ducts;
         let flow = if particles.on { FlowFrame::new(&self.geometry, snap) } else { FlowFrame::default() };
-        Frame { instances: out, cells, gas: gases, flow, particles, plane, rim: su.glass.rim, glass: su.glass.tint }
+        Frame { instances: out, cells, gas: gases, flow, particles, plane, rim: su.glass.rim, glass: su.glass.tint, pose_sets: self.ids.springs.iter().map(|&s| s..s + SPRING_POSES).collect() }
     }
 }
 
@@ -1772,10 +1806,13 @@ pub(crate) mod tests {
             if let Some((n, _)) = one.iter().find(|x| x.1 == m) {
                 return n.to_string();
             }
-            for (n, l) in [("head", &i.head), ("cover", &i.cover), ("trim", &i.trim), ("gasket", &i.gasket), ("cam", &i.cams), ("valve", &i.valves), ("spring", &i.springs), ("ceiling", &i.chambers)] {
+            for (n, l) in [("head", &i.head), ("cover", &i.cover), ("trim", &i.trim), ("gasket", &i.gasket), ("cam", &i.cams), ("valve", &i.valves), ("ceiling", &i.chambers)] {
                 if l.contains(&m) {
                     return n.to_string();
                 }
+            }
+            if i.springs.iter().any(|&s| (s..s + SPRING_POSES).contains(&m)) || i.cups.iter().any(|c| c.0 == m || c.1 == m) {
+                return "spring".into();
             }
             if i.oil == Some(m) {
                 return "oil".into();

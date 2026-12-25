@@ -13,9 +13,11 @@ struct Globals {
     params: vec4<f32>,
     // x, y: viewport size in pixels, z: rim of the clear parts
     viewport: vec4<f32>,
-    // bottom colour, 1: replaces the environment; top colour, blur of the environment
+    // bottom colour, mode (0: the environment); top colour, blur of the environment
     bg0: vec4<f32>,
     bg1: vec4<f32>,
+    // place, gain and mip level of a decor or picture (backdrop.wgsl)
+    bg2: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -222,11 +224,11 @@ fn vs_background(@builtin(vertex_index) k: u32) -> BgOut {
 
 @fragment
 fn fs_background(i: BgOut) -> @location(0) vec4<f32> {
-    if (g.bg0.w > 0.5) {
-        return vec4<f32>(mix(g.bg0.rgb, g.bg1.rgb, 0.5 * (i.ndc.y + 1.0)), 1.0);
-    }
     let p = g.inv_view_proj * vec4<f32>(i.ndc, 1.0, 1.0);
     let d = normalize(p.xyz / p.w - g.camera.xyz);
+    if (g.bg0.w > 0.5) {
+        return vec4<f32>(backdrop(d, i.ndc, g.bg0, g.bg1, g.bg2), 1.0);
+    }
     return vec4<f32>(env(d, g.bg1.w * max(g.params.w - 3.0, 0.0)), 1.0);
 }
 

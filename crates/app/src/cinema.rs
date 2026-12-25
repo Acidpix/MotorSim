@@ -163,6 +163,7 @@ fn run(inp: Inputs, progress: &Mutex<Progress>, cancel: &AtomicBool) -> Result<S
     let scene = EngineScene::with_detail(&geom, render3d::parts::Detail(prefs.detail));
     let env_mean = env.incident_illuminance();
     let settings = prefs.render_settings(env_mean);
+    let backdrop = prefs.backdrop()?.map(|m| EnvTexture::new(&gpu, &m));
     let size = [job.width.clamp(16, 8192), job.height.clamp(16, 8192)];
     let traced = job.spp > 0;
     let mut tracer = None;
@@ -171,12 +172,18 @@ fn run(inp: Inputs, progress: &Mutex<Progress>, cancel: &AtomicBool) -> Result<S
         let mut t = PathTracer::new(&gpu);
         t.set_meshes(&gpu, &scene.meshes);
         t.set_environment(&gpu, &env);
+        if let Some(b) = backdrop {
+            t.set_backdrop(b);
+        }
         tracer = Some(t);
     } else {
         let mut r = RasterRenderer::new(&gpu);
         r.set_meshes(&gpu, &scene.meshes);
         r.set_flow_paths(&gpu, &scene.flow_paths());
         r.set_environment(EnvTexture::new(&gpu, &env));
+        if let Some(b) = backdrop {
+            r.set_backdrop(b);
+        }
         raster = Some(r);
     }
     let mic: Option<Box<dyn FrameRenderer>> = if job.has_sound() { Some(Box::new(host::renderer(&model, &cfg, listener)?)) } else { None };

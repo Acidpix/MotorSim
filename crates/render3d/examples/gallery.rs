@@ -45,6 +45,25 @@ fn main() {
     let settings = RenderSettings { ev100: ev100_for_illuminance(map.incident_illuminance()) - preset.exposure_bias(), background: if preset.black_background() { Background::Black } else { Background::Environment }, background_blur: 0.25, ..Default::default() };
     let mut raster = RasterRenderer::new(&gpu);
     raster.set_environment(EnvTexture::new(&gpu, &map));
+    // `GALLERY_BACK=<picture file or environment index>`: another background.
+    let mut settings = settings;
+    let back = std::env::var("GALLERY_BACK").ok().map(|b| {
+        let map = match b.parse::<usize>() {
+            Ok(i) => {
+                settings.background = Background::Decor;
+                let m = EnvMap::preset(EnvPreset::ALL[i], 1024);
+                m.as_backdrop(ev100_for_illuminance(m.incident_illuminance()) - EnvPreset::ALL[i].exposure_bias())
+            }
+            Err(_) => {
+                (settings.background, settings.background_blur) = (Background::Picture, 0.0);
+                EnvMap::picture(std::path::Path::new(&b)).expect("picture")
+            }
+        };
+        EnvTexture::new(&gpu, &map)
+    });
+    if let Some(b) = &back {
+        raster.set_backdrop(b.clone());
+    }
     raster.set_meshes(&gpu, &scene.meshes);
     raster.set_flow_paths(&gpu, &scene.flow_paths());
     // Images one simulated 0.2 ms apart: a slow-motion film (x 1/80 at 60 images/s).
@@ -87,11 +106,11 @@ fn main() {
         if !matches!(v, "cut" | "horiz" | "trans" | "traced" | "tcut" | "ttrans" | "rt" | "rtcut" | "rttrans" | "near" | "side" | "low") {
             orbit.distance *= 0.75;
         }
-        // `GALLERY_HEAD=<cylinder>`: close view of its head (`GALLERY_YAW`, `GALLERY_PITCH`).
+        // `GALLERY_HEAD=<cylinder>`: close view of its head (`GALLERY_UP` bores above the deck, `GALLERY_YAW`, `GALLERY_PITCH`).
         let var = |n: &str| std::env::var(n).ok().and_then(|s| s.parse::<f32>().ok());
         if let Some(c) = var("GALLERY_HEAD") {
             let d = &scene.dims;
-            orbit.target = scene.cylinder_frame(c as usize).0.transform_point3(glam::Vec3::new(d.e, 0.0, d.deck + 0.35 * d.b));
+            orbit.target = scene.cylinder_frame(c as usize).0.transform_point3(glam::Vec3::new(d.e, 0.0, d.deck + var("GALLERY_UP").unwrap_or(0.35) * d.b));
             orbit.distance = 4.6 * d.b * var("GALLERY_ZOOM").unwrap_or(1.0);
         }
         orbit.yaw = var("GALLERY_YAW").unwrap_or(orbit.yaw);
@@ -109,6 +128,9 @@ fn main() {
                 }
             };
             rt.set_environment(&gpu, &map);
+            if let Some(b) = &back {
+                rt.set_backdrop(b.clone());
+            }
             rt.set_scene(&gpu, &MeshData::new(&scene.meshes, false), &scene.flow_paths());
             let quality = DlssQuality::ALL[std::env::var("GALLERY_DLSS").ok().and_then(|s| s.parse::<usize>().ok()).unwrap_or(2)];
             let out_size = if std::env::var_os("GALLERY_1440").is_some() { [2560, 1440] } else { size };
@@ -135,6 +157,9 @@ fn main() {
             let mut pt = PathTracer::with_backend(&gpu, std::env::var_os("GALLERY_SW").is_none());
             println!("{}: RT cores {}", gpu.name, pt.hardware());
             pt.set_environment(&gpu, &map);
+            if let Some(b) = &back {
+                pt.set_backdrop(b.clone());
+            }
             let t = std::time::Instant::now();
             pt.set_meshes(&gpu, &scene.meshes);
             println!("path tracer meshes: {:?}", t.elapsed());

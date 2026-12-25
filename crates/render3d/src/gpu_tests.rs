@@ -125,6 +125,57 @@ fn background_is_independent_of_the_lighting() {
     }
 }
 
+/// A picture comes out with its own colours, the right way up, in both renderers, and another
+/// environment than the one that lights the engine does not depend on the exposure.
+#[test]
+fn a_picture_and_a_decor_stand_behind_the_engine() {
+    use crate::env::{EnvMap, EnvPreset};
+    use crate::gpu::EnvTexture;
+    use crate::raster::{Background, Fit};
+    let Some(gpu) = device() else { return };
+    // Four quarters, twice as wide as high.
+    let path = std::env::temp_dir().join(format!("motorsim_picture_{}.png", std::process::id()));
+    let quarters = [[200u8, 40, 40], [40, 160, 60], [40, 70, 180], [230, 230, 230]];
+    image::RgbImage::from_fn(64, 32, |x, y| image::Rgb(quarters[(x / 32 + 2 * (y / 16)) as usize])).save(&path).unwrap();
+    let picture = EnvTexture::new(&gpu, &EnvMap::picture(&path).unwrap());
+    std::fs::remove_file(&path).unwrap();
+    let decor = EnvMap::preset(EnvPreset::Overcast, 256);
+    let decor = EnvTexture::new(&gpu, &decor.as_backdrop(crate::env::ev100_for_illuminance(decor.incident_illuminance())));
+    let mut raster = RasterRenderer::new(&gpu);
+    let mut pt = crate::pathtrace::PathTracer::new(&gpu);
+    pt.set_meshes(&gpu, &[crate::mesh::Mesh::cylinder(8)]);
+    pt.set_frames(&gpu, &[crate::scene::Frame::default()]);
+    let cam = Orbit::default().camera();
+    let size = [160u32, 80];
+    let mut shoot = |b: Background, fit: Fit, ev100: f32, traced: bool, size: [u32; 2]| {
+        let set = RenderSettings { background: b, fit, ev100, ..Default::default() };
+        let t = if b == Background::Decor { &decor } else { &picture };
+        if traced {
+            pt.set_backdrop(t.clone());
+            pt.render(&gpu, size, &cam, &crate::pathtrace::TraceSettings { render: set, max_bounces: 2 }, 4).read(&gpu).unwrap()
+        } else {
+            raster.set_backdrop(t.clone());
+            raster.render(&gpu, size, &cam, &crate::scene::Frame::default(), &set).read(&gpu).unwrap()
+        }
+    };
+    let near = |a: &[u8], b: &[u8]| a.iter().zip(b).take(3).all(|(x, y)| x.abs_diff(*y) <= 3);
+    for traced in [false, true] {
+        let v = shoot(Background::Picture, Fit::Cover, 5.0, traced, size);
+        for (k, q) in quarters.iter().enumerate() {
+            let (x, y) = (40 + 80 * (k % 2), 20 + 40 * (k / 2));
+            let p = &v[(y * 160 + x) * 4..][..4];
+            assert!(near(p, q), "traced {traced}, quarter {k}: {p:?} for {q:?}");
+        }
+        // A square view: bars above and below the whole picture, none when it covers.
+        let bars = shoot(Background::Picture, Fit::Contain, 5.0, traced, [80, 80]);
+        assert!(near(&bars[..4], &[0, 0, 0]) && near(&bars[(25 * 80 + 20) * 4..], &quarters[0]), "traced {traced}");
+        let full = shoot(Background::Picture, Fit::Cover, 5.0, traced, [80, 80]);
+        assert!(near(&full[..4], &quarters[0]), "traced {traced}");
+        let (a, b) = (shoot(Background::Decor, Fit::Cover, 5.0, traced, size), shoot(Background::Decor, Fit::Cover, 12.0, traced, size));
+        assert!(a.chunks(4).zip(b.chunks(4)).all(|(p, q)| near(p, q)) && a[0] > 20, "traced {traced}");
+    }
+}
+
 /// The RT cores and the software traversal give the same image, whole or cut, within the noise.
 #[test]
 fn hardware_and_software_rays_agree() {

@@ -12,7 +12,7 @@ use glam::Mat3;
 /// environment.
 #[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Background {
-    /// The environment itself.
+    /// The environment that lights the engine.
     #[default]
     Environment,
     /// Pure black.
@@ -21,20 +21,22 @@ pub enum Background {
     Colour([f32; 3]),
     /// Vertical gradient, bottom and top of the image.
     Gradient([f32; 3], [f32; 3]),
+    /// Another environment (`set_backdrop` of the renderers), which does not light the engine.
+    Decor,
+    /// A picture fixed to the screen (`set_backdrop` of the renderers).
+    Picture,
 }
 
-impl Background {
-    /// Shader form: `(bottom, mode)` and `(top, blur)`, colours scaled to the exposure `ev100`.
-    pub(crate) fn uniform(&self, ev100: f32, blur: f32) -> [[f32; 4]; 2] {
-        let k = 1.0 / exposure_scale(ev100);
-        let (a, b, on) = match *self {
-            Background::Environment => ([0.0; 3], [0.0; 3], 0.0),
-            Background::Black => ([0.0; 3], [0.0; 3], 1.0),
-            Background::Colour(c) => (c, c, 1.0),
-            Background::Gradient(a, b) => (a, b, 1.0),
-        };
-        [[a[0] * k, a[1] * k, a[2] * k, on], [b[0] * k, b[1] * k, b[2] * k, blur.clamp(0.0, 1.0)]]
-    }
+/// How a picture fills the view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum Fit {
+    /// Whole view covered, the picture cropped.
+    #[default]
+    Cover,
+    /// Whole picture shown, black around it.
+    Contain,
+    /// Stretched to the view.
+    Stretch,
 }
 
 /// Per-frame settings shared with the path tracer.
@@ -48,13 +50,49 @@ pub struct RenderSettings {
     pub env_yaw: f32,
     /// Background.
     pub background: Background,
-    /// Blur of a visible environment, 0 (sharp) to 1.
+    /// Blur of the environment, decor or picture seen behind the engine, 0 (sharp) to 1.
     pub background_blur: f32,
+    /// Rotation of a decor about z, rad.
+    pub decor_yaw: f32,
+    /// Multiplier of a decor or picture.
+    pub backdrop_gain: f32,
+    /// Framing of a picture.
+    pub fit: Fit,
 }
 
 impl Default for RenderSettings {
     fn default() -> Self {
-        RenderSettings { ev100: 9.0, env_intensity: 1.0, env_yaw: 0.0, background: Background::Environment, background_blur: 0.0 }
+        RenderSettings { ev100: 9.0, env_intensity: 1.0, env_yaw: 0.0, background: Background::Environment, background_blur: 0.0, decor_yaw: 0.0, backdrop_gain: 1.0, fit: Fit::Cover }
+    }
+}
+
+impl RenderSettings {
+    /// Shader form of the background (see `backdrop.wgsl`), for an image of `size` pixels, a vertical
+    /// field of view `vfov` (rad) and a backdrop of `texture` texels.
+    pub(crate) fn background_uniform(&self, size: [u32; 2], vfov: f32, texture: [u32; 2]) -> [[f32; 4]; 3] {
+        // The backdrop does not depend on the exposure of the engine.
+        let k = 1.0 / exposure_scale(self.ev100);
+        let ([w, h], [tw, th]) = (size.map(|x| x as f32), texture.map(|x| x as f32));
+        let colour = |c: [f32; 3]| crate::env::exposed_value(c).map(|x| x * k);
+        let gain = self.backdrop_gain * k;
+        let (a, b, mode, c) = match self.background {
+            Background::Environment => ([0.0; 3], [0.0; 3], 0.0, [0.0; 4]),
+            Background::Black => ([0.0; 3], [0.0; 3], 1.0, [0.0; 4]),
+            Background::Colour(c) => (colour(c), colour(c), 1.0, [0.0; 4]),
+            Background::Gradient(a, b) => (colour(a), colour(b), 1.0, [0.0; 4]),
+            Background::Decor => ([0.0; 3], [0.0; 3], 2.0, [self.decor_yaw, 0.0, gain, (vfov / h * tw / std::f32::consts::TAU).max(1.0).log2()]),
+            Background::Picture => {
+                // Aspect of the view over that of the picture.
+                let q = (w / h) / (tw / th);
+                let (x, y) = match self.fit {
+                    Fit::Stretch => (1.0, 1.0),
+                    Fit::Cover => (q.min(1.0), (1.0 / q).min(1.0)),
+                    Fit::Contain => (q.max(1.0), (1.0 / q).max(1.0)),
+                };
+                ([0.0; 3], [0.0; 3], 3.0, [0.5 * x, 0.5 * y, gain, (tw * x / w).max(th * y / h).max(1.0).log2()])
+            }
+        };
+        [[a[0], a[1], a[2], mode], [b[0], b[1], b[2], self.background_blur.clamp(0.0, 1.0)], c]
     }
 }
 
@@ -112,7 +150,7 @@ struct Globals {
     plane: [f32; 4],
     params: [f32; 4],
     viewport: [f32; 4],
-    background: [[f32; 4]; 2],
+    background: [[f32; 4]; 3],
 }
 
 #[repr(C)]
@@ -155,6 +193,7 @@ pub struct RasterRenderer {
     cells: Option<(wgpu::Buffer, usize)>,
     particles: Particles,
     env: Option<EnvTexture>,
+    backdrop: EnvTexture,
     targets: Option<Targets>,
 }
 
@@ -162,7 +201,7 @@ impl RasterRenderer {
     /// Builds the pipelines.
     pub fn new(gpu: &Gpu) -> RasterRenderer {
         let d = &gpu.device;
-        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("raster"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shaders/gas.wgsl"), include_str!("shaders/raster.wgsl")).into()) });
+        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("raster"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shaders/gas.wgsl"), include_str!("shaders/backdrop.wgsl"), include_str!("shaders/raster.wgsl")).into()) });
         let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("raster globals"),
             entries: &[
@@ -191,6 +230,13 @@ impl RasterRenderer {
                     ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 13,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry { binding: 14, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
             ],
         });
         let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("raster"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
@@ -302,6 +348,7 @@ impl RasterRenderer {
             cells: None,
             particles: Particles::new(gpu, HDR_FORMAT, Some(DEPTH), MSAA),
             env: None,
+            backdrop: EnvTexture::black(gpu),
             targets: None,
         }
     }
@@ -336,6 +383,11 @@ impl RasterRenderer {
     /// Sets the environment lighting.
     pub fn set_environment(&mut self, env: EnvTexture) {
         self.env = Some(env);
+    }
+
+    /// Sets the decor or picture shown by [`Background::Decor`] and [`Background::Picture`].
+    pub fn set_backdrop(&mut self, backdrop: EnvTexture) {
+        self.backdrop = backdrop;
     }
 
     /// Mean luminance of the environment, cd/m² (0 before one is set).
@@ -392,7 +444,7 @@ impl RasterRenderer {
             plane: frame.plane.map(|p| p.to_array()).unwrap_or([0.0; 4]),
             params: [if frame.plane.is_some() { 1.0 } else { 0.0 }, settings.env_intensity, settings.env_yaw, (env.mips.saturating_sub(1)) as f32],
             viewport: [size[0] as f32, size[1] as f32, frame.rim, 0.0],
-            background: settings.background.uniform(settings.ev100, settings.background_blur),
+            background: settings.background_uniform(size, camera.vfov(), self.backdrop.size()),
         };
         gpu.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
 
@@ -439,6 +491,8 @@ impl RasterRenderer {
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&env.sampler) },
                 wgpu::BindGroupEntry { binding: 3, resource: self.cells.as_ref().unwrap().0.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 4, resource: self.gas_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(&self.backdrop.view) },
+                wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::Sampler(&self.backdrop.sampler) },
             ],
         });
         let t = self.targets.as_ref().unwrap();

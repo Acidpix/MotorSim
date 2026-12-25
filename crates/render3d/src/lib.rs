@@ -37,7 +37,7 @@ pub use camera::{Camera, Orbit};
 pub use env::{EnvMap, EnvPreset};
 pub use gpu::Gpu;
 pub use pathtrace::{MeshData, PathTracer, TraceSettings};
-pub use raster::{Background, RasterRenderer, RenderSettings};
+pub use raster::{Background, Fit, RasterRenderer, RenderSettings};
 pub use scene::{EngineScene, Frame, Palette, Look, SceneOptions, Section, SectionCut, Visible};
 pub use gas::GasOptions;
 pub use dlss::DlssQuality;

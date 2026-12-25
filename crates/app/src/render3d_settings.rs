@@ -7,7 +7,7 @@ use eframe::egui::{self, RichText};
 use egui_phosphor::regular as ic;
 use render3d::env::EnvPreset;
 use render3d::scene::CutSide;
-use render3d::{Background, DlssQuality, EnvMap, Look, Section};
+use render3d::{Background, DlssQuality, EnvMap, Fit, Look, Section};
 
 use crate::App;
 use crate::theme::{muted, warn};
@@ -62,6 +62,135 @@ fn thumbnail(ctx: &egui::Context, e: EnvPreset) -> egui::TextureHandle {
     ctx.load_texture(format!("env {e:?}"), egui::ColorImage::new([w, h], px), egui::TextureOptions::LINEAR)
 }
 
+/// Pictures of the built-in environments; returns the one clicked.
+fn gallery(ui: &mut egui::Ui, thumbs: &[(EnvPreset, egui::TextureHandle)], chosen: Option<EnvPreset>) -> Option<EnvPreset> {
+    let mut clicked = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+        for (e, t) in thumbs {
+            let img = egui::Button::image(egui::load::SizedTexture::new(t.id(), [112.0, 56.0])).selected(chosen == Some(*e));
+            if ui.add(img).on_hover_text(e.label()).clicked() {
+                clicked = Some(*e);
+            }
+        }
+    });
+    clicked
+}
+
+fn file_name(path: &str) -> String {
+    std::path::Path::new(path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// What stands behind the engine, chosen apart from the lights.
+fn background(ui: &mut egui::Ui, p: &mut View3dPrefs, def: &View3dPrefs, thumbs: &[(EnvPreset, egui::TextureHandle)], error: Option<&str>) {
+    ui.horizontal_wrapped(|ui| {
+        for (kind, label, hint) in [
+            (Background::Environment, t!("Éclairage", "Lighting"), t!("L'environnement qui éclaire le moteur", "The environment that lights the engine")),
+            (Background::Decor, t!("Décor", "Scenery"), t!("Un autre environnement, qui n'éclaire pas le moteur", "Another environment, which does not light the engine")),
+            (Background::Picture, "Image", t!("Un fichier image, fixe derrière le moteur", "A picture file, fixed behind the engine")),
+            (Background::Colour([0.05, 0.055, 0.065]), t!("Couleur", "Colour"), t!("Une couleur unie", "One plain colour")),
+            (Background::Gradient([0.12, 0.13, 0.15], [0.01, 0.012, 0.016]), t!("Dégradé", "Gradient"), t!("De bas en haut", "From bottom to top")),
+            (Background::Black, t!("Noir", "Black"), t!("Noir pur", "Pure black")),
+        ] {
+            let on = std::mem::discriminant(&p.background) == std::mem::discriminant(&kind);
+            if ui.selectable_label(on, label).on_hover_text(hint).clicked() && !on {
+                p.background = kind;
+            }
+        }
+    });
+    ui.label(RichText::new(t!("Les lumières et les reflets viennent toujours de l'environnement choisi dans Lumière.", "Lights and reflections always come from the environment chosen in Light.")).small().color(muted()));
+    match &mut p.background {
+        Background::Colour(c) => {
+            row_with(ui, Some(ic::PALETTE), t!("Couleur", "Colour"), |ui| {
+                colour(ui, c);
+            });
+        }
+        Background::Gradient(a, c) => {
+            row_with(ui, Some(ic::GRADIENT), t!("Bas et haut", "Bottom and top"), |ui| {
+                colour(ui, a).on_hover_text(t!("Bas", "Bottom"));
+                colour(ui, c).on_hover_text(t!("Haut", "Top"));
+                if ui.small_button(ic::SWAP).on_hover_text(t!("Inverser", "Swap")).clicked() {
+                    std::mem::swap(a, c);
+                }
+            });
+        }
+        Background::Decor => {
+            if let Some(e) = gallery(ui, thumbs, p.decor_hdri.is_none().then_some(p.decor)) {
+                (p.decor, p.decor_hdri) = (e, None);
+            }
+            row_with(ui, Some(ic::MOUNTAINS), t!("Décor", "Scenery"), |ui| {
+                let label = p.decor_hdri.as_deref().map(file_name).unwrap_or_else(|| p.decor.label().to_string());
+                egui::ComboBox::from_id_salt("decor3d").selected_text(label).width(230.0).show_ui(ui, |ui| {
+                    for e in EnvPreset::ALL {
+                        if ui.selectable_label(p.decor_hdri.is_none() && p.decor == e, e.label()).clicked() {
+                            (p.decor, p.decor_hdri) = (e, None);
+                        }
+                    }
+                    for f in p.recent_hdri.clone() {
+                        if ui.selectable_label(p.decor_hdri.as_ref() == Some(&f), format!("{}  {}", ic::FILE_IMAGE, file_name(&f))).on_hover_text(&f).clicked() {
+                            p.choose_decor_hdri(f);
+                        }
+                    }
+                });
+                if ui.button(format!("{} HDRI…", ic::FOLDER_OPEN)).clicked()
+                    && let Some(f) = rfd::FileDialog::new().add_filter("HDRI", &["hdr", "exr"]).pick_file()
+                {
+                    p.choose_decor_hdri(f.to_string_lossy().into_owned());
+                }
+            });
+            setting(ui, ic::ARROWS_CLOCKWISE, "Rotation", &mut p.decor_yaw_deg, &def.decor_yaw_deg, |ui, v| {
+                ui.add(egui::Slider::new(v, 0.0..=360.0).suffix("°")).on_hover_text(t!("Tourne le décor sans toucher aux lumières", "Turns the scenery without moving the lights"));
+            });
+        }
+        Background::Picture => {
+            row_with(ui, Some(ic::FILE_IMAGE), t!("Fichier", "File"), |ui| {
+                let label = p.picture.as_deref().map(file_name).unwrap_or_else(|| t!("aucun", "none").to_string());
+                if p.recent_pictures.is_empty() {
+                    ui.label(RichText::new(label).color(muted()));
+                } else {
+                    egui::ComboBox::from_id_salt("picture3d").selected_text(label).width(230.0).show_ui(ui, |ui| {
+                        for f in p.recent_pictures.clone() {
+                            if ui.selectable_label(p.picture.as_ref() == Some(&f), file_name(&f)).on_hover_text(&f).clicked() {
+                                p.choose_picture(f);
+                            }
+                        }
+                    });
+                }
+                if ui.button(format!("{} {}", ic::FOLDER_OPEN, t!("Choisir…", "Choose…"))).on_hover_text("PNG, JPEG, WebP, BMP").clicked()
+                    && let Some(f) = rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg", "webp", "bmp"]).pick_file()
+                {
+                    p.choose_picture(f.to_string_lossy().into_owned());
+                }
+            });
+            setting(ui, ic::FRAME_CORNERS, t!("Cadrage", "Framing"), &mut p.picture_fit, &def.picture_fit, |ui, v| {
+                ui.selectable_value(v, Fit::Cover, t!("Remplir", "Fill")).on_hover_text(t!("Couvre toute la vue, l'image est rognée", "Covers the whole view, the picture is cropped"));
+                ui.selectable_value(v, Fit::Contain, t!("Entière", "Whole")).on_hover_text(t!("Toute l'image, bandes noires autour", "The whole picture, black bars around it"));
+                ui.selectable_value(v, Fit::Stretch, t!("Étirer", "Stretch"));
+            });
+        }
+        _ => {}
+    }
+    if let Some(e) = error {
+        ui.colored_label(warn(), e);
+    }
+    if matches!(p.background, Background::Decor | Background::Picture) {
+        setting(ui, ic::SUN, t!("Luminosité", "Brightness"), &mut p.backdrop_gain, &def.backdrop_gain, |ui, v| {
+            ui.add(egui::Slider::new(v, 0.05..=5.0).logarithmic(true)).on_hover_text(t!("Seulement l'arrière-plan. Il ne change pas avec l'exposition du moteur.", "Background only. It does not change with the exposure of the engine."));
+        });
+    }
+    let blur = match p.background {
+        Background::Environment => Some((&mut p.background_blur, &def.background_blur)),
+        Background::Decor => Some((&mut p.decor_blur, &def.decor_blur)),
+        Background::Picture => Some((&mut p.picture_blur, &def.picture_blur)),
+        _ => None,
+    };
+    if let Some((v, d)) = blur {
+        setting(ui, ic::DROP_HALF, t!("Flou", "Blur"), v, d, |ui, v| {
+            ui.add(egui::Slider::new(v, 0.0..=1.0)).on_hover_text(t!("Seulement l'arrière-plan : les reflets restent nets", "Background only: reflections stay sharp"));
+        });
+    }
+}
+
 impl App {
     /// Lighting, exposure and display of the 3D view.
     pub(crate) fn pane_render3d(&mut self, ui: &mut egui::Ui) {
@@ -69,6 +198,7 @@ impl App {
         let def = View3dPrefs::default();
         let env_lux = self.view3d.as_ref().map(|v| v.env_lux());
         let env_error = self.view3d.as_ref().and_then(|v| v.env_error.clone());
+        let backdrop_error = self.view3d.as_ref().and_then(|v| v.backdrop_error.clone());
         let mut reframe = false;
         let mut save_png: Option<std::path::PathBuf> = None;
         let n_cyl = self.cfg.cylinders.len();
@@ -100,24 +230,17 @@ impl App {
             });
         });
 
-        group(ui, t!("Lumière et fond", "Light and background"), |ui| {
+        group(ui, t!("Lumière", "Light"), |ui| {
             // One missing thumbnail per frame: decoding a photograph takes a moment.
             if let Some(e) = EnvPreset::ALL.into_iter().find(|e| !thumbs.iter().any(|t| t.0 == *e)) {
                 thumbs.push((e, thumbnail(ui.ctx(), e)));
                 ui.ctx().request_repaint();
             }
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                for (e, t) in thumbs.iter() {
-                    let on = p.hdri.is_none() && p.env == *e;
-                    let img = egui::Button::image(egui::load::SizedTexture::new(t.id(), [112.0, 56.0])).selected(on);
-                    if ui.add(img).on_hover_text(e.label()).clicked() {
-                        p.choose_environment(*e);
-                    }
-                }
-            });
+            if let Some(e) = gallery(ui, thumbs, p.hdri.is_none().then_some(p.env)) {
+                p.choose_environment(e);
+            }
             row_with(ui, Some(ic::SUN_HORIZON), t!("Environnement", "Environment"), |ui| {
-                let name = |path: &str| std::path::Path::new(path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+                let name = file_name;
                 let label = p.hdri.as_deref().map(name).unwrap_or_else(|| p.env.label().to_string());
                 egui::ComboBox::from_id_salt("env3d").selected_text(label).width(230.0).show_ui(ui, |ui| {
                     for e in EnvPreset::ALL {
@@ -152,36 +275,9 @@ impl App {
             setting(ui, ic::LIGHTBULB, t!("Intensité", "Intensity"), &mut p.env_intensity, &def.env_intensity, |ui, v| {
                 ui.add(egui::Slider::new(v, 0.01..=10.0).logarithmic(true)).on_hover_text(t!("Multiplie les lumières. En exposition mesurée, l'image ne s'éclaircit pas : l'incandescence paraît plus forte quand l'intensité baisse.", "Multiplies the lights. With metered exposure the image does not get brighter: incandescence looks stronger when the intensity goes down."));
             });
-            setting(ui, ic::IMAGE, t!("Fond", "Background"), &mut p.background, &def.background, |ui, b| {
-                if ui.selectable_label(*b == Background::Environment, t!("Environnement", "Environment")).clicked() {
-                    *b = Background::Environment;
-                }
-                if ui.selectable_label(*b == Background::Black, t!("Noir", "Black")).clicked() {
-                    *b = Background::Black;
-                }
-                if ui.selectable_label(matches!(b, Background::Colour(_)), t!("Couleur", "Colour")).clicked() && !matches!(b, Background::Colour(_)) {
-                    *b = Background::Colour([0.05, 0.055, 0.065]);
-                }
-                if ui.selectable_label(matches!(b, Background::Gradient(..)), t!("Dégradé", "Gradient")).clicked() && !matches!(b, Background::Gradient(..)) {
-                    *b = Background::Gradient([0.12, 0.13, 0.15], [0.01, 0.012, 0.016]);
-                }
-                match b {
-                    Background::Colour(c) => {
-                        colour(ui, c);
-                    }
-                    Background::Gradient(a, c) => {
-                        colour(ui, a).on_hover_text(t!("Bas", "Bottom"));
-                        colour(ui, c).on_hover_text(t!("Haut", "Top"));
-                    }
-                    _ => {}
-                }
-            });
-            if p.background == Background::Environment {
-                setting(ui, ic::DROP_HALF, t!("Flou du fond", "Background blur"), &mut p.background_blur, &def.background_blur, |ui, v| {
-                    ui.add(egui::Slider::new(v, 0.0..=1.0)).on_hover_text(t!("Seulement l'arrière-plan : les reflets restent nets", "Background only: reflections stay sharp"));
-                });
-            }
         });
+
+        group(ui, t!("Fond", "Background"), |ui| background(ui, p, &def, thumbs, backdrop_error.as_deref()));
 
         group(ui, t!("Exposition", "Exposure"), |ui| {
             row_with(ui, Some(ic::APERTURE), "Mode", |ui| {
