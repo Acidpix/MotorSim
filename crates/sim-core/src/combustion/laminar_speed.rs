@@ -5,7 +5,7 @@
 //! `S_L0 = B_m + B_φ (φ − φ_m)²`, `α = 2.18 − 0.8(φ − 1)`, `β = −0.16 + 0.22(φ − 1)`.
 //!
 //! Coefficients per fuel in [`FlameSpeedFit`]; for iso-octane (Metghalchi and Keck 1982, Combust. Flame 48; values in cm/s,
-//! value to verify against the paper): `B_m = 26.32`, `B_φ = −84.72`, `φ_m = 1.13`.
+//! checked with a copy of the paper): `B_m = 26.32`, `B_φ = −84.72`, `φ_m = 1.13`.
 //!
 //! Validity [SE]: roughly φ ∈ 0.8–1.3, unburned temperature 300–700 K, pressure up to about
 //! 10 atm, residual/EGR dilution up to about 0.2 mole fraction. Inputs outside these ranges are
@@ -38,15 +38,21 @@ pub enum FlameSpeedFit {
     /// water: `S_L = S(φ) (T/T0)^α(φ) (p/1 bar)^β(φ)`, polynomials in `φ − 1`. Data: φ 0.70–1.41, 393–633 K,
     /// 0.66–16.9 bar.
     Ethanol,
+    /// Gasoline, Rhodes and Keck 1985 (SAE 850047) as given by Heywood 1988, §9.3.4 (Table 9.3 and eqs. 9.33–9.34b):
+    /// `S_L0 = 30.5 − 54.9 (φ − 1.21)²` cm/s, `α = 2.4 − 0.271 φ^3.51`, `β = −0.357 + 0.14 φ^2.77` (to verify in the
+    /// book).
+    Gasoline,
 }
 
 impl FlameSpeedFit {
-    /// Iso-octane (coefficients to verify against the paper; also in the Ansys Forte theory manual, Table 7.1).
+    /// Iso-octane (Metghalchi and Keck 1982).
     pub const ISOOCTANE: Self = Self::MetghalchiKeck { b_m: 26.32, b_phi: -84.72, phi_m: 1.13 };
-    /// Methanol (Metghalchi and Keck 1982; Ansys Forte theory manual, Table 7.1).
-    pub const METHANOL: Self = Self::MetghalchiKeck { b_m: 36.9, b_phi: -140.5, phi_m: 1.11 };
-    /// Propane (same sources).
-    pub const PROPANE: Self = Self::MetghalchiKeck { b_m: 34.2, b_phi: -138.7, phi_m: 1.08 };
+    /// Methanol (same source).
+    pub const METHANOL: Self = Self::MetghalchiKeck { b_m: 36.92, b_phi: -140.51, phi_m: 1.11 };
+    /// Gasoline.
+    pub const GASOLINE: Self = Self::Gasoline;
+    /// Propane (same source).
+    pub const PROPANE: Self = Self::MetghalchiKeck { b_m: 34.22, b_phi: -138.65, phi_m: 1.08 };
 }
 
 /// Laminar flame speed (m/s) of a fuel–air mixture at equivalence ratio `phi`, unburned temperature
@@ -69,6 +75,7 @@ pub fn laminar_flame_speed_raw(fit: &FlameSpeedFit, phi: f64, t_u: f64, p: f64, 
         FlameSpeedFit::MetghalchiKeck { b_m, b_phi, phi_m } => {
             (b_m + b_phi * (phi - phi_m) * (phi - phi_m), 2.18 - 0.8 * dphi, -0.16 + 0.22 * dphi, P0)
         }
+        FlameSpeedFit::Gasoline => (30.5 - 54.9 * (phi - 1.21) * (phi - 1.21), 2.4 - 0.271 * phi.powf(3.51), -0.357 + 0.14 * phi.powf(2.77), P0),
         FlameSpeedFit::Ethanol => (
             35.615 + dphi * (21.159 + dphi * (-130.38 + dphi * (-38.952 + dphi * 79.839))),
             1.9195 + dphi * (-0.2463 + dphi * 2.3624),

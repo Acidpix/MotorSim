@@ -20,7 +20,10 @@ fn four(speed: f64, throttle: f64) -> Engine {
     cfg.throttle = throttle;
     cfg.cyclic_variability = 0.0;
     cfg.ecu.enabled = true;
+    // The volumetric efficiency goes from 0.45 to 1.1: a constant needs more correction than the default limit.
+    cfg.ecu.limit = 0.4;
     cfg.ecu.ve.values_mut().fill(0.85);
+    cfg.threads = 1;
     cfg.ecu.lambda.values_mut().fill(1.0);
     Engine::new(cfg, rpm(speed)).unwrap()
 }
@@ -242,7 +245,7 @@ fn the_unit_conserves_mass_and_energy() {
         let d = e.ducts.as_ref().unwrap();
         let (net, t) = (&e.walls.net, e.totals());
         let m: f64 = (0..e.n_cylinders()).map(|c| e.cylinder_state(c).mass()).sum::<f64>() + d.gas_mass() - d.boundary_mass.iter().sum::<f64>();
-        let u: f64 = (0..e.n_cylinders()).map(|c| e.cylinder_state(c).u).sum::<f64>() + d.gas_energy() + net.stored_energy() + net.energy_to_boundaries() + net.pending_deposits() + d.wall_side_energy() - d.boundary_energy + t.work - t.friction;
+        let u: f64 = (0..e.n_cylinders()).map(|c| e.cylinder_state(c).u).sum::<f64>() + d.gas_energy() + net.stored_energy() + net.energy_to_boundaries() + net.pending_deposits() + d.wall_side_energy() - d.boundary_energy + t.work - t.friction + t.chemical_loss;
         (m, u, net.stored_energy().abs() + d.gas_energy().abs() + d.wall_side_energy().abs())
     };
     let mut e = four(3000.0, 0.5);

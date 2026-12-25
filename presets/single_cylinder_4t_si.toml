@@ -41,7 +41,7 @@ ramp_duration = "20 deg"
 model = "flame"                 # flame (turbulent entrainment, N plugs) | wiebe | motoring
 n_plugs = 1
 plug_hole_diameter = "12 mm"    # M12 plugs, common on 4-valve heads
-advance = "26 deg"              # BTDC
+advance = "20 deg"              # BTDC
 wiebe_duration = "60 deg"       # used by the wiebe model only
 knock = true
 

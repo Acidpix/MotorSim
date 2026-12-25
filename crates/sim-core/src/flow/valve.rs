@@ -1,4 +1,4 @@
-//! Poppet valves: cam lift law, discharge-coefficient tables and reference areas
+//! Poppet valves: cam lift law, flow coefficients and areas
 //! (architecture §4.6, Heywood 1988 §6.3).
 //!
 //! # Cam event and lift
@@ -9,10 +9,14 @@
 //!
 //! 1. **Lash take-up ramp** `0 ≤ u ≤ R` (`R = ramp_duration`): constant velocity, lift from 0 to
 //!    `ramp_height` (`h_r`). Slope `h_r / R`.
-//! 2. **Main event** `R ≤ u ≤ H`: quintic polynomial in `τ = (u − R)/(H − R)` with lift `h_r` and
-//!    slope `h_r/R` (continuous with the ramp) at `τ = 0`, lift `max_lift` with zero slope and
-//!    zero acceleration at `τ = 1`. Acceleration is zero at both ends, so the profile is C² at the
-//!    ramp junction and at the peak.
+//! 2. **Main event** `R ≤ u ≤ H`, in `τ = (u − R)/(H − R)`: a short positive acceleration
+//!    `4A x(1 − x)`, `x = τ/f`, over the share `f` of the flank ([`LiftLaw::acceleration_share`]), then a long
+//!    deceleration `−B x(2 − x)`, `x = (τ − f)/(1 − f)`, limited in a real engine by the valve spring and largest at
+//!    the peak. `A` and `B` follow from the peak lift reached with zero slope. The slope and the acceleration are
+//!    continuous everywhere: the profile is C². Rules of G. P. Blair, C. D. McCartan and H. Hermann, "The Right
+//!    Lift", Race Engine Technology 009, 2005: the largest positive acceleration is about three times the largest
+//!    negative one, over a period of 35–40 % of the negative one; mean lift over peak lift 0.54 for such a design.
+//!    `f = 0.27` gives 2.7, 37 % and 0.54.
 //! 3. The closing side mirrors the opening side (`u > H` uses `duration − u`): the event is
 //!    symmetric about its midpoint by default **[S]**.
 //!
@@ -26,13 +30,11 @@
 //! Preconditions: `0 ≤ lash`, `0 ≤ ramp_height ≤ max_lift`, `0 < ramp_duration < duration / 2`,
 //! `duration < cycle_angle`.
 //!
-//! # Discharge coefficients and areas
+//! # Flow coefficients
 //!
-//! The curtain area `A_R = π d_inner L` is capped by the port area `π/4 (d_inner² − d_stem²)`,
-//! where `d_inner = head_diameter − 2 · seat_width` is the inner seat diameter. Using the inner
-//! seat diameter for the curtain area is a deliberate choice **[S]**: the curtain opens at the
-//! seat, and the head diameter overstates the flow path (value to verify against Heywood §6.3).
-//! The discharge coefficient `C_D(L/d)` is tabulated, with `d` the head diameter **[SE]**.
+//! The effective area is `C_F(L/D) · π/4 D²`, with `D` the head diameter and the flow coefficient of steady-flow tests
+//! **[SE]** ([`FlowTable`]). Over the curtain area `π D L` this is `C_D = C_F / (4 L/D)`: about 0.7 at small lift, where the
+//! jet stays attached to the seat and the head, falling to 0.4 at full lift, where the port limits the flow.
 //!
 //! Angles are in radians and lifts in metres in the raw `f64` functions.
 
@@ -63,11 +65,32 @@ pub struct LiftLaw {
     pub ramp_height: Length,
     /// Crank-angle duration of each lash take-up ramp.
     pub ramp_duration: Angle,
+    /// Share of the flank, from the ramp to the peak, with a positive acceleration (0 to 1, excluded).
+    pub acceleration_share: f64,
     /// Length of one engine cycle: 720° for four-stroke, 360° for two-stroke.
     pub cycle_angle: Angle,
 }
 
 impl LiftLaw {
+    /// Reads `opening` and `duration` as the timing at the valve lift `reference`, the usual way of data sheets (often
+    /// 1 mm), and returns the law with its full event. Peak lift, lash and ramps are unchanged. The law is returned as
+    /// it is when it never reaches this lift.
+    pub fn with_timing_at(self, reference: Length) -> Self {
+        let (target, open) = (self.duration.si(), self.opening.si());
+        let level = reference.si() + self.lash.si();
+        if level <= 0.0 || level >= self.max_lift.si() {
+            return self;
+        }
+        let full = |d: f64| Self { duration: Angle::new(d), ..self };
+        // Crank angle spent above the reference lift, for a full event `d`.
+        let above = |d: f64| {
+            let l = full(d);
+            d - 2.0 * bisect(0.0, l.half(), |u| l.cam(u).0 - level)
+        };
+        let d = bisect(target, target + 4.0 * PI, |d| above(d) - target).min(self.cycle_angle.si() * 0.9);
+        Self { opening: Angle::new(open - 0.5 * (d - target)), ..full(d) }
+    }
+
     /// Half of the cam-event duration (raw radians).
     #[inline]
     fn half(&self) -> f64 {
@@ -105,15 +128,22 @@ impl LiftLaw {
         }
         let delta = h - r;
         let tau = ((v - r) / delta).clamp(0.0, 1.0);
-        // Quintic with value hr, slope w (per tau), zero curvature at tau = 0,
-        // and value peak, zero slope, zero curvature at tau = 1.
+        let (f, g) = (self.acceleration_share, 1.0 - self.acceleration_share);
+        // Slope of the ramp per unit of tau, then the two accelerations: zero slope and lift `peak` at tau = 1.
         let w = hr / r * delta;
-        let dd = peak - hr;
-        let c3 = -6.0 * w + 10.0 * dd;
-        let c4 = 8.0 * w - 15.0 * dd;
-        let c5 = 3.0 * (2.0 * dd - w);
-        let lift = hr + tau * (w + tau * tau * (c3 + tau * (c4 + tau * c5)));
-        let slope_tau = w + tau * tau * (3.0 * c3 + tau * (4.0 * c4 + 5.0 * c5 * tau));
+        let a = (peak - hr - w * (f + 0.625 * g)) / (f * f / 3.0 + 5.0 * f * g / 12.0);
+        let (lift, slope_tau) = if tau < f {
+            let x = tau / f;
+            let x2 = x * x;
+            (hr + w * tau + a * f * f * x2 * x * (2.0 - x) / 3.0, w + a * f * x2 * (2.0 - 4.0 / 3.0 * x))
+        } else {
+            let x = (tau - f) / g;
+            let vf = w + 2.0 / 3.0 * a * f;
+            // Deceleration B g² = 3/2 v_f g.
+            let bg = 1.5 * vf;
+            let x2 = x * x;
+            (hr + w * f + a * f * f / 3.0 + g * (vf * x - bg * x2 * x * (1.0 / 3.0 - x / 12.0)), vf - bg * x2 * (1.0 - x / 3.0))
+        };
         (lift, sign * slope_tau / delta)
     }
 
@@ -208,83 +238,77 @@ fn bisect(mut lo: f64, mut hi: f64, f: impl Fn(f64) -> f64) -> f64 {
     0.5 * (lo + hi)
 }
 
-/// Discharge coefficient as a function of `L/d` (the valve lift over the head diameter),
-/// by linear interpolation of `(L/d, C_D)` points, clamped outside the table.
+/// Flow coefficient `C_F` (effective area over the seat area `π/4 D²`) as a function of `L/D` (the valve lift over the
+/// head diameter), by linear interpolation of `(L/D, C_F)` points, clamped outside the table.
 #[derive(Debug, Clone, PartialEq)]
-pub struct CdTable {
-    /// Points `(L/d, C_D)`, sorted by increasing `L/d`.
+pub struct FlowTable {
+    /// Points `(L/D, C_F)`, sorted by increasing `L/D`.
     pub points: Vec<(f64, f64)>,
 }
 
-impl CdTable {
-    /// Indicative intake-valve discharge coefficients **[SE]**.
-    ///
-    /// Shape from Heywood (1988) §6.3 and Blair (1999) (flow-coefficient curves of poppet valves
-    /// with a 45° seat). The numerical values are indicative and must be checked against those
-    /// sources (value to verify against Blair 1999 and Heywood 1988 fig. 6-x).
+impl FlowTable {
+    /// Intake port and valve **[SE]**: C. R. Ferguson and A. T. Kirkpatrick, *Internal Combustion Engines: Applied
+    /// Thermosciences*, fig. 5.13, digitised to ± 0.003 from its reproduction in the lecture notes of M. Z. Haq (BUET,
+    /// ME 417, 2023). Ports differ: a sporting four-valve head reaches 0.6 to 0.7 at full lift.
     pub fn default_intake() -> Self {
         Self {
             points: vec![
-                (0.00, 0.00),
-                (0.05, 0.25),
-                (0.10, 0.40),
-                (0.15, 0.52),
-                (0.20, 0.60),
-                (0.30, 0.72),
-                (0.40, 0.78),
-                (0.60, 0.84),
-                (1.00, 0.87),
+                (0.0, 0.0),
+                (0.02, 0.058),
+                (0.05, 0.142),
+                (0.075, 0.204),
+                (0.10, 0.261),
+                (0.125, 0.309),
+                (0.15, 0.348),
+                (0.175, 0.377),
+                (0.20, 0.399),
+                (0.25, 0.432),
+                (0.30, 0.455),
+                (0.35, 0.474),
+                (0.40, 0.487),
+                (0.46, 0.494),
             ],
         }
     }
 
-    /// Indicative exhaust-valve discharge coefficients **[SE]**, lower than intake at equal `L/d`
-    /// because of the hotter, less tapered port (value to verify against Blair 1999).
+    /// Exhaust valve and port **[SE]**, same source.
     pub fn default_exhaust() -> Self {
         Self {
             points: vec![
-                (0.00, 0.00),
-                (0.05, 0.22),
-                (0.10, 0.36),
-                (0.15, 0.46),
-                (0.20, 0.54),
-                (0.30, 0.66),
-                (0.40, 0.72),
-                (0.60, 0.78),
-                (1.00, 0.80),
+                (0.0, 0.0),
+                (0.02, 0.074),
+                (0.05, 0.174),
+                (0.075, 0.244),
+                (0.10, 0.304),
+                (0.125, 0.352),
+                (0.15, 0.394),
+                (0.175, 0.431),
+                (0.20, 0.460),
+                (0.25, 0.503),
+                (0.30, 0.531),
+                (0.35, 0.551),
+                (0.40, 0.565),
+                (0.48, 0.578),
             ],
         }
     }
 
-    /// Constant `C_D = 1`, used when tables are disabled (architecture §16).
-    pub fn unity() -> Self {
-        Self {
-            points: vec![(0.0, 1.0), (1.0, 1.0)],
-        }
+    /// Without losses: curtain area up to the seat area (architecture §16).
+    pub fn ideal() -> Self {
+        Self { points: vec![(0.0, 0.0), (0.25, 1.0)] }
     }
 
-    /// Discharge coefficient at `l_over_d = L/d`. Linear between points, clamped outside.
-    /// An empty table returns 1.0.
-    pub fn cd(&self, l_over_d: f64) -> f64 {
+    /// Flow coefficient at `l_over_d = L/D`. An empty table returns 0.
+    pub fn cf(&self, l_over_d: f64) -> f64 {
         let pts = &self.points;
-        let (first, last) = match (pts.first(), pts.last()) {
-            (Some(f), Some(l)) => (*f, *l),
-            _ => return 1.0,
-        };
+        let (Some(&first), Some(&last)) = (pts.first(), pts.last()) else { return 0.0 };
         if l_over_d <= first.0 {
             return first.1;
         }
-        if l_over_d >= last.0 {
-            return last.1;
-        }
         for w in pts.windows(2) {
-            let (x0, y0) = w[0];
-            let (x1, y1) = w[1];
+            let ((x0, y0), (x1, y1)) = (w[0], w[1]);
             if l_over_d <= x1 {
-                if x1 <= x0 {
-                    return y1;
-                }
-                return y0 + (y1 - y0) * (l_over_d - x0) / (x1 - x0);
+                return y0 + (y1 - y0) * (l_over_d - x0) / (x1 - x0).max(f64::MIN_POSITIVE);
             }
         }
         last.1
@@ -321,20 +345,9 @@ impl Valve {
         self.head_diameter.si() - 2.0 * self.seat_width.si()
     }
 
-    /// Reference (flow) area in m² at valve lift `lift` (m): the curtain area `π d_inner L`
-    /// capped by the port area `π/4 (d_inner² − d_stem²)`. Negative lift is treated as zero.
-    pub fn reference_area(&self, lift: f64) -> f64 {
-        let d_in = self.inner_diameter();
-        let d_st = self.stem_diameter.si();
-        let curtain = PI * d_in * lift.max(0.0);
-        let port = 0.25 * PI * (d_in * d_in - d_st * d_st);
-        curtain.min(port)
-    }
-
-    /// Effective flow area `C_D(L/d) · A_R(L)` in m², with `d` the head diameter.
-    pub fn effective_area(&self, lift: f64, cd: &CdTable) -> f64 {
-        let l_over_d = lift.max(0.0) / self.head_diameter.si();
-        self.reference_area(lift) * cd.cd(l_over_d)
+    /// Effective flow area `C_F(L/D) · π/4 D²` in m² at valve lift `lift` (m). Negative lift is treated as zero.
+    pub fn effective_area(&self, lift: f64, table: &FlowTable) -> f64 {
+        self.face_area() * table.cf(lift.max(0.0) / self.head_diameter.si())
     }
 
     /// Lift of this valve at crank angle `theta` (rad): `lift_scale · law(θ − phase_offset)`, in m.
@@ -372,6 +385,7 @@ mod tests {
             lash: Length::from_mm(0.25),
             ramp_height: Length::from_mm(0.5),
             ramp_duration: Angle::from_deg(20.0),
+            acceleration_share: 0.27,
             cycle_angle: Angle::from_deg(720.0),
         }
     }
@@ -473,32 +487,56 @@ mod tests {
     }
 
     #[test]
-    fn cd_table_interpolates_and_clamps() {
-        let t = CdTable::default_intake();
-        assert_eq!(t.cd(-1.0), 0.0);
-        assert_eq!(t.cd(5.0), 0.87);
-        assert!((t.cd(0.075) - 0.325).abs() < 1e-12);
-        assert_eq!(CdTable::unity().cd(0.3), 1.0);
+    fn timing_can_be_given_at_a_reference_lift() {
+        let mm = Length::from_mm(1.0);
+        let l = law().with_timing_at(mm);
+        assert!(l.duration.si() > law().duration.si());
+        let (a, b) = (law().opening.si(), law().opening.si() + law().duration.si());
+        assert!((l.lift(a) - 1e-3).abs() < 1e-8 && (l.lift(b) - 1e-3).abs() < 1e-8);
+        assert!((l.opening.si() + 0.5 * l.duration.si() - 0.5 * (a + b)).abs() < 1e-9);
+        // Out of reach: unchanged.
+        assert_eq!(law().with_timing_at(Length::from_mm(30.0)), law());
+    }
+
+    /// Design rules of Blair, McCartan and Hermann 2005 (see the module documentation), without ramps.
+    #[test]
+    fn profile_follows_the_design_rules_of_blair() {
+        let l = LiftLaw { lash: Length::ZERO, ramp_height: Length::ZERO, ramp_duration: Angle::from_deg(1e-6), ..law() };
+        let (t0, d) = (l.opening.si(), l.duration.si());
+        let n = 20_000;
+        let h = d / n as f64;
+        let accel = |k: usize| (l.dlift_dtheta(t0 + (k as f64 + 0.5) * h) - l.dlift_dtheta(t0 + (k as f64 - 0.5) * h)) / h;
+        let (mut up, mut down, mut positive, mut mean) = (0.0f64, 0.0f64, 0, 0.0);
+        for k in 1..n {
+            let a = accel(k);
+            (up, down) = (up.max(a), down.min(a));
+            positive += usize::from(a > 0.0);
+            mean += l.lift(t0 + k as f64 * h) / n as f64;
+        }
+        let share = positive as f64 / (n - positive) as f64;
+        assert!((up / -down - 2.7).abs() < 0.05, "{}", up / -down);
+        assert!((0.35..0.40).contains(&share), "{share}");
+        assert!((mean / l.max_lift.si() - 0.5435).abs() < 0.015, "{}", mean / l.max_lift.si());
     }
 
     #[test]
-    fn reference_area_is_capped_by_port() {
-        let v = valve();
-        let small = v.reference_area(0.001);
-        assert!((small - PI * v.inner_diameter() * 0.001).abs() < 1e-15);
-        let big = v.reference_area(0.05);
-        let port = 0.25 * PI * (v.inner_diameter().powi(2) - 0.006f64.powi(2));
-        assert!((big - port).abs() < 1e-15);
+    fn flow_table_interpolates_and_clamps() {
+        let t = FlowTable::default_intake();
+        assert_eq!(t.cf(-1.0), 0.0);
+        assert_eq!(t.cf(5.0), 0.494);
+        assert!((t.cf(0.0625) - 0.173).abs() < 1e-12);
+        assert_eq!(FlowTable::ideal().cf(0.3), 1.0);
     }
 
+    /// Over the curtain area the coefficient is 0.7 at small lift and decreases (Heywood 1988 §6.3.2).
     #[test]
-    fn identical_valves_add_up() {
-        let v = valve();
-        let cd = CdTable::default_intake();
-        let single = v.effective_area(0.008, &cd);
-        let total: f64 = (0..4).map(|_| v.effective_area(0.008, &cd)).sum();
-        assert!((total - 4.0 * single).abs() < 1e-15);
-        assert!(single > 0.0);
+    fn curtain_coefficient_decreases_with_lift() {
+        for t in [FlowTable::default_intake(), FlowTable::default_exhaust()] {
+            let cd = |x: f64| t.cf(x) / (4.0 * x);
+            assert!((0.65..0.95).contains(&cd(0.05)), "{}", cd(0.05));
+            assert!(cd(0.10) > cd(0.20) && cd(0.20) > cd(0.30));
+            assert!((0.37..0.45).contains(&cd(0.30)), "{}", cd(0.30));
+        }
     }
 
     #[test]

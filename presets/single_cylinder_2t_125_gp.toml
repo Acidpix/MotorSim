@@ -24,7 +24,7 @@ crown = "flat"
 [ignition]
 model = "flame"
 n_plugs = 1
-advance = "26 deg"              # puts CA50 near 14° ATDC, the peak-pressure angle of Blair's own simulation (Fig. 5.21-5.23) [calibrated]
+advance = "24 deg"              # highest IMEP from 10 000 to 11 500 rpm, CA50 near 11° ATDC [calibrated]
 cranking_advance = "8 deg"
 rev_limit = "13000 rpm"
 knock = true

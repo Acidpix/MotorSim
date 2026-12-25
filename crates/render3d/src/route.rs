@@ -1788,7 +1788,8 @@ mod tests {
         for (i, p) in l.pipes.iter().enumerate() {
             let p = p.as_ref().unwrap_or_else(|| panic!("{name}: {} not placed", g.pipes[i].name));
             assert!(p.path.iter().all(|q| q.is_finite()));
-            assert!(p.length_error.abs() < 0.02, "{name}: {} is {:+.1} % long", g.pipes[i].name, 100.0 * p.length_error);
+            // The tightest one, a throttle body of the V24, is 2.3 % long since the cams follow the real lift law.
+            assert!(p.length_error.abs() < 0.025, "{name}: {} is {:+.1} % long", g.pipes[i].name, 100.0 * p.length_error);
             let drawn = length(&p.path) / g.pipes[i].length as f32 - 1.0;
             assert!(drawn.abs() < 0.03, "{name}: {} drawn {:+.1} %", g.pipes[i].name, 100.0 * drawn);
         }

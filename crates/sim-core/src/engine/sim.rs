@@ -22,7 +22,7 @@ use std::f64::consts::{PI, TAU};
 use super::config::{CombustionKind, EngineConfig, Reservoir, ThermalStart};
 use super::duct_runtime::{DuctRuntime, Mouth, ValveCoupling};
 use super::starter::Starter;
-use crate::combustion::entrainment::{entrainment_rates, EntrainmentInputs, TurbulenceModel};
+use crate::combustion::entrainment::{entrainment_rates, integral_scale, turbulent_flame_speed, EntrainmentInputs, TurbulenceModel};
 use crate::combustion::flammability::{is_flammable, phi_limits};
 use crate::combustion::flame_geometry::FlameTables;
 use crate::combustion::knock::KnockIntegrator;
@@ -46,6 +46,7 @@ use crate::prof::{time, Mark, Slot};
 use crate::pipe::CellSource;
 use crate::thermal::engine_walls::{EngineWalls, EngineWallsSpec, WallValveSpec};
 use crate::thermal::network::NodeId;
+use crate::thermo::equilibrium::FREEZE;
 use crate::thermo::mixture::{fractions, total, Composition, GasModel, AIR, BURNED, FUEL};
 use crate::thermo::transport::air_viscosity;
 use crate::units::{wrap, Angle, P_STD};
@@ -318,6 +319,9 @@ pub struct Totals {
     /// Work done by the pistons on the two-stroke crankcase gas, `∫ p_cc dV` (J; zero for a
     /// four-stroke): the shaft receives `work − crankcase_work`.
     pub crankcase_work: f64,
+    /// Chemical energy of the carbon monoxide, hydrogen and other species of the products when they froze (J): it leaves
+    /// with the exhaust gas, where the lumps do not represent it.
+    pub chemical_loss: f64,
 }
 
 impl Totals {
@@ -330,6 +334,7 @@ impl Totals {
         self.wall_heat += o.wall_heat;
         self.friction += o.friction;
         self.crankcase_work += o.crankcase_work;
+        self.chemical_loss += o.chemical_loss;
     }
 }
 
@@ -445,6 +450,8 @@ pub struct CylinderCycle {
     pub trapped_fresh: f64,
     /// Two-stroke crankcase pumping work `∮ p_cc dV` (J; zero for a four-stroke).
     pub pumping_work: f64,
+    /// Chemical energy of the carbon monoxide and hydrogen of the products, J.
+    pub chemical_loss: f64,
 }
 
 /// Results of one complete engine cycle (all cylinders).
@@ -501,6 +508,8 @@ pub struct CycleResult {
     pub trapping_efficiency: f64,
     /// Fuel burned in the intake and exhaust ducts during this cycle (backfire, afterfire), kg.
     pub duct_fuel_burned: [f64; 2],
+    /// Share of the fuel energy left in the carbon monoxide and hydrogen of the products.
+    pub chemical_loss: f64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -526,6 +535,8 @@ struct CycleAcc {
     trapped_fresh: f64,
     /// Two-stroke crankcase pumping work, `∮ p_cc dV`, J.
     pumping: f64,
+    /// Chemical energy of the frozen products, J.
+    chemical_loss: f64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -572,6 +583,8 @@ struct Cyl {
     impacts: Vec<ImpactEvent>,
     seat_changes: Vec<(usize, bool)>,
     cycle_closed: bool,
+    /// Chemical energy lost by the products that froze in this event pass, J (see [`Totals::chemical_loss`]).
+    chemical_loss: f64,
     /// Injection pulse in progress (port or direct injection).
     pulse: Pulse,
     /// Electrical width of the last main pulse, s.
@@ -789,7 +802,11 @@ pub struct Engine {
 impl Engine {
     /// Builds the engine at `speed` (rad/s), held by an ideal dynamometer.
     pub fn new(cfg: EngineConfig, speed: f64) -> Result<Self, SimError> {
-        let gas = GasModel::new(cfg.fuel.clone());
+        let mut gas = GasModel::new(cfg.fuel.clone());
+        // Not with the single zone of the diesel combustion, whose mean temperature hides the hot burned gas **[S]**.
+        if cfg.dissociation && matches!(cfg.combustion, CombustionKind::Flame | CombustionKind::Wiebe) {
+            gas = gas.with_equilibrium();
+        }
         let deck_gap = cfg
             .chamber
             .gap_for_volume(cfg.kin.clearance_volume())
@@ -981,6 +998,7 @@ impl Engine {
                 impacts: Vec::with_capacity(8),
                 seat_changes: Vec::with_capacity(8),
                 cycle_closed: false,
+                chemical_loss: 0.0,
                 pulse: Pulse::default(),
                 pulse_width: 0.0,
                 map_advance: cfg.advance,
@@ -1473,7 +1491,7 @@ impl Engine {
             for (s, kind) in [ValveKind::Intake, ValveKind::Exhaust].into_iter().enumerate() {
                 let end = ducts.valve_end(cy.index, kind);
                 let area: f64 = if cy.mode == ZoneMode::Single && any_open {
-                    let cd = if s == 0 { &self.cfg.cd_intake } else { &self.cfg.cd_exhaust };
+                    let cd = if s == 0 { &self.cfg.flow_intake } else { &self.cfg.flow_exhaust };
                     self.cfg
                         .layout
                         .valves
@@ -1527,8 +1545,8 @@ impl Engine {
                     continue;
                 }
                 let (s, res, y_res, h_res, cd) = match valve.kind {
-                    ValveKind::Intake => (0, &self.cfg.intake, &self.y_intake, self.h_intake, &self.cfg.cd_intake),
-                    ValveKind::Exhaust => (1, &self.cfg.exhaust, &self.y_exhaust, self.h_exhaust, &self.cfg.cd_exhaust),
+                    ValveKind::Intake => (0, &self.cfg.intake, &self.y_intake, self.h_intake, &self.cfg.flow_intake),
+                    ValveKind::Exhaust => (1, &self.cfg.exhaust, &self.y_exhaust, self.h_exhaust, &self.cfg.flow_exhaust),
                 };
                 let area = valve.effective_area(lift, cd);
                 let rs = GasState { p: res.p, t: res.t, r: gas.r(y_res), gamma: gas.gamma(y_res, res.t) };
@@ -1563,11 +1581,12 @@ impl Engine {
                     r_f = self.flame_radius(cy.mode, &x.st, &th, x.m_e, gap);
                     let rho_u = x.st.unburned_density(gas, &th);
                     let s_l = laminar_flame_speed(&gas.fuel.flame, gas.phi(&yu), th.t_u, th.p, yu[BURNED]);
-                    let turb: &TurbulenceModel = &self.cfg.turbulence;
                     let u_p = self.turbulence(cy, sp, rho_u, v);
-                    let l_t = turb.integral_scale(v / kin.piston_area(), rho_u, cy.rho_ivc);
-                    let lambda = TurbulenceModel::taylor_microscale(l_t, u_p, air_viscosity(th.t_u) / rho_u);
-                    let inp = EntrainmentInputs { rho_u, flame_area: fl.area(r_f, gap), u_prime: u_p * if self.cfg.charge_motion.enabled { self.cfg.charge_motion.entrainment } else { 1.0 }, laminar_speed: s_l, taylor_microscale: lambda };
+                    let l_t = integral_scale(v / kin.piston_area(), kin.bore.si());
+                    let nu = air_viscosity(th.t_u) / rho_u;
+                    let lambda = TurbulenceModel::taylor_microscale(l_t, u_p, nu);
+                    let turbulent_speed = turbulent_flame_speed(self.cfg.flame_constant, u_p, s_l, l_t, nu);
+                    let inp = EntrainmentInputs { rho_u, flame_area: fl.area(r_f, gap), turbulent_speed, laminar_speed: s_l, taylor_microscale: lambda };
                     let (a, b) = entrainment_rates(x.m_e, mb, &inp);
                     dme = if x.m_e >= x.st.mass() { 0.0 } else { a };
                     dmb = b;
@@ -1615,9 +1634,8 @@ impl Engine {
             }
             // Mixing-controlled: eddy dissipation of the fuel outside the premixed pool.
             let rho = x.st.mass() / v;
-            let turb: &TurbulenceModel = &self.cfg.turbulence;
             let u_p = self.turbulence(cy, sp, rho, v);
-            let l_t = turb.integral_scale(v / kin.piston_area(), rho, cy.rho_ivc);
+            let l_t = integral_scale(v / kin.piston_area(), kin.bore.si());
             let avail = (mu[FUEL] - pre_left).max(0.0).min(mu[AIR] / afr);
             let r_mix = dm.ebu_constant * u_p / l_t.max(1e-6) * avail;
             let mut r = r_pre + r_mix;
@@ -1672,7 +1690,7 @@ impl Engine {
             let tw = self.walls.net.temperature(node);
             let hs = h * self.split_mult[surf.group()];
             let (qu, qb) = match cy.mode {
-                ZoneMode::Single => (hs * area * (th.t_u - tw), 0.0),
+                ZoneMode::Single | ZoneMode::Products => (hs * area * (th.t_u - tw), 0.0),
                 ZoneMode::Two => (hs * area * (1.0 - f) * (th.t_u - tw), hs * area * f * (th.t_b - tw)),
             };
             aux.q[j] = qu + qb;
@@ -2007,6 +2025,7 @@ impl Engine {
                 self.ecu.cycle_done(c, cy.last.is_some_and(|l| l.misfire));
             }
             self.impacts.extend_from_slice(&cy.impacts);
+            self.totals.chemical_loss += cy.chemical_loss;
             if let (Some(side), Some(d)) = (cy.escape.take(), &mut self.ducts) {
                 let port = d.valve_port[c][side];
                 d.ignite_port(port);
@@ -2098,6 +2117,7 @@ impl Engine {
                 wall_heat: a.q_total * dt,
                 crankcase_work: a.cc_work * dt,
                 friction: 0.0,
+                chemical_loss: 0.0,
             },
             burn_limited: a.burn_limited > 0,
             outflow_limited: a.outflow_limited > 0,
@@ -2217,6 +2237,7 @@ impl Engine {
         cy.impacts.clear();
         cy.seat_changes.clear();
         cy.cycle_closed = false;
+        cy.chemical_loss = 0.0;
 
         // Valve seating (thermal contact, seating impact).
         for i in 0..cy.valve_seated.len() {
@@ -2265,7 +2286,11 @@ impl Engine {
                 // represented **[S]**.
                 cy.flame_alive = !intake_open && self.cfg.two_stroke.is_none();
             }
-            self.end_combustion(cy, v)?;
+            self.end_combustion(cy, v, true)?;
+        }
+        // Products of a finished flame: a valve opens, or the reactions stop.
+        if cy.mode == ZoneMode::Products && (open || cy.th.t_u < FREEZE) {
+            self.end_equilibrium(cy, v)?;
         }
         // Intake valve opening with a flame still alive in a flammable charge: intake backfire. The
         // cylinder gas is then the mean of burned and unburned gas: it must also be able to propagate
@@ -2416,8 +2441,8 @@ impl Engine {
             }
             let mu = &cy.x.st.mu;
             let burnable = mu[FUEL].min(mu[AIR] / self.gas.afr_st);
-            if burnable <= 1e-4 * cy.comb.burnable0 {
-                self.end_combustion(cy, v)?;
+            if burnable <= self.cfg.unburned_fuel.max(1e-4) * cy.comb.burnable0 {
+                self.end_combustion(cy, v, open)?;
             }
         }
 
@@ -2515,7 +2540,7 @@ impl Engine {
                 if mdot[s] <= 0.0 {
                     continue;
                 }
-                let cd = if s == 0 { &self.cfg.cd_intake } else { &self.cfg.cd_exhaust };
+                let cd = if s == 0 { &self.cfg.flow_intake } else { &self.cfg.flow_exhaust };
                 let (mut area, mut tumble, mut swirl) = (0.0, 0.0, 0.0);
                 for (i, valve) in self.cfg.layout.valves.iter().enumerate().filter(|(_, v)| v.kind == kind) {
                     let lift = self.lift_local(i, local, omega);
@@ -2594,14 +2619,32 @@ impl Engine {
         Ok(())
     }
 
-    fn end_combustion(&self, cy: &mut Cyl, v: f64) -> Result<(), SimError> {
+    /// Merges the zones at the end of the flame. The products stay at chemical equilibrium until a valve opens
+    /// (`open`: it is the case already).
+    fn end_combustion(&self, cy: &mut Cyl, v: f64, open: bool) -> Result<(), SimError> {
+        let equilibrium = self.gas.has_equilibrium() && !open;
+        if self.gas.has_equilibrium() && open {
+            let lost = cy.x.st.freeze(&self.gas, ZoneMode::Two, &cy.th);
+            cy.chemical_loss += lost;
+            cy.acc.chemical_loss += lost;
+        }
         cy.x.st.collapse();
-        cy.mode = ZoneMode::Single;
+        cy.mode = if equilibrium { ZoneMode::Products } else { ZoneMode::Single };
         cy.comb.active = false;
         cy.comb.knocking = false;
         cy.x.m_e = 0.0;
         let guess = Thermo { t_u: cy.th.t_mean, ..cy.th };
-        cy.th = cy.x.st.thermo(&self.gas, ZoneMode::Single, v, &guess)?;
+        cy.th = cy.x.st.thermo(&self.gas, cy.mode, v, &guess)?;
+        Ok(())
+    }
+
+    /// Freezes the products: back to the lumps, without the chemical energy of their carbon monoxide and hydrogen.
+    fn end_equilibrium(&self, cy: &mut Cyl, v: f64) -> Result<(), SimError> {
+        let lost = cy.x.st.freeze(&self.gas, ZoneMode::Products, &cy.th);
+        cy.chemical_loss += lost;
+        cy.acc.chemical_loss += lost;
+        cy.mode = ZoneMode::Single;
+        cy.th = cy.x.st.thermo(&self.gas, ZoneMode::Single, v, &cy.th)?;
         Ok(())
     }
 
@@ -2746,6 +2789,7 @@ impl Engine {
             misfire: acc.misfire,
             trapped_fresh: acc.trapped_fresh,
             pumping_work: acc.pumping,
+            chemical_loss: acc.chemical_loss,
         });
     }
 
@@ -2845,6 +2889,7 @@ impl Engine {
                 if delivered > 0.0 { cyls.iter().map(|c| c.trapped_fresh).sum::<f64>() / delivered } else { 0.0 }
             },
             duct_fuel_burned,
+            chemical_loss: if e_fuel > 0.0 { cyls.iter().map(|c| c.chemical_loss).sum::<f64>() / e_fuel } else { 0.0 },
             cylinders: cyls,
         });
         self.cycles += 1;

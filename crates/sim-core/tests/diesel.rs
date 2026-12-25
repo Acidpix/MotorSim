@@ -26,7 +26,8 @@ fn diesel_conserves_mass_and_energy() {
         let energy = st.u + d.gas_energy() + net.stored_energy() + net.energy_to_boundaries() + net.pending_deposits() + d.wall_side_energy()
             - d.boundary_energy
             + t.work
-            - t.friction;
+            - t.friction
+            + t.chemical_loss;
         (mass, energy, st.u.abs() + d.gas_energy().abs() + net.stored_energy().abs() + d.wall_side_energy().abs())
     };
     let (m0, e0, scale) = snap(&e);
@@ -49,7 +50,7 @@ fn full_load_within_the_ranges_of_na_di_diesels() {
     eprintln!("BMEP {:.2} bar, BSFC {:.0} g/kWh, phi {phi:.3}, VE {:.3}, p_max {:.0} bar", r.bmep / 1e5, r.bsfc, r.volumetric_efficiency, r.p_max / 1e5);
     assert!((7.0e5..=9.0e5).contains(&r.bmep), "BMEP {}", r.bmep);
     assert!((200.0..=240.0).contains(&r.bsfc), "BSFC {}", r.bsfc);
-    assert!((phi - 1.0 / 1.4).abs() < 0.02, "phi {phi} (smoke limit λ = 1.4)");
+    assert!((phi - 1.0 / 1.45).abs() < 0.02, "phi {phi} (smoke limit λ = 1.45)");
     assert_eq!(r.misfires, 0);
 }
 

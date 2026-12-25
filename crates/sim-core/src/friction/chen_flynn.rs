@@ -4,10 +4,12 @@
 //! S̄p the mean piston speed (m/s). Mean friction torque from the FMEP:
 //! T = FMEP · V_d / (2π · n_R), with n_R = 2 revolutions per cycle for a four-stroke engine.
 //!
-//! **Coefficients to verify.** The defaults are the orders of magnitude listed in architecture §4.8
-//! (A ≈ 0.3–0.4 bar, B ≈ 0.005, C ≈ 0.09 bar·s/m, D ≈ 0.0009 bar·s²/m²), converted to SI. The
-//! exact constants of the original 1965 paper (and of the commonly quoted kPa form) were not checked
-//! against the source in this milestone; the values must be verified before any quantitative use.
+//! **Coefficients.** The 1965 paper was not available, and the published sets differ: constant 0 to 0.5 bar, peak
+//! pressure 0.004 to 0.006, speed 0.08 to 0.1 bar·s/m (Reitz, Princeton CEFRC lectures 2018: 0.25, 0.005, 0.1;
+//! full-system model of the National Academies report 21744, 2015: 0, 0.004, 0.08), square of the speed 0.0006 to
+//! 0.0012 bar·s²/m². The defaults (0.35 bar, 0.005, 0.09 bar·s/m, 0.0009 bar·s²/m²) are inside; they give 1.6 to 1.8 bar at
+//! 12 m/s, an engine of the 1980s–1990s. The modern engine measured by the EPA (architecture §39) has about half:
+//! 0.36 bar, 0.005, 0, 0.0037 bar·s²/m². A quantitative study needs the coefficients of the engine (`[friction]`).
 //! The model is semi-empirical and is designed to be switched off (FMEP = 0) [SE].
 //!
 //! Simplifications **[S]**: the mean torque is spread uniformly over the cycle; the whole friction
@@ -16,13 +18,13 @@
 /// Chen-Flynn coefficients, SI.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChenFlynn {
-    /// Constant term A, Pa. Default 35 kPa (0.35 bar, architecture §4.8; **to verify**).
+    /// Constant term A, Pa. Default 35 kPa (0.35 bar).
     pub a: f64,
-    /// Peak-pressure coefficient B, dimensionless. Default 0.005 (architecture §4.8; **to verify**).
+    /// Peak-pressure coefficient B, dimensionless. Default 0.005.
     pub b: f64,
-    /// Linear piston-speed coefficient C, Pa·s/m. Default 9000 Pa·s/m = 0.09 bar·s/m (architecture §4.8; **to verify**).
+    /// Linear piston-speed coefficient C, Pa·s/m. Default 9000 Pa·s/m = 0.09 bar·s/m.
     pub c: f64,
-    /// Quadratic piston-speed coefficient D, Pa·s²/m². Default 90 Pa·s²/m² = 0.0009 bar·s²/m² (architecture §4.8; **to verify**).
+    /// Quadratic piston-speed coefficient D, Pa·s²/m². Default 90 Pa·s²/m² = 0.0009 bar·s²/m².
     pub d: f64,
 }
 

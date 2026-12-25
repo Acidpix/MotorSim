@@ -100,12 +100,12 @@ pub struct Decompressor {
 }
 
 impl Default for Decompressor {
-    /// Disabled; when enabled, typical values: 0.8 mm lift between 150° and 15° BTDC, cut-out at
+    /// Disabled; when enabled, typical values: 0.3 mm lift between 150° and 15° BTDC, cut-out at
     /// 800 rpm (order of magnitude of motorcycle automatic decompressors, to verify).
     fn default() -> Self {
         Decompressor {
             enabled: false,
-            lift: 0.8e-3,
+            lift: 0.3e-3,
             start: (-150f64).to_radians(),
             end: (-15f64).to_radians(),
             cut_out_speed: 800.0 * std::f64::consts::TAU / 60.0,

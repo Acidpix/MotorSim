@@ -71,14 +71,15 @@ impl AirProperties {
     /// Properties at film temperature `t` (K).
     ///
     /// Viscosity: Sutherland's law μ = 1.458·10⁻⁶ T^1.5/(T + 110.4) (White, *Viscous Fluid Flow*,
-    /// eq. 1-36 constants). Conductivity: power-law fit k = 0.0263 (T/300)^0.8, a fit to Incropera 2011
-    /// Table A.4 (0.0263 W/(m·K) at 300 K, 0.0407 at 400 K) [SE, to verify]. c_p constant.
+    /// eq. 1-36 constants). Conductivity: Sutherland's law with the constants of the same book,
+    /// k = 0.0241 (T/273)^1.5 (273 + 194)/(T + 194): within 1 % of the reference equation of Lemmon and Jacobsen
+    /// (CoolProp 8.1) from 300 to 600 K. c_p constant.
     pub fn at(t: f64) -> Self {
         let t = t.max(200.0);
         Self {
             density: P_ATM / (R_AIR * t),
             viscosity: 1.458e-6 * t.powf(1.5) / (t + 110.4),
-            conductivity: 0.0263 * (t / 300.0).powf(0.8),
+            conductivity: 0.0241 * (t / 273.0).powf(1.5) * 467.0 / (t + 194.0),
             specific_heat: CP_AIR,
         }
     }
@@ -283,7 +284,10 @@ mod tests {
         // Incropera 2011 Table A.4 at 300 K: mu = 184.6e-7, k = 0.0263, rho = 1.1614.
         let a = AirProperties::at(300.0);
         assert!((a.viscosity - 184.6e-7).abs() < 3e-8, "mu {}", a.viscosity);
-        assert!((a.conductivity - 0.0263).abs() < 1e-9);
+        assert!((a.conductivity - 0.0263).abs() < 1e-4);
+        // 400 and 500 K: 0.0338 and 0.0407.
+        assert!((AirProperties::at(400.0).conductivity / 0.0338 - 1.0).abs() < 0.015);
+        assert!((AirProperties::at(500.0).conductivity / 0.0407 - 1.0).abs() < 0.015);
         assert!((a.density - 1.1614).abs() < 0.02, "rho {}", a.density);
         assert!((a.prandtl() - 0.707).abs() < 0.02);
     }

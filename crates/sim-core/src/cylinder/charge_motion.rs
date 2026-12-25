@@ -14,11 +14,11 @@
 //!   `1/H²` of the decay then breaks it down into turbulence near TDC, without a fitted decay function.
 //! - **Disordered mean motion** `K`: the kinetic energy of the jets that is in neither vortex. Production of
 //!   turbulence `0.3307 c_β K √k / L_g`, `c_β = 1.5`, `L_g = min(H, B/2)` (Poulos and Heywood 1983,
-//!   SAE 830334; coefficients from memory of the model, to verify).
+//!   SAE 830334; same coefficients in the theses that use the model).
 //! - **Turbulence** `k = 3/2 u′²`: production by the three above and by wall friction, amplification by
 //!   compression `+2/3 k d ln ρ/dt` (dilatation term of the k–ε model), dissipation
 //!   `ε = u′³/l_T` (Tennekes and Lumley 1972) with the integral scale of the flame model,
-//!   `l_T = 0.1 min(H, B)` **[S]**: the same `ε` as in its Taylor microscale. Eddy viscosity
+//!   `l_T = 0.2 min(H, B/2)` ([`integral_scale`]): the same `ε` as in its Taylor microscale. Eddy viscosity
 //!   `ν_t = C_μ k²/ε`, `C_μ = 0.09` (Launder and Spalding 1974).
 //!
 //! The jets enter at the speed that the mass flow has in the effective valve area (vena contracta). The
@@ -36,18 +36,17 @@
 //! Simplifications **[S]**: no squish production, no displacement of the flame by
 //! the mean flow; the work of spinning the vortices up (some 10 J/kg) is not taken from the gas energy.
 
+use crate::combustion::entrainment::integral_scale;
 use std::f64::consts::PI;
 
 /// `C_μ` of the k–ε model.
 const C_MU: f64 = 0.09;
-/// Integral length scale over the width of the flow, as in [`crate::combustion::entrainment`].
-const LENGTH_SHARE: f64 = 0.1;
 /// Production coefficient of the disordered motion, `0.3307 c_β`.
 const C_CASCADE: f64 = 0.3307 * 1.5;
 /// Residual turbulence that starts the cascade, m²/s².
 const K_MIN: f64 = 1e-4;
 /// Lowest turbulence intensity over the mean piston speed, stirred by the piston itself **[S]**. Below the
-/// measured range (0.3–0.5 near TDC); it only acts on a charge that did not enter through the valves, as in
+/// measured range (0.3–0.6 near TDC); it only acts on a charge that did not enter through the valves, as in
 /// the first cycle after a start.
 const FLOOR: f64 = 0.2;
 /// Lift over head diameter at which the port coefficients are given.
@@ -64,8 +63,6 @@ pub struct ChargeMotionConfig {
     /// Swirl coefficient of the intake ports at `L/D = 0.25` (helical or tangential ports), in addition to the
     /// swirl made by unequal intake valves.
     pub swirl: f64,
-    /// Entrainment speed of the flame front over the turbulence intensity of this model.
-    pub entrainment: f64,
 }
 
 /// Chamber shape seen by the motion.
@@ -157,6 +154,11 @@ impl ChargeMotion {
         j / (shape.bore * shape.bore / 16.0 + h * h / 12.0)
     }
 
+    /// Kinetic energy of the tumble, J/kg.
+    pub fn tumble_energy(&self, shape: &ChamberShape, v: f64) -> f64 {
+        shape.cell(shape.height(v)).1 * self.tumble * self.tumble
+    }
+
     /// Kinetic energy of the two vortices, J/kg.
     fn ordered(&self, shape: &ChamberShape, v: f64) -> f64 {
         0.5 * self.swirl * self.swirl / shape.swirl_inertia(v) + shape.cell(shape.height(v)).1 * self.tumble * self.tumble
@@ -182,7 +184,7 @@ impl ChargeMotion {
         self.k = self.k.max(k_min);
         let root = self.k.sqrt();
         // Length of the k–ε model for which `ε = C_μ^¾ k^{3/2}/L = u′³/l_T`.
-        let length = C_MU.powf(0.75) * 1.5f64.powf(1.5) * LENGTH_SHARE * h.min(b);
+        let length = C_MU.powf(0.75) * 1.5f64.powf(1.5) * integral_scale(h, b);
         let mut produced = 0.0;
 
         // Tumble: shear of the cell, then friction on the walls around it.

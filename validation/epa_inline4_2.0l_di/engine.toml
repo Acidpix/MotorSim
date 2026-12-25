@@ -1,0 +1,650 @@
+# Validation engine: 2014 Mazda SKYACTIV-G 2.0 L (13:1, US version) as tested on a dynamometer by the US EPA
+# (see README.md for the sources). Every value is marked with its origin:
+#   [M] maker's data or measurement   [F] forum / secondary source   [D] deduced   [E] estimated
+# The estimated values come from usual proportions or photographs. Only `timing_lift` and `[friction]` were identified on
+# measurements, as said beside them; nothing else was adjusted.
+# Crank angles: 0 deg = firing TDC of cylinder 1.
+
+name = "Validation: 2.0 L 13:1 direct-injection inline-4 (EPA 2014)"
+
+[engine]
+cylinders = 4
+arrangement = "inline"
+firing_order = [1, 3, 4, 2]     # [M]
+cylinder_pitch = "91 mm"        # [E]
+
+[geometry]
+bore = "83.5 mm"                # [M]
+stroke = "91.2 mm"              # [M]
+rod_length = "155.2 mm"         # [M] workshop manual
+pin_offset = "0 mm"             # [E]
+compression_ratio = 13.0        # [M]
+
+[chamber]
+roof = "pent_roof"              # [M]
+roof_angle = "18 deg"           # [E]
+crown = "dome"                  # [M] raised crown; its small central cavity is not represented
+dome_height = "4 mm"            # [E]
+
+[valves]
+n_intake = 2
+n_exhaust = 2
+intake_diameter = "31.7 mm"     # [F] workshop manual excerpt
+exhaust_diameter = "26.3 mm"    # [F]
+intake_valve_mass = "45 g"      # [E]
+exhaust_valve_mass = "40 g"     # [E]
+min_bridge = "2.5 mm"           # [E]
+# Events of the workshop manual at the two ends of the phasing range: intake opens 42 deg BTDC to 32 deg ATDC and
+# closes 36 to 110 deg ABDC; exhaust opens 54 to 9 deg BBDC and closes 7 to 52 deg ATDC. Here, both phasers at rest
+# (intake fully retarded, exhaust fully advanced), as for a measured phase of 0. Hydraulic lash adjusters: no lash.
+timing_lift = "0.17 mm"         # [D] the manual does not give the lift of its events. Identified on the measured air
+                                # flow of the points at 1750 rpm only (0.15 mm: +6 %, 0.20 mm: -6 %).
+intake_opening = "392 deg"      # [M]
+intake_duration = "258 deg"     # [M]
+intake_max_lift = "9.8 mm"      # [F]
+exhaust_opening = "126 deg"     # [M]
+exhaust_duration = "241 deg"    # [M]
+exhaust_max_lift = "7.8 mm"     # [F]
+lash = "0 mm"                   # [M] hydraulic
+ramp_height = "0.15 mm"         # [E]
+ramp_duration = "15 deg"        # [E]
+
+[ignition]
+model = "flame"
+n_plugs = 1
+plug_hole_diameter = "12 mm"    # [M] M12
+advance = "10 deg"              # replaced by the measured advance at each point
+rev_limit = "6500 rpm"
+wiebe_duration = "60 deg"
+knock = true
+cyclic_variability = 0.0        # mean cycle
+
+[mixture]
+fuel = "gasoline"               # Tier 2 certification fuel, no alcohol (EPA analysis 23945)
+lower_heating_value = "42.887 MJ/kg"   # [M]
+hydrogen_to_carbon = 1.8314     # [M] from the 86.678 % mass of carbon
+phi = 1.0                       # replaced by the measured lambda at each point
+octane = 97.1                   # [M] RON
+misfire = true
+duct_combustion = true
+
+[friction]                      # Chen-Flynn formula. Speed terms fitted on the motoring test of the EPA (motoring.csv), the
+constant = "36 kPa"             # simulated pumping work taken out: `cargo run --example validation -- motoring` [D]
+peak_pressure = 0.005           # default
+speed = 0.0
+speed_squared = 0.0037
+
+[charge_motion]
+model = "cascade"
+tumble_coefficient = 0.36       # [D] tumble ratio of 2.25 at BDC, full load: published for the ports of the 1.3 L engine
+                                # of the family; the 2.0 L has at least as much (Mazda Technical Review 29, 2011)
+
+[fuel_system]
+type = "direct_injection"
+injector_flow = "900 cc/min"    # [E]
+injector_rated_pressure = "100 bar"
+rail_pressure = "150 bar"       # [M] 50 to 200 bar
+dead_time = "0.3 ms"            # [E]
+start_of_injection = "440 deg"  # [E] 80 deg after intake TDC
+
+[inertia]
+flywheel = "0.15 kg*m2"
+reciprocating_mass = "500 g"
+
+[boundaries]
+ambient_pressure = "97.6 kPa"   # [M] test cell
+
+[controls]
+throttle = 1.0
+idle_throttle = 0.0
+
+[starter]
+free_speed = "300 rpm"
+stall_torque = "300 N*m"
+nominal_voltage = "12.7 V"
+battery_voltage = "12.7 V"
+decompressor = false
+
+# ---------------------------------------------------------------- intake --------------
+
+[[pipe]]
+name = "snorkel"
+length = "250 mm"               # [E]
+diameter = "65 mm"
+dx = "30 mm"
+heat = "adiabatic"
+
+[[volume]]
+name = "airbox"
+volume = "6 L"                  # [E]
+
+[[pipe]]
+name = "clean_duct"
+length = "350 mm"               # [E]
+diameter = "65 mm"
+dx = "30 mm"
+heat = "adiabatic"
+
+[[pipe]]
+name = "throttle_body"
+length = "80 mm"
+diameter = "60 mm"              # [E] flange about 60-65 mm on the photograph
+dx = "30 mm"
+wall = "aluminium"
+wall_thickness = "3 mm"
+
+[[pipe]]
+name = "plenum_inlet"
+length = "60 mm"
+diameter = "60 mm"
+dx = "30 mm"
+heat = "adiabatic"
+
+[[volume]]
+name = "plenum"
+volume = "3 L"                  # [E] measured by the EPA with water, value not published
+
+[[pipe]]
+name = "runner1"
+length = "330 mm"               # [E] runner wrapped around the plenum on the photograph of SAE 2016-01-0565
+diameter_left = "40 mm"         # [E]
+diameter_right = "38 mm"
+dx = "30 mm"
+heat = "adiabatic"              # plastic
+
+[[pipe]]
+name = "intake_port1"
+length = "90 mm"                # [E]
+diameter_left = "38 mm"
+diameter_right = "37 mm"
+dx = "30 mm"
+heat = "caton_heywood"
+head_port = "intake"
+cylinder = 1
+
+[[link]]
+type = "volume"
+volume = "plenum"
+port = "runner1:left"
+loss = 0.05
+
+[[link]]
+type = "junction"
+ports = ["runner1:right", "intake_port1:left"]
+
+[[link]]
+type = "valves"
+kind = "intake"
+cylinder = 1
+port = "intake_port1:right"
+
+[[pipe]]
+name = "runner2"
+length = "330 mm"               # [E] runner wrapped around the plenum on the photograph of SAE 2016-01-0565
+diameter_left = "40 mm"         # [E]
+diameter_right = "38 mm"
+dx = "30 mm"
+heat = "adiabatic"              # plastic
+
+[[pipe]]
+name = "intake_port2"
+length = "90 mm"                # [E]
+diameter_left = "38 mm"
+diameter_right = "37 mm"
+dx = "30 mm"
+heat = "caton_heywood"
+head_port = "intake"
+cylinder = 2
+
+[[link]]
+type = "volume"
+volume = "plenum"
+port = "runner2:left"
+loss = 0.05
+
+[[link]]
+type = "junction"
+ports = ["runner2:right", "intake_port2:left"]
+
+[[link]]
+type = "valves"
+kind = "intake"
+cylinder = 2
+port = "intake_port2:right"
+
+[[pipe]]
+name = "runner3"
+length = "330 mm"               # [E] runner wrapped around the plenum on the photograph of SAE 2016-01-0565
+diameter_left = "40 mm"         # [E]
+diameter_right = "38 mm"
+dx = "30 mm"
+heat = "adiabatic"              # plastic
+
+[[pipe]]
+name = "intake_port3"
+length = "90 mm"                # [E]
+diameter_left = "38 mm"
+diameter_right = "37 mm"
+dx = "30 mm"
+heat = "caton_heywood"
+head_port = "intake"
+cylinder = 3
+
+[[link]]
+type = "volume"
+volume = "plenum"
+port = "runner3:left"
+loss = 0.05
+
+[[link]]
+type = "junction"
+ports = ["runner3:right", "intake_port3:left"]
+
+[[link]]
+type = "valves"
+kind = "intake"
+cylinder = 3
+port = "intake_port3:right"
+
+[[pipe]]
+name = "runner4"
+length = "330 mm"               # [E] runner wrapped around the plenum on the photograph of SAE 2016-01-0565
+diameter_left = "40 mm"         # [E]
+diameter_right = "38 mm"
+dx = "30 mm"
+heat = "adiabatic"              # plastic
+
+[[pipe]]
+name = "intake_port4"
+length = "90 mm"                # [E]
+diameter_left = "38 mm"
+diameter_right = "37 mm"
+dx = "30 mm"
+heat = "caton_heywood"
+head_port = "intake"
+cylinder = 4
+
+[[link]]
+type = "volume"
+volume = "plenum"
+port = "runner4:left"
+loss = 0.05
+
+[[link]]
+type = "junction"
+ports = ["runner4:right", "intake_port4:left"]
+
+[[link]]
+type = "valves"
+kind = "intake"
+cylinder = 4
+port = "intake_port4:right"
+
+[[link]]
+type = "open"
+port = "snorkel:left"
+track = "intake"
+end_correction = true
+x = "0.35 m"
+y = "0.40 m"
+z = "0.45 m"
+
+[[link]]
+type = "volume"
+volume = "airbox"
+port = "snorkel:right"
+
+[[pipe]]
+name = "airbox_out"
+length = "40 mm"
+diameter = "70 mm"
+dx = "30 mm"
+heat = "adiabatic"
+
+[[link]]
+type = "volume"
+volume = "airbox"
+port = "airbox_out:left"
+loss = 0.05
+
+[[link]]
+type = "filter"
+upstream = "airbox_out:right"
+downstream = "clean_duct:left"
+area = "300 cm2"
+rated_flow = "0.1 kg/s"
+rated_dp = "0.5 kPa"            # [D] the measured manifold pressure at full load stays within 1 kPa of the cell
+
+[[link]]
+type = "junction"
+ports = ["clean_duct:right", "throttle_body:left"]
+
+[[link]]
+type = "throttle"
+upstream = "throttle_body:right"
+downstream = "plenum_inlet:left"
+bore = "60 mm"
+shaft_diameter = "8 mm"
+closed_angle = "6 deg"
+
+[[link]]
+type = "volume"
+volume = "plenum"
+port = "plenum_inlet:right"
+
+# ---------------------------------------------------------------- exhaust -------------
+# 4-2-1 manifold. Mazda Technical Review No. 30 (2012), paper 1, Fig. 5 shows the pressure at the exhaust valve at
+# 1500 rpm: the wave reflected by the manifold comes back every 27.7 deg (alternate signs, period 55.5 deg), the
+# first ones of the front and main silencers about 106 and 169 deg after the blowdown. With 600 m/s in the manifold and
+# 560 m/s behind it, the reflections come from 0.92 m, 3.4 m and 5.3 m [D].
+
+[[pipe]]
+name = "exhaust_port1"
+length = "80 mm"                # [E]
+diameter_left = "33 mm"
+diameter_right = "35 mm"
+dx = "40 mm"
+heat = "caton_heywood"
+head_port = "exhaust"
+cylinder = 1
+initial_temperature = "850 K"
+
+[[pipe]]
+name = "primary1"
+length = "420 mm"               # [D] 0.92 m from the valves to the collector; share of the two parts [E]
+diameter = "37 mm"              # [E]
+dx = "40 mm"
+wall = "stainless"
+wall_thickness = "1.5 mm"
+initial_temperature = "800 K"
+
+[[link]]
+type = "valves"
+kind = "exhaust"
+cylinder = 1
+port = "exhaust_port1:left"
+
+[[link]]
+type = "junction"
+ports = ["exhaust_port1:right", "primary1:left"]
+
+[[pipe]]
+name = "exhaust_port2"
+length = "80 mm"                # [E]
+diameter_left = "33 mm"
+diameter_right = "35 mm"
+dx = "40 mm"
+heat = "caton_heywood"
+head_port = "exhaust"
+cylinder = 2
+initial_temperature = "850 K"
+
+[[pipe]]
+name = "primary2"
+length = "420 mm"               # [D] 0.92 m from the valves to the collector; share of the two parts [E]
+diameter = "37 mm"              # [E]
+dx = "40 mm"
+wall = "stainless"
+wall_thickness = "1.5 mm"
+initial_temperature = "800 K"
+
+[[link]]
+type = "valves"
+kind = "exhaust"
+cylinder = 2
+port = "exhaust_port2:left"
+
+[[link]]
+type = "junction"
+ports = ["exhaust_port2:right", "primary2:left"]
+
+[[pipe]]
+name = "exhaust_port3"
+length = "80 mm"                # [E]
+diameter_left = "33 mm"
+diameter_right = "35 mm"
+dx = "40 mm"
+heat = "caton_heywood"
+head_port = "exhaust"
+cylinder = 3
+initial_temperature = "850 K"
+
+[[pipe]]
+name = "primary3"
+length = "420 mm"               # [D] 0.92 m from the valves to the collector; share of the two parts [E]
+diameter = "37 mm"              # [E]
+dx = "40 mm"
+wall = "stainless"
+wall_thickness = "1.5 mm"
+initial_temperature = "800 K"
+
+[[link]]
+type = "valves"
+kind = "exhaust"
+cylinder = 3
+port = "exhaust_port3:left"
+
+[[link]]
+type = "junction"
+ports = ["exhaust_port3:right", "primary3:left"]
+
+[[pipe]]
+name = "exhaust_port4"
+length = "80 mm"                # [E]
+diameter_left = "33 mm"
+diameter_right = "35 mm"
+dx = "40 mm"
+heat = "caton_heywood"
+head_port = "exhaust"
+cylinder = 4
+initial_temperature = "850 K"
+
+[[pipe]]
+name = "primary4"
+length = "420 mm"               # [D] 0.92 m from the valves to the collector; share of the two parts [E]
+diameter = "37 mm"              # [E]
+dx = "40 mm"
+wall = "stainless"
+wall_thickness = "1.5 mm"
+initial_temperature = "800 K"
+
+[[link]]
+type = "valves"
+kind = "exhaust"
+cylinder = 4
+port = "exhaust_port4:left"
+
+[[link]]
+type = "junction"
+ports = ["exhaust_port4:right", "primary4:left"]
+
+[[pipe]]
+name = "secondary14"
+length = "420 mm"               # [D]/[E]
+diameter = "43 mm"              # [E]
+dx = "40 mm"
+wall = "stainless"
+wall_thickness = "1.5 mm"
+initial_temperature = "780 K"
+
+[[volume]]
+name = "merge14"
+volume = "0.15 L"
+initial_temperature = "780 K"
+
+[[link]]
+type = "volume"
+volume = "merge14"
+port = "primary1:right"
+
+[[link]]
+type = "volume"
+volume = "merge14"
+port = "primary4:right"
+
+[[link]]
+type = "volume"
+volume = "merge14"
+port = "secondary14:left"
+
+[[link]]
+type = "volume"
+volume = "collector"
+port = "secondary14:right"
+
+[[pipe]]
+name = "secondary23"
+length = "420 mm"               # [D]/[E]
+diameter = "43 mm"              # [E]
+dx = "40 mm"
+wall = "stainless"
+wall_thickness = "1.5 mm"
+initial_temperature = "780 K"
+
+[[volume]]
+name = "merge23"
+volume = "0.15 L"
+initial_temperature = "780 K"
+
+[[link]]
+type = "volume"
+volume = "merge23"
+port = "primary2:right"
+
+[[link]]
+type = "volume"
+volume = "merge23"
+port = "primary3:right"
+
+[[link]]
+type = "volume"
+volume = "merge23"
+port = "secondary23:left"
+
+[[link]]
+type = "volume"
+volume = "collector"
+port = "secondary23:right"
+
+[[volume]]
+name = "collector"              # collector and inlet cone of the catalyst: open end of the manifold
+volume = "0.8 L"                # [E]
+initial_temperature = "750 K"
+
+[[pipe]]
+name = "catalyst_in"
+length = "80 mm"
+diameter = "90 mm"              # [E] face of the substrate
+dx = "40 mm"
+wall = "stainless"
+wall_thickness = "1.5 mm"
+initial_temperature = "750 K"
+
+[[link]]
+type = "volume"
+volume = "collector"
+port = "catalyst_in:left"
+
+[[pipe]]
+name = "catalyst_out"
+length = "80 mm"
+diameter = "90 mm"
+dx = "40 mm"
+wall = "stainless"
+wall_thickness = "1.5 mm"
+initial_temperature = "750 K"
+
+[[link]]
+type = "filter"                 # catalyst substrate: mostly laminar loss
+upstream = "catalyst_in:right"
+downstream = "catalyst_out:left"
+area = "60 cm2"
+rated_flow = "0.1 kg/s"
+rated_dp = "0.5 kPa"            # [D] adjusted to the measured pressure at the catalyst inlet
+linear_share = 0.8
+
+[[pipe]]
+name = "front_pipe"
+length = "2300 mm"              # [D]
+diameter = "50 mm"              # [E]
+dx = "40 mm"
+wall = "stainless"
+wall_thickness = "1.2 mm"
+initial_temperature = "650 K"
+
+[[link]]
+type = "junction"
+ports = ["catalyst_out:right", "front_pipe:left"]
+
+[[volume]]
+name = "front_silencer"
+volume = "4 L"                  # [E]
+initial_temperature = "600 K"
+
+[[link]]
+type = "volume"
+volume = "front_silencer"
+port = "front_pipe:right"
+
+[[pipe]]
+name = "mid_pipe"
+length = "1800 mm"              # [D]
+diameter = "50 mm"              # [E]
+dx = "40 mm"
+wall = "stainless"
+wall_thickness = "1.2 mm"
+initial_temperature = "550 K"
+
+[[link]]
+type = "volume"
+volume = "front_silencer"
+port = "mid_pipe:left"
+
+[[volume]]
+name = "main_silencer"
+volume = "15 L"                 # [E]
+initial_temperature = "500 K"
+
+[[link]]
+type = "volume"
+volume = "main_silencer"
+port = "mid_pipe:right"
+
+[[pipe]]
+name = "tailpipe"
+length = "300 mm"
+diameter = "50 mm"
+dx = "40 mm"
+wall = "stainless"
+wall_thickness = "1.2 mm"
+initial_temperature = "480 K"
+
+[[link]]
+type = "volume"
+volume = "main_silencer"
+port = "tailpipe:left"
+
+[[link]]
+type = "open"
+port = "tailpipe:right"
+track = "exhaust"
+end_correction = true
+x = "-3.50 m"
+y = "-0.30 m"
+z = "0.20 m"
+
+[cooling]
+type = "liquid"
+fan = true
+fan_on = "98 degC"
+fan_off = "93 degC"
+fan_air_speed = "6 m/s"
+
+[thermal]
+start = "warm"
+ambient_temperature = "25 degC"
+acceleration = 1.0
+
+[simulation]
+rate_multiplier = 1
+threads = 1                     # the operating points run in parallel

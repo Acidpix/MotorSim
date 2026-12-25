@@ -296,8 +296,17 @@ fn network_throttle_area_limits_and_monotonicity() {
     let th = Throttle { bore: 0.05, shaft_diameter: 0.006, closed_angle: 5f64.to_radians() };
     assert!(th.area(th.closed_angle).abs() < 1e-15);
     assert!(th.area(0.0) == 0.0);
-    let full = PI * 0.05 * 0.05 / 4.0 - 0.006 * 0.05;
-    assert!(rel(th.area(FRAC_PI_2_TEST), full) < 1e-12);
+    // Bore outside the ellipse of the plate and the strip of the spindle, summed over slices along the spindle.
+    for psi in [10f64, 30.0, 60.0, 80.0, 84.0, 90.0].map(f64::to_radians) {
+        let n = 200_000;
+        let sum: f64 = (0..n)
+            .map(|i| {
+                let s = (1.0 - ((i as f64 + 0.5) / n as f64).powi(2)).sqrt();
+                (s - (s * psi.cos() / th.closed_angle.cos()).max(0.12)).max(0.0) / n as f64
+            })
+            .sum();
+        assert!(rel(th.area(psi), 0.05 * 0.05 * sum) < 1e-6, "{} at {psi} rad", th.area(psi));
+    }
     let mut prev = 0.0;
     for k in 0..=900 {
         let psi = th.closed_angle + (FRAC_PI_2_TEST - th.closed_angle) * k as f64 / 900.0;

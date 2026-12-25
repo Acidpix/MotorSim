@@ -1133,24 +1133,25 @@ mod tests {
 
     /// Recorded from the single-cylinder model (re-recorded when the oil heat paths were revised: oil-block
     /// 100 W/K, oil-coolant 30 W/K, forced-convection sump; and when the valve head and stem conduction
-    /// were put in series with the seat and guide contacts; `PRINT_BASELINE=1` prints it) with the
+    /// were put in series with the seat and guide contacts; and with the measured viscosity of the coolant;
+    /// `PRINT_BASELINE=1` prints it) with the
     /// scenario of `single_cylinder_regression`: temperatures (K) of head face, head bulk, liner 0..2,
     /// piston, valve 0, valve 1, intake port, exhaust port, block, coolant, oil, thermostat opening.
     const BASELINE: [f64; 14] = [
-        3.8825833173392505e2,
-        3.801489128988187e2,
-        3.709833379064987e2,
-        3.709833379065049e2,
-        3.709833379064987e2,
-        3.707952837482066e2,
-        3.974012410509495e2,
-        7.511152529674919e2,
-        3.8257074840804023e2,
-        3.8315718952560064e2,
-        3.6648293173706656e2,
-        3.6161532472261695e2,
-        3.6727995786829814e2,
-        4.189487209146149e-2,
+        3.9539499509200726e2,
+        3.87280398645236e2,
+        3.7254987207382106e2,
+        3.725498720738234e2,
+        3.7254987207382106e2,
+        3.7228409815641555e2,
+        4.045830903861752e2,
+        7.579799516179369e2,
+        3.897543886122827e2,
+        3.903408297298429e2,
+        3.681065065520727e2,
+        3.616206107528818e2,
+        3.6863141425688946e2,
+        4.1887151669780735e-2,
     ];
 
     #[test]

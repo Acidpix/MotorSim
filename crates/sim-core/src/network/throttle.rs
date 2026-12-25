@@ -6,13 +6,14 @@
 use super::valve::{valve_flux_hinted, FaceHint};
 use crate::flow::face::{EndState, FaceFlux, VolumeState};
 use crate::thermo::mixture::GasModel;
-use std::f64::consts::{FRAC_PI_2, PI};
+use std::f64::consts::FRAC_PI_2;
 
 /// Enables the discharge-coefficient table [SE]. When `false`, [`Throttle::cd`] returns 1.
 pub const CD_TABLE_ENABLED: bool = true;
 
-/// Discharge coefficient of a butterfly as a function of the opening in degrees **[SE]**. Indicative
-/// values read from the usual butterfly-valve curves (Heywood 1988 §7; Blair 1999), to verify.
+/// Discharge coefficient of a butterfly as a function of the opening in degrees **[SE]**, indicative. Published tests
+/// give 0.7 to 1 and a dependence on the pressure ratio too (Holmbom and Eriksson 2018, SAE 2018-01-0876), but no
+/// table was found: it only moves the angle that gives a manifold pressure, not the engine at that pressure.
 const CD_TABLE: [(f64, f64); 7] =
     [(10.0, 0.35), (20.0, 0.50), (30.0, 0.60), (45.0, 0.70), (60.0, 0.76), (75.0, 0.79), (90.0, 0.80)];
 
@@ -30,17 +31,19 @@ pub struct Throttle {
 impl Throttle {
     /// Geometric flow area at opening `opening` (rad), m².
     ///
-    /// `A = (πD²/4 − d_s·D)(1 − cos ψ / cos ψ₀)` for `ψ ∈ [ψ₀, π/2]`. The factor `1 − cos ψ/cos ψ₀` is
-    /// the elliptical opening of a thin disc plate (Heywood 1988 §7.2.1); the spindle blockage `d_s·D`
-    /// (its projection when the plate is parallel to the flow) is scaled by the same factor so that it
-    /// vanishes in the closed position, where the spindle is hidden by the plate **[S]**, to verify
-    /// against Heywood's exact expression with the spindle term. Zero at the closed angle, monotonic,
-    /// `πD²/4 − d_s·D` fully open.
+    /// Exact projection of a thin plate with its spindle (the configuration of Harrington and Bolt 1970, SAE 700150):
+    /// the bore, minus the union of the ellipse of the plate (half axes `R` and `kR`, `k = cos ψ/cos ψ₀`) and of the
+    /// strip of the spindle (half width `aR`, `a = d_s/D`), for `ψ ∈ [ψ₀, π/2]`. With `F(x) = ½(x√(1−x²) + asin x)`,
+    /// `x₁ = √(1−(a/k)²)` the end of the part where the plate hides the spindle (0 when `k ≤ a`) and `x₂ = √(1−a²)`:
+    /// `A = D² [F(x₂) − k F(x₁) − a (x₂ − x₁)]`. Zero at the closed angle, monotonic.
     pub fn area(&self, opening: f64) -> f64 {
         let psi = opening.clamp(self.closed_angle, FRAC_PI_2);
-        let disc = PI * self.bore * self.bore / 4.0;
-        let open = (disc - self.shaft_diameter * self.bore).max(0.0);
-        open * (1.0 - psi.cos() / self.closed_angle.cos()).max(0.0)
+        let k = (psi.cos() / self.closed_angle.cos()).clamp(0.0, 1.0);
+        let a = (self.shaft_diameter / self.bore).clamp(0.0, 1.0);
+        let segment = |x: f64| 0.5 * (x * (1.0 - x * x).sqrt() + x.asin());
+        let x1 = if k > a { (1.0 - (a / k).powi(2)).sqrt() } else { 0.0 };
+        let x2 = (1.0 - a * a).sqrt();
+        (self.bore * self.bore * (segment(x2) - k * segment(x1) - a * (x2 - x1))).max(0.0)
     }
 
     /// Discharge coefficient at opening `opening` (rad) [SE]: linear interpolation of [`CD_TABLE`],

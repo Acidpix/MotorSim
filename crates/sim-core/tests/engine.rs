@@ -72,7 +72,8 @@ fn mass_and_energy_are_conserved() {
     let q = t1.wall_heat - t0.wall_heat;
     let du = e.cylinder().u - u0;
     let scale = h_in.abs() + work.abs() + q.abs();
-    assert!((du - (h_in - work - q)).abs() < 1e-9 * scale, "gas energy balance: ΔU {du} vs {}", h_in - work - q);
+    let lost = t1.chemical_loss - t0.chemical_loss;
+    assert!((du - (h_in - work - q - lost)).abs() < 1e-9 * scale, "gas energy balance: ΔU {du} vs {}", h_in - work - q - lost);
     let net = &e.walls.net;
     let w1 = net.stored_energy() + net.energy_to_boundaries() + net.pending_deposits();
     let deposited = q + (t1.friction - t0.friction);
@@ -82,8 +83,7 @@ fn mass_and_energy_are_conserved() {
 /// The reference preset gives performance within published ranges for naturally aspirated
 /// four-stroke SI engines (Heywood 1988 §1.8, §2.10, §15.6; values to verify — see doc).
 /// BMEP 9–12 bar, VE 0.8–1.0 at 3000 rpm full load, peak pressure 10–20° ATDC.
-/// BSFC lower bound widened to 215 g/kWh: the model neglects dissociation, combustion
-/// inefficiency and duct pumping losses, which together overestimate efficiency by a few percent [S].
+/// BSFC lower bound widened to 215 g/kWh: this engine without ducts has no pumping losses in them [S].
 #[test]
 #[cfg_attr(debug_assertions, ignore)]
 fn reference_preset_is_realistic() {

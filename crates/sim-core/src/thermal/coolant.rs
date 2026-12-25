@@ -5,7 +5,7 @@
 /// Coolant fluid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoolantKind {
-    /// 50 % (mass) water / ethylene glycol, the usual automotive mixture.
+    /// 50 % (volume) water / ethylene glycol, the usual automotive mixture.
     Glycol50,
     /// Pure water (no antifreeze).
     Water,
@@ -27,18 +27,21 @@ pub struct CoolantProperties {
 /// Tabulated property points: (T in °C, ρ, c_p, k, μ).
 type PropertyRow = (f64, f64, f64, f64, f64);
 
-/// 50 % ethylene glycol / water, approximate values read from the ASHRAE Handbook—Fundamentals
-/// (2017), chapter 3 "Physical Properties of Secondary Coolants" (values **to verify**; rounded,
-/// interpolated linearly, clamped outside the table).
-const GLYCOL50_TABLE: [PropertyRow; 5] = [
-    (0.0, 1079.0, 3300.0, 0.39, 3.9e-3),
-    (20.0, 1071.0, 3300.0, 0.40, 1.9e-3),
-    (50.0, 1055.0, 3380.0, 0.42, 0.9e-3),
-    (80.0, 1035.0, 3460.0, 0.44, 0.5e-3),
-    (110.0, 1012.0, 3540.0, 0.46, 0.33e-3),
+/// 50 % by volume (52.7 % by mass) of ethylene glycol in water: Melinder, *Properties of Secondary Working Fluids for
+/// Indirect Systems*, IIR, 2010, as evaluated by CoolProp 8.1 (`INCOMP::MEG[0.527]`). The viscosity agrees within 7 %
+/// with the table of the Engineering ToolBox (6.5 mPa·s at 4.4 °C, 0.95 at 71 °C, 0.70 at 93 °C). Interpolated linearly,
+/// clamped outside the table.
+const GLYCOL50_TABLE: [PropertyRow; 6] = [
+    (0.0, 1078.3, 3140.0, 0.368, 8.64e-3),
+    (20.0, 1068.3, 3256.0, 0.380, 3.98e-3),
+    (40.0, 1056.6, 3362.0, 0.392, 2.26e-3),
+    (60.0, 1043.4, 3457.0, 0.403, 1.47e-3),
+    (80.0, 1029.2, 3538.0, 0.414, 1.03e-3),
+    (100.0, 1014.3, 3605.0, 0.425, 0.724e-3),
 ];
 
-/// Saturated liquid water at 1 atm, Incropera et al. 2011, Table A.6 (values **to verify**).
+/// Saturated liquid water at 1 atm, Incropera et al. 2011, Table A.6; within 1 % of the
+/// reference equations of state (IAPWS, evaluated by CoolProp 8.1).
 const WATER_TABLE: [PropertyRow; 5] = [
     (0.0, 999.8, 4217.0, 0.561, 1.79e-3),
     (20.0, 998.2, 4182.0, 0.598, 1.00e-3),
@@ -49,7 +52,7 @@ const WATER_TABLE: [PropertyRow; 5] = [
 
 impl CoolantProperties {
     /// Properties of `kind` at temperature `t` (K), linearly interpolated in the tables and clamped
-    /// to their range (0 °C to 100–110 °C). Above 100 °C the water values are not pressurised
+    /// to their range (0 °C to 100 °C). Above 100 °C the water values are not pressurised
     /// properties; the cooling-system cap pressure is not modelled [S].
     pub fn at(kind: CoolantKind, t: f64) -> Self {
         let table: &[PropertyRow] = match kind {
@@ -236,8 +239,11 @@ mod tests {
         let p20 = CoolantProperties::at(CoolantKind::Water, 293.15);
         assert!((p20.specific_heat - 4182.0).abs() < 1e-9);
         let hot = CoolantProperties::at(CoolantKind::Glycol50, 500.0);
-        assert!((hot.density - 1012.0).abs() < 1e-9); // clamped to the 110 °C row
+        assert!((hot.density - 1014.3).abs() < 1e-9); // clamped to the 100 °C row
         let mid = CoolantProperties::at(CoolantKind::Glycol50, 273.15 + 35.0);
-        assert!(mid.density < 1071.0 && mid.density > 1055.0);
+        assert!(mid.density < 1068.3 && mid.density > 1056.6);
+        // Measured viscosity of the 50 % mixture: 6.5 mPa·s at 4.4 °C (chord of a convex curve: a little above).
+        let cold = CoolantProperties::at(CoolantKind::Glycol50, 273.15 + 4.4);
+        assert!((6.5e-3..8.0e-3).contains(&cold.viscosity), "{}", cold.viscosity);
     }
 }

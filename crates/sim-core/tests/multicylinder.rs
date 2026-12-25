@@ -40,6 +40,7 @@ fn conserves_mass_and_energy(c: EngineConfig) {
         let energy = e.cylinders_energy() + d.gas_energy() + net.stored_energy() + net.energy_to_boundaries() + net.pending_deposits() + e.undeposited_wall_heat() + d.wall_side_energy()
             - d.boundary_energy
             + t.work
+            + t.chemical_loss
             - t.friction;
         (mass, energy, e.cylinders_energy().abs() + d.gas_energy().abs() + net.stored_energy().abs() + d.wall_side_energy().abs())
     };

@@ -6,9 +6,9 @@
 //! * [`FUEL`]: fuel vapour CₓHᵧO_z;
 //! * [`BURNED`]: complete stoichiometric products x CO₂ + y/2 H₂O + 3.76·a N₂ (a = x + y/4 − z/2).
 //!
-//! Lean or stoichiometric combustion is represented exactly (products = burned lump + excess air).
-//! Rich combustion leaves the excess fuel unburned; CO/H₂ are not represented **[S]**. Dissociation is
-//! neglected **[S]** (peak temperatures overestimated by ~100–200 K, Heywood 1988 §4.9).
+//! Lean or stoichiometric complete combustion is represented exactly (products = burned lump + excess air).
+//! Rich combustion leaves the excess fuel unburned. In the cylinder, after the flame, the departure of the real
+//! products from these lumps (dissociation, CO and H₂ of rich mixtures) comes from [`super::equilibrium`].
 //!
 //! Enthalpies are absolute (formation enthalpies included), so combustion is a mere conversion of
 //! lumps at constant total energy. The fuel-vapour formation enthalpy is anchored on the preset's
@@ -18,7 +18,9 @@
 
 use crate::combustion::laminar_speed::FlameSpeedFit;
 
+use super::equilibrium::EquilibriumTable;
 use super::species::{self, molar_mass, FuelCpFit, Nasa7, R_UNIVERSAL, T_REF};
+use std::sync::Arc;
 
 /// Index of the fresh-air lump.
 pub const AIR: usize = 0;
@@ -121,11 +123,33 @@ impl FuelSpec {
         }
     }
 
+    /// Gasoline without alcohol, mean molecule C₈.₂₆H₁₅.₅ (Heywood 1988, Table D.4: lower heating value 44.0 MJ/kg, heat
+    /// of vaporization 305 kJ/kg, liquid c_p 2.4 kJ/(kg·K), relative density 0.72–0.78). Explosive limits 1.4 to 7.6 %
+    /// (NIOSH Pocket Guide, gasoline). A preset can replace the heating value and the hydrogen/carbon ratio by those of
+    /// a fuel analysis (`mixture.lower_heating_value`, `mixture.hydrogen_to_carbon`).
+    pub fn gasoline() -> Self {
+        Self {
+            name: "gasoline",
+            c: 8.26,
+            h: 15.5,
+            o: 0.0,
+            lhv: 44.0e6,
+            h_fg: 305e3,
+            rho_liquid: 745.0,
+            cp_liquid: 2400.0,
+            cp: species::GASOLINE_CP,
+            flammability: (0.014, Some(0.076)),
+            flame: FlameSpeedFit::GASOLINE,
+            boiling_point: None,
+            octane: 95.0,
+        }
+    }
+
     /// Ethanol C₂H₅OH, anhydrous (NIST Chemistry WebBook, <https://webbook.nist.gov/cgi/cbook.cgi?ID=C64175>):
     /// * ΔcH°(liquid) = −1367.6 kJ/mol (Chao & Rossini 1965) minus 3 mol of water at 43.99 kJ/mol: 26.82 MJ/kg;
     /// * heat of vaporization 42.3 kJ/mol (average of 12 values), liquid c_p 112.4 J/(mol·K);
     /// * relative density 0.79 and explosive limits 3.1 to 27.7 % (ICSC 0044, 2018);
-    /// * octane number 109 (108.6 in the reviews; the methods disagree on alcohols, to verify).
+    /// * octane number 109 (108.6 in the reviews; the standard test is not meant for pure alcohols, ASTM D2699-24a).
     pub fn ethanol() -> Self {
         let m = 46.069;
         Self {
@@ -150,7 +174,8 @@ impl FuelSpec {
     /// * ΔcH°(liquid) = −725.7 kJ/mol (Chao & Rossini 1965) minus 2 mol of water: 19.90 MJ/kg;
     /// * heat of vaporization 37.6 kJ/mol (average of 11 values), liquid c_p 81.1 J/(mol·K);
     /// * relative density 0.79 and explosive limits 6 to 50 % (ICSC 0057, 2018);
-    /// * octane number 109 (to verify, as for ethanol).
+    /// * octane number 112 (research; motor 88), measured by incipient knock (SAE 892038): the standard test gives
+    ///   anomalous results on it.
     pub fn methanol() -> Self {
         let m = 32.042;
         Self {
@@ -167,7 +192,7 @@ impl FuelSpec {
             flame: FlameSpeedFit::METHANOL,
             // NIST: 337.8 K.
             boiling_point: Some(337.8),
-            octane: 109.0,
+            octane: 112.0,
         }
     }
 
@@ -198,7 +223,7 @@ impl FuelSpec {
     }
 
     /// Keys of `mixture.fuel` in the presets, in the order of the settings.
-    pub const KEYS: [&str; 5] = ["isooctane", "ethanol", "methanol", "propane", "ndodecane"];
+    pub const KEYS: [&str; 6] = ["isooctane", "ethanol", "methanol", "propane", "ndodecane", "gasoline"];
 
     /// Fuel of a key of [`FuelSpec::KEYS`].
     pub fn by_key(key: &str) -> Option<Self> {
@@ -208,6 +233,7 @@ impl FuelSpec {
             "methanol" => Self::methanol(),
             "propane" => Self::propane(),
             "ndodecane" => Self::ndodecane(),
+            "gasoline" => Self::gasoline(),
             _ => return None,
         })
     }
@@ -262,6 +288,23 @@ pub struct GasModel {
     pub afr_st: f64,
     /// Precomputed mass-specific polynomials of the lumps (fast path of `cp`, `h`, `cp_h`).
     fast: FastTables,
+    /// Chemical equilibrium of the products; `None`: complete combustion.
+    equilibrium: Option<Arc<EquilibriumTable>>,
+}
+
+/// Products of the combustion at a temperature and a pressure.
+#[derive(Debug, Clone, Copy)]
+pub struct Products {
+    /// Internal energy, J/kg.
+    pub u: f64,
+    /// Specific heat at constant volume along the equilibrium (composition following the temperature), J/(kg·K).
+    pub cv: f64,
+    /// Specific gas constant, J/(kg·K).
+    pub r: f64,
+    /// Its derivative with respect to the temperature, J/(kg·K²).
+    pub dr_dt: f64,
+    /// Part of `u` that the lumps do not hold, J/kg.
+    pub du: f64,
 }
 
 /// Mass-specific (per kg) polynomial coefficients of one NASA range of the AIR or BURNED lump:
@@ -394,7 +437,34 @@ impl GasModel {
             [c(&air), c(&burned)]
         };
         let fast = FastTables { t_mid, tab: [range(true), range(false)], fuel: FuelTab::new(&fuel.cp, fuel_h_ref, fuel_m) };
-        Self { air, burned, fuel_cp: fuel.cp, fuel_r: R_UNIVERSAL / fuel_m, fuel_m, fuel_h_ref, fuel, afr_st, fast }
+        Self { air, burned, fuel_cp: fuel.cp, fuel_r: R_UNIVERSAL / fuel_m, fuel_m, fuel_h_ref, fuel, afr_st, fast, equilibrium: None }
+    }
+
+    /// Adds the chemical equilibrium of the products (see [`super::equilibrium`]).
+    pub fn with_equilibrium(mut self) -> Self {
+        self.equilibrium = Some(EquilibriumTable::of(&self));
+        self
+    }
+
+    /// Whether the products are at chemical equilibrium.
+    pub fn has_equilibrium(&self) -> bool {
+        self.equilibrium.is_some()
+    }
+
+    /// Products of lumps `y` at `t` (K) and `p` (Pa).
+    #[inline]
+    pub fn products(&self, y: &Composition, t: f64, p: f64) -> Products {
+        let (cp, h) = self.cp_h(y, t);
+        let r = self.r(y);
+        let d = match &self.equilibrium {
+            Some(e) => {
+                let burned_fuel = y[BURNED] / (1.0 + self.afr_st);
+                let air = y[AIR] + y[BURNED] - burned_fuel;
+                e.departure((y[FUEL] + burned_fuel) * self.afr_st / air.max(1e-12), t, p)
+            }
+            None => Default::default(),
+        };
+        Products { u: h - r * t + d.u, cv: cp - r + d.du_dt, r: r + d.r, dr_dt: d.dr_dt, du: d.u }
     }
 
     /// Enthalpy the fuel brings when it enters the gas, J/kg: liquid at `t_fuel`, plus the part of its heat of

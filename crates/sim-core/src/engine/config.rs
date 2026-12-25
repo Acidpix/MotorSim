@@ -2,9 +2,9 @@
 
 use super::ducts::DuctSystem;
 use crate::cylinder::charge_motion::ChargeMotionConfig;
-use crate::combustion::entrainment::TurbulenceModel;
+use crate::combustion::entrainment::{TurbulenceModel, ZIMONT_CONSTANT};
 use crate::crank::CrankTrain;
-use crate::flow::valve::{CdTable, LiftLaw};
+use crate::flow::valve::{FlowTable, LiftLaw};
 use crate::friction::chen_flynn::ChenFlynn;
 use crate::fuel::FuelSystem;
 use crate::twostroke::TwoStroke;
@@ -188,10 +188,10 @@ pub struct EngineConfig {
     pub exhaust_law: LiftLaw,
     /// Two-stroke ports, crankcase pump and scavenging; `None` for a four-stroke engine.
     pub two_stroke: Option<TwoStroke>,
-    /// Intake discharge coefficients.
-    pub cd_intake: CdTable,
-    /// Exhaust discharge coefficients.
-    pub cd_exhaust: CdTable,
+    /// Flow coefficients of the intake valves.
+    pub flow_intake: FlowTable,
+    /// Flow coefficients of the exhaust valves.
+    pub flow_exhaust: FlowTable,
     /// Combustion model.
     pub combustion: CombustionKind,
     /// Spark advance before firing TDC at and above `advance_full_speed`, rad.
@@ -222,10 +222,16 @@ pub struct EngineConfig {
     pub misfire: bool,
     /// Combustion of fuel–air mixture in the ducts (backfire, afterfire, architecture §23.4) [SE].
     pub duct_combustion: bool,
+    /// Burned gas at chemical equilibrium ([`crate::thermo::equilibrium`]); `false`: complete combustion.
+    pub dissociation: bool,
     /// Fuel.
     pub fuel: FuelSpec,
     /// Turbulence correlation of the flame model.
     pub turbulence: TurbulenceModel,
+    /// Leading constant of the turbulent flame speed ([`crate::combustion::entrainment::turbulent_flame_speed`]).
+    pub flame_constant: f64,
+    /// Share of the fuel that escapes the flame (crevices, oil film, quenching) and leaves unburned.
+    pub unburned_fuel: f64,
     /// Swirl, tumble and turbulence of the charge (architecture §38).
     pub charge_motion: ChargeMotionConfig,
     /// In-cylinder heat transfer.
@@ -292,10 +298,11 @@ pub struct EngineConfig {
     pub flame_table_size: (usize, usize),
 }
 
+/// Share of the fuel found unburned or partly burned in the exhaust gas of a warm spark-ignition engine: 1.5 to 2 %
+/// (Cheng, Hamrin, Heywood, Hochgreb, Min and Norris 1993, SAE 932708).
+pub const DEFAULT_UNBURNED_FUEL: f64 = 0.0175;
 /// Tumble coefficient of the intake ports of a spark-ignition engine **[S]**.
 pub const DEFAULT_TUMBLE: f64 = 0.15;
-/// Entrainment speed over turbulence intensity.
-pub const DEFAULT_ENTRAINMENT: f64 = 1.95;
 /// Swirl coefficient of the intake port of a diesel **[S]**.
 pub const DEFAULT_SWIRL: f64 = 0.12;
 
@@ -416,6 +423,7 @@ impl EngineConfig {
                 lash: Length::new(0.0),
                 ramp_height: Length::new(0.0),
                 ramp_duration: deg(0.1),
+                acceleration_share: 0.27,
                 cycle_angle: Angle::new(std::f64::consts::TAU),
             };
             (layout, none, none, Some(ts))
@@ -436,6 +444,8 @@ impl EngineConfig {
             check_ridge(&chamber, &layout)?;
             let cycle = Angle::new(4.0 * std::f64::consts::PI);
             let law = |side: &str| -> Result<LiftLaw, PresetError> {
+            // Timing of the full cam event, or at the valve lift `valves.timing_lift` of a data sheet.
+            let reference = Length::new(t.quantity_or("valves.timing_lift", Dim::Length, 0.0)?);
             Ok(LiftLaw {
                 opening: deg(t.quantity(&format!("valves.{side}_opening"), Dim::Angle)?),
                 duration: deg(t.quantity(&format!("valves.{side}_duration"), Dim::Angle)?),
@@ -443,13 +453,18 @@ impl EngineConfig {
                 lash: Length::new(t.quantity_or("valves.lash", Dim::Length, 0.15e-3)?),
                 ramp_height: Length::new(t.quantity_or("valves.ramp_height", Dim::Length, 0.3e-3)?),
                 ramp_duration: deg(t.quantity_or("valves.ramp_duration", Dim::Angle, 20f64.to_radians())?),
+                acceleration_share: t.number_or("valves.acceleration_share", 0.27)?.clamp(0.1, 0.6),
                 cycle_angle: cycle,
-            })
+            }
+            .with_timing_at(reference))
             };
             (layout, law("intake")?, law("exhaust")?, None)
         };
 
-        let fuel = FuelSpec::by_key(&t.choice_or("mixture.fuel", &FuelSpec::KEYS, "isooctane")?).expect("checked key");
+        let mut fuel = FuelSpec::by_key(&t.choice_or("mixture.fuel", &FuelSpec::KEYS, "isooctane")?).expect("checked key");
+        // Analysis of a given fuel.
+        fuel.lhv = t.quantity_or("mixture.lower_heating_value", Dim::SpecificEnergy, fuel.lhv)?;
+        fuel.h = fuel.c * t.number_or("mixture.hydrogen_to_carbon", fuel.h / fuel.c)?;
         if combustion == CombustionKind::Diesel && fuel.name != "n-dodecane" {
             return Err(PresetError::Invalid { key: "mixture.fuel".into(), msg: "the diesel combustion model needs mixture.fuel = \"ndodecane\"".into() });
         }
@@ -479,8 +494,8 @@ impl EngineConfig {
             intake_law,
             exhaust_law,
             two_stroke,
-            cd_intake: CdTable::default_intake(),
-            cd_exhaust: CdTable::default_exhaust(),
+            flow_intake: FlowTable::default_intake(),
+            flow_exhaust: FlowTable::default_exhaust(),
             combustion,
             advance: t.quantity_or("ignition.advance", Dim::Angle, if combustion == CombustionKind::Diesel { 0.0 } else { f64::NAN })?,
             // Ignition systems retard the spark at cranking so that early combustion does not kick
@@ -506,8 +521,11 @@ impl EngineConfig {
             ecu: crate::ecu::EcuConfig::placeholder(),
             misfire: bool_or(&t, "mixture.misfire", true),
             duct_combustion: bool_or(&t, "mixture.duct_combustion", true),
+            dissociation: bool_or(&t, "mixture.dissociation", true),
             fuel,
             turbulence: TurbulenceModel::default(),
+            flame_constant: t.number_or("ignition.flame_speed_constant", ZIMONT_CONSTANT)?,
+            unburned_fuel: t.number_or("ignition.unburned_fuel", DEFAULT_UNBURNED_FUEL)?.clamp(0.0, 0.2),
             charge_motion: {
                 // Port coefficients **[S]**, to be measured on a flow bench: tumble ports for spark ignition,
                 // a swirl port for the diesel (tumble ratio 1–1.5 and swirl ratio about 2 at valve closing).
@@ -516,12 +534,20 @@ impl EngineConfig {
                     enabled: t.choice_or("charge_motion.model", &["cascade", "algebraic"], "cascade")? == "cascade",
                     tumble: t.number_or("charge_motion.tumble_coefficient", if diesel { 0.0 } else { DEFAULT_TUMBLE })?,
                     swirl: t.number_or("charge_motion.swirl_coefficient", if diesel { DEFAULT_SWIRL } else { 0.0 })?,
-                    entrainment: t.number_or("charge_motion.entrainment", DEFAULT_ENTRAINMENT)?,
                 }
             },
             woschni: Woschni::default(),
             surface_split: if bool_or(&t, "heat.surface_split", true) { Some(SURFACE_SPLIT_LITERATURE) } else { None },
-            friction: ChenFlynn::default(),
+            friction: {
+                let d = ChenFlynn::default();
+                ChenFlynn {
+                    a: t.quantity_or("friction.constant", Dim::Pressure, d.a)?,
+                    b: t.number_or("friction.peak_pressure", d.b)?,
+                    // Given in bar·s/m and bar·s²/m².
+                    c: t.number_or("friction.speed", d.c / 1e5)? * 1e5,
+                    d: t.number_or("friction.speed_squared", d.d / 1e5)? * 1e5,
+                }
+            },
             crank: CrankTrain {
                 j0: t.quantity("inertia.flywheel", Dim::Inertia)?,
                 m_alt: t.quantity("inertia.reciprocating_mass", Dim::Mass)?,

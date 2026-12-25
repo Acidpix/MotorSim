@@ -127,8 +127,8 @@ fn choice(id: &str, group: &'static str, label: &str, choices: &[&'static str], 
 }
 
 /// Fuel names in the order of [`crate::thermo::mixture::FuelSpec::KEYS`], in the current language.
-fn fuel_names() -> [&'static str; 5] {
-    [t!("essence", "gasoline"), t!("éthanol", "ethanol"), t!("méthanol", "methanol"), t!("propane (GPL)", "propane (LPG)"), t!("gazole", "diesel")]
+fn fuel_names() -> [&'static str; 6] {
+    [t!("iso-octane", "iso-octane"), t!("éthanol", "ethanol"), t!("méthanol", "methanol"), t!("propane (GPL)", "propane (LPG)"), t!("gazole", "diesel"), t!("essence", "gasoline")]
 }
 
 /// Name of a fuel in the current language.
@@ -177,7 +177,7 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
         p("ignition.rev_limit", "Allumage", t!("Limiteur de régime", "Rev limiter"), t!("tr/min", "rpm"), RPM, 1000.0 / RPM, 20_000.0 / RPM, Hot, t!("L'allumage est coupé au-dessus de ce régime.", "Ignition is cut above this speed.")),
         count("ignition.n_plugs", "Allumage", t!("Bougies par cylindre", "Plugs per cylinder"), 1.0, 4.0, t!("Plus de bougies : plus de fronts de flamme, combustion plus rapide, moins de cliquetis.", "More plugs: more flame fronts, faster combustion, less knock.")),
         p("ignition.cyclic_variability", "Allumage", t!("Dispersion cycle à cycle", "Cycle-to-cycle scatter"), "σ ln u′", 1.0, 0.0, 0.5, Hot, t!("Variation aléatoire de la turbulence d'un cycle à l'autre [SE].", "Random variation of the turbulence from one cycle to the next [SE].")),
-        p("mixture.octane", "Carburant", t!("Indice d'octane", "Octane number"), "", 1.0, 70.0, 110.0, Hot, t!("Résistance au cliquetis (délai de Douaud-Eyzat).", "Knock resistance (Douaud-Eyzat delay).")),
+        p("mixture.octane", "Carburant", t!("Indice d'octane", "Octane number"), "", 1.0, 70.0, 115.0, Hot, t!("Résistance au cliquetis (délai de Douaud-Eyzat).", "Knock resistance (Douaud-Eyzat delay).")),
         p("mixture.phi", "Carburant", t!("Richesse", "Equivalence ratio"), "", 1.0, 0.6, 1.6, Rebuild, t!("Rapport carburant/air divisé par la stœchiométrie (1 = stœchiométrique, > 1 riche). Mélange préparé : richesse de la charge. Injection : cible du calculateur. Carburateur : sans effet (les gicleurs fixent le mélange).", "Fuel/air ratio divided by stoichiometry (1 = stoichiometric, > 1 rich). Premixed: ratio of the charge. Injection: target of the control unit. Carburettor: no effect (the jets set the mixture).")),
         ParamSpec { apply: Hot, ..count("mixture.misfire", "Carburant", t!("Ratés hors limites d'inflammabilité (0/1)", "Misfires outside the flammability limits (0/1)"), 0.0, 1.0, t!("Une charge hors des limites d'inflammabilité (iso-octane : 1,1 à 6,0 % en volume, soit une richesse de 0,66 à 3,8 ; fiche ICSC 0496) n'est pas allumée par l'étincelle : raté, la charge part imbrûlée à l'échappement [SE].", "A charge outside the flammability limits (iso-octane: 1.1 to 6.0 % by volume, that is an equivalence ratio of 0.66 to 3.8; ICSC card 0496) is not ignited by the spark: misfire, the charge leaves unburned through the exhaust [SE].")) },
         ParamSpec { apply: Hot, ..count("mixture.duct_combustion", "Carburant", t!("Combustion dans les conduits (0/1)", "Combustion in the ducts (0/1)"), 0.0, 1.0, t!("Retours de flamme à l'admission et pétarades à l'échappement : auto-inflammation (délai ajusté sur les mesures de tube à choc de Stanford) et fronts de flamme qui suivent un mélange inflammable dans les conduits [SE].", "Intake backfires and exhaust pops: auto-ignition (delay fitted to the Stanford shock-tube measurements) and flame fronts that follow a flammable mixture in the ducts [SE].")) },
@@ -200,6 +200,10 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
         p("valves.exhaust_duration", "Distribution", t!("Durée échappement", "Exhaust duration"), "°", DEG, 120f64.to_radians(), 360f64.to_radians(), Hot, t!("Durée de la came d'échappement, rampes comprises.", "Duration of the exhaust cam, ramps included.")),
         p("valves.exhaust_max_lift", "Distribution", t!("Levée échappement", "Exhaust lift"), "mm", 1e3, 2e-3, 16e-3, Hot, t!("Levée maximale des soupapes d'échappement.", "Maximum lift of the exhaust valves.")),
         p("inertia.flywheel", "Inertie", t!("Inertie du volant", "Flywheel inertia"), "kg·cm²", 1e4, 0.005, 1.0, Hot, t!("Moment d'inertie vilebrequin + volant.", "Moment of inertia of crankshaft + flywheel.")),
+        p("friction.constant", "Inertie", t!("Frottement : constante", "Friction: constant"), "bar", 1e-5, 0.0, 2e5, Hot, t!("Loi de Chen et Flynn : pression moyenne de frottement = constante + coefficient × pression maximale + deux termes de vitesse moyenne du piston. Les valeurs par défaut sont celles d'un moteur des années 1980-1990 ; un moteur moderne frotte environ deux fois moins.", "Chen and Flynn law: friction mean effective pressure = constant + coefficient × peak pressure + two terms in mean piston speed. The defaults suit an engine of the 1980s-1990s; a modern engine has about half the friction.")),
+        p("friction.peak_pressure", "Inertie", t!("Frottement : part de la pression max.", "Friction: peak pressure share"), "‰", 1e3, 0.0, 0.02, Hot, t!("Frottement ajouté par la pression maximale du cylindre (segments, paliers) : 4 à 6 ‰ dans les publications.", "Friction added by the peak cylinder pressure (rings, bearings): 4 to 6 ‰ in the literature.")),
+        p("friction.speed", "Inertie", t!("Frottement : terme de vitesse", "Friction: speed term"), "bar·s/m", 1e-5, 0.0, 3e4, Hot, t!("Frottement proportionnel à la vitesse moyenne du piston : 0,08 à 0,1 bar·s/m dans les publications.", "Friction proportional to the mean piston speed: 0.08 to 0.1 bar·s/m in the literature.")),
+        p("friction.speed_squared", "Inertie", t!("Frottement : terme de vitesse²", "Friction: speed² term"), "mbar·s²/m²", 1e-2, 0.0, 2e3, Hot, t!("Frottement proportionnel au carré de la vitesse moyenne du piston (accessoires, brassage de l'huile) : 0,6 à 1,2 mbar·s²/m² dans les publications.", "Friction proportional to the square of the mean piston speed (accessories, oil churning): 0.6 to 1.2 mbar·s²/m² in the literature.")),
         ParamSpec { display_offset: -273.15, ..p("thermal.ambient_temperature", "Thermique", t!("Température ambiante", "Ambient temperature"), "°C", 1.0, 233.15, 323.15, Rebuild, t!("Température de l'air (admission, refroidissement).", "Temperature of the air (intake, cooling).")) },
         count("heat.surface_split", "Thermique", t!("Répartition publiée culasse/piston/chemise (0/1)", "Published head/piston/liner split (0/1)"), 0.0, 1.0, t!("Ajuste à chaque cycle un multiplicateur de Woschni par paroi pour que la chaleur des gaz se répartisse comme dans la littérature (culasse 38,7 %, piston 34,1 %, chemise 27,2 % ; Broatch et al., SAE 2019-24-0091, repris par Mills et al., SAE 2021-01-1142), au même total. 0 : Woschni d'origine, même coefficient sur toutes les parois.", "Adjusts one Woschni multiplier per wall at every cycle so that the gas heat splits as in the literature (head 38.7 %, piston 34.1 %, liner 27.2 %; Broatch et al., SAE 2019-24-0091, used by Mills et al., SAE 2021-01-1142), with the same total. 0: original Woschni, same coefficient on all walls.")),
         p("thermal.acceleration", "Thermique", t!("Accélération thermique", "Thermal acceleration"), "×", 1.0, 1.0, 1000.0, Hot, t!("Divise les capacités thermiques pour chauffer plus vite (transitoire non physique si > 1).", "Divides the heat capacities to warm up faster (not a physical transient if > 1).")),
@@ -257,6 +261,14 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
         r.insert(at, p("chamber.dome_height", "Géométrie", t!("Hauteur du dôme de piston", "Piston dome height"), "mm", 1e3, 0.0, roof_h, Rebuild, t!("Hauteur du sommet du dôme au-dessus du plan du piston (0 = piston plat). Le dôme suit la forme du toit de culasse, décalé vers le bas : il remplit le toit pour atteindre les taux de compression élevés des culasses à 4 soupapes [S] (sans encoches de soupapes). Maximum : hauteur du toit.", "Height of the top of the dome above the piston plane (0 = flat piston). The dome follows the shape of the chamber roof, shifted down: it fills the roof to reach the high compression ratios of 4-valve heads [S] (without valve pockets). Maximum: height of the roof.")));
     }
     let at = r.iter().position(|q| q.id == "geometry.compression_ratio").map_or(r.len(), |i| i + 1);
+    use crate::engine::config::CombustionKind::{Flame, Wiebe};
+    if matches!(cfg.combustion, Flame | Wiebe) {
+        r.push(count("mixture.dissociation", "Carburant", t!("Dissociation des gaz brûlés (0/1)", "Dissociation of the burned gas (0/1)"), 0.0, 1.0, t!("1 : les gaz brûlés sont à l'équilibre chimique (CO, H₂, OH, O, H et NO en plus de CO₂ et H₂O) jusqu'à leur figeage vers 1740 K. La flamme est moins chaude et la pression maximale plus basse d'environ 10 %. 0 : combustion complète.", "1: the burned gas is in chemical equilibrium (CO, H₂, OH, O, H and NO besides CO₂ and H₂O) until it freezes near 1740 K. The flame is cooler and the peak pressure about 10 % lower. 0: complete combustion.")));
+    }
+    if cfg.combustion == Flame {
+        r.push(p("ignition.flame_speed_constant", "Allumage", t!("Constante de vitesse de flamme", "Flame speed constant"), "", 1.0, 0.1, 2.0, Hot, t!("Constante A de la vitesse de flamme turbulente (Zimont). Valeurs publiées : 0,52 en bombe, 0,6 à 0,7 en injection directe, 0,84 en injection indirecte. 0,70 donne le plus petit écart sur le moteur mesuré par l'EPA.", "Constant A of the turbulent flame speed (Zimont). Published values: 0.52 in a bomb, 0.6 to 0.7 with direct injection, 0.84 with port injection. 0.70 gives the smallest error on the engine measured by the EPA.")));
+        r.push(p("ignition.unburned_fuel", "Allumage", t!("Carburant imbrûlé", "Unburned fuel"), "%", 100.0, 0.0, 0.2, Hot, t!("Part du carburant que la flamme n'atteint pas (interstices, film d'huile, parois) : 1,5 à 2 % moteur chaud.", "Share of the fuel that the flame does not reach (crevices, oil film, walls): 1.5 to 2 % on a warm engine.")));
+    }
     let mut motion = vec![choice("charge_motion.model", "Géométrie", t!("Turbulence", "Turbulence"), &[t!("corrélation", "correlation"), t!("swirl et tumble", "swirl and tumble")], t!("Swirl et tumble : mouvement créé par les jets d'admission et d'injection directe, qui se dégrade en turbulence. Corrélation : turbulence proportionnelle à la vitesse du piston, sans effet des conduits.", "Swirl and tumble: motion made by the intake and direct-injection jets, which breaks down into turbulence. Correlation: turbulence proportional to the piston speed, blind to the ports."))];
     if cfg.charge_motion.enabled {
         motion.push(p("charge_motion.tumble", "Géométrie", t!("Coefficient de tumble", "Tumble coefficient"), "", 1.0, 0.0, 0.6, Hot, t!("Part de la quantité de mouvement du jet d'admission qui fait rouler la charge (rouleau transversal), à une levée de 0,25 diamètre. Se mesure au banc de soufflage : 2T/(ṁ v B). Plus fort : combustion plus rapide.", "Share of the momentum of the intake jet that rolls the charge over (transverse vortex), at a lift of 0.25 diameter. Measured on a flow bench: 2T/(ṁ v B). Higher: faster combustion.")));
@@ -380,6 +392,13 @@ pub fn get(cfg: &EngineConfig, id: &str) -> Option<f64> {
         }
         "ignition.cyclic_variability" => cfg.cyclic_variability,
         "charge_motion.model" => f64::from(cfg.charge_motion.enabled),
+        "mixture.dissociation" => f64::from(cfg.dissociation),
+        "ignition.flame_speed_constant" => cfg.flame_constant,
+        "ignition.unburned_fuel" => cfg.unburned_fuel,
+        "friction.constant" => cfg.friction.a,
+        "friction.peak_pressure" => cfg.friction.b,
+        "friction.speed" => cfg.friction.c,
+        "friction.speed_squared" => cfg.friction.d,
         "charge_motion.tumble" => cfg.charge_motion.tumble,
         "charge_motion.swirl" => cfg.charge_motion.swirl,
         id if id.starts_with("ecu.") => {
@@ -664,6 +683,13 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
         "ignition.rev_limit" => cfg.rev_limit = v,
         "ignition.cyclic_variability" => cfg.cyclic_variability = v.max(0.0),
         "charge_motion.model" => cfg.charge_motion.enabled = v > 0.5,
+        "mixture.dissociation" => cfg.dissociation = v > 0.5,
+        "ignition.flame_speed_constant" => cfg.flame_constant = v,
+        "ignition.unburned_fuel" => cfg.unburned_fuel = v,
+        "friction.constant" => cfg.friction.a = v,
+        "friction.peak_pressure" => cfg.friction.b = v,
+        "friction.speed" => cfg.friction.c = v,
+        "friction.speed_squared" => cfg.friction.d = v,
         "charge_motion.tumble" => cfg.charge_motion.tumble = v,
         "charge_motion.swirl" => cfg.charge_motion.swirl = v,
         "mixture.octane" => cfg.octane = v,

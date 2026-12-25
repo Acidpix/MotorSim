@@ -23,7 +23,8 @@ fn balance(e: &Engine) -> (f64, f64, f64) {
     let energy = cyl_u + d.gas_energy() + net.stored_energy() + net.energy_to_boundaries() + net.pending_deposits() + d.wall_side_energy()
         - d.boundary_energy
         + t.work
-        - t.friction;
+        - t.friction
+        + t.chemical_loss;
     (mass, energy, cyl_u.abs() + d.gas_energy().abs() + net.stored_energy().abs() + d.wall_side_energy().abs())
 }
 

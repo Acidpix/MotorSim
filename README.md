@@ -16,6 +16,8 @@ cargo run --release -p sim-core --example single_cylinder
 cargo run --release -p sim-core --example single_cylinder -- presets/single_cylinder_4t_si_ducts.toml
 # Milestone 2: render the sound of a 2000 -> 7000 rpm ramp to out/*.wav
 cargo run --release -p sim-audio --example engine_wav -- 2000 7000 6
+# Comparison with a production engine measured by the US EPA (validation/README.md)
+cargo run --release -p sim-core --example validation
 ```
 
 ## macOS

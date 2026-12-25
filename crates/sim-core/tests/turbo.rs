@@ -22,8 +22,14 @@ fn balance(e: &Engine) -> (f64, f64, f64) {
     let energy = cyl_u + d.gas_energy() + net.stored_energy() + net.energy_to_boundaries() + net.pending_deposits() + d.wall_side_energy()
         - d.boundary_energy
         + t.work
-        - t.friction;
+        - t.friction
+        + t.chemical_loss;
     (mass, energy, cyl_u.abs() + d.gas_energy().abs() + net.stored_energy().abs() + d.wall_side_energy().abs())
+}
+
+/// Rotor already at `speed` (rpm), to shorten the spool-up.
+fn spin(e: &mut Engine, speed: f64) {
+    e.ducts.as_mut().unwrap().turbos[0].omega = rpm(speed);
 }
 
 /// Whole system including the turbocharger rotor energy, its shaft losses and the intercooler heat.
@@ -39,12 +45,13 @@ fn turbo_engine_conserves_mass_and_energy() {
     assert!((e1 - e0).abs() < 1e-12 * scale, "energy drift {} J (scale {scale})", e1 - e0);
 }
 
-/// Full load at 4000 rpm: the turbocharger spools up, the boost rises until the wastegate opens,
+/// Full load at 4000 rpm: the turbocharger spools up from 90 000 rpm, the boost rises until the wastegate opens,
 /// the air flow and the BMEP exceed those of the naturally aspirated engine.
 #[test]
 #[cfg_attr(debug_assertions, ignore)]
 fn boost_builds_and_the_wastegate_regulates() {
     let mut e = Engine::new(preset(), rpm(4000.0)).unwrap();
+    spin(&mut e, 90_000.0);
     e.warm_up(2).unwrap();
     let r = e.run_cycles(14).unwrap().unwrap();
     let d = e.ducts.as_ref().unwrap();
@@ -83,8 +90,9 @@ fn throttle_lift_opens_the_blow_off_valve_and_surges_without_it() {
             }
         }
         let mut e = Engine::new(cfg, rpm(4000.0)).unwrap();
+        spin(&mut e, 110_000.0);
         e.warm_up(2).unwrap();
-        e.run_cycles(12).unwrap();
+        e.run_cycles(8).unwrap();
         e.ducts.as_mut().unwrap().throttle = 0.0;
         let (mut min_flow, mut bov_open): (f64, f64) = (f64::INFINITY, 0.0);
         let steps = (0.15 / e.dt()) as usize;
@@ -120,8 +128,9 @@ fn discharge_type_is_a_live_setting_and_no_valve_surges() {
     assert!(registry.iter().any(|p| p.id == ID) && !registry.iter().any(|p| p.id == "valve.wg_pipe.discharge"), "blow-off valve only");
 
     let mut e = Engine::new(preset(), rpm(4000.0)).unwrap();
+    spin(&mut e, 110_000.0);
     e.warm_up(2).unwrap();
-    e.run_cycles(12).unwrap();
+    e.run_cycles(8).unwrap();
     // Same engine three times from the same state: only "no valve" may change it.
     let lift = |kind: Discharge| {
         let mut e = e.clone();

@@ -380,6 +380,7 @@ mod tests {
                 trapping_efficiency: 0.0,
                 pmep: 0.0,
                 duct_fuel_burned: [0.0; 2],
+                chemical_loss: 0.0,
             },
         }
     }

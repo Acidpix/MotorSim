@@ -292,6 +292,7 @@ impl App {
                     row(t!("Puissance", "Power"), fmt_or(c.power / 1e3, 2, "kW"));
                     row(t!("Rend. volumétrique", "Vol. efficiency"), fmt_or(c.volumetric_efficiency * 100.0, 1, "%"));
                     row(t!("CSE", "BSFC"), fmt_or(c.bsfc, 0, "g/kWh"));
+                    row(t!("Imbrûlés et CO (échappement)", "Unburned and CO (exhaust)"), fmt_or(c.chemical_loss * 100.0, 1, "%"));
                     row(t!("Pression max", "Max pressure"), fmt_or(c.p_max / 1e5, 1, "bar"));
                     row(t!("Cliquetis", "Knock"), c.knock_angle.map_or(t!("non", "no").into(), |a| tf!("oui ({a:.0}° APMH)", "yes ({a:.0}° ATDC)")));
                     let afr = sim_core::thermo::mixture::GasModel::new(self.cfg.fuel.clone()).afr_st;

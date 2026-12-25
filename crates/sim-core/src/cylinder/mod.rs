@@ -12,6 +12,11 @@
 //!   heat losses through `ds_u = −δQ_u/(m_u T_u)`) and `m_u u_u(T_u) + m_b u_b(T_b) = U`.
 //!
 //! Because `U` itself is integrated, energy is conserved exactly whatever the zone split.
+//!
+//! The burned zone is at chemical equilibrium ([`crate::thermo::equilibrium`]): `R_b` and `u_b` also depend on the
+//! pressure. After the end of the flame a single zone of products follows the same equilibrium
+//! ([`ZoneMode::Products`]) until it freezes; [`CylinderState::freeze`] then takes out the chemical energy that the
+//! lumps cannot hold (carbon monoxide and hydrogen, lost with the exhaust gas).
 
 pub mod charge_motion;
 
@@ -25,6 +30,8 @@ pub enum ZoneMode {
     Single,
     /// Unburned and burned zones at a common pressure.
     Two,
+    /// Fully mixed products at chemical equilibrium, after the flame.
+    Products,
 }
 
 /// Integrated state of the cylinder gas.
@@ -96,23 +103,67 @@ impl CylinderState {
                 Ok(Thermo { p, t_u: t, t_b: t, t_mean: t, iterations: 0 })
             }
             ZoneMode::Two => self.solve_two_zone(gas, v, guess),
+            ZoneMode::Products => self.solve_products(gas, v, guess),
         }
+    }
+
+    fn solve_products(&self, gas: &GasModel, v: f64, guess: &Thermo) -> Result<Thermo, ZoneError> {
+        let m = total(&self.mu);
+        let y = fractions(&self.mu);
+        let (mut t, mut p) = (guess.t_u, guess.p);
+        for it in 1..=60 {
+            let g = gas.products(&y, t, p);
+            let dt = (g.u - self.u / m) / g.cv;
+            t = (t - dt).clamp(150.0, 6000.0);
+            // Pressure of the new temperature; the composition follows it at the next iteration.
+            let next = m * (g.r - g.dr_dt * dt) * t / v;
+            let dp = next - p;
+            p = next;
+            if dt.abs() < 1e-9 * t && dp.abs() < 1e-9 * p {
+                return Ok(Thermo { p, t_u: t, t_b: t, t_mean: t, iterations: it });
+            }
+        }
+        Err(ZoneError::NoConvergence { t_u: t, t_b: t })
+    }
+
+    /// Ends the equilibrium of the products at the solution `th`: from now on the gas is made of the lumps only, at the
+    /// same temperature. Returns the chemical energy taken out of the gas, J (carbon monoxide, hydrogen and other
+    /// species that the lumps do not represent).
+    pub fn freeze(&mut self, gas: &GasModel, mode: ZoneMode, th: &Thermo) -> f64 {
+        let (m, t) = match mode {
+            ZoneMode::Single => return 0.0,
+            ZoneMode::Two => (&self.mb, th.t_b),
+            ZoneMode::Products => (&self.mu, th.t_u),
+        };
+        let mass = total(m);
+        if mass <= 0.0 {
+            return 0.0;
+        }
+        let lost = mass * gas.products(&fractions(m), t, th.p).du;
+        self.u -= lost;
+        lost
     }
 
     fn solve_two_zone(&self, gas: &GasModel, v: f64, guess: &Thermo) -> Result<Thermo, ZoneError> {
         let (mu, mb) = (total(&self.mu), total(&self.mb));
         let (yu, yb) = (fractions(&self.mu), fractions(&self.mb));
-        let (ru, rb) = (gas.r(&yu), gas.r(&yb));
+        let ru = gas.r(&yu);
         let (mut tu, mut tb) = (guess.t_u, guess.t_b.max(guess.t_u));
+        // Pressure at which the equilibrium of the burned zone is evaluated: the one of the last iteration.
+        let mut p_eq = guess.p;
         let mut last = f64::INFINITY;
         for it in 1..=60 {
+            let b = gas.products(&yb, tb, p_eq);
+            let rb = b.r;
             let p = (mu * ru * tu + mb * rb * tb) / v;
+            let settled = (p - p_eq).abs() < 1e-7 * p;
+            p_eq = p;
             // Residuals: entropy of the unburned zone, total energy (scaled per unit mass).
             let r1 = gas.s0(&yu, tu) - ru * (p / P_REF).ln() - self.s_u;
-            let r2 = (mu * gas.u(&yu, tu) + mb * gas.u(&yb, tb) - self.u) / (mu + mb);
-            let (cpu, cvu, cvb) = (gas.cp(&yu, tu), gas.cv(&yu, tu), gas.cv(&yb, tb));
+            let r2 = (mu * gas.u(&yu, tu) + mb * b.u - self.u) / (mu + mb);
+            let (cpu, cvu, cvb) = (gas.cp(&yu, tu), gas.cv(&yu, tu), b.cv);
             let j11 = cpu / tu - ru * (mu * ru / v) / p;
-            let j12 = -ru * (mb * rb / v) / p;
+            let j12 = -ru * (mb * (rb + b.dr_dt * tb) / v) / p;
             let j21 = mu * cvu / (mu + mb);
             let j22 = mb * cvb / (mu + mb);
             let det = j11 * j22 - j12 * j21;
@@ -127,9 +178,9 @@ impl CylinderState {
             // the increments of T_u can oscillate at the 1e-6 level while p and U are exact.
             let small_steps = dtu.abs() < 1e-9 * tu && dtb.abs() < 1e-7 * tb;
             let small_residuals = r1.abs() < 1e-9 * cpu && r2.abs() < 1e-9 * cvb * tb && dtb.abs() < 1e-5 * tb;
-            if small_steps || (it > 8 && small_residuals) || (mu < 1e-9 * (mu + mb) && dtb.abs() < 1e-7 * tb) {
+            if settled && (small_steps || (it > 8 && small_residuals) || (mu < 1e-9 * (mu + mb) && dtb.abs() < 1e-7 * tb)) {
                 let p = (mu * ru * tu + mb * rb * tb) / v;
-                let t_mean = p * v / ((mu + mb) * gas.r(&fractions(&self.masses())));
+                let t_mean = p * v / (mu * ru + mb * rb);
                 return Ok(Thermo { p, t_u: tu, t_b: tb, t_mean, iterations: it });
             }
         }
@@ -137,9 +188,14 @@ impl CylinderState {
         // jump has no exact root and the iteration goes from one side to the other: either is right to the jump. A
         // small burned zone amplifies the difference: its temperature then comes from the energy balance alone.
         if last < 1e-5 {
-            tb = gas.t_from_u(&yb, (self.u - mu * gas.u(&yu, tu)) / mb, tb).clamp(150.0, 6000.0);
+            let target = (self.u - mu * gas.u(&yu, tu)) / mb;
+            for _ in 0..20 {
+                let b = gas.products(&yb, tb, p_eq);
+                tb = (tb - (b.u - target) / b.cv).clamp(150.0, 6000.0);
+            }
+            let rb = gas.products(&yb, tb, p_eq).r;
             let p = (mu * ru * tu + mb * rb * tb) / v;
-            let t_mean = p * v / ((mu + mb) * gas.r(&fractions(&self.masses())));
+            let t_mean = p * v / (mu * ru + mb * rb);
             return Ok(Thermo { p, t_u: tu, t_b: tb, t_mean, iterations: 60 });
         }
         Err(ZoneError::NoConvergence { t_u: tu, t_b: tb })
@@ -179,7 +235,7 @@ impl CylinderState {
     /// Burned-zone volume at the given thermodynamic solution, m³.
     pub fn burned_volume(&self, gas: &GasModel, th: &Thermo) -> f64 {
         let mb = total(&self.mb);
-        if mb <= 0.0 { 0.0 } else { mb * gas.r(&fractions(&self.mb)) * th.t_b / th.p }
+        if mb <= 0.0 { 0.0 } else { mb * gas.products(&fractions(&self.mb), th.t_b, th.p).r * th.t_b / th.p }
     }
 
     /// Unburned-zone density, kg/m³.

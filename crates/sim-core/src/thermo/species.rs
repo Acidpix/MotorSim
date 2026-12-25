@@ -109,6 +109,43 @@ pub const H2O: Nasa7 = Nasa7 {
     high: [3.03399249, 2.17691804e-3, -1.64072518e-7, -9.7041987e-11, 1.68200992e-14, -30004.2971, 4.9667701],
 };
 
+/// Carbon monoxide, GRI-Mech 3.0 (200–1000–3500 K).
+pub const CO: Nasa7 = Nasa7 {
+    t_mid: 1000.0,
+    low: [3.57953347, -6.1035368e-4, 1.01681433e-6, 9.07005884e-10, -9.04424499e-13, -14344.086, 3.50840928],
+    high: [2.71518561, 2.06252743e-3, -9.98825771e-7, 2.30053008e-10, -2.03647716e-14, -14151.8724, 7.81868772],
+};
+/// Hydrogen, GRI-Mech 3.0 (200–1000–3500 K).
+pub const H2: Nasa7 = Nasa7 {
+    t_mid: 1000.0,
+    low: [2.34433112, 7.98052075e-3, -1.9478151e-5, 2.01572094e-8, -7.37611761e-12, -917.935173, 0.683010238],
+    high: [3.3372792, -4.94024731e-5, 4.99456778e-7, -1.79566394e-10, 2.00255376e-14, -950.158922, -3.20502331],
+};
+/// Hydroxyl, GRI-Mech 3.0 (200–1000–3500 K).
+pub const OH: Nasa7 = Nasa7 {
+    t_mid: 1000.0,
+    low: [3.99201543, -2.40131752e-3, 4.61793841e-6, -3.88113333e-9, 1.3641147e-12, 3615.08056, -0.103925458],
+    high: [3.09288767, 5.48429716e-4, 1.26505228e-7, -8.79461556e-11, 1.17412376e-14, 3858.657, 4.4766961],
+};
+/// Atomic oxygen, GRI-Mech 3.0 (200–1000–3500 K).
+pub const O: Nasa7 = Nasa7 {
+    t_mid: 1000.0,
+    low: [3.1682671, -3.27931884e-3, 6.64306396e-6, -6.12806624e-9, 2.11265971e-12, 29122.2592, 2.05193346],
+    high: [2.56942078, -8.59741137e-5, 4.19484589e-8, -1.00177799e-11, 1.22833691e-15, 29217.5791, 4.78433864],
+};
+/// Atomic hydrogen, GRI-Mech 3.0 (200–1000–3500 K).
+pub const H: Nasa7 = Nasa7 {
+    t_mid: 1000.0,
+    low: [2.5, 7.05332819e-13, -1.99591964e-15, 2.30081632e-18, -9.27732332e-22, 25473.6599, -0.446682853],
+    high: [2.50000001, -2.30842973e-11, 1.61561948e-14, -4.73515235e-18, 4.98197357e-22, 25473.6599, -0.446682914],
+};
+/// Nitric oxide, GRI-Mech 3.0 (200–1000–6000 K).
+pub const NO: Nasa7 = Nasa7 {
+    t_mid: 1000.0,
+    low: [4.2184763, -4.638976e-3, 1.1041022e-5, -9.3361354e-9, 2.803577e-12, 9844.623, 2.2808464],
+    high: [3.2606056, 1.1911043e-3, -4.2917048e-7, 6.9457669e-11, -4.0336099e-15, 9920.9746, 6.3693027],
+};
+
 /// Molar masses, kg/kmol, from [`atomic_mass`].
 pub mod molar_mass {
     use super::atomic_mass::*;
@@ -120,6 +157,14 @@ pub mod molar_mass {
     pub const CO2: f64 = C + 2.0 * O;
     /// H₂O.
     pub const H2O: f64 = 2.0 * H + O;
+    /// CO.
+    pub const CO: f64 = C + O;
+    /// H₂.
+    pub const H2: f64 = 2.0 * H;
+    /// OH.
+    pub const OH: f64 = O + H;
+    /// NO.
+    pub const NO: f64 = N + O;
 }
 
 /// Molar ratio N₂/O₂ in air: 0.79/0.21, argon counted as nitrogen **[S]** (Heywood 1988, §3.3).
@@ -203,6 +248,9 @@ pub const METHANOL_CP: FuelCpFit = FuelCpFit { a: [-0.70611, 37.50973, -19.57985
 
 /// Propane vapour: same fit, NIST Chemistry WebBook table of Chao 1973; largest deviation 0.19 %.
 pub const PROPANE_CP: FuelCpFit = FuelCpFit { a: [-1.95171, 75.08601, -39.62025, 8.21026, 0.03896], t_min: 300.0, t_max: 1500.0 };
+
+/// Gasoline vapour C₈.₂₆H₁₅.₅ (Heywood 1988, Table D.4; coefficients to verify against the table).
+pub const GASOLINE_CP: FuelCpFit = FuelCpFit { a: [-24.078, 256.63, -201.68, 64.750, 0.5808], t_min: 300.0, t_max: 1500.0 };
 
 /// n-Dodecane (C₁₂H₂₆) vapour, diesel surrogate: least-squares fit of the Heywood form to the NASA
 /// polynomials of the Goos–Burcat–Ruscic thermochemical database (Burcat & Ruscic, ANL-05/20; entry

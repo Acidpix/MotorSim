@@ -7,8 +7,8 @@ use crate::flow::face::{EndState, FaceFlux, VolumeState};
 use crate::thermo::mixture::{Composition, GasModel};
 use std::f64::consts::PI;
 
-/// Coefficient of the unflanged open-end length correction `δ = 0.6·r` (Levine & Schwinger 1948).
-/// The exact value depends on the flange; 0.6 is the usual unflanged approximation (to verify).
+/// Coefficient of the unflanged open-end length correction `δ = 0.6·r`: 0.6133 at low frequency without a flange
+/// (Levine & Schwinger 1948, Phys. Rev. 73, 383), decreasing with the frequency; 0.82 with an infinite flange.
 pub const END_CORRECTION_COEFF: f64 = 0.6;
 
 /// Closed end (reflecting wall).

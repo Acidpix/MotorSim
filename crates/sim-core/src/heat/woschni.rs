@@ -87,7 +87,8 @@ impl Woschni {
     }
 
     /// [`Woschni::h`] with the swirl term: C1 grows by 0.417 v_s/S̄p in the gas exchange and by 0.308 v_s/S̄p
-    /// with the valves closed, `swirl_speed` v_s = B ω_s/2 (Heywood 1988, §12.4.3, value to verify).
+    /// with the valves closed, `swirl_speed` v_s = B ω_s/2 (Heywood 1988, §12.4.3;
+    /// same values in the reviews of the model).
     #[allow(clippy::too_many_arguments)]
     pub fn h_swirl(
         &self,

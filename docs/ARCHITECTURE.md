@@ -178,7 +178,8 @@ Amont (p₀, T₀) choisi selon le signe de Δp (**reflux inclus**, composition 
 
 - Loi de levée par groupe (rampes + polynôme à accélération continue : durée, levée, calage, jeu) ou table CSV ;
   **par soupape** : facteur de levée et décalage de phase (désactivation de soupape, dissymétrie de swirl).
-- Section de rideau A_R = π d_v L plafonnée par la section du siège ; C_D(L/d_v) tabulé [SE] (Heywood, Blair 1999).
+- Section efficace = C_F(L/d_v) · π d_v²/4, coefficient de débit de banc de soufflage [SE] (courbes de Ferguson et
+  Kirkpatrick, §39.2). Accélération de came courte puis longue décélération, comme les cames réelles (§39.2).
 - Chaque soupape est un orifice distinct (§4.5) ; les soupapes d'un groupe débouchent sur le même conduit de
   culasse (siamois, défaut, répartition de débit entre soupapes due au conduit négligée **[S]**) ou sur des
   branches séparées reliées par une jonction.
@@ -195,8 +196,8 @@ Amont (p₀, T₀) choisi selon le signe de Δp (**reflux inclus**, composition 
 
 ### 4.8 Frottements — Chen et Flynn 1965 (SAE 650733) [SE]
 
-FMEP = A + B · p_max + C · S̄_p + D · S̄_p². Coefficients à vérifier sur la source (ordres de grandeur :
-A ≈ 0,3 à 0,4 bar, B ≈ 0,005, C ≈ 0,09 bar·s/m, D ≈ 0,0009 bar·s²/m²). Couple moyen réparti sur le cycle **[S]**.
+FMEP = A + B · p_max + C · S̄_p + D · S̄_p². Défaut : 0,35 bar, 0,005, 0,09 bar·s/m, 0,0009 bar·s²/m², dans la plage des
+jeux publiés, qui diffèrent entre eux ; un moteur moderne frotte environ deux fois moins (§39.4). Clés `[friction]`. Couple moyen réparti sur le cycle **[S]**.
 **Le travail de frottement devient chaleur** dans l'huile, le liquide et la structure (§6.3). Désactivation : FMEP = 0.
 
 ### 4.9 Charge
@@ -234,7 +235,7 @@ cliquetis (§5.4), T_b et T_u les pertes thermiques par zone.
 ### 5.2 Front de flamme multi-bougies (défaut) — modèle d'entraînement turbulent [SE]
 
 Blizard et Keck 1974 (SAE 740191) ; Tabaczynski, Ferguson, Radhakrishnan 1977 (SAE 770647) ; Heywood §14.4.3.
-- Entraînement : dm_e/dt = ρ_u A_f (u′ + S_L) ; combustion : dm_b/dt = (m_e − m_b)/τ_b, τ_b = λ/S_L.
+- Entraînement : dm_e/dt = ρ_u A_f (U_t + S_L), U_t vitesse de flamme turbulente (§39.3) ; combustion : dm_b/dt = (m_e − m_b)/τ_b, τ_b = λ/S_L.
 - **Géométrie** : depuis chaque bougie, un front sphérique de rayon r_f (noyau initial r₀ = 1 mm **[S]**,
   allumage décalé par bougie). Le volume entraîné est le volume de l'**union des sphères** intersectée avec la
   chambre ; A_f est l'aire de cette union à l'intérieur de la chambre (parties contre les parois et parties
@@ -249,9 +250,9 @@ Blizard et Keck 1974 (SAE 740191) ; Tabaczynski, Ferguson, Radhakrishnan 1977 (S
 - Vitesse laminaire — Metghalchi et Keck 1982 (Combust. Flame 48) [SE] :
   S_L = S_L0(φ) (T_u/T₀)^α (p/p₀)^β (1 − 2,06 x_dil^0,77) (dilution : Rhodes et Keck 1985, SAE 850047),
   S_L0 = B_m + B_φ (φ − φ_m)², α = 2,18 − 0,8(φ − 1), β = −0,16 + 0,22(φ − 1) ; pour l'iso-octane
-  B_m ≈ 26,3 cm/s, B_φ ≈ −84,7 cm/s, φ_m ≈ 1,13 (à vérifier).
+  B_m = 26,32 cm/s, B_φ = −84,72 cm/s, φ_m = 1,13 (vérifiés). Essence : loi propre (§39.3).
 - Turbulence (algébrique) [SE] : u′ = C_u S̄_p (ρ_u/ρ_FA)^⅓ (distorsion rapide), C_u réglé pour u′(PMH) ≈ 0,5 S̄_p
-  (Heywood §8.2, à vérifier) ; l_T ∝ hauteur de chambre ; λ = l_T (15/Re_T)^½ (turbulence isotrope, Tennekes et
+  (0,45 à 0,6 mesuré sans swirl, SAE 860023) ; l_T ∝ hauteur de chambre ; λ = l_T (15/Re_T)^½ (turbulence isotrope, Tennekes et
   Lumley 1972). Convection du front par swirl/tumble négligée **[S]**. Remplacée par défaut par la cascade du §38.
 - Désactivation : `SparkWiebe`.
 
@@ -689,11 +690,10 @@ effectif 25 à 35 %, liquide 15 à 30 %, échappement 30 à 45 %.
 - **Réservoirs** : le gaz refoulé vers l'admission est perdu ; il reviendra par le conduit au jalon 2 **[S]**.
 - **Banc** : le radiateur reçoit au minimum `fan_air_factor` = 50 % du débit d'air routier (ventilateur ou air
   de cellule d'essai) **[S]**.
-- **CSE** : sans dissociation, sans inefficacité de combustion et sans pertes de pompage dans les conduits, le
-  rendement est surestimé de quelques pour cent. Le test du preset accepte donc une CSE à partir de 215 g/kWh
+- **CSE** : au jalon 1, sans dissociation, sans inefficacité de combustion (ajoutées au §39) et sans pertes de pompage
+  dans les conduits, le rendement était surestimé de quelques pour cent. Le test du preset accepte donc une CSE à partir de 215 g/kWh
   (au lieu de 240) ; avec l'avance optimale limitée par le cliquetis, le preset donne 236 g/kWh au minimum.
-- **Coefficients « à vérifier »** marqués dans le code : Chen-Flynn, tables de C_D, Metghalchi-Keck, C_u et
-  C_l de la turbulence, propriétés du liquide de refroidissement, conductances de contact.
+- **Coefficients « à vérifier »** marqués dans le code : revus au §39.6 ; il reste surtout les conductances de contact.
 - **Performance** : 1,6 µs par pas pour le monocylindre complet (critère : `cargo bench -p sim-core`),
   soit un facteur temps réel ≈ 6,5 à 96 kHz.
 
@@ -747,8 +747,7 @@ effectif 25 à 35 %, liquide 15 à 30 %, échappement 30 à 45 %.
   statique aval. Pour ne pas perdre toute la pression dynamique du jet, la section est remplacée par une
   section équivalente à la perte de Borda-Carnot `K = (A_p/A_c − 1)²` **[S]**. Le couplage du côté aval de
   `orifice_between` passe seulement par son état d'arrêt **[S]**.
-- **Loi de section du papillon** : forme simplifiée (πD²/4 − d·D)(1 − cos ψ/cos ψ₀) **[S]**, à vérifier
-  sur l'expression exacte de Heywood avec l'axe.
+- **Loi de section du papillon** : projection exacte du disque et de l'axe (§39.6).
 - **Extrémité ouverte** :
   - l'air entrant est résolu comme une soupape de la section du tube alimentée par l'ambiance, ce qui reste
     valable quand les entropies diffèrent (pot chaud qui aspire de l'air froid) ;
@@ -1126,7 +1125,7 @@ L'interface du jalon 4 est fonctionnelle mais brute. Une refonte est demandée :
   désormais à l'état sonique de sa caractéristique (Benson 1982), comme pour les bouches ouvertes.
 - `orifice_between` : vitesse transportée à l'aval limitée à la vitesse du son **[S]**.
 
-**Résultats (4 cylindres, régime thermique établi, pleine charge)**
+**Résultats (4 cylindres, régime thermique établi, pleine charge ; valeurs actuelles au §39.5)**
 
 | tr/min | PME (bar) | couple (N·m) | puissance (kW) | rendement volumétrique | CSE (g/kWh) |
 |---|---|---|---|---|---|
@@ -1751,7 +1750,7 @@ Source principale : G.P. Blair, *The Basic Design of Two-Stroke Engines*, SAE, 1
   - Valeurs illustratives : soupapes, injecteur, inerties, démarreur.
   - Début d'injection 3° avant le PMH, au maximum de PMI à 2000 tr/min en pleine charge [calé] :
     mi-combustion à 10° après le PMH, pression maximale 98 bar.
-- **Résultats** (pleine charge à la limite de fumée, richesse 0,71) :
+- **Résultats** (pleine charge à la limite de fumée, richesse 0,71 ; valeurs actuelles au §39.5) :
 
   | Régime | PME | CSE | Rendement volumétrique | Mi-combustion | p_max |
   |---|---|---|---|---|---|
@@ -2883,7 +2882,7 @@ WebBook (enthalpies, chaleurs massiques, ajustées à 0,25 % près) et fiches IC
   mélange stœchiométrique ; le reste de la chaleur vient des parois chaudes, sans leur être retiré [S]. Au
   carburateur, l'alcool passe le col liquide et s'évapore derrière le papillon.
 - **Cliquetis** : indice d'octane du carburant dans la corrélation de Douaud et Eyzat, extrapolée au-delà de 100 [S].
-  Les indices des alcools et du propane (109, 109, 110) varient selon les sources, à vérifier. Auto-inflammation dans
+  Les indices des alcools et du propane (109, 112, 110) varient selon les sources (§39.6). Auto-inflammation dans
   les conduits : loi de l'iso-octane pour tous [S].
 - Injecteurs et gicleurs redimensionnés à richesse égale.
 - **Gazole** : le moteur devient un diesel aux proportions du préréglage (rapport 18, culasse plate, bol, injection à
@@ -2963,8 +2962,8 @@ par kilogramme de charge, avancées à chaque pas après les bilans du cylindre.
   sous une viscosité turbulente : dE/dt = −2π² ν_t (1/B² + 1/H²) E. L'effondrement près du PMH vient du 1/H², sans
   fonction de décroissance ajustée. Les intégrales sont vérifiées numériquement.
 - **K → k** : 0,3307 c_β K √k / L_g, c_β = 1,5, L_g = min(H, B/2) (Poulos et Heywood 1983, SAE 830334 ;
-  coefficients à vérifier dans l'article).
-- **k** : production, compression (2/3 k d ln ρ/dt), dissipation ε = u′³/l_T, l_T = 0,1 min(H, B) : la même que dans
+  mêmes coefficients dans les thèses qui utilisent ce modèle).
+- **k** : production, compression (2/3 k d ln ρ/dt), dissipation ε = u′³/l_T, l_T = 0,2 min(H, B/2) (§39.3) : la même que dans
   la micro-échelle de la flamme. ν_t = 0,09 k²/ε. Plancher u′ ≥ 0,2 S̄_p **[S]** (premier cycle après un démarrage).
 - **Gaz imbrûlés** pendant la combustion : u′ (ρ_u/ρ̄)^⅓ (distorsion rapide).
 - **Conduits** : coefficients de banc de soufflage C = 2T/(ṁ v B) à L/D = 0,25, proportionnels à L/D en dessous
@@ -2973,7 +2972,7 @@ par kilogramme de charge, avancées à chaque pas après les bilans du cylindre.
 - **Injection directe** : jet à √(2Δp/ρ_liq), toute son énergie va à K **[S]** (borne haute), sans swirl ni tumble.
 - **Deux temps** : les jets de transfert font rouler la charge comme des conduits à tumble (boucle) **[S]**.
 - **Parois** : terme de swirl de Woschni, C₁ + 0,417 (échange) ou 0,308 (soupapes fermées) v_s/S̄_p, v_s = Bω_s/2
-  (Heywood §12.4.3, à vérifier).
+  (Heywood §12.4.3, vérifié).
 
 Non représentés **[S]** : production par la chasse (squish), déplacement de la flamme par l'écoulement, énergie
 prise au gaz pour accélérer les tourbillons (de l'ordre de 10 J/kg).
@@ -2982,10 +2981,8 @@ prise au gaz pour accélérer les tourbillons (de l'ordre de 10 J/kg).
 
 - Tumble 0,15 (essence et deux temps), swirl 0,12 (diesel) **[S]** : choisis pour un rapport de tumble de 1 à 1,5 et
   un rapport de swirl voisin de 2 à la fermeture. À remplacer par les mesures du conduit réel.
-- **Vitesse d'entraînement de la flamme = 1,95 u′ + S_L [calibré]**. Constat : la corrélation du §5.2 donne
-  u′(PMH) ≈ 1,0 S̄_p et non 0,5, car ρ_u/ρ_FA y vaut 8 à 10 ; elle compensait ainsi l'absence de ce facteur. Avec u′ au
-  niveau mesuré, le facteur doit être explicite. Il est calé sur un seul point (4 cylindres, 3000 tr/min, durée
-  10–90 % d'avant) et vaut pour tous les moteurs.
+- **Vitesse d'entraînement de la flamme** : le facteur calibré 1,95 u′ a été remplacé par une loi publiée, qui dépend
+  aussi du mélange (§39.3).
 
 ### 38.3 Conséquences
 
@@ -3007,6 +3004,11 @@ prise au gaz pour accélérer les tourbillons (de l'ordre de 10 J/kg).
 
 ### 38.4 Résultats (`tests/charge_motion.rs`, exemple `charge_motion`)
 
+Valeurs d'avant le §39. Depuis, l'échelle de turbulence doublée donne u′(PMH) ≈ 0,64 S̄_p, et le tumble se dissipe plus
+tôt : de 0 à 0,4, u′ gagne 17 % à 30° avant le PMH, 7 % au PMH, et la combustion raccourcit de 7 %. L'effet du tumble est
+donc sous-estimé (jusqu'au double de turbulence à 30° avant le PMH dans certaines mesures) : la viscosité turbulente du
+modèle k–ε détruit trop vite les tourbillons bien organisés.
+
 | Moteur, pleine charge | tr/min | PMI corrélation → cascade (bar) | 10–90 % (°) | u′(PMH)/S̄_p |
 |---|---|---|---|---|
 | 4 cylindres | 1500 | 13,90 → 13,84 | 26,3 → 27,0 | 0,51 |
@@ -3022,3 +3024,137 @@ prise au gaz pour accélérer les tourbillons (de l'ordre de 10 J/kg).
 - Une soupape d'admission fermée : rapport de swirl 0,1 → 1,9.
 - Injection directe à 200 bar : à l'admission, effet oublié à l'allumage ; à 100° av. PMH, u′ +55 % à 20° av. PMH.
 - Diesel : swirl 2,3 à la fermeture, 4,5 dans le bol au PMH ; u′ maximal après PMH doublé de 200 à 800 bar.
+
+## 39. Comparaison avec un moteur réel, dissociation, coefficients vérifiés
+
+### 39.1 Moteur de référence
+
+Mazda SKYACTIV-G 2.0 (13:1, version américaine, 2014), essayé au banc par l'EPA. C'est le seul moteur trouvé dont la
+géométrie, les cames et une carte complète d'essais sont publiques : 137 points stabilisés avec le débit d'air, le
+couple, la consommation, la pression du collecteur, l'avance, la richesse et le calage des cames. Données, sources et
+origine de chaque valeur : dossier `validation/`.
+
+- **Méthode** (`examples/validation.rs`) : le régime, l'avance, la richesse, le calage des cames et l'air de la cellule
+  sont ceux de la mesure ; le papillon est réglé pour la pression mesurée au collecteur. Débit d'air, couple et
+  consommation sont des résultats.
+- **Trois valeurs identifiées**, sur une partie des mesures seulement : la levée de référence des angles de came
+  (0,17 mm) et la constante de flamme (0,70) sur les points à 1750 tr/min, le frottement sur l'essai sans combustion.
+  Les autres régimes servent de vérification.
+
+**Résultats** (106 points de 1,5 à 12,6 bar de PME et de 715 à 4500 tr/min ; écart moyen / écart quadratique) :
+
+| | Débit d'air | PME | CSE | T échappement |
+|---|---|---|---|---|
+| Avant ce chapitre (22 points) | +41 / 48 % | +20 / 33 % | +21 / 27 % | +159 / 194 K |
+| Tous les points | +0,4 / 7,7 % | −3,9 / 14,6 % | +6,5 / 12,9 % | +117 / 131 K |
+| Hors points d'identification (92) | +0,6 / 8,1 % | −3,7 / 15,1 % | +6,4 / 13,4 % | +121 K |
+| PME de 5 bar et plus (62) | +2,0 / 6,3 % | +2,8 / 8,5 % | **+1,1 / 2,8 %** | +109 K |
+| PME de 3 à 5 bar (23) | −0,9 / 7,2 % | −9,2 / 13,6 % | +9,5 / 11,1 % | +100 K |
+| PME de 1,5 à 3 bar (21) | −2,7 / 11,3 % | −18 / 26 % | +19 / 26 % | +158 K |
+
+- À partir de 5 bar, la consommation est juste à 3 % près. Au-dessus de 3200 tr/min, le débit d'air l'est aussi (3,1 %).
+- **Débit d'air** à pleine charge : −14 % vers 2000 tr/min, +10 à +13 % vers 2500 à 3000. C'est l'accord des ondes ; les
+  longueurs d'admission et d'échappement de ce moteur ne sont pas publiées, elles sont estimées.
+- **Faible charge** : le moteur simulé rend trop peu. L'écart est de 0,4 bar de PME, qui pèse lourd sur 2 bar. Les pertes aux
+  parois simulées y dépassent un tiers du carburant ; la loi de Woschni n'a pas été ajustée.
+- **Température d'échappement** : une centaine de degrés de trop. Une partie vient du thermocouple (rayonnement et
+  conduction vers le conduit), non corrigé ici ; le reste n'est pas expliqué.
+- **Cliquetis** : Douaud et Eyzat en prédisent à pleine charge aux avances réelles, donc trop tôt pour ce moteur.
+- À titre de comparaison, l'EPA obtient 1 à 5 % à pleine charge avec son modèle GT-Power du même moteur (SAE 2016-01-0565).
+
+`tests/validation.rs` surveille six points hors identification (débit d'air 9 %, PME 13 %, CSE 8 % au plus).
+
+### 39.2 Soupapes et cames
+
+La première comparaison donnait 80 % d'air en trop à charge partielle et un remplissage qui s'effondrait à haut régime.
+Deux causes :
+
+- **Loi de levée** : l'ancienne était trop creuse (levée moyenne trop faible). La nouvelle suit les règles de Blair,
+  McCartan et Hermann (« The Right Lift », Race Engine Technology 009, 2005) : accélération courte et forte, décélération
+  longue limitée par le ressort, levée moyenne égale à 0,54 fois la levée maximale. C² partout.
+- **Coefficients de débit** : l'ancienne table était 2 à 3 fois trop faible à petite levée et 18 % trop forte à pleine
+  levée. La nouvelle est un coefficient C_F(L/D) rapporté à la section du siège, relevé sur les courbes d'essai de
+  Ferguson et Kirkpatrick (fig. 5.13).
+
+`valves.timing_lift` donne la levée à laquelle les angles du préréglage sont définis (fiches techniques : souvent 1 mm) ;
+la came complète en est déduite. Conséquence : la carte de remplissage du 2.0 atmosphérique livré donnait 52 % à
+7000 tr/min, elle donne 96 %, avec un maximum de 111 % à 5000 tr/min. Le décompresseur du monocylindre est passé de 0,8 à 0,3 mm de levée : avec le
+bon débit à petite levée, il vidait le cylindre.
+
+### 39.3 Flamme et gaz brûlés
+
+- **Échelle de turbulence** l_T = 0,2 min(H, B/2), au lieu de 0,1 H : mesures à deux points de Fraser, Felton et Bracco
+  (1986, SAE 860021).
+- **Vitesse de flamme turbulente** de Zimont et Lipatnikov : U_t = A u′^¾ S_L^½ a^−¼ l_t^¼, au lieu de 1,95 u′
+  **[calibré]**. Elle dépend du mélange : à faible charge et avec beaucoup de gaz résiduels, la flamme ralentit. Publiés :
+  A = 0,52 en bombe, 0,6 à 0,7 en injection directe, 0,84 en injection indirecte (Schulz, thèse ETH 17477, 2007).
+- **Dissociation** (`thermo/equilibrium.rs`) : gaz brûlés à l'équilibre de dix espèces (CO₂, H₂O, N₂, O₂, CO, H₂, OH, O, H,
+  NO ; méthode d'Olikara et Borman, polynômes de GRI-Mech 3.0), en table (φ, ln p, T) calculée par carburant et mise en
+  mémoire. Sous 1740 K la composition est figée. Flamme moins chaude, pression maximale plus basse d'environ 10 %.
+  L'énergie chimique qui reste dans les gaz figés est comptée (`chemical_loss`) : les bilans restent exacts. Moteurs
+  à allumage commandé seulement.
+- **Carburant imbrûlé** : 1,75 % n'est pas atteint par la flamme (interstices, film d'huile ; 1,5 à 2 % moteur chaud,
+  SAE 932708).
+- **Essence** : sixième carburant (C₈,₂₆H₁₅,₅), vitesse de flamme propre (Rhodes et Keck 1985). Le pouvoir calorifique et
+  le rapport H/C se règlent (`mixture.lower_heating_value`, `mixture.hydrogen_to_carbon`).
+
+### 39.4 Frottement
+
+L'essai sans combustion de l'EPA, moins le travail de pompage simulé, donne le frottement du moteur :
+
+| tr/min | 1600 | 2000 | 2400 | 2800 | 3200 | 3600 | 4000 | 4400 |
+|---|---|---|---|---|---|---|---|---|
+| PMF (bar) | 0,44 | 0,53 | 0,56 | 0,57 | 0,68 | 0,75 | 0,95 | 1,03 |
+
+Le résultat dépend peu du débit d'air supposé. Loi ajustée : 0,36 bar + 0,005 p_max + 0,0037 S̄_p² (écart maximal
+0,05 bar). Le jeu par défaut de Chen et Flynn donne environ le double à 4000 tr/min : il convient à un moteur des années
+1980-1990 et reste le défaut des moteurs livrés.
+
+### 39.5 Moteurs livrés
+
+Avances, cartes du calculateur et quelques réglages ont été refaits avec la nouvelle physique. Ces valeurs remplacent celles
+des chapitres précédents (pleine charge).
+
+| Moteur | tr/min | PME (bar) | CSE (g/kWh) | Rendement volumétrique |
+|---|---|---|---|---|
+| 4 cylindres | 1500 | 10,1 | 225 | 0,80 |
+| | 2500 | 11,8 | 221 | 0,92 |
+| | 3500 | 12,5 | 222 | 0,98 |
+| | 4500 | 12,4 | 229 | 1,00 |
+| | 5500 | 12,1 | 239 | 1,03 |
+| | 6500 | 10,2 | 262 | 0,95 |
+| 4 cylindres turbo | 4000 | 21,8 | — | 1,75 |
+| Monocylindre à conduits | 5000 | 11,3 | 238 | 0,97 |
+| V8 | 5000 | 11,7 | 237 | 1,00 |
+| Diesel | 2000 | 8,8 | 208 | 0,94 |
+| 125 deux temps | 11 500 | 4,5 (PMI 7,8) | 768 | 0,99 |
+
+- Avance fixe des moteurs à essence : 26° → 20° (combustion plus rapide) ; deux temps : 26° → 24°.
+- Diesel : limite de fumée λ = 1,45 (1,4), quantité de pleine charge 26 mg.
+- Turbo : ressort de la vanne de décharge 0,5 → 0,3 bar. Le turbo souffle davantage ; avec 0,5 bar, le compresseur
+  pompait avant l'ouverture.
+- Réglages ajoutés : dissociation (Carburant), constante de flamme et carburant imbrûlé (Allumage), quatre termes de
+  frottement (Inertie).
+
+### 39.6 Coefficients vérifiés
+
+| Coefficient | Résultat |
+|---|---|
+| Viscosité de l'eau glycolée à 50 % | **fausse, 2 fois trop faible** ; table refaite (Melinder 2010, CoolProp) |
+| Conductivité de l'air | loi remplacée (Sutherland, White) ; écart inférieur à 1 % de 300 à 600 K |
+| Eau liquide | juste à 1 % près (IAPWS) |
+| Coefficients de débit des soupapes | **faux**, remplacés (§39.2) |
+| Section du papillon | forme approchée remplacée par la projection exacte du disque et de l'axe |
+| Metghalchi et Keck (iso-octane, méthanol, propane) | confirmés |
+| Dilution de Rhodes et Keck, 1 − 2,06 x^0,77 | confirmée |
+| Woschni, termes de swirl 0,417 et 0,308 | confirmés |
+| Poulos et Heywood, 0,3307 c_β | confirmé |
+| Correction d'extrémité 0,6 r | confirmée (0,6133 sans bride, Levine et Schwinger 1948) |
+| u′ au PMH | 0,45 à 0,6 S̄_p mesuré sans swirl (SAE 860023) ; le modèle donne 0,64 |
+| Octane du méthanol | 112 (SAE 892038), au lieu de 109 ; l'essai normalisé ne convient pas aux alcools purs |
+| Chen et Flynn | article d'origine introuvable ; les jeux publiés diffèrent, défaut dans la plage |
+
+Encore sans source vérifiée : constantes de Caton et Heywood (Dittus-Boelter à la place), conductances de contact des
+sièges et des segments, coefficient de décharge du papillon (sans effet à pression de collecteur donnée), équation de
+l'essence de Heywood (tableaux D.4 et 9.3, recoupée partiellement), et les valeurs de conception « typiques » (volumes,
+masses, filtres), qui ne sont pas des constantes physiques.

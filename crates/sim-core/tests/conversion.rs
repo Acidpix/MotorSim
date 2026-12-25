@@ -112,7 +112,7 @@ fn engines_run_with_other_cylinder_counts() {
         let c0 = preset(name);
         let mut c = c0.clone();
         set(&mut c, "engine.cylinders", n as f64).unwrap();
-        let rpm = if name.contains("2t") { 9000.0 } else { 3000.0 };
+        let rpm = if name.contains("2t") { 11_500.0 } else { 3000.0 };
         let ((phi0, imep0), (phi, imep)) = (last(&run(&c0, rpm, 8.0)), last(&run(&c, rpm, 8.0)));
         println!("{name} × {n}: φ {phi0:.3} → {phi:.3}, IMEP {imep0:.2} → {imep:.2} bar");
         assert!(imep > 0.6 * imep0 && imep < 1.5 * imep0, "{name} × {n}: {imep} vs {imep0} bar");
@@ -123,7 +123,7 @@ fn engines_run_with_other_cylinder_counts() {
 fn fuels_and_fuel_systems_run_at_the_right_mixture() {
     // (preset, fuel, fuel system)
     let mut cases = Vec::new();
-    for f in 0..5 {
+    for f in 0..6 {
         cases.push(("inline4_4t_si", f, None));
     }
     for k in 0..4 {
@@ -148,7 +148,8 @@ fn fuels_and_fuel_systems_run_at_the_right_mixture() {
         let (phi, imep) = last(&e);
         println!("{name} fuel {fuel} system {kind:?}: φ {phi:.3}, IMEP {imep:.2} bar");
         assert!(imep > if name.contains("2t") { 4.0 } else { 7.0 }, "{name} fuel {fuel} system {kind:?}: IMEP {imep} bar");
-        let (lo, hi) = if fuel == 4 { (0.3, 0.8) } else if kind == Some(3) { (0.88 * c.phi, 1.15 * c.phi) } else { (0.96 * c.phi, 1.04 * c.phi) };
+        // Without ducts the charge pushed back before the intake valves close is lost, with its injected fuel (some 5 %).
+        let (lo, hi) = if fuel == 4 { (0.3, 0.8) } else if c.ducts.is_none() { (0.93 * c.phi, 1.04 * c.phi) } else if kind == Some(3) { (0.88 * c.phi, 1.15 * c.phi) } else { (0.96 * c.phi, 1.04 * c.phi) };
         assert!((lo..=hi).contains(&phi), "{name} fuel {fuel} system {kind:?}: φ {phi}");
     });
 }
