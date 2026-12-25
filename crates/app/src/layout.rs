@@ -82,12 +82,14 @@ pub enum Pane {
     EcuHistory,
     /// State and switches of the control unit.
     EcuControl,
+    /// Calibration, injectors and map files.
+    EcuTools,
 }
 
 impl Pane {
     /// Every pane (checks).
     #[cfg(test)]
-    pub const ALL: [Pane; 29] = [
+    pub const ALL: [Pane; 30] = [
         Pane::EngineSheet,
         Pane::ConfigMenu,
         Pane::View,
@@ -117,6 +119,7 @@ impl Pane {
         Pane::EcuMaps,
         Pane::EcuHistory,
         Pane::EcuControl,
+        Pane::EcuTools,
     ];
 
     /// Line icon of the pane (Phosphor).
@@ -152,6 +155,7 @@ impl Pane {
             Pane::EcuMaps => ic::TABLE,
             Pane::EcuHistory => ic::WAVEFORM,
             Pane::EcuControl => ic::CIRCUITRY,
+            Pane::EcuTools => ic::MAGIC_WAND,
         }
     }
 
@@ -187,6 +191,7 @@ impl Pane {
             Pane::EcuMaps => t!("Cartes du calculateur", "Control unit maps"),
             Pane::EcuHistory => t!("Sonde lambda", "Lambda sensor"),
             Pane::EcuControl => t!("Calculateur", "Control unit"),
+            Pane::EcuTools => t!("Calage et fichiers", "Calibration and files"),
         }
     }
 }
@@ -280,7 +285,7 @@ impl Workspace {
             Workspace::Config => Row(&[(0.27, Card(&[Pane::ConfigMenu])), (0.73, Card(&[Pane::Blueprint]))]),
             Workspace::Ecu => Row(&[
                 (0.72, Col(&[(0.66, Card(&[Pane::EcuMaps])), (0.34, Card(&[Pane::EcuHistory]))])),
-                (0.28, Col(&[(0.62, Card(&[Pane::EcuControl])), (0.38, Card(&[Pane::Load]))])),
+                (0.28, Col(&[(0.62, Card(&[Pane::EcuControl])), (0.38, Card(&[Pane::EcuTools, Pane::Load]))])),
             ]),
             // The history is long: it runs under the view and the load.
             Workspace::Simulation => Row(&[

@@ -115,6 +115,7 @@ impl App {
             Pane::EcuMaps => self.pane_ecu_maps(ui),
             Pane::EcuHistory => self.pane_ecu_history(ui),
             Pane::EcuControl => self.pane_ecu_control(ui),
+            Pane::EcuTools => self.pane_ecu_tools(ui),
         }
     }
 

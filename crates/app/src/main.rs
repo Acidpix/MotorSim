@@ -11,6 +11,7 @@ use sim_core::engine::EngineConfig;
 use sim_core::lang::{self, Lang};
 
 mod bench;
+mod calibration;
 mod blueprint;
 mod cinema;
 mod ecu_pane;
@@ -164,6 +165,10 @@ struct App {
     input: input::InputState,
     /// Control unit workspace.
     ecu_ui: ecu_pane::EcuUi,
+    calibration: Option<calibration::Calibration>,
+    calibration_options: sim_core::ecu::calibrate::Options,
+    /// Last message about map files (and whether it went well).
+    ecu_msg: Option<(bool, String)>,
     settings_filter: Option<&'static str>,
     settings_search: String,
     /// Sub-tab of the ducts settings.
@@ -245,6 +250,9 @@ impl App {
             colors_dirty: false,
             input: input::InputState::new(),
             ecu_ui: ecu_pane::EcuUi::default(),
+            calibration: None,
+            calibration_options: sim_core::ecu::calibrate::Options { ve: true, advance: false, knock_margin: 2f64.to_radians() },
+            ecu_msg: None,
             settings_filter: None,
             settings_search: String::new(),
             duct_tab: settings::DuctTab::default(),
@@ -322,9 +330,7 @@ impl App {
     /// Rebuilds the engine (cold) from the configuration copy and swaps it into the runtime.
     fn rebuild(&mut self) {
         // What the control unit has learned goes on in the new engine.
-        if let Some(s) = self.telemetry.as_ref().and_then(|t| t.snapshot.ecu.as_ref()) {
-            self.cfg.ecu.learned = s.learned.resampled(self.cfg.ecu.ve.speeds(), self.cfg.ecu.ve.loads());
-        }
+        self.sync_learned();
         let model = match host::build_model(&self.cfg) {
             Ok(m) => m,
             Err(e) => {
@@ -391,6 +397,7 @@ impl App {
                 self.rebuild_pending = false;
                 self.history.clear();
                 self.ecu_ui.forget();
+                (self.calibration, self.ecu_msg) = (None, None);
                 self.bench_points.clear();
                 self.bench = None;
                 self.start_host();
@@ -513,6 +520,7 @@ impl App {
         self.update_boost();
         self.tick_load();
         self.feed_spectrum();
+        self.poll_calibration();
         if let Some(b) = &mut self.bench {
             self.bench_points = b.poll().to_vec();
         }

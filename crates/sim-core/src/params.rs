@@ -231,6 +231,7 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
         let direct = matches!(fs.kind, K::DirectInjection);
         r.push(p("fuel_system.start_of_injection", "Carburant", t!("Début d'injection", "Start of injection"), t!("° ap. PMH", "° ATDC"), DEG, 0.0, 720f64.to_radians(), Hot, t!("Angle de début d'injection après le PMH combustion du cylindre.", "Angle of the start of injection after the firing TDC of the cylinder.")));
         r.push(p("fuel_system.rail_pressure", "Carburant", t!("Pression d'injection", "Injection pressure"), "bar", 1e-5, if direct { 20e5 } else { 1e5 }, if direct { 350e5 } else { 10e5 }, Hot, if direct { t!("Pression de la rampe ; la différence avec la pression du cylindre fixe le débit (loi d'orifice).", "Rail pressure; the difference with the cylinder pressure sets the flow (orifice law).") } else { t!("Différence de pression aux bornes de l'injecteur (régulateur référencé au collecteur).", "Pressure difference across the injector (regulator referenced to the manifold).") }));
+        r.push(p("fuel_system.injector_flow", "Carburant", t!("Débit des injecteurs", "Injector flow"), "cm³/min", 6e7, 30.0 / 6e7, 3000.0 / 6e7, Hot, t!("Débit d'un injecteur ouvert en permanence, à sa pression nominale. Trop petit : il reste ouvert tout le cycle et le mélange s'appauvrit à haut régime.", "Flow of an injector held open, at its rated pressure. Too small: it stays open all the cycle and the mixture goes lean at high speed.")));
         r.push(p("fuel_system.dead_time", "Carburant", t!("Temps mort injecteur", "Injector dead time"), "ms", 1e3, 0.0, 3e-3, Hot, t!("Retard d'ouverture de l'injecteur, compensé par le calculateur.", "Opening delay of the injector, compensated by the control unit.")));
     }
     if matches!(fs.kind, K::PortInjection | K::Carburettor(_)) {
@@ -441,6 +442,7 @@ fn fuel_get(cfg: &EngineConfig, id: &str) -> Option<f64> {
         "fuel_system.start_of_injection" => fs.start_of_injection,
         "fuel_system.rail_pressure" => fs.rail_pressure,
         "fuel_system.dead_time" => fs.injector.dead_time,
+        "fuel_system.injector_flow" => fs.injector.static_flow / cfg.fuel.rho_liquid,
         "fuel_system.film_fraction" => fs.film.x,
         "fuel_system.film_time_constant" => fs.film.tau,
         "fuel_system.fuel_cut" => f64::from(u8::from(fs.fuel_cut)),
@@ -454,6 +456,7 @@ fn fuel_get(cfg: &EngineConfig, id: &str) -> Option<f64> {
 /// Writes a fuel-system parameter (SI).
 fn fuel_set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
     use crate::fuel::FuelSystemKind as K;
+    let rho = cfg.fuel.rho_liquid;
     let fs = &mut cfg.fuel_system;
     let mut carb = |f: &mut dyn FnMut(&mut crate::fuel::Carburettor)| match &mut fs.kind {
         K::Carburettor(k) => {
@@ -471,6 +474,7 @@ fn fuel_set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
         "fuel_system.start_of_injection" => fs.start_of_injection = v.rem_euclid(4.0 * std::f64::consts::PI),
         "fuel_system.rail_pressure" => fs.rail_pressure = v.max(0.0),
         "fuel_system.dead_time" => fs.injector.dead_time = v.max(0.0),
+        "fuel_system.injector_flow" => fs.injector.static_flow = v.max(0.0) * rho,
         "fuel_system.film_fraction" => fs.film.x = v.clamp(0.0, 0.95),
         "fuel_system.film_time_constant" => fs.film.tau = v.max(1e-4),
         "fuel_system.fuel_cut" => fs.fuel_cut = v >= 0.5,

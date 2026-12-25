@@ -102,6 +102,7 @@ impl CylinderState {
         let (yu, yb) = (fractions(&self.mu), fractions(&self.mb));
         let (ru, rb) = (gas.r(&yu), gas.r(&yb));
         let (mut tu, mut tb) = (guess.t_u, guess.t_b.max(guess.t_u));
+        let mut last = f64::INFINITY;
         for it in 1..=60 {
             let p = (mu * ru * tu + mb * rb * tb) / v;
             // Residuals: entropy of the unburned zone, total energy (scaled per unit mass).
@@ -115,6 +116,7 @@ impl CylinderState {
             let det = j11 * j22 - j12 * j21;
             let dtu = (r1 * j22 - r2 * j12) / det;
             let dtb = (j11 * r2 - j21 * r1) / det;
+            last = (dtu / tu).abs();
             // Damped update keeping temperatures physical.
             tu = (tu - dtu).clamp(150.0, 4000.0);
             tb = (tb - dtb).clamp(150.0, 6000.0);
@@ -128,6 +130,15 @@ impl CylinderState {
                 let t_mean = p * v / ((mu + mb) * gas.r(&fractions(&self.masses())));
                 return Ok(Thermo { p, t_u: tu, t_b: tb, t_mean, iterations: it });
             }
+        }
+        // The NASA polynomials jump by a few 1e-4 K at the joint of their two ranges (1000 K). A solution inside the
+        // jump has no exact root and the iteration goes from one side to the other: either is right to the jump. A
+        // small burned zone amplifies the difference: its temperature then comes from the energy balance alone.
+        if last < 1e-5 {
+            tb = gas.t_from_u(&yb, (self.u - mu * gas.u(&yu, tu)) / mb, tb).clamp(150.0, 6000.0);
+            let p = (mu * ru * tu + mb * rb * tb) / v;
+            let t_mean = p * v / ((mu + mb) * gas.r(&fractions(&self.masses())));
+            return Ok(Thermo { p, t_u: tu, t_b: tb, t_mean, iterations: 60 });
         }
         Err(ZoneError::NoConvergence { t_u: tu, t_b: tb })
     }
@@ -204,6 +215,36 @@ mod tests {
         let two = s.thermo(&g, ZoneMode::Two, v, &Thermo { t_b: 2400.0, ..one }).unwrap();
         assert!((two.p - one.p).abs() / one.p < 1e-6, "{} vs {}", two.p, one.p);
         assert!((two.t_u - one.t_u).abs() < 1e-3);
+    }
+
+    /// The NASA polynomials jump by a few 1e-4 K at 1000 K: an unburned zone whose solution falls in the jump has no
+    /// exact root, and must not stop the simulation.
+    #[test]
+    fn unburned_gas_at_the_polynomial_joint_is_solved() {
+        let g = gas();
+        let (v, t_b) = (4.0e-5, 2400.0);
+        for share in [0.5, 0.02, 1e-3, 1e-4] {
+            let mut s = charge(&g);
+            s.transfer_to_burned(&g, share * s.mass());
+            // A state exactly at the joint, then its entropy swept over ± 0.02 K.
+            let (mu, mb, yu, yb) = (total(&s.mu), total(&s.mb), fractions(&s.mu), fractions(&s.mb));
+            let p = (mu * g.r(&yu) * 1000.0 + mb * g.r(&yb) * t_b) / v;
+            s.u = mu * g.u(&yu, 1000.0) + mb * g.u(&yb, t_b);
+            let s_u = g.s0(&yu, 1000.0) - g.r(&yu) * (p / P_REF).ln();
+            let mut jump = 0;
+            for start in [998.0, 1002.0] {
+                for k in -4000..=4000 {
+                    s.s_u = s_u + 0.025 * k as f64 / 4000.0;
+                    let guess = Thermo { p, t_u: start, t_b, t_mean: start, iterations: 0 };
+                    let th = s.thermo(&g, ZoneMode::Two, v, &guess).unwrap_or_else(|e| panic!("{share} burned, step {k} from {start} K: {e}"));
+                    jump += usize::from(th.iterations == 60);
+                    assert!((th.t_u - 1000.0).abs() < 0.2, "{share}: {}", th.t_u);
+                    let u = mu * g.u(&yu, th.t_u) + mb * g.u(&yb, th.t_b);
+                    assert!((u - s.u).abs() < 1e-6 * s.mass() * 1e6, "{share}: energy off by {} J", u - s.u);
+                }
+            }
+            assert!(jump > 0, "{share}: the sweep must meet the jump");
+        }
     }
 
     #[test]

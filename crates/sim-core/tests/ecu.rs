@@ -13,12 +13,14 @@ fn rpm(v: f64) -> f64 {
     AngularVelocity::from_rpm(v).0
 }
 
-/// Inline four at `speed` and `throttle` with the unit on and λ = 1 everywhere.
+/// Inline four at `speed` and `throttle` with the unit on, λ = 1 everywhere and a map to correct (the shipped one is
+/// right).
 fn four(speed: f64, throttle: f64) -> Engine {
     let mut cfg = preset("inline4_4t_si");
     cfg.throttle = throttle;
     cfg.cyclic_variability = 0.0;
     cfg.ecu.enabled = true;
+    cfg.ecu.ve.values_mut().fill(0.85);
     cfg.ecu.lambda.values_mut().fill(1.0);
     Engine::new(cfg, rpm(speed)).unwrap()
 }
@@ -251,4 +253,65 @@ fn the_unit_conserves_mass_and_energy() {
     e.run_cycles(3).unwrap();
     let b = balance(&e);
     assert!((b.0 - a.0).abs() < 1e-11 * a.0.abs().max(1e-3) && (b.1 - a.1).abs() < 1e-11 * a.2, "{a:?} {b:?}");
+}
+
+/// Engines with a premixed charge run on converted injectors and the loop holds them; the others say why not.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn premixed_engines_are_converted_to_injection() {
+    use sim_core::ecu::{NoConversion, convert_to_injection};
+    std::thread::scope(|s| {
+        for (name, speed) in [("single_cylinder_4t_si_ducts", 3000.0), ("single_cylinder_2t_125_gp", 9000.0), ("v8_4t_si", 3000.0), ("v12_4t_si", 3000.0)] {
+            s.spawn(move || {
+                let mut cfg = preset(name);
+                cfg.cyclic_variability = 0.0;
+                convert_to_injection(&mut cfg).unwrap();
+                cfg.ecu.enabled = true;
+                cfg.ecu.lambda.values_mut().fill(0.95);
+                let mut e = Engine::new(cfg, rpm(speed)).unwrap();
+                run(&mut e, 90.0 * 60.0 / speed + 0.6);
+                let s = e.snapshot().ecu.unwrap();
+                for b in &s.banks {
+                    println!("{name}: λ {:.3} for {:.3}, correction {:+.3}, {:?}, injectors {:.0} %, imep {:.2} bar", b.lambda, b.target, b.correction, b.status, s.injection.1 * 100.0, e.last_cycle.as_ref().unwrap().imep / 1e5);
+                    assert_eq!(b.status, LoopStatus::Active, "{name}");
+                    assert!((b.lambda / b.target - 1.0).abs() < 0.03 || b.correction.abs() > 0.24, "{name}: {}", b.lambda);
+                }
+                assert!(e.last_cycle.as_ref().unwrap().imep > 3e5, "{name}");
+            });
+        }
+    });
+    let refused = |n: &str| convert_to_injection(&mut preset(n)).unwrap_err();
+    assert_eq!(refused("single_cylinder_4t_diesel"), NoConversion::NotSpark);
+    assert_eq!(refused("single_cylinder_4t_si_carb"), NoConversion::Carburettor);
+    assert_eq!(refused("single_cylinder_4t_si"), NoConversion::NoDucts);
+    assert_eq!(refused("inline4_4t_si"), NoConversion::Injected);
+}
+
+/// The maps shipped with the presets: off by default, and right with the loop off (λ and no knock) at settled points.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn shipped_maps_are_calibrated() {
+    std::thread::scope(|s| {
+        for (name, speed, throttle) in [("inline4_4t_si", 3200.0, 1.0), ("inline4_4t_si", 2000.0, 0.12), ("inline4_4t_si", 5000.0, 0.4), ("inline4_4t_si_turbo", 3200.0, 1.0), ("inline4_4t_si_turbo", 5000.0, 0.3)] {
+            s.spawn(move || {
+                let mut cfg = preset(name);
+                assert!(!cfg.ecu.enabled);
+                cfg.ecu.enabled = true;
+                cfg.ecu.closed_loop = false;
+                cfg.cyclic_variability = 0.0;
+                cfg.throttle = throttle;
+                // Lighter shaft: the same equilibrium, sooner.
+                cfg.ducts.as_mut().unwrap().turbos.iter_mut().for_each(|t| t.inertia /= 15.0);
+                let mut e = Engine::new(cfg, rpm(speed)).unwrap();
+                e.warm_up(2).unwrap();
+                e.run_cycles(35).unwrap();
+                let target = e.cfg.ecu.lambda.at(e.omega(), e.ecu.load(&e.cfg.ecu));
+                let off = inducted(&e) / target - 1.0;
+                let knock = e.last_cycle.as_ref().unwrap().knock_angle;
+                println!("{name} {speed} rpm, throttle {throttle}, {:.0} kPa: λ {:+.1} % off, advance {:.1}°, knock {knock:?}", e.ecu.pressure / 1e3, off * 100.0, e.spark_advance().to_degrees());
+                assert!(off.abs() < 0.03, "{name} at {speed} rpm: {off}");
+                assert!(knock.is_none(), "{name} at {speed} rpm knocks");
+            });
+        }
+    });
 }

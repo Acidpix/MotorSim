@@ -10,6 +10,7 @@
 //! default), the engine keeps its ideal control: injection from the exact air of the previous cycle,
 //! advance from the speed alone.
 
+pub mod calibrate;
 pub mod map;
 pub mod sensor;
 
@@ -158,7 +159,10 @@ impl EcuConfig {
 
     /// Reads the `[ecu]` section over the estimate for `cfg`.
     pub fn from_table(t: &Table, cfg: &EngineConfig) -> Result<EcuConfig, PresetError> {
-        let axis = match t.choice_or("ecu.load_axis", &["pressure", "throttle"], "pressure")?.as_str() {
+        // Without a plenum the intake pipe refills between two strokes: its mean pressure says little about what the
+        // cylinder takes, and the throttle says more (as on engines with individual throttles).
+        let plenum = cfg.ducts.as_ref().is_none_or(|d| !matches!(sensor::intake_tap(d), IntakeTap::Pipes(_)));
+        let axis = match t.choice_or("ecu.load_axis", &["pressure", "throttle"], if plenum { "pressure" } else { "throttle" })?.as_str() {
             "throttle" => LoadAxis::Throttle,
             _ => LoadAxis::Pressure,
         };
@@ -252,6 +256,49 @@ pub fn has_injection(cfg: &EngineConfig) -> bool {
 /// Whether the ignition map applies to this engine.
 pub fn has_ignition(cfg: &EngineConfig) -> bool {
     !matches!(cfg.combustion, CombustionKind::Diesel | CombustionKind::Motoring)
+}
+
+/// Why an engine cannot get port injection in place of its premixed charge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoConversion {
+    /// It already has injectors.
+    Injected,
+    /// Diesel, or not fired.
+    NotSpark,
+    /// It has a carburettor.
+    Carburettor,
+    /// No intake ducts to inject into.
+    NoDucts,
+}
+
+/// Gives port injection to an engine with a premixed charge: one injector per cylinder, 60 mm from the intake
+/// valves (in front of the crankcase inlet of a two-stroke), sized for 80 % of the cycle at the rev limiter,
+/// with full cylinders **[S]**.
+pub fn convert_to_injection(cfg: &mut EngineConfig) -> Result<(), NoConversion> {
+    match cfg.fuel_system.kind {
+        _ if !has_ignition(cfg) => return Err(NoConversion::NotSpark),
+        FuelSystemKind::Carburettor(_) => return Err(NoConversion::Carburettor),
+        FuelSystemKind::PortInjection | FuelSystemKind::DirectInjection => return Err(NoConversion::Injected),
+        FuelSystemKind::Premixed if cfg.ducts.is_none() => return Err(NoConversion::NoDucts),
+        FuelSystemKind::Premixed => {}
+    }
+    let top = if cfg.rev_limit.is_finite() { cfg.rev_limit } else { 8000.0 * RPM };
+    // Densest charge the maps know, and a mixture 15 % rich.
+    let p = cfg.ecu.ve.loads().last().copied().filter(|_| cfg.ecu.load_axis == LoadAxis::Pressure).unwrap_or(cfg.ambient_pressure).max(cfg.ambient_pressure);
+    let gas = crate::thermo::mixture::GasModel::new(cfg.fuel.clone());
+    let air = 1.1 * p * cfg.kin.displacement() / (gas.r(&[1.0, 0.0, 0.0]) * cfg.ambient_temperature);
+    let dead_time = 0.8e-3;
+    let open = (0.8 * cfg.cycle_angle() / top - dead_time).max(1e-3);
+    let dp = 3e5;
+    let mut fs = crate::fuel::FuelSystem::premixed(cfg.ambient_temperature);
+    fs.kind = FuelSystemKind::PortInjection;
+    fs.injector = crate::fuel::Injector { static_flow: 1.15 * air / gas.afr_st / open, dp_rated: dp, dead_time };
+    fs.rail_pressure = dp;
+    fs.injector_distance = 0.06;
+    fs.fuel_cut = true;
+    fs.fuel_cut_speed = 1500.0 * RPM;
+    cfg.fuel_system = fs;
+    Ok(())
 }
 
 /// State of the correction loop of a sensor.

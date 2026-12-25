@@ -61,7 +61,7 @@ impl Which {
         }
     }
 
-    fn of(self, e: &EcuConfig) -> &Map2 {
+    pub(crate) fn of(self, e: &EcuConfig) -> &Map2 {
         match self {
             Which::Ve => &e.ve,
             Which::Lambda => &e.lambda,
@@ -70,7 +70,7 @@ impl Which {
         }
     }
 
-    fn of_mut(self, e: &mut EcuConfig) -> &mut Map2 {
+    pub(crate) fn of_mut(self, e: &mut EcuConfig) -> &mut Map2 {
         match self {
             Which::Ve => &mut e.ve,
             Which::Lambda => &mut e.lambda,
@@ -216,6 +216,17 @@ impl EcuUi {
                 h.pop_front();
             }
         }
+    }
+
+    /// Keeps `e` for undo, before a change made elsewhere.
+    pub fn remember(&mut self, e: &EcuConfig) {
+        self.undo.push(e.clone());
+        self.redo.clear();
+    }
+
+    /// The map on screen and its display factor.
+    pub fn shown(&self) -> (Which, f64) {
+        (self.which, self.which.scale().0)
     }
 
     /// Another engine: nothing of the previous one is left.

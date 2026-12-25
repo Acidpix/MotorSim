@@ -2704,3 +2704,38 @@ Coût : 0,033 µs par pas, moins de 0,3 % d'un pas du 4 cylindres.
 - Une modification part au moteur sans le reconstruire (`ModelCommand::Ecu`). La carte apprise vit dans le moteur ;
   elle est reprise lors d'une reconstruction.
 - Changer d'axe de charge repart d'une carte estimée : pression et papillon ne se déduisent pas l'un de l'autre.
+
+### 36.3 C3 — calage automatique, injecteurs, fichiers (réalisé)
+
+- **Calage** (`ecu/calibrate.rs`, tâche `app/src/calibration.rs`, exemple `ecu_calibrate`) : une copie du moteur, chaude
+  et sans dispersion cyclique, est tenue à chaque régime des cartes. Un fil par régime, sur deux tiers des cœurs.
+  - Remplissage : chaque charge est cherchée au papillon par encadrement (4 essais au plus, à 3 % près). La valeur
+    mesurée remplit la carte, puis la mesure est refaite : le mélange est alors celui visé, quelle que soit la carte de
+    départ. Valeurs linéaires entre les points mesurés.
+  - Avance : montée par pas de 4° depuis l'optimum de la charge du dessus, parabole au sommet. Là où le cliquetis
+    limite, une marge est retirée (2° par défaut). Pas de calage sous le régime de lancement.
+  - Une charge hors d'atteinte prend la valeur de la plus proche, et elle est comptée. Limiteur de régime levé.
+  - Annuler garde les colonnes finies ; tout le calage est une seule étape d'annulation.
+- **Axe de charge par défaut** : pression s'il y a un plénum, papillon sinon. Sans plénum, le conduit se remplit entre
+  deux aspirations et sa pression moyenne ne dit plus ce que le cylindre prend : avec l'axe pression, un monocylindre
+  calé tombait à λ = 0,80 entre deux charges.
+- **Injecteurs** (`convert_to_injection`) : remplace le mélange préparé d'un moteur essence à conduits, deux-temps
+  compris (injection avant l'admission du carter). Débit pour 80 % du cycle au limiteur, cylindres pleins [S], réglable
+  (`fuel_system.injector_flow`). Refusé, avec la raison : diesel, carburateur, moteur sans conduits.
+- **Fichiers** : cartes et réglages en TOML (la section `[ecu]` d'un préréglage), avec le nom du moteur et un
+  avertissement s'il diffère ; carte affichée en CSV, point-virgule et virgule décimale acceptés.
+- **Défaut corrigé au passage** : le solveur à deux zones échouait quand les gaz frais passaient exactement 1000 K, à la
+  jonction des polynômes NASA, dont le saut de quelques 10⁻⁴ K ne contient pas de solution. La simulation s'arrêtait. La
+  température est maintenant fixée à la jonction et celle des gaz brûlés déduite de l'énergie.
+
+- Arbres de turbo allégés 15 fois pendant le calage : même équilibre (1 % d'écart sur l'air à pleine charge, 0,02 % à
+  charge partielle), en 45 cycles au lieu de 250.
+
+**Validation**, boucle coupée après calage : λ à 2 % de la cible sur les points mesurés, à 5 % entre deux points sur des
+cartes très grossières. Les deux 4 cylindres sont livrés avec leurs cartes calées, inactives : λ à 0,8 % de la cible et
+pas de cliquetis aux cinq points essayés.
+
+| Moteur (Ryzen 5 5600X, 10 fils) | Points | Durée | Cases hors d'atteinte | Limitées par le cliquetis |
+|---|---|---|---|---|
+| 4 cylindres | 256 | 2 min 8 s | 20 sur 108 | 48 |
+| 4 cylindres turbo | 284 | 9 min 46 s | 41 sur 144 | 88 |
