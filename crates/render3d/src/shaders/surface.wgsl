@@ -92,8 +92,14 @@ fn hone(q: vec3<f32>, pitch: f32, way: f32, px: f32, d: ptr<function, Detail>) {
     }
 }
 
+// How much finer than the sizes written below everything is drawn.
+const FINE: f32 = 2.5;
+
 // Kinds: `scene::finish`.
-fn surface_detail(kind: u32, q: vec3<f32>, px: f32, k: f32) -> Detail {
+fn surface_detail(kind: u32, place: vec3<f32>, pixel: f32, k: f32) -> Detail {
+    // Drawn in a space blown up by FINE: slopes, being ratios, are unchanged.
+    let q = place * FINE;
+    let px = pixel * FINE;
     var d = Detail(vec3<f32>(1.0), 0.0, vec3<f32>(0.0));
     switch kind {
         case 1u: {
@@ -188,7 +194,7 @@ fn surface_detail(kind: u32, q: vec3<f32>, px: f32, k: f32) -> Detail {
         }
         case 12u: {
             // Face milling: arcs of the cutter (radius `tool`), one feed apart along z.
-            let tool = 0.04;
+            let tool = 0.1;
             let feed = 0.0016;
             let s = seen(feed, px);
             let x = clamp(q.x, -0.9 * tool, 0.9 * tool);
@@ -202,6 +208,6 @@ fn surface_detail(kind: u32, q: vec3<f32>, px: f32, k: f32) -> Detail {
     }
     d.tint = vec3<f32>(1.0) + k * (d.tint - vec3<f32>(1.0));
     d.rough *= k;
-    d.grad *= k;
+    d.grad *= 0.8 * k;
     return d;
 }
