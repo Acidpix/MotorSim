@@ -3,3 +3,4 @@
 
 # Start-up film of the application (frames of `examples/intro.rs`).
 *.bin binary
+tools/hooks/* text eol=lf

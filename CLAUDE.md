@@ -11,3 +11,9 @@ The literal in the code is the key. A new or changed text needs its entry in **a
 translations, never a copy of the English to make the build pass, and remove the entries no longer used.
 When one English word has two meanings, make two keys (`"Stop (cancel)"`) and give the word shown in
 `en.toml`. `cargo test -p i18n` lists what is missing or unused. Details: `docs/ARCHITECTURE.md` §33.4.
+
+## Releases and web site
+
+Each version has its entry at the top of `releases.json` (French and English: a one-line `summary`, `added`,
+`improved`), written for users, short, before its tag `vX.Y.Z` is made. The tag builds the archives on GitHub
+and updates the web site (`../PistonForge-Site`, `tools/hooks/pre-push`).

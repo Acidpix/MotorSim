@@ -16,15 +16,15 @@ use sim_core::engine::snapshot::EngineSnapshot;
 use sim_core::engine::{Engine, EngineConfig};
 
 const SIZE: [u32; 2] = [1920, 1080];
-const FRAMES: usize = 150;
+const FRAMES: usize = 210;
 /// Samples per pixel of one image.
-const SPP: u32 = 768;
+const SPP: u32 = 2048;
 /// Poses inside the shutter interval.
 const POSES: usize = 4;
 
 /// Crank angle (degrees from firing TDC) at some images: slow while the valves close, the climb,
-/// then slower still while the charge burns.
-const TIMING: [(f64, f64); 5] = [(0.0, -172.0), (40.0, -112.0), (85.0, -38.0), (115.0, -8.0), (149.0, 24.0)];
+/// then slower still while the charge burns, and the start of the way down under its pressure.
+const TIMING: [(f64, f64); 7] = [(0.0, -172.0), (40.0, -112.0), (85.0, -38.0), (115.0, -8.0), (145.0, 20.0), (175.0, 62.0), (209.0, 122.0)];
 
 struct Unused;
 impl Palette for Unused {
@@ -75,7 +75,7 @@ fn record(engine: &mut Engine) -> Vec<(f64, EngineSnapshot)> {
     }
     let mut out = Vec::new();
     let mut theta = engine.theta();
-    while out.last().is_none_or(|(a, _)| *a < 40.0) {
+    while out.last().is_none_or(|(a, _)| *a < 130.0) {
         engine.step().expect("step");
         if engine.theta() - theta >= 0.5f64.to_radians() {
             theta = engine.theta();
@@ -91,9 +91,10 @@ fn smooth(a: f64, b: f64, x: f64) -> f32 {
     (t * t * (3.0 - 2.0 * t)) as f32
 }
 
-/// Light of the combustion at a crank angle, 0..1: rises from the spark, stays.
+/// Light of the combustion at a crank angle, 0..1: rises from the spark, stays, and dims a little as
+/// the gas expands.
 fn fire(angle: f64) -> f32 {
-    smooth(-14.0, 8.0, angle)
+    smooth(-14.0, 8.0, angle) * (1.0 - 0.2 * smooth(35.0, 125.0, angle))
 }
 
 /// Fades the picture to black all around, so that it has no border on the black screen.
@@ -138,7 +139,7 @@ impl Shot {
         let crown = self.crown(angle_at(image));
         let u = (image / (FRAMES - 1) as f64) as f32;
         let target = Vec3::new(0.0, d.e, d.deck + 0.3 * d.b + 0.5 * (crown - d.deck));
-        let orbit = Orbit { target, yaw: 30f32.to_radians(), pitch: -22f32.to_radians(), distance: (11.2 - 2.2 * u) * d.b, focal_mm: 85.0 };
+        let orbit = Orbit { target, yaw: 30f32.to_radians(), pitch: -22f32.to_radians(), distance: (11.2 - 2.2 * (1.4 * u).min(1.0) + 2.0 * smooth(0.68, 1.0, u as f64)) * d.b, focal_mm: 85.0 };
         Camera { f_number: 4.0, ..orbit.camera() }
     }
 
@@ -159,11 +160,14 @@ impl Shot {
             let view = (camera.target - camera.position).normalize();
             let right = view.cross(Vec3::Z).normalize();
             let chamber = Vec3::new(-0.34 * d.b, d.e - 0.1 * d.b, d.deck + d.roof_h + 0.10 * d.b);
+            // As the camera draws back at the end, the lamps move out to stay out of the picture, and
+            // grow as much, so that they light the same.
+            let spread = 1.0 + 0.35 * smooth(0.68, 1.0, image / (FRAMES - 1) as f64);
             // (place, radius, colour, luminance in whites of the exposure)
             let lamps = [
                 (chamber, 0.13, [1.0, 0.45, 0.16], 0.4),
-                (camera.target - right * 3.4 * d.b - view * 0.9 * d.b + Vec3::Z * 0.9 * d.b, 0.75, [1.0, 0.50, 0.20], 12.0),
-                (camera.target + right * 3.4 * d.b + view * 1.2 * d.b + Vec3::Z * 0.4 * d.b, 0.62, [1.0, 0.30, 0.07], 8.5),
+                (camera.target + (-right * 3.4 - view * 0.9 + Vec3::Z * 0.9) * d.b * spread, 0.75 * spread, [1.0, 0.50, 0.20], 12.0),
+                (camera.target + (right * 3.4 + view * 1.2 + Vec3::Z * 0.4) * d.b * spread, 0.62 * spread, [1.0, 0.30, 0.07], 8.5),
             ];
             for (at, radius, colour, luminance) in lamps {
                 let mut m = Material::dielectric([0.0; 3], 1.0);
@@ -230,7 +234,7 @@ fn main() {
         let px = shot.render(&gpu, &mut tracer, i, SPP);
         let rgb: Vec<u8> = px.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
         let mut jpeg = Vec::new();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 74).encode(&rgb, SIZE[0], SIZE[1], image::ExtendedColorType::Rgb8).expect("jpeg");
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 80).encode(&rgb, SIZE[0], SIZE[1], image::ExtendedColorType::Rgb8).expect("jpeg");
         jpegs.push(jpeg);
         println!("{}/{FRAMES}, {:.0} s", i + 1, start.elapsed().as_secs_f64());
     }

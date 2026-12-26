@@ -211,7 +211,7 @@ mod tests {
     #[test]
     fn the_film_is_read() {
         let film = images(FILM);
-        assert_eq!(film.len(), 150);
+        assert_eq!(film.len(), 210);
         assert!(film.iter().all(|j| j.starts_with(&[0xff, 0xd8]) && j.ends_with(&[0xff, 0xd9])));
     }
 }

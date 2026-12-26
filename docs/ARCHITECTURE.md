@@ -2513,9 +2513,9 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
   (`View3d::preload` : éclairage et scène sur des threads, puis shaders des lancers de rayons si la vue en
   utilise). Barre en bas, fondu de 0,6 s vers l'accueil. Le film joue toujours en entier ; si le chargement
   dure plus, la dernière image reste (abandon 20 s après la fin du film).
-- Le film (150 images JPEG 1920 × 1080, `crates/app/assets/intro/intro.bin`) est pré-calculé au path tracer par
+- Le film (210 images JPEG 1920 × 1080, `crates/app/assets/intro/intro.bin`) est pré-calculé au path tracer par
   `cargo run --release -p render3d --example intro` : piston, bielle, soupapes, ressorts et arbres à cames vus
-  en contre-plongée, de la fermeture de l'admission à 24° après le PMH. Le mouvement est celui de la simulation
+  en contre-plongée, de la fermeture de l'admission à la détente, 122° après le PMH (2048 échantillons par pixel). Le mouvement est celui de la simulation
   (`single_cylinder_4t_si`) ; l'éclairage de la combustion est une mise en scène (lampes hors champ, flamme et
   suie atténuées). `-- stills <préfixe>` rend quelques images fixes pour le réglage.
 - Absent des captures `PISTONFORGE_SHOT`, sauf avec `PISTONFORGE_SHOT_SPLASH`.

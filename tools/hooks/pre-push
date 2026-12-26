@@ -1,0 +1,15 @@
+#!/bin/sh
+# Publishes the web site when a version tag is pushed. Enable once: git config core.hooksPath tools/hooks
+# A failure here is reported and does not stop the push.
+tagged=no
+while read -r local_ref _ _ _; do
+    case "$local_ref" in refs/tags/v*) tagged=yes ;; esac
+done
+[ "$tagged" = yes ] || exit 0
+
+site="$(git rev-parse --show-toplevel)/../PistonForge-Site"
+[ -d "$site" ] || { echo "Web site not updated: $site not found." >&2; exit 0; }
+export PATH="$PATH:/c/Program Files/nodejs"
+echo "Updating the web site..."
+(cd "$site" && node scripts/publish.mjs) || echo "Web site NOT updated: run 'npm run publish' in $site." >&2
+exit 0

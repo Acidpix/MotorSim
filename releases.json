@@ -1,0 +1,42 @@
+[
+  {
+    "version": "0.1.0",
+    "date": "2026-12-26",
+    "en": {
+      "summary": "The first version of PistonForge.",
+      "added": [
+        "Four-stroke petrol, two-stroke and diesel engines, naturally aspirated or turbocharged",
+        "Engine sound synthesized in real time from the simulated physics",
+        "Path-traced 3D view with sections, gases and particles",
+        "Library of 17 engines, new engines created from scratch and saved",
+        "Dyno bench, engine control unit maps and lambda loop",
+        "Brake or vehicle load with clutch and gearbox, gamepad support",
+        "Interface in nine languages",
+        "Windows, Linux and macOS"
+      ],
+      "improved": [
+        "Validation against four engines measured on a dynamometer",
+        "Low-load accuracy: heat transfer, flame and turbulence models",
+        "Engine surfaces: machining marks and clean outside finishes"
+      ]
+    },
+    "fr": {
+      "summary": "La première version de PistonForge.",
+      "added": [
+        "Moteurs essence quatre temps, deux temps et diesel, atmosphériques ou turbo",
+        "Son du moteur synthétisé en temps réel à partir de la physique simulée",
+        "Vue 3D en path tracing avec coupes, gaz et particules",
+        "Bibliothèque de 17 moteurs, création de nouveaux moteurs et enregistrement",
+        "Banc d'essai, cartes du calculateur et boucle lambda",
+        "Charge au frein ou véhicule avec embrayage et boîte, manette",
+        "Interface en neuf langues",
+        "Windows, Linux et macOS"
+      ],
+      "improved": [
+        "Validation sur quatre moteurs mesurés au banc",
+        "Précision à faible charge : thermique, flamme et turbulence",
+        "Surfaces des moteurs : traces d'usinage et extérieurs nets"
+      ]
+    }
+  }
+]
