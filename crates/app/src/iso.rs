@@ -7,8 +7,9 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 use render3d::glam::{Mat3, Mat4, Vec3};
-use render3d::scene::{EngineScene, SceneOptions, Section, flags};
+use render3d::scene::{EngineScene, Instance, SceneOptions, Section, flags};
 use render3d::{Look, Palette, Visible};
+use sim_core::engine::snapshot::EngineSnapshot;
 use sim_core::engine::{Engine, EngineConfig};
 
 /// Sizes of a drawing, px, each with its samples per pixel side. Every size has lines of its own, about a pixel
@@ -55,31 +56,45 @@ pub fn cached(path: &Path, cfg: &EngineConfig) -> Option<Drawing> {
     }
 }
 
+/// Removes the drawing kept for a file that is gone.
+pub fn forget(path: &Path) {
+    let Some(dir) = crate::layout::config_dir().filter(|_| !cfg!(test)) else { return };
+    remove(&dir.join("library"), &prefix(path));
+}
+
+/// Start of the name of the drawings of a preset file.
+fn prefix(path: &Path) -> String {
+    let mut h = DefaultHasher::new();
+    path.hash(&mut h);
+    format!("{:016x}-", h.finish())
+}
+
+fn remove(dir: &Path, prefix: &str) {
+    for old in std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|f| f.file_name().to_string_lossy().starts_with(prefix)) {
+        let _ = std::fs::remove_file(old.path());
+    }
+}
+
 fn cached_in(dir: &Path, path: &Path, cfg: &EngineConfig) -> Option<Drawing> {
-    let hash = |v: &dyn Fn(&mut DefaultHasher)| {
-        let mut h = DefaultHasher::new();
-        v(&mut h);
-        h.finish()
-    };
-    let preset = format!("{:016x}-", hash(&|h| path.hash(h)));
+    let preset = prefix(path);
     let content = std::fs::read(path).ok()?;
-    let file = dir.join(format!("{preset}{:016x}.png", hash(&|h| (VERSION, env!("CARGO_PKG_VERSION"), &content).hash(h))));
+    let mut h = DefaultHasher::new();
+    (VERSION, env!("CARGO_PKG_VERSION"), &content).hash(&mut h);
+    let file = dir.join(format!("{preset}{:016x}.png", h.finish()));
     if let Some(d) = Drawing::load(&file) {
         return Some(d);
     }
     let d = draw(cfg).ok()?;
     let _ = std::fs::create_dir_all(dir);
     // One drawing per preset: those of its earlier contents go.
-    for old in std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|f| f.file_name().to_string_lossy().starts_with(&preset)) {
-        let _ = std::fs::remove_file(old.path());
-    }
+    remove(dir, &preset);
     // Without a cache the engine is drawn again next time.
     let _ = d.save(&file);
     Some(d)
 }
 
-/// Lets the simulation and the sound go before this thread (Windows; elsewhere the few threads are enough).
-pub fn lower_priority() {
+/// Lets the simulation and the sound go before this thread if `low` (Windows; elsewhere the few threads are enough).
+pub fn set_priority(low: bool) {
     #[cfg(windows)]
     {
         #[link(name = "kernel32")]
@@ -87,10 +102,13 @@ pub fn lower_priority() {
             fn GetCurrentThread() -> isize;
             fn SetThreadPriority(thread: isize, priority: i32) -> i32;
         }
-        const THREAD_PRIORITY_LOWEST: i32 = -2;
+        const LOWEST: i32 = -2;
+        const NORMAL: i32 = 0;
         // SAFETY: the pseudo-handle of the current thread is always valid; a failure changes nothing.
-        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST) };
+        unsafe { SetThreadPriority(GetCurrentThread(), if low { LOWEST } else { NORMAL }) };
     }
+    #[cfg(not(windows))]
+    let _ = low;
 }
 
 /// The data colours are not used here.
@@ -157,53 +175,125 @@ impl Layer {
     }
 }
 
-/// Draws the engine of `cfg`.
-pub fn draw(cfg: &EngineConfig) -> Result<Drawing, String> {
-    let mut cfg = cfg.clone();
-    cfg.thermal_start = sim_core::engine::ThermalStart::Cold;
-    cfg.threads = 1;
-    // The engine alone: its pipes would make it tiny, and take most of the time.
-    cfg.ducts = None;
-    let engine = Engine::new(cfg, 0.0).map_err(|e| e.to_string())?;
-    let scene = EngineScene::with_detail(&engine.geometry(), render3d::parts::Detail(0.5));
-    let options = SceneOptions {
-        section: Section::XRay,
-        look: Look::Realistic,
-        gas: false,
-        flame: false,
-        glow: false,
-        visible: Visible { ducts: false, turbo: false, details: false, oil: false, ..Visible::default() },
-        ..SceneOptions::default()
-    };
-    let frame = scene.frame(&engine.snapshot(), &options, &NoData);
-    // Isometric axes: the crankshaft runs to the lower left, the height stays vertical.
+/// World to the axes of the drawing: the crankshaft runs to the lower left, the height stays vertical.
+pub fn isometric() -> Mat3 {
     let dir = Vec3::new(1.0, 1.0, 1.0).normalize();
     let right = Vec3::Z.cross(dir).normalize();
-    let up = dir.cross(right);
-    let view = Mat3::from_cols(right, up, dir).transpose();
-    let objects: Vec<_> = frame.instances.iter().filter(|i| i.clip.is_none()).map(|i| (&scene.meshes[i.mesh as usize], Mat4::from_mat3(view) * i.transform, i.material.flags & flags::GHOST != 0)).collect();
-    let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
-    for (m, t, _) in &objects {
-        for p in &m.positions {
-            let q = t.transform_point3(*p);
-            (lo, hi) = (lo.min(q), hi.max(q));
+    Mat3::from_cols(right, dir.cross(right), dir).transpose()
+}
+
+/// An engine that can be drawn at any crank angle.
+pub struct Posed {
+    pub scene: EngineScene,
+    snapshot: EngineSnapshot,
+    /// Local crank angle of every cylinder at rest, deg.
+    rest: Vec<f64>,
+    /// Length of a cycle, deg.
+    cycle: f64,
+    /// Vertical axis through the middle of the engine.
+    axis: Vec3,
+    /// Bounds in the axes of the drawing: at rest, and over a whole turn about `axis`.
+    still: [Vec3; 2],
+    turning: [Vec3; 2],
+}
+
+impl Posed {
+    pub fn new(cfg: &EngineConfig) -> Result<Posed, String> {
+        let mut cfg = cfg.clone();
+        cfg.thermal_start = sim_core::engine::ThermalStart::Cold;
+        cfg.threads = 1;
+        // The engine alone: its pipes would make it tiny, and take most of the time.
+        cfg.ducts = None;
+        let cycle = cfg.cycle_angle().to_degrees();
+        let engine = Engine::new(cfg, 0.0).map_err(|e| e.to_string())?;
+        let snapshot = engine.snapshot();
+        let none = [Vec3::MAX, Vec3::MIN];
+        let mut p = Posed {
+            scene: EngineScene::with_detail(&engine.geometry(), render3d::parts::Detail(0.5)),
+            rest: snapshot.cylinders.iter().map(|c| c.angle_atdc_deg).collect(),
+            snapshot,
+            cycle,
+            axis: Vec3::ZERO,
+            still: none,
+            turning: none,
+        };
+        let grow = |b: &mut [Vec3; 2], q: Vec3| *b = [b[0].min(q), b[1].max(q)];
+        let instances = p.at(0.0);
+        let points = || instances.iter().flat_map(|i| p.scene.meshes[i.mesh as usize].positions.iter().map(|&q| i.transform.transform_point3(q)));
+        let (mut world, mut still, mut turning) = (none, none, none);
+        let iso = isometric();
+        points().for_each(|q| {
+            grow(&mut world, q);
+            grow(&mut still, iso * q);
+        });
+        if world[0].x >= world[1].x || !world[0].is_finite() || !world[1].is_finite() {
+            return Err("empty scene".into());
         }
+        let axis = (0.5 * (world[0] + world[1])).with_z(0.0);
+        let turns: Vec<Mat3> = (0..24).map(|k| Mat3::from_rotation_z(k as f32 / 24.0 * std::f32::consts::TAU)).collect();
+        // A vertex out of three is enough for a margin of a pixel or so.
+        for q in points().step_by(3) {
+            turns.iter().for_each(|t| grow(&mut turning, iso * (*t * (q - axis) + axis)));
+        }
+        let slack = 0.01 * (turning[1] - turning[0]);
+        (p.axis, p.still, p.turning) = (axis, still, [turning[0] - slack, turning[1] + slack]);
+        Ok(p)
     }
-    if lo.x >= hi.x || !lo.is_finite() || !hi.is_finite() {
-        return Err("empty scene".into());
+
+    /// Objects with the crankshaft turned by `crank` degrees from its position at rest.
+    pub fn at(&mut self, crank: f32) -> Vec<Instance> {
+        let curves = &self.scene.geometry.lift_curves;
+        for (c, rest) in self.snapshot.cylinders.iter_mut().zip(&self.rest) {
+            let half = 0.5 * self.cycle;
+            c.angle_atdc_deg = (rest + crank as f64 + half).rem_euclid(self.cycle) - half;
+            for (lift, v) in c.valve_lifts.iter_mut().zip(&self.scene.geometry.valves) {
+                let curve = &curves[usize::from(v.exhaust)];
+                if !curve.is_empty() {
+                    let x = c.angle_atdc_deg.rem_euclid(self.cycle) / self.cycle * curve.len() as f64;
+                    let (k, f) = (x as usize % curve.len(), x.fract());
+                    *lift = curve[k] * (1.0 - f) + curve[(k + 1) % curve.len()] * f;
+                }
+            }
+        }
+        let options = SceneOptions {
+            section: Section::XRay,
+            look: Look::Realistic,
+            gas: false,
+            flame: false,
+            glow: false,
+            visible: Visible { ducts: false, turbo: false, details: false, oil: false, ..Visible::default() },
+            ..SceneOptions::default()
+        };
+        let mut frame = self.scene.frame(&self.snapshot, &options, &NoData);
+        frame.instances.retain(|i| i.clip.is_none());
+        frame.instances
     }
+
+    /// View turned by `yaw` (rad), between the frame of the still drawing (`amount` 0) and that of a whole turn (1).
+    pub fn view(&self, yaw: f32, amount: f32, px: [u32; 2]) -> render3d::xray::Ortho {
+        crate::live::view(self.axis, self.still, self.turning, yaw, amount, px)
+    }
+}
+
+/// Draws the engine of `cfg`.
+pub fn draw(cfg: &EngineConfig) -> Result<Drawing, String> {
+    let mut posed = Posed::new(cfg)?;
+    let instances = posed.at(0.0);
+    let view = Mat4::from_mat3(isometric());
     // Once in view axes, then rasterised at every size.
-    let posed: Vec<Object> = objects
+    let objects: Vec<Object> = instances
         .iter()
-        .map(|(m, t, ghost)| {
-            let nt = Mat3::from_mat4(*t).inverse().transpose();
+        .map(|i| {
+            let (m, t) = (&posed.scene.meshes[i.mesh as usize], view * i.transform);
+            let nt = Mat3::from_mat4(t).inverse().transpose();
             let p = m.positions.iter().map(|&p| t.transform_point3(p)).collect();
             // Facing the viewer, whichever side is seen.
             let n = m.normals.iter().map(|&n| nt.mul_vec3(n).normalize_or_zero()).map(|n| if n.z < 0.0 { -n } else { n }).collect();
-            (p, n, &m.indices[..], *ghost)
+            (p, n, &m.indices[..], i.material.flags & flags::GHOST != 0)
         })
         .collect();
-    Ok(Drawing(SIZES.map(|(size, ss)| raster(&posed, lo, hi, size, ss))))
+    let [lo, hi] = posed.still;
+    Ok(Drawing(SIZES.map(|(size, ss)| raster(&objects, lo, hi, size, ss))))
 }
 
 /// Positions and normals in view axes, triangles, and whether the object is clear.

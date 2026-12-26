@@ -19,7 +19,7 @@ use crate::thermo::mixture::FuelSpec;
 use crate::units::{Angle, Dim, Length, Mass};
 
 /// Combustion model choice for a spark-ignition engine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CombustionKind {
     /// Turbulent entrainment with geometric flame fronts from every plug (default, §5.2).
     Flame,
@@ -33,7 +33,7 @@ pub enum CombustionKind {
 }
 
 /// Thermal initial condition.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ThermalStart {
     /// All walls, coolant and oil at ambient temperature.
     Cold,
@@ -42,7 +42,7 @@ pub enum ThermalStart {
 }
 
 /// Reservoir conditions at a port (milestone 1 has no ducts).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Reservoir {
     /// Pressure, Pa.
     pub p: f64,
@@ -52,7 +52,7 @@ pub struct Reservoir {
 
 /// Arrangement of the cylinders around the crankshaft (drawing and source positions only: the
 /// gas and crank dynamics depend on the firing angles alone, rigid crankshaft **[S]**).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Arrangement {
     /// All cylinders in one bank.
     Inline,
@@ -66,7 +66,7 @@ pub enum Arrangement {
 }
 
 /// Engine cooling choice (architecture §23.5), independent of the engine type.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CoolingConfig {
     /// Liquid or air cooling.
     pub cooling: Cooling,
@@ -154,7 +154,7 @@ impl CoolingConfig {
 }
 
 /// Place of one cylinder on the crankshaft.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CylinderPlacement {
     /// Crank angle of this cylinder's firing TDC after the firing TDC of cylinder 1, rad, in
     /// [0, 4π). Its piston kinematics use the local angle θ − `firing_angle`.
@@ -166,7 +166,7 @@ pub struct CylinderPlacement {
 }
 
 /// Complete description of a four-stroke SI engine with one or more identical cylinders.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct EngineConfig {
     /// Display name.
     pub name: String,
@@ -336,9 +336,29 @@ pub fn check_ridge(chamber: &Chamber, layout: &HeadLayout) -> Result<(), PresetE
 }
 
 impl EngineConfig {
-    /// Builds the configuration from a preset text.
+    /// Complete text of the engine as it is, settings changed since included, for [`EngineConfig::from_toml`].
+    ///
+    /// Unlike a preset, which is written by hand with units, it holds every field in SI units. A field added to
+    /// the configuration later needs a `#[serde(default)]`, or the engines saved before cannot be read any more
+    /// (`tests/saved.rs` checks it).
+    pub fn to_saved(&self) -> Result<String, PresetError> {
+        let invalid = |msg: String| PresetError::Invalid { key: "saved_engine".into(), msg };
+        let state = toml::Value::try_from(self).map_err(|e| invalid(e.to_string()))?;
+        let file = toml::Table::from_iter([("saved_engine".to_string(), state)]);
+        let text = toml::to_string(&file).map_err(|e| invalid(e.to_string()))?;
+        Ok(format!("# Engine saved by MotorSim {}. SI units.\n\n{text}", env!("CARGO_PKG_VERSION")))
+    }
+
+    /// Builds the configuration from a preset text, or from a saved engine ([`EngineConfig::to_saved`]).
     pub fn from_toml(text: &str) -> Result<Self, PresetError> {
         let t = Table::parse(text)?;
+        if t.has("saved_engine") {
+            #[derive(serde::Deserialize)]
+            struct Saved {
+                saved_engine: EngineConfig,
+            }
+            return Ok(toml::from_str::<Saved>(text)?.saved_engine);
+        }
         let deg = |v: f64| Angle::new(v);
         let kin = SliderCrank::new(
             Length::new(t.quantity("geometry.bore", Dim::Length)?),

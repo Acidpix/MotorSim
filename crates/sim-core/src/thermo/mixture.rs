@@ -66,6 +66,30 @@ pub struct FuelSpec {
     pub octane: f64,
 }
 
+/// A fuel in a saved engine: its key and what a preset can change; its other properties stay those of the program.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedFuel {
+    key: String,
+    /// Lower heating value, J/kg.
+    lhv: f64,
+    /// Hydrogen atoms per molecule.
+    h: f64,
+}
+
+impl serde::Serialize for FuelSpec {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        SavedFuel { key: Self::KEYS[self.index()].into(), lhv: self.lhv, h: self.h }.serialize(s)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for FuelSpec {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let SavedFuel { key, lhv, h } = SavedFuel::deserialize(d)?;
+        let fuel = Self::by_key(&key).ok_or_else(|| serde::de::Error::custom(format!("unknown fuel '{key}'")))?;
+        Ok(Self { lhv, h, ..fuel })
+    }
+}
+
 impl FuelSpec {
     /// Iso-octane (2,2,4-trimethylpentane) C₈H₁₈ as gasoline surrogate (NIST Chemistry WebBook,
     /// <https://webbook.nist.gov/cgi/cbook.cgi?ID=C540841>):

@@ -9,7 +9,7 @@
 use crate::units::{Density, SpecificHeat, ThermalConductivity};
 
 /// Structural material of an engine component.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Material {
     /// Grey cast iron (liners, block). Representative of Incropera 2011 Table A.1 "cast iron".
     CastIron,

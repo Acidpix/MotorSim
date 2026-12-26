@@ -39,7 +39,7 @@ const ITERATIONS: usize = 6_000;
 const SEED: u64 = 0x9E37_79B9_7F4A_7C15;
 
 /// Spark plug in the head: hole position, tip protrusion and firing-advance offset.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SparkPlug {
     /// Position of the plug axis in the head plane (x), origin on the bore axis.
     pub x: Length,
@@ -52,7 +52,7 @@ pub struct SparkPlug {
 }
 
 /// Valves and spark plugs of one cylinder head.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HeadLayout {
     /// Bore diameter.
     pub bore: Length,

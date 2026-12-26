@@ -16,7 +16,7 @@
 //! power is converted to heat by the caller (see `thermal::engine_walls`).
 
 /// Chen-Flynn coefficients, SI.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ChenFlynn {
     /// Constant term A, Pa. Default 35 kPa (0.35 bar).
     pub a: f64,

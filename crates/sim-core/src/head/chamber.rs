@@ -14,7 +14,7 @@ use crate::units::{Angle, Length};
 use std::f64::consts::PI;
 
 /// Shape of the cylinder-head underside (roof) above the bore.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum RoofShape {
     /// Flat head: the roof lies in the deck plane (`z = 0`).
     Flat,
@@ -136,7 +136,7 @@ fn secant(slope: f64) -> f64 {
 }
 
 /// Piston crown shape.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum PistonCrown {
     /// Flat crown at `z = gap`.
     Flat,
@@ -161,7 +161,7 @@ pub enum PistonCrown {
 }
 
 /// Cylinder-head combustion chamber description.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Chamber {
     /// Bore diameter `B`.
     pub bore: Length,

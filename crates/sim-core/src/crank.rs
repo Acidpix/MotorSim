@@ -11,7 +11,7 @@
 use crate::kinematics::SliderCrank;
 
 /// Mass properties of the crank train.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CrankTrain {
     /// Constant rotating inertia (flywheel, crankshaft, big-end masses, rigidly coupled load), kg·m².
     pub j0: f64,

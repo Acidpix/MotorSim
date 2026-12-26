@@ -18,7 +18,7 @@ use crate::flow::orifice::GasState;
 use crate::thermo::mixture::Composition;
 
 /// Which end of a pipe.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum End {
     /// x = 0, inward normal +x.
     Left,

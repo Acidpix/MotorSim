@@ -42,7 +42,7 @@ use crate::units::{Angle, Length, Mass};
 use std::f64::consts::PI;
 
 /// Valve group: intake or exhaust.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ValveKind {
     /// Intake valve.
     Intake,
@@ -51,7 +51,7 @@ pub enum ValveKind {
 }
 
 /// Cam lift law of one valve group, including lash take-up ramps.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LiftLaw {
     /// Crank angle at which the cam event (including its ramps) starts.
     pub opening: Angle,
@@ -240,7 +240,7 @@ fn bisect(mut lo: f64, mut hi: f64, f: impl Fn(f64) -> f64) -> f64 {
 
 /// Flow coefficient `C_F` (effective area over the seat area `π/4 D²`) as a function of `L/D` (the valve lift over the
 /// head diameter), by linear interpolation of `(L/D, C_F)` points, clamped outside the table.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FlowTable {
     /// Points `(L/D, C_F)`, sorted by increasing `L/D`.
     pub points: Vec<(f64, f64)>,
@@ -316,7 +316,7 @@ impl FlowTable {
 }
 
 /// One poppet valve: geometry, position in the head plane and cam-phase modifiers.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Valve {
     /// Intake or exhaust.
     pub kind: ValveKind,

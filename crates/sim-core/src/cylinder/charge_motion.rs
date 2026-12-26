@@ -53,7 +53,7 @@ const FLOOR: f64 = 0.2;
 pub const REFERENCE_LIFT: f64 = 0.25;
 
 /// Charge-motion model and port coefficients.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ChargeMotionConfig {
     /// `true`: this model gives the turbulence of the combustion. `false`: algebraic correlation
     /// `u′ = C_u S̄_p (ρ_u/ρ_IVC)^⅓`, blind to the ports.

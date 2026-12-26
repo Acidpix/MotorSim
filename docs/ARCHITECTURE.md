@@ -2109,6 +2109,17 @@ Non représentés : raies de la turbine, bruit de « scie » au-delà de Mach 1 
   par une volute.
 - Calcul en tâche de fond à basse priorité (environ 1 s par moteur), puis gardé dans le dossier `library` de la
   configuration ; un préréglage modifié est redessiné.
+- **Moteur survolé** (demande du 26/12/2026) : il brille, tourne sur lui-même et son vilebrequin entraîne bielles, pistons
+  et soupapes (levées de la configuration). Rendu en direct par la carte graphique (`live.rs`, `render3d::xray`) avec la
+  même recette que le dessin fixe : la première image est ce dessin, un test compare les deux. La géométrie est préparée en
+  arrière-plan une fois les dessins affichés, le moteur survolé d'abord, et gardée dans la limite de 400 Mo. Sans carte
+  graphique, il reste la lueur.
+- **Deux onglets** : moteurs fournis et « Mes moteurs ». Le moteur en cours s'enregistre avec tous ses réglages (conduits,
+  silencieux, cartes et corrections apprises compris) dans le dossier `presets` de la configuration, et reçoit sa miniature
+  comme les autres. Un nom déjà pris est signalé, une suppression est confirmée, un moteur fourni ne peut pas être effacé.
+- **Format enregistré** (`EngineConfig::to_saved`) : tous les champs en unités SI sous `[saved_engine]`, relus au bit près ;
+  le carburant est désigné par sa clé, avec son pouvoir calorifique et son hydrogène. **Un champ ajouté plus tard à la
+  configuration doit recevoir `#[serde(default)]`** : `tests/saved.rs` relit un moteur enregistré par la version 0.1.0.
 - **Préréglages ajoutés** : 2, 3 et 6 en ligne, V2 à 90°, V6 à 60°, flat-twin et flat-4, produits par
   `tools/gen_multicyl.py` avec le cylindre du 4 en ligne. Volant, démarreur, papillon et tubes communs : tailles typiques,
   à vérifier. Le script n'écrit que les moteurs nommés : le V8, le V12 et le V24 livrés sont antérieurs à l'injection du

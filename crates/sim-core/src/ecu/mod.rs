@@ -28,7 +28,7 @@ use std::f64::consts::TAU;
 const RPM: f64 = TAU / 60.0;
 
 /// Load axis of the maps.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LoadAxis {
     /// Intake manifold pressure, Pa.
     Pressure,
@@ -37,7 +37,7 @@ pub enum LoadAxis {
 }
 
 /// Lambda sensor type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LambdaSensor {
     /// Wideband: measures λ.
     Wideband,
@@ -46,7 +46,7 @@ pub enum LambdaSensor {
 }
 
 /// Settings and maps of the control unit.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EcuConfig {
     /// The maps drive the engine; otherwise the ideal control.
     pub enabled: bool,

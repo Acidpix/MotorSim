@@ -46,7 +46,7 @@ const MAX_DONOR_FRACTION: f64 = 0.2;
 const MAX_EQUALISE_FRACTION: f64 = 0.5;
 
 /// Absorbent fill between the perforate and the outer volume **[SE]**.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Absorbent {
     /// Flow resistivity σ, Pa·s/m² (Delany & Bazley range 1e3 to 5e4; 0 disables the fill).
     pub resistivity: f64,
@@ -55,7 +55,7 @@ pub struct Absorbent {
 }
 
 /// Perforated wall description.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Perforate {
     /// Porosity φ: open area over wall area (-), 0.02 to 0.30 for exhaust perforates (Munjal 2014).
     pub porosity: f64,

@@ -65,7 +65,7 @@ pub struct PistonMotion {
 }
 
 /// Slider-crank mechanism of one cylinder.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SliderCrank {
     /// Cylinder bore `B`.
     pub bore: Length,

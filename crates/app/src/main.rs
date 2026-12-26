@@ -20,6 +20,7 @@ mod input;
 mod iso;
 mod layout;
 mod library;
+mod live;
 mod load_pane;
 mod panels;
 mod panes;
@@ -270,7 +271,7 @@ impl App {
             silencer_site: None,
             history: VecDeque::new(),
             prefs: Prefs::load(),
-            library: library::Library::default(),
+            library: library::Library::new(),
             ctx: None,
             last_frame: Instant::now(),
             frame_ms: 0.0,
@@ -629,6 +630,7 @@ impl App {
                 }
                 self.cards(ui);
             });
+        self.library_dialogs(ctx);
         let ms = frame_start.elapsed().as_secs_f64() * 1e3;
         self.frame_ms += 0.1 * (ms - self.frame_ms);
         // Telemetry arrives at about 60 Hz: drawing faster (high-refresh screens) only takes CPU
@@ -642,7 +644,8 @@ impl App {
     /// workspace by its label, `MOTORSIM_SHOT_GROUP` the settings category, `MOTORSIM_SHOT_TAB=n` the
     /// tab shown by the cards (0 first), `MOTORSIM_SHOT_VIEW=3d`
     /// the 3D engine view, `MOTORSIM_SHOT_SET=id=value;…` parameters (SI) applied with a rebuild,
-    /// `MOTORSIM_SHOT_LIB=n` the display of the library (0 to 3), `MOTORSIM_SHOT_SIZE=1000x700` the window size.
+    /// `MOTORSIM_SHOT_LIB=n` the display of the library (0 to 3), `MOTORSIM_SHOT_HOVER=v2_4t_si.toml`
+    /// the engine under the pointer there, `MOTORSIM_SHOT_SIZE=1000x700` the window size.
     fn dev_shot(&mut self, ctx: &egui::Context) {
         let Ok(path) = std::env::var("MOTORSIM_SHOT") else { return };
         let frame = ctx.cumulative_frame_nr();
@@ -667,6 +670,7 @@ impl App {
             if let Some(v) = std::env::var("MOTORSIM_SHOT_LIB").ok().and_then(|v| v.parse::<usize>().ok()).and_then(|i| library::View::ALL.get(i).copied()) {
                 self.prefs.library.view = v;
             }
+            self.library.shot_hover = std::env::var("MOTORSIM_SHOT_HOVER").ok();
             if let Some((w, h)) = std::env::var("MOTORSIM_SHOT_SIZE").ok().and_then(|v| v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
             }
@@ -776,6 +780,10 @@ impl App {
                     if ui.button(tf!("{}  Ouvrir un préréglage…", "{}  Open a preset…", ic::FOLDER_OPEN)).clicked() {
                         ui.close();
                         self.open_preset();
+                    }
+                    if ui.button(tf!("{}  Enregistrer le moteur sous…", "{}  Save the engine as…", ic::FLOPPY_DISK)).clicked() {
+                        ui.close();
+                        self.ask_save();
                     }
                     if ui.button(tf!("{}  Réinitialiser le moteur (démarrage à froid)", "{}  Reset the engine (cold start)", ic::ARROWS_CLOCKWISE)).clicked() {
                         ui.close();

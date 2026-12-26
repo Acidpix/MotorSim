@@ -41,7 +41,7 @@ use crate::flow::face::{EndState, FaceFlux};
 use crate::thermo::mixture::GasModel;
 
 /// Centrifugal compressor geometry and characteristic parameters.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Compressor {
     /// Impeller tip (exducer) diameter D₂, m.
     pub tip_diameter: f64,
@@ -63,7 +63,7 @@ pub struct Compressor {
 }
 
 /// Radial turbine.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Turbine {
     /// Wheel tip diameter, m.
     pub tip_diameter: f64,
@@ -74,7 +74,7 @@ pub struct Turbine {
 }
 
 /// Turbocharger: compressor, turbine and shaft.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Turbocharger {
     /// Name used by the links.
     pub name: String,

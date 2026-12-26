@@ -26,6 +26,7 @@ pub mod realtime;
 pub mod route;
 pub mod scene;
 pub mod surfaces;
+pub mod xray;
 pub mod sdf;
 
 #[cfg(test)]

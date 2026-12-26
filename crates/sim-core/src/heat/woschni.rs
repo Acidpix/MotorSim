@@ -43,7 +43,7 @@ pub struct WoschniReference {
 
 /// Woschni heat transfer model. Default coefficients are those of Woschni (1967) as given by
 /// Heywood (1988) eq. 12.20 (units: m/(s·K) for `c2_combustion`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Woschni {
     /// C1 during gas exchange (-). Default 6.18 [Heywood 1988, eq. 12.20].
     pub c1_gas_exchange: f64,

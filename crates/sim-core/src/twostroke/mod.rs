@@ -9,7 +9,7 @@ use std::f64::consts::PI;
 use crate::kinematics::SliderCrank;
 
 /// Role of a port in the cylinder wall.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PortKind {
     /// Exhaust port: opened by the piston crown on its way down.
     Exhaust,
@@ -26,7 +26,7 @@ pub enum PortKind {
 /// (exhaust, transfer) are uncovered from their top edge when `x_p > open_at`; the skirt-controlled
 /// inlet port is uncovered from its bottom edge when `x_p < open_at`. The upsweep angle of transfer
 /// ports is folded into the effective width, as Blair does (§5.1.1).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Port {
     /// Role.
     pub kind: PortKind,
@@ -115,7 +115,7 @@ impl Port {
 
 /// Crankcase pump volume (architecture §11): `V_cc = V_cc,min + A_p (stroke − x_p)`, with
 /// `V_cc,min = V_d / (CCR − 1)` from the crankcase compression ratio CCR.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Crankcase {
     /// Volume at BDC (smallest), m³.
     pub v_min: f64,
@@ -149,7 +149,7 @@ impl Crankcase {
 /// (`max_lift_ratio · length`, Blair recommends 0.3), with inelastic impacts **[S]**. Flow area
 /// past the petal: tip gap times the open perimeter `y (W + L)` (the two sides open as triangles)
 /// **[S]**, in series with the reed port area.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Reed {
     /// Number of petals.
     pub petals: usize,
@@ -232,7 +232,7 @@ impl Reed {
 
 /// Scavenging model: composition of the gas leaving through the exhaust port during the scavenge
 /// process.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Scavenging {
     /// Perfect mixing (Hopkinson 1914; Blair 1990 §3.1.2): the exhaust takes the cylinder mixture.
     PerfectMixing,
@@ -280,7 +280,7 @@ impl Scavenging {
 /// Exhaust power valve: lowers the top edge of the exhaust port by `max_drop` (m) at low speed and
 /// retracts linearly between `from_speed` and `to_speed` (rad/s) **[S]** (schedule of an electronic
 /// controller; the valve dynamics are not modelled).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PowerValve {
     /// Drop of the effective port edge when closed, m.
     pub max_drop: f64,
@@ -299,7 +299,7 @@ impl PowerValve {
 }
 
 /// Two-stroke description of an engine.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TwoStroke {
     /// Ports in the cylinder wall.
     pub ports: Vec<Port>,

@@ -61,7 +61,7 @@ use crate::thermal::materials::Material;
 use crate::units::Dim;
 
 /// Friction model of a pipe.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum DuctFriction {
     /// No wall friction.
     Inviscid,
@@ -72,7 +72,7 @@ pub enum DuctFriction {
 }
 
 /// Gas-side wall heat transfer model of a pipe.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum DuctHeat {
     /// No heat transfer.
     Adiabatic,
@@ -85,7 +85,7 @@ pub enum DuctHeat {
 }
 
 /// One pipe of the duct system.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DuctPipe {
     /// Unique name.
     pub name: String,
@@ -118,7 +118,7 @@ pub struct DuctPipe {
 }
 
 /// One 0D volume (airbox, plenum, expansion chamber).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DuctVolume {
     /// Unique name.
     pub name: String,
@@ -131,7 +131,7 @@ pub struct DuctVolume {
 }
 
 /// A pipe end.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PortRef {
     /// Pipe index.
     pub pipe: usize,
@@ -140,7 +140,7 @@ pub struct PortRef {
 }
 
 /// A link of the duct graph.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum DuctLink {
     /// All the valves of a kind of one cylinder open onto this pipe end (siamese port **[S]**).
     Valves {
@@ -260,7 +260,7 @@ pub enum DuctLink {
 }
 
 /// Discharge of a blow-off valve (preset key `discharge` of a `valve` link).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Discharge {
     /// Vented to the atmosphere.
     #[default]
@@ -292,7 +292,7 @@ impl Discharge {
 }
 
 /// Where a valve actuator reads a pressure.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Sense {
     /// A pipe end (its frozen end pressure).
     Port(PortRef),
@@ -301,7 +301,7 @@ pub enum Sense {
 }
 
 /// What the outside of a perforated section opens onto.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum PerforateTarget {
     /// A 0D volume (expansion chamber, resonator cavity).
     Volume(usize),
@@ -310,7 +310,7 @@ pub enum PerforateTarget {
 }
 
 /// A perforated pipe section (silencer element, architecture §10, §23.2).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DuctPerforate {
     /// Perforated pipe.
     pub pipe: usize,
@@ -323,7 +323,7 @@ pub struct DuctPerforate {
 }
 
 /// A complete duct system (intake and exhaust in one graph).
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct DuctSystem {
     /// Pipes.
     pub pipes: Vec<DuctPipe>,

@@ -15,7 +15,7 @@ use crate::units::Dim;
 pub const G0: f64 = 9.806_65;
 
 /// How fuel reaches the cylinders.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FuelSystemKind {
     /// Fuel vapour already mixed at the intake mouth at the preset equivalence ratio **[S]**
     /// (milestones 1–5).
@@ -30,7 +30,7 @@ pub enum FuelSystemKind {
 
 /// Injector: a nozzle `ṁ = C_d A √(2 ρ_f Δp)` described by its static flow at a rated pressure
 /// difference, and an opening delay.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Injector {
     /// Static mass flow at `dp_rated`, kg/s.
     pub static_flow: f64,
@@ -96,7 +96,7 @@ impl Pulse {
 /// No published value of `x` and `tau` could be checked for this project; the default `x = 0`
 /// disables the film. Reported trends (shorter `tau`, smaller `x` with a warmer engine and a higher
 /// speed) are not modelled **[S]**.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WallFilm {
     /// Fraction of the delivered fuel that wets the walls, 0..1.
     pub x: f64,
@@ -170,7 +170,7 @@ pub fn jet_flow_step(m: f64, cd: f64, a: f64, length: f64, rho_f: f64, dp: f64, 
 /// plate; both fed from a float bowl vented to the carburettor inlet; accelerator pump. Air bleeds
 /// (fuel only in the passages), emulsion tube, power valve and choke are not modelled **[S]**; the
 /// progression holes see the pressure of the idle discharge cell **[S]**.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Carburettor {
     /// Pipe end at the venturi throat (the main jet discharges into its end cell).
     pub venturi: PortRef,
@@ -200,7 +200,7 @@ pub struct Carburettor {
 
 /// Diesel quantity control (architecture §12): the pedal sets the injected quantity, limited by the
 /// smoke limit and cut by the governor above rated speed; an idle governor holds the idle speed.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct QuantityControl {
     /// Full-load quantity per cylinder and cycle, kg.
     pub full_load: f64,
@@ -234,7 +234,7 @@ impl QuantityControl {
 }
 
 /// Fuel system of an engine.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FuelSystem {
     /// Delivery type.
     pub kind: FuelSystemKind,

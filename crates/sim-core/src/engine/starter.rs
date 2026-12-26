@@ -17,7 +17,7 @@
 //! scale with it (`ω_free ∝ U₀`, `T_stall ∝ U₀`).
 
 /// Starter motor and battery, parameters referred to the crankshaft.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Starter {
     /// No-load cranking speed at the crankshaft with the nominal battery voltage, rad/s.
     pub free_speed: f64,
@@ -85,7 +85,7 @@ impl Starter {
 /// stroke while the engine turns slowly, so that the starter can pass the compression of a large
 /// single-cylinder engine **[S]** (lift profile: flat top with sinusoidal ramps over the first and last
 /// fifth of the window).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Decompressor {
     /// Enabled.
     pub enabled: bool,

@@ -33,7 +33,7 @@ const RHO_REF: f64 = 101_325.0 / (287.05 * 293.15);
 const T_REF: f64 = 293.15;
 
 /// Air filter element.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AirFilter {
     /// Face area of the element, m².
     pub area: f64,

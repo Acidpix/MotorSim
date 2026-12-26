@@ -90,7 +90,7 @@ pub struct WallValveSpec {
 
 /// Engine-driven fan and shroud of an air-cooled engine (e.g. a flat-four): the air speed over the
 /// fins is proportional to the engine speed [S].
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Blower {
     /// Air speed over the fins at the reference engine speed, m/s.
     pub air_speed_at_ref: f64,
@@ -102,7 +102,7 @@ pub struct Blower {
 ///
 /// Fins are approximated as straight plates (rectangular on the head, annular on the barrel) with an
 /// adiabatic tip [S]; see [`crate::thermal::air_cooling`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AirCooling {
     /// Number of fins on the head of one cylinder.
     pub fin_count_head: usize,
@@ -144,7 +144,7 @@ impl AirCooling {
 }
 
 /// How the engine is cooled.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Cooling {
     /// Liquid cooling with coolant jackets, a thermostat and a radiator.
     Liquid,
@@ -156,7 +156,7 @@ pub enum Cooling {
 ///
 /// The fan switches on when the coolant reaches `on_temperature` and off when it falls to
 /// `off_temperature`; while on, the radiator sees at least `air_speed`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ElectricFan {
     /// Switch-on coolant temperature, K.
     pub on_temperature: f64,

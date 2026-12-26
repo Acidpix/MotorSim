@@ -10,7 +10,7 @@
 //!   (Tennekes and Lumley 1972), `Re_T = u′ l_T / ν`.
 
 /// Algebraic turbulence model parameters [SE].
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TurbulenceModel {
     /// Rapid-distortion coefficient `C_u` on the mean piston speed (dimensionless).
     /// Default 0.5: gives `u′ ≈ 0.5 S̄_p` at TDC, as measured without swirl: 0.45 to 0.6 from low to high speed

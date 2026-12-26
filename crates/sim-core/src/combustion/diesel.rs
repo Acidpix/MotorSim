@@ -38,7 +38,7 @@ pub fn hardenberg_hase_delay(p: f64, t: f64, sp: f64, rpm: f64, cetane: f64) -> 
 }
 
 /// Parameters of the compression-ignition combustion model.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DieselModel {
     /// Fuel cetane number.
     pub cetane: f64,

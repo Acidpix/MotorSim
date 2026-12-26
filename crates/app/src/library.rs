@@ -17,6 +17,7 @@ use sim_core::{t, tf};
 use crate::App;
 use crate::blueprint;
 use crate::iso;
+use crate::live::Live;
 use crate::theme::{BUTTON_RADIUS, accent, accent2, bad, bg, card, good, line, mix, muted, raised, soft, strong, text, warn};
 use crate::ui_kit::{icon_button, text_button};
 
@@ -251,6 +252,8 @@ pub struct Entry {
     pub path: String,
     /// The same file, in the form used to compare paths.
     id: PathBuf,
+    /// Saved by the user, or opened from elsewhere; otherwise shipped with the program.
+    mine: bool,
     /// The engine, or why it cannot be read.
     pub cfg: Result<EngineConfig, String>,
 }
@@ -261,9 +264,37 @@ type Drawn = (PathBuf, Option<iso::Drawing>);
 /// Textures of the drawings: one per size of [`iso::SIZES`], none if the drawing failed.
 type Drawings = HashMap<PathBuf, Option<Vec<egui::TextureHandle>>>;
 
+/// Pages of the library.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    /// Engines shipped with the program.
+    #[default]
+    Shipped,
+    /// Engines saved by the user, or opened from another folder.
+    Mine,
+}
+
+/// Question asked over the interface.
+enum Dialog {
+    /// Name of the engine to save, why it could not be, and whether the field still has to take the focus.
+    Save { name: String, error: Option<String>, fresh: bool },
+    /// Delete this file of the user?
+    Delete(PathBuf),
+}
+
 /// State of the library page.
 #[derive(Default)]
 pub struct Library {
+    tab: Tab,
+    dialog: Option<Dialog>,
+    /// Folder of the engines saved by the user.
+    user_dir: Option<PathBuf>,
+    /// Engines in motion under the pointer (none without a graphics card).
+    live: Option<Live>,
+    /// The engines are being prepared for it.
+    warm: bool,
+    /// File shown as if it were under the pointer (screenshots).
+    pub shot_hover: Option<String>,
     entries: Vec<Entry>,
     loaded: bool,
     loading: Option<Receiver<Vec<Entry>>>,
@@ -289,24 +320,52 @@ fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn read(dir: &Path) -> Vec<Entry> {
+fn read(dir: &Path, mine: bool) -> Vec<Entry> {
     let files = std::fs::read_dir(dir).into_iter().flatten().filter_map(|e| Some(e.ok()?.path()));
     files
         .filter(|p| p.extension().is_some_and(|x| x == "toml"))
         .map(|p| {
             let path = p.to_string_lossy().into_owned();
-            Entry { cfg: crate::host::load_config(&path), id: canonical(&p), path }
+            Entry { cfg: crate::host::load_config(&path), id: canonical(&p), path, mine }
         })
         .collect()
 }
 
+/// File name for an engine called `name`: its letters and digits, the rest as `_`.
+fn file_for(name: &str) -> Option<String> {
+    let words: Vec<String> = name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect();
+    (!words.is_empty()).then(|| format!("{}.toml", words.join("_")))
+}
+
+/// Writes a file completely or not at all.
+fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let part = path.with_extension("part");
+    std::fs::write(&part, text)?;
+    std::fs::rename(&part, path)
+}
+
 impl Library {
-    /// Reads the presets folder in the background.
+    pub fn new() -> Self {
+        // Tests leave the engines of the user alone.
+        let user_dir = crate::layout::config_dir().filter(|_| !cfg!(test)).map(|d| d.join("presets"));
+        Library { user_dir, ..Self::default() }
+    }
+
+    fn read_all(user_dir: Option<&Path>) -> Vec<Entry> {
+        let mut v = read(&crate::host::presets_dir(), false);
+        v.extend(user_dir.into_iter().flat_map(|d| read(d, true)));
+        v
+    }
+
+    /// Reads the presets folders in the background.
     fn refresh(&mut self, ctx: &egui::Context) {
         let (tx, rx) = channel();
-        let ctx = ctx.clone();
+        let (ctx, dir) = (ctx.clone(), self.user_dir.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(read(&crate::host::presets_dir()));
+            let _ = tx.send(Self::read_all(dir.as_deref()));
             ctx.request_repaint();
         });
         self.loading = Some(rx);
@@ -320,6 +379,10 @@ impl Library {
             Some(Ok(v)) => {
                 (self.entries, self.loaded, self.loading) = (v, true, None);
                 self.drawings.clear();
+                if let Some(l) = &mut self.live {
+                    self.entries.iter().for_each(|e| l.forget(&e.id));
+                }
+                self.warm = false;
                 self.add_current();
                 self.draw_missing(ctx);
             }
@@ -337,13 +400,23 @@ impl Library {
             });
             self.drawings.insert(id, textures);
         }
+        let frame = ctx.cumulative_frame_nr();
+        let Some(live) = &mut self.live else { return };
+        live.poll(frame);
+        // Once the still drawings are there, everything gets ready to move, the simplest first.
+        if !self.warm && self.loaded && self.entries.iter().all(|e| e.cfg.is_err() || self.drawings.contains_key(&e.id)) {
+            self.warm = true;
+            let mut all: Vec<(&Entry, &EngineConfig)> = self.entries.iter().filter_map(|e| Some((e, e.cfg.as_ref().ok()?))).collect();
+            all.sort_by_key(|(_, c)| c.cylinders.len());
+            all.into_iter().for_each(|(e, c)| live.prepare(&e.id, c, false));
+        }
     }
 
     /// A preset opened from another folder joins the list.
     fn add_current(&mut self) {
         let Some(id) = self.current.clone().filter(|c| !self.entries.iter().any(|e| e.id == *c)) else { return };
         let path = self.current_path.clone();
-        self.entries.push(Entry { cfg: crate::host::load_config(&path), id, path });
+        self.entries.push(Entry { cfg: crate::host::load_config(&path), id, path, mine: true });
     }
 
     /// Draws the engines that have no drawing yet, on a few threads: the simulation keeps the others.
@@ -361,7 +434,7 @@ impl Library {
         for _ in 0..(std::thread::available_parallelism().map_or(4, |n| n.get()) / 4).clamp(1, 4) {
             let (todo, tx, ctx) = (todo.clone(), tx.clone(), ctx.clone());
             std::thread::spawn(move || {
-                iso::lower_priority();
+                iso::set_priority(true);
                 let next = || todo.lock().ok()?.pop();
                 while let Some((id, cfg)) = next() {
                     // An engine that cannot be drawn must not take the others with it.
@@ -378,13 +451,15 @@ impl Library {
     /// Reads the presets folder at once.
     #[cfg(test)]
     pub fn load(&mut self) {
-        (self.entries, self.loaded) = (read(&crate::host::presets_dir()), true);
+        (self.entries, self.loaded) = (Self::read_all(self.user_dir.as_deref()), true);
     }
 
     /// The running engine now comes from this file.
     pub fn opened(&mut self, path: &str, ctx: Option<&egui::Context>) {
         self.current = Some(canonical(Path::new(path)));
         self.current_path = path.into();
+        let shipped = self.current.as_deref().and_then(Path::parent) == Some(&canonical(&crate::host::presets_dir()));
+        self.tab = if shipped { Tab::Shipped } else { Tab::Mine };
         (self.selected, self.error) = (self.current.clone(), None);
         if self.loaded {
             let n = self.entries.len();
@@ -393,6 +468,34 @@ impl Library {
                 self.draw_missing(ctx);
             }
         }
+    }
+
+    /// Takes a file just written, as the origin of the running engine.
+    fn saved(&mut self, path: &Path, ctx: &egui::Context) {
+        let id = canonical(path);
+        self.entries.retain(|e| e.id != id);
+        self.drawings.remove(&id);
+        if let Some(l) = &mut self.live {
+            l.forget(&id);
+        }
+        self.warm = false;
+        self.opened(&path.to_string_lossy(), Some(ctx));
+    }
+
+    /// Deletes a file of the user.
+    fn delete(&mut self, id: &Path) -> Result<(), String> {
+        let Some(k) = self.entries.iter().position(|e| e.id == id && e.mine) else { return Ok(()) };
+        std::fs::remove_file(&self.entries[k].path).map_err(|e| e.to_string())?;
+        self.entries.remove(k);
+        self.drawings.remove(id);
+        iso::forget(id);
+        if let Some(l) = &mut self.live {
+            l.forget(id);
+        }
+        // The engine goes on running, without a file.
+        self.current = self.current.take().filter(|c| c != id);
+        self.selected = None;
+        Ok(())
     }
 
     /// The file could not be loaded.
@@ -404,6 +507,9 @@ impl Library {
     fn shown(&self, prefs: &LibraryPrefs, favourites: &[String]) -> Vec<usize> {
         let words: Vec<String> = self.search.to_lowercase().split_whitespace().map(str::to_owned).collect();
         let keep = |e: &Entry| {
+            if e.mine != (self.tab == Tab::Mine) {
+                return false;
+            }
             // An unreadable file has no properties: only an empty filter shows it.
             let kept = (!self.filter.favourites || favourites.contains(&e.path)) && match &e.cfg {
                 Ok(c) => self.filter.passes(c, None),
@@ -544,8 +650,43 @@ fn badge(p: &Painter, at: Pos2) -> f32 {
     r.width()
 }
 
+/// What the drawings are made with.
+struct Art<'a> {
+    drawings: &'a Drawings,
+    live: Option<&'a mut Live>,
+    /// The engine is under the pointer: it glows and turns.
+    hovered: bool,
+    /// In the preview, not in the list.
+    preview: bool,
+}
+
+/// Light around an engine under the pointer, `glow` from 0 to 1: a halo on the paper, and the outline of the
+/// picture spread around it.
+fn halo(p: &Painter, texture: egui::TextureId, r: Rect, glow: f32) {
+    // Ink spread on light paper soon looks like a smudge.
+    let glow = glow * if blueprint::paper().intensity() < 0.5 { 0.75 } else { 0.35 };
+    let (c, radius) = (r.center(), 0.62 * r.height());
+    let mut disc = egui::Mesh::default();
+    disc.colored_vertex(c, accent().gamma_multiply(0.30 * glow));
+    const N: u32 = 40;
+    for k in 0..N {
+        let d = egui::Vec2::angled(k as f32 / N as f32 * std::f32::consts::TAU);
+        disc.colored_vertex(c + vec2(d.x * radius * 1.35, d.y * radius), Color32::TRANSPARENT);
+        disc.add_triangle(0, 1 + k, 1 + (k + 1) % N);
+    }
+    p.add(disc);
+    let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+    let spread = (0.012 * r.height()).max(1.0);
+    for (ring, alpha) in [(1.0, 0.16), (2.4, 0.08)] {
+        for k in 0..8 {
+            let d = egui::Vec2::angled(k as f32 / 8.0 * std::f32::consts::TAU) * spread * ring;
+            p.image(texture, r.translate(d), uv, accent().gamma_multiply(alpha * glow));
+        }
+    }
+}
+
 /// Isometric drawing of an engine on blueprint paper, squared for a large one.
-fn picture(p: &Painter, r: Rect, e: &Entry, drawings: &Drawings, squared: bool) {
+fn picture(p: &Painter, r: Rect, e: &Entry, art: &mut Art, squared: bool) {
     let Ok(cfg) = &e.cfg else {
         p.rect_filled(r, 4.0, raised());
         p.text(r.center(), Align2::CENTER_CENTER, ic::WARNING, FontId::proportional((0.4 * r.height()).min(34.0)), bad());
@@ -557,7 +698,7 @@ fn picture(p: &Painter, r: Rect, e: &Entry, drawings: &Drawings, squared: bool) 
     } else {
         p.rect_filled(r, 4.0, blueprint::paper());
     }
-    match drawings.get(&e.id) {
+    match art.drawings.get(&e.id) {
         Some(Some(sizes)) => {
             let room = r.shrink(if squared { 11.0 } else { 3.0 });
             let [w, h] = iso::SIZES[0].0.map(|v| v as f32);
@@ -565,7 +706,17 @@ fn picture(p: &Painter, r: Rect, e: &Entry, drawings: &Drawings, squared: bool) 
             // The smallest size with a texel per pixel.
             let px = size.x * p.pixels_per_point();
             let best = iso::SIZES.iter().position(|s| s.0[0] as f32 >= 0.85 * px).unwrap_or(iso::SIZES.len() - 1);
-            p.image(sizes[best].id(), Rect::from_center_size(room.center(), size), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), blueprint::ink());
+            let at = Rect::from_center_size(room.center(), size);
+            let pixels = [size.x, size.y].map(|v| (v * p.pixels_per_point()).round().clamp(1.0, 1600.0) as u32);
+            let moving = art.live.as_mut().and_then(|l| l.show(p.ctx(), &e.id, cfg, art.preview, art.hovered, pixels));
+            let texture = moving.unwrap_or(sizes[best].id());
+            let glow = p.ctx().animate_bool_with_time(egui::Id::unique(("library_glow", &e.id, art.preview)), art.hovered, 0.25);
+            if glow > 0.0 {
+                halo(p, texture, at, glow);
+            }
+            // On dark paper the lines light up, on light paper they take the accent.
+            let lit = if blueprint::paper().intensity() < 0.5 { Color32::WHITE } else { accent() };
+            p.image(texture, at, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), mix(blueprint::ink(), lit, 0.45 * glow));
         }
         // No drawing: the paper stays blank under a sign, faint while it is being made.
         found => {
@@ -597,6 +748,8 @@ fn details(name: &str) -> &str {
 /// Title and second line of an entry.
 fn names(e: &Entry) -> (String, String) {
     match &e.cfg {
+        // The user knows an engine by the name they gave it.
+        Ok(c) if e.mine => (c.name.clone(), title(c)),
         Ok(c) => (title(c), details(&c.name).to_string()),
         Err(m) => (file_name(&e.path), m.clone()),
     }
@@ -612,7 +765,9 @@ struct Actions {
 
 impl App {
     pub(crate) fn pane_library(&mut self, ui: &mut egui::Ui) {
+        self.start_live(ui.ctx());
         self.library.poll(ui.ctx());
+        self.library_tabs(ui);
         self.library_toolbar(ui);
         ui.add_space(4.0);
         if !self.library.loaded {
@@ -625,7 +780,20 @@ impl App {
         let shown = self.library.shown(&self.prefs.library, &self.prefs.favorites);
         if shown.is_empty() {
             ui.add_space(30.0);
-            ui.vertical_centered(|ui| ui.label(RichText::new(t!("Aucun moteur ne correspond.", "No engine matches.")).color(muted())));
+            let none = self.library.tab == Tab::Mine && !self.library.entries.iter().any(|e| e.mine);
+            ui.vertical_centered(|ui| {
+                if !none {
+                    ui.label(RichText::new(t!("Aucun moteur ne correspond.", "No engine matches.")).color(muted()));
+                    return;
+                }
+                ui.label(RichText::new(ic::FLOPPY_DISK).size(36.0).color(muted()));
+                ui.label(RichText::new(t!("Vos moteurs apparaîtront ici.", "Your engines will appear here.")).font(strong(15.0)));
+                ui.label(RichText::new(t!("Réglez un moteur, puis enregistrez-le : il garde tous ses réglages, conduits et cartes compris.", "Set up an engine, then save it: it keeps all its settings, ducts and maps included.")).color(muted()));
+                ui.add_space(6.0);
+                if ui.button(tf!("{}  Enregistrer le moteur en cours…", "{}  Save the running engine…", ic::FLOPPY_DISK)).clicked() {
+                    self.ask_save();
+                }
+            });
             return;
         }
         let view = self.prefs.library.view;
@@ -646,6 +814,133 @@ impl App {
             let path = self.library.entries[i].path.clone();
             self.open_preset_path(&path);
         }
+    }
+
+    /// Starts the live drawings, with the graphics card of the interface.
+    fn start_live(&mut self, ctx: &egui::Context) {
+        if let (None, Some(rs)) = (&self.library.live, &self.gpu) {
+            let gpu = self.render_gpu.clone().unwrap_or_else(|| render3d::Gpu::shared(rs.device.clone(), rs.queue.clone(), rs.adapter.get_info().name));
+            self.library.live = Some(Live::new(rs.clone(), gpu, ctx));
+        }
+    }
+
+    /// Asks for the name under which to save the running engine.
+    pub(crate) fn ask_save(&mut self) {
+        let mine = self.library.entries.iter().any(|e| e.mine && Some(&e.id) == self.library.current.as_ref());
+        let name = if mine { self.cfg.name.clone() } else { tf!("{} perso", "My {}", title(&self.cfg)) };
+        self.library.dialog = Some(Dialog::Save { name, error: None, fresh: true });
+    }
+
+    /// Writes the running engine, as it is now, to `path`.
+    fn save_engine(&mut self, name: &str, path: &Path, ctx: &egui::Context) -> Result<(), String> {
+        self.sync_learned();
+        let cfg = EngineConfig { name: name.into(), ..self.cfg.clone() };
+        let text = cfg.to_saved().map_err(|e| e.to_string())?;
+        // What cannot be read back is not worth keeping.
+        EngineConfig::from_toml(&text).map_err(|e| e.to_string())?;
+        write_whole(path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+        self.cfg.name = name.into();
+        self.library.saved(path, ctx);
+        Ok(())
+    }
+
+    /// Questions of the library, over any page.
+    pub(crate) fn library_dialogs(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = self.library.dialog.take() else { return };
+        let (mut keep, mut done) = (true, false);
+        match dialog {
+            Dialog::Save { mut name, mut error, mut fresh } => {
+                let modal = egui::Modal::new(egui::Id::unique("library_save")).show(ctx, |ui| {
+                    ui.set_width(380.0);
+                    ui.label(RichText::new(t!("Enregistrer le moteur", "Save the engine")).font(strong(17.0)));
+                    ui.add_space(4.0);
+                    let field = ui.add(egui::TextEdit::singleline(&mut name).char_limit(80).hint_text(t!("nom du moteur", "name of the engine")).desired_width(f32::INFINITY));
+                    if std::mem::take(&mut fresh) {
+                        field.request_focus();
+                    }
+                    let path = file_for(&name).and_then(|f| Some(self.library.user_dir.as_ref()?.join(f)));
+                    let taken = path.as_ref().is_some_and(|p| p.exists());
+                    let note = if taken { t!("Un moteur porte déjà ce nom : il sera remplacé.", "An engine already has this name: it will be replaced.") } else { t!("Tous les réglages sont gardés, conduits et cartes compris.", "All the settings are kept, ducts and maps included.") };
+                    ui.label(RichText::new(note).size(12.5).color(if taken { warn() } else { muted() }));
+                    if let Some(e) = &error {
+                        ui.colored_label(bad(), e);
+                    }
+                    ui.add_space(8.0);
+                    let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    ui.horizontal(|ui| {
+                        let label = if taken { t!("Remplacer", "Replace") } else { t!("Enregistrer", "Save") };
+                        let b = egui::Button::new(RichText::new(label).font(strong(14.0)).color(bg())).fill(if taken { warn() } else { accent() });
+                        // Enter does not replace an engine.
+                        let ok = ui.add_enabled(path.is_some(), b).clicked() || entered && !taken;
+                        if ui.button(t!("Annuler", "Cancel")).clicked() {
+                            keep = false;
+                        }
+                        if let Some(p) = path.filter(|_| ok) {
+                            match self.save_engine(name.trim(), &p, ctx) {
+                                Ok(()) => done = true,
+                                Err(e) => error = Some(e),
+                            }
+                        }
+                    });
+                });
+                if keep && !done && !modal.should_close() {
+                    self.library.dialog = Some(Dialog::Save { name, error, fresh });
+                }
+            }
+            Dialog::Delete(id) => {
+                let Some(e) = self.library.entries.iter().find(|e| e.id == id) else { return };
+                let (name, path) = (names(e).0, e.path.clone());
+                let modal = egui::Modal::new(egui::Id::unique("library_delete")).show(ctx, |ui| {
+                    ui.set_width(380.0);
+                    ui.label(RichText::new(tf!("Supprimer « {name} » ?", "Delete “{name}”?")).font(strong(17.0)));
+                    ui.label(RichText::new(t!("Le fichier est effacé définitivement.", "The file is deleted for good.")).color(muted()));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.add(egui::Button::new(RichText::new(t!("Supprimer", "Delete")).font(strong(14.0)).color(bg())).fill(bad())).clicked() {
+                            done = true;
+                        }
+                        if ui.button(t!("Annuler", "Cancel")).clicked() {
+                            keep = false;
+                        }
+                    });
+                });
+                if done {
+                    match self.library.delete(&id) {
+                        Ok(()) if self.prefs.favorites.contains(&path) => self.toggle_favourite(path),
+                        Ok(()) => {}
+                        Err(e) => self.library.error = Some(e),
+                    }
+                } else if keep && !modal.should_close() {
+                    self.library.dialog = Some(Dialog::Delete(id));
+                }
+            }
+        }
+    }
+
+    /// Shipped engines, and those of the user.
+    fn library_tabs(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            for (tab, icon, name) in [(Tab::Shipped, ic::BOOKS, t!("Moteurs fournis", "Shipped engines")), (Tab::Mine, ic::USER, t!("Mes moteurs", "My engines"))] {
+                let n = self.library.entries.iter().filter(|e| e.mine == (tab == Tab::Mine)).count();
+                let on = self.library.tab == tab;
+                let g = ui.painter().layout_no_wrap(format!("{icon}  {name}  ({n})"), strong(14.5), Color32::WHITE);
+                let (r, resp) = ui.allocate_exact_size(g.size() + vec2(22.0, 14.0), Sense::click());
+                let col = if on { accent() } else if resp.hovered() { text() } else { soft() };
+                ui.painter().galley_with_override_text_color(r.center() - g.size() / 2.0, g, col);
+                if on {
+                    ui.painter().rect_filled(Rect::from_min_max(pos2(r.min.x + 4.0, r.max.y - 3.0), pos2(r.max.x - 4.0, r.max.y)), 1.5, accent());
+                }
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.library.tab = tab;
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button(tf!("{}  Enregistrer le moteur en cours…", "{}  Save the running engine…", ic::FLOPPY_DISK)).clicked() {
+                    self.ask_save();
+                }
+            });
+        });
+        ui.separator();
     }
 
     fn toggle_favourite(&mut self, path: String) {
@@ -696,7 +991,8 @@ impl App {
     /// would show.
     fn library_filters(&mut self, ui: &mut egui::Ui) {
         let shown = self.library.shown(&self.prefs.library, &self.prefs.favorites).len();
-        let Library { entries, filter, search, .. } = &mut self.library;
+        let Library { entries, filter, search, tab, .. } = &mut self.library;
+        let entries: Vec<&Entry> = entries.iter().filter(|e| e.mine == (*tab == Tab::Mine)).collect();
         let count = |filter: &Filter, f: Facet, v: usize| entries.iter().filter_map(|e| e.cfg.as_ref().ok()).filter(|c| f.value(c) == v && filter.passes(c, Some(f))).count();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -827,8 +1123,15 @@ impl App {
             if resp.double_clicked() {
                 act.open = Some(i);
             }
-            let state = State { selected: at == Some(k), current: self.library.current.as_ref() == Some(&e.id), hovered: resp.hovered(), odd: k % 2 == 1 };
-            let star = item(&ui.painter_at(r.expand(1.0)), r, e, &self.library.drawings, view, &state);
+            // Over the star too.
+            let hovered = ui.rect_contains_pointer(r) || self.library.shot_hover.as_ref().is_some_and(|f| *f == file_name(&e.path));
+            #[cfg(test)]
+            if hovered {
+                ui.data_mut(|d| d.insert_temp(egui::Id::unique("library_hovered"), file_name(&e.path)));
+            }
+            let state = State { selected: at == Some(k), current: self.library.current.as_ref() == Some(&e.id), hovered, odd: k % 2 == 1 };
+            let mut art = Art { drawings: &self.library.drawings, live: self.library.live.as_mut(), hovered, preview: false };
+            let star = item(&ui.painter_at(r.expand(1.0)), r, e, &mut art, view, &state);
             let favourite = self.prefs.favorites.contains(&e.path);
             if let Some(c) = star {
                 let hit = ui.interact(Rect::from_center_size(c, vec2(26.0, 26.0)), ui.scope_id().with(("library_star", &e.path)), Sense::CLICK);
@@ -847,12 +1150,21 @@ impl App {
                 p.text(c, Align2::CENTER_CENTER, ic::STAR, FontId::proportional(16.0), col);
                 hit.on_hover_text(if favourite { t!("Retirer des favoris", "Remove from the favourites") } else { t!("Ajouter aux favoris", "Add to the favourites") });
             }
-            resp.on_hover_text(e.cfg.as_ref().map_or_else(|m| m, |c| &c.name));
+            // Under the drawing only, not over the engine that turns.
+            let caption = match view {
+                View::Tiles => r.max.y - 78.0,
+                View::SmallTiles => r.max.y - 38.0,
+                _ => r.min.y,
+            };
+            if ui.input(|i| i.pointer.hover_pos()).is_some_and(|q| q.y > caption) {
+                resp.on_hover_text(e.cfg.as_ref().map_or_else(|m| m, |c| &c.name));
+            }
         }
     }
 
     /// Selected engine: large drawing, figures, and the button that loads it.
     pub(crate) fn pane_library_preview(&mut self, ui: &mut egui::Ui) {
+        self.start_live(ui.ctx());
         self.library.poll(ui.ctx());
         let id = self.library.selected.clone().or_else(|| self.library.current.clone());
         let entry = self.library.entries.iter().find(|e| Some(&e.id) == id.as_ref());
@@ -862,6 +1174,9 @@ impl App {
             Some(Entry { cfg: Err(e), path, .. }) => {
                 ui.label(RichText::new(format!("{}  {}", ic::WARNING, file_name(path))).font(strong(16.0)).color(bad()));
                 ui.label(e);
+                if entry.is_some_and(|e| e.mine) && ui.button(tf!("{}  Supprimer…", "{}  Delete…", ic::TRASH)).clicked() {
+                    self.library.dialog = id.map(Dialog::Delete);
+                }
                 return;
             }
             Some(Entry { cfg: Ok(c), .. }) if !is_current => c,
@@ -870,13 +1185,16 @@ impl App {
         let w = ui.available_width();
         let (r, _) = ui.allocate_exact_size(vec2(w, (0.66 * w).clamp(120.0, 380.0)), Sense::hover());
         if let Some(e) = entry {
-            picture(ui.painter(), r, e, &self.library.drawings, true);
+            let hovered = ui.rect_contains_pointer(r) || self.library.shot_hover.is_some();
+            picture(ui.painter(), r, e, &mut Art { drawings: &self.library.drawings, live: self.library.live.as_mut(), hovered, preview: true }, true);
             crate::layout::round_corners(ui.painter(), r, 8.0);
         }
         ui.add_space(6.0);
-        ui.label(RichText::new(title(cfg)).font(strong(20.0)).color(text()));
-        ui.add(egui::Label::new(RichText::new(&cfg.name).color(soft())).wrap());
-        let (mut open, mut favourite) = (false, false);
+        let mine = entry.is_some_and(|e| e.mine);
+        let (first, second) = if mine { (cfg.name.clone(), title(cfg)) } else { (title(cfg), cfg.name.clone()) };
+        ui.add(egui::Label::new(RichText::new(first).font(strong(20.0)).color(text())).wrap());
+        ui.add(egui::Label::new(RichText::new(second).color(soft())).wrap());
+        let (mut open, mut favourite, mut save, mut save_as, mut delete) = (false, false, false, false, false);
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             if let Some(e) = entry {
@@ -887,6 +1205,11 @@ impl App {
                 let on = self.prefs.favorites.contains(&e.path);
                 favourite = icon_button(ui, ic::STAR, t!("Favori", "Favourite"), on).clicked();
             }
+            if is_current {
+                save = mine && icon_button(ui, ic::FLOPPY_DISK, t!("Enregistrer les réglages actuels dans ce moteur", "Save the present settings in this engine"), false).clicked();
+                save_as = icon_button(ui, ic::FLOPPY_DISK_BACK, t!("Enregistrer sous un autre nom…", "Save under another name…"), false).clicked();
+            }
+            delete = mine && icon_button(ui, ic::TRASH, t!("Supprimer ce moteur…", "Delete this engine…"), false).clicked();
             if is_current {
                 let (r, _) = ui.allocate_exact_size(vec2(74.0, 32.0), Sense::hover());
                 badge(ui.painter(), r.left_center());
@@ -902,6 +1225,15 @@ impl App {
             self.toggle_favourite(path);
         } else if open {
             self.open_preset_path(&path);
+        } else if save {
+            let name = self.cfg.name.clone();
+            if let Err(e) = self.save_engine(&name, Path::new(&path), ui.ctx()) {
+                self.library.failed(e);
+            }
+        } else if save_as {
+            self.ask_save();
+        } else if delete {
+            self.library.dialog = id.map(Dialog::Delete);
         }
     }
 }
@@ -928,7 +1260,7 @@ struct State {
 }
 
 /// Draws an entry and returns the place of its star.
-fn item(p: &Painter, r: Rect, e: &Entry, drawings: &Drawings, view: View, st: &State) -> Option<Pos2> {
+fn item(p: &Painter, r: Rect, e: &Entry, art: &mut Art, view: View, st: &State) -> Option<Pos2> {
     let (title, name) = names(e);
     let edge = if st.selected { Stroke::new(2.0_f32, accent()) } else { Stroke::new(1.0_f32, if st.hovered { mix(line(), accent(), 0.6) } else { line() }) };
     let fill = if st.selected { mix(card(), accent(), 0.12) } else if st.hovered { mix(card(), raised(), 0.6) } else { card() };
@@ -937,7 +1269,7 @@ fn item(p: &Painter, r: Rect, e: &Entry, drawings: &Drawings, view: View, st: &S
         View::Tiles => {
             p.rect(r, 9.0, fill, edge, StrokeKind::Inside);
             let pic = Rect::from_min_max(r.min + vec2(6.0, 6.0), pos2(r.max.x - 6.0, r.max.y - 78.0));
-            picture(p, pic, e, drawings, true);
+            picture(p, pic, e, art, true);
             if st.current {
                 badge(p, pic.min + vec2(10.0, 18.0));
             }
@@ -954,7 +1286,7 @@ fn item(p: &Painter, r: Rect, e: &Entry, drawings: &Drawings, view: View, st: &S
         View::SmallTiles => {
             p.rect(r, 8.0, fill, edge, StrokeKind::Inside);
             let pic = Rect::from_min_max(r.min + vec2(5.0, 5.0), pos2(r.max.x - 5.0, r.max.y - 38.0));
-            picture(p, pic, e, drawings, false);
+            picture(p, pic, e, art, false);
             if st.current {
                 p.circle(pic.min + vec2(9.0, 9.0), 4.5, good(), Stroke::new(1.5_f32, bg()));
             }
@@ -971,7 +1303,7 @@ fn item(p: &Painter, r: Rect, e: &Entry, drawings: &Drawings, view: View, st: &S
         View::List => {
             p.rect(r, 8.0, fill, edge, StrokeKind::Inside);
             let pic = Rect::from_min_size(r.min + vec2(5.0, 5.0), vec2(96.0, r.height() - 10.0));
-            picture(p, pic, e, drawings, false);
+            picture(p, pic, e, art, false);
             let star = pos2(r.max.x - 20.0, r.center().y);
             let mut right = star.x - 20.0;
             if let Some(c) = c {
@@ -1050,7 +1382,8 @@ mod tests {
 
     fn click(ctx: &egui::Context, app: &mut App, t: f64, name: &str) {
         let r: Rect = ctx.data(|d| d.get_temp(egui::Id::unique(("library_item", name.to_string())))).unwrap_or_else(|| panic!("{name} is not on screen"));
-        let q = r.center();
+        // The lower part may be cut by the end of the page.
+        let q = r.min + vec2(40.0, 40.0);
         frame(ctx, app, t, vec![egui::Event::PointerMoved(q)]);
         frame(ctx, app, t + 0.02, vec![button(q, true)]);
         frame(ctx, app, t + 0.04, vec![button(q, false)]);
@@ -1122,15 +1455,15 @@ mod tests {
         let ctx = egui::Context::default();
         crate::theme::apply(&ctx, &Default::default());
         let _ = ctx.run_ui(Default::default(), |_| {});
-        let mut entries = read(&crate::host::presets_dir());
-        entries.push(Entry { path: "broken.toml".into(), id: PathBuf::new(), cfg: Err("key 'geometry.bore': unit missing, a rather long message".into()) });
+        let mut entries = read(&crate::host::presets_dir(), false);
+        entries.push(Entry { mine: false, path: "broken.toml".into(), id: PathBuf::new(), cfg: Err("key 'geometry.bore': unit missing, a rather long message".into()) });
         for (view, sizes) in [(View::Tiles, [(236.0, 214.0), (400.0, 214.0)]), (View::SmallTiles, [(132.0, 122.0), (200.0, 122.0)]), (View::List, [(330.0, 60.0), (1000.0, 60.0)]), (View::Table, [(420.0, 30.0), (1000.0, 30.0)])] {
             for (w, h) in sizes {
                 for e in &entries {
                     let r = Rect::from_min_size(pos2(20.0, 20.0), vec2(w, h));
                     let st = State { selected: true, current: true, hovered: false, odd: true };
                     let out = ctx.run_ui(Default::default(), |ui| {
-                        item(ui.painter(), r, e, &Drawings::new(), view, &st);
+                        item(ui.painter(), r, e, &mut Art { drawings: &Drawings::new(), live: None, hovered: true, preview: false }, view, &st);
                     });
                     for s in &out.shapes {
                         if let egui::Shape::Text(t) = &s.shape {
@@ -1140,6 +1473,32 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// The engine under the pointer is the one that moves, in every display with drawings.
+    #[test]
+    fn the_engine_under_the_pointer_is_found() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        let hovered = || ctx.data(|d| d.get_temp::<String>(egui::Id::unique("library_hovered")));
+        for (k, view) in [View::Tiles, View::SmallTiles, View::List].into_iter().enumerate() {
+            app.prefs.library.view = view;
+            let t = k as f64;
+            for i in 0..3 {
+                frame(&ctx, &mut app, t + 0.1 * i as f64, vec![]);
+            }
+            for name in ["inline2_4t_si.toml", "single_cylinder_4t_diesel.toml"] {
+                let r: Rect = ctx.data(|d| d.get_temp(egui::Id::unique(("library_item", name.to_string())))).unwrap();
+                frame(&ctx, &mut app, t + 0.5, vec![egui::Event::PointerMoved(r.min + vec2(40.0, 40.0))]);
+                frame(&ctx, &mut app, t + 0.6, vec![]);
+                assert_eq!(hovered().as_deref(), Some(name), "{view:?}");
+            }
+            // Out of the list: nothing moves any more.
+            ctx.data_mut(|d| d.remove::<String>(egui::Id::unique("library_hovered")));
+            frame(&ctx, &mut app, t + 0.7, vec![egui::Event::PointerMoved(pos2(5.0, 5.0))]);
+            frame(&ctx, &mut app, t + 0.8, vec![]);
+            assert_eq!(hovered(), None);
         }
     }
 
@@ -1214,7 +1573,7 @@ mod tests {
         std::fs::write(dir.join("broken.toml"), "name = \"x\"\n[geometry]\nbore = 86\n").unwrap();
         let ctx = egui::Context::default();
         let mut app = app();
-        let mut found = read(&dir);
+        let mut found = read(&dir, false);
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(found.len() == 1 && found[0].cfg.is_err());
         let (id, path) = (found[0].id.clone(), found[0].path.clone());
@@ -1229,6 +1588,52 @@ mod tests {
         let name = app.cfg.name.clone();
         app.open_preset_path(&path);
         assert!(app.library.error.is_some() && app.cfg.name == name);
+    }
+
+    /// Saving a changed engine gives a file of the user, on the other page, that opens as it was; then it goes.
+    #[test]
+    fn an_engine_is_saved_opened_and_deleted() {
+        let dir = std::env::temp_dir().join(format!("motorsim_user_test_{}", std::process::id()));
+        let ctx = egui::Context::default();
+        let mut app = app();
+        app.library.user_dir = Some(dir.clone());
+        app.apply_param("geometry.bore", 0.0835);
+        let shipped = app.library.shown(&app.prefs.library, &[]).len();
+        app.ask_save();
+        let Some(Dialog::Save { name, .. }) = &mut app.library.dialog else { panic!("no question") };
+        *name = "Mon 4 pattes: été/2 ?".into();
+        for t in 0..3 {
+            frame(&ctx, &mut app, 0.1 * t as f64, vec![]);
+        }
+        frame(&ctx, &mut app, 0.4, vec![egui::Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+        assert!(app.library.dialog.is_none(), "saved with Enter");
+        let file = dir.join("Mon_4_pattes_été_2.toml");
+        assert!(file.is_file());
+        assert_eq!((app.library.tab, app.library.current.clone()), (Tab::Mine, Some(canonical(&file))));
+        assert_eq!(app.library.shown(&app.prefs.library, &[]).len(), 1);
+        let saved = app.cfg.clone();
+        // Another engine, then this one again.
+        app.open_preset_path(&preset("v2_4t_si.toml"));
+        assert_eq!((app.library.tab, app.library.shown(&app.prefs.library, &[]).len()), (Tab::Shipped, shipped));
+        app.open_preset_path(&file.to_string_lossy());
+        assert_eq!((app.cfg.name.as_str(), app.cfg.kin.bore), ("Mon 4 pattes: été/2 ?", saved.kin.bore));
+        assert_eq!(format!("{:?}", app.cfg.ducts), format!("{:?}", saved.ducts));
+        // A name already taken is not replaced by Enter.
+        app.ask_save();
+        for t in 0..3 {
+            frame(&ctx, &mut app, 1.0 + 0.1 * t as f64, vec![]);
+        }
+        frame(&ctx, &mut app, 1.4, vec![egui::Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+        assert!(app.library.dialog.is_some());
+        app.library.dialog = None;
+        app.library.delete(&canonical(&file)).unwrap();
+        assert!(!file.exists() && app.library.current.is_none());
+        frame(&ctx, &mut app, 2.0, vec![]);
+        // A shipped engine cannot be deleted.
+        let id = canonical(Path::new(&preset("v2_4t_si.toml")));
+        app.library.delete(&id).unwrap();
+        assert!(id.is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

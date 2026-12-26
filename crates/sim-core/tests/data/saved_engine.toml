@@ -1,0 +1,1287 @@
+# Engine saved by MotorSim 0.1.0. SI units.
+
+[saved_engine]
+advance = 0.17453292519943295
+advance_full_speed = 188.49555921538757
+advance_start_speed = 83.77580409572782
+ambient_pressure = 101325.0
+ambient_temperature = 298.15
+arrangement = "Inline"
+cell_scale = 1.0
+combustion = "Flame"
+cranking_advance = 0.13962634015954636
+cyclic_variability = 0.1
+dissociation = true
+double_precision = false
+duct_combustion = true
+flame_constant = 0.7
+flame_table_size = [64, 32]
+idle_throttle = 0.06
+knock = true
+min_bridge = 0.003
+misfire = true
+multirate = false
+name = "Mon moteur « d'été »"
+octane = 98.0
+phi = 1.0
+precision = false
+rate_multiplier = 2.0
+rev_limit = 750.0
+seed = 1
+surface_split = [0.387, 0.341, 0.272]
+thermal_acceleration = 1.0
+thermal_start = "Warm"
+thermal_step = 0.001
+threads = 0
+throttle = 1.0
+unburned_fuel = 0.0175
+valve_substeps = true
+wiebe_duration = 1.0471975511965976
+
+[saved_engine.chamber]
+bore = 0.0875
+crown = "Flat"
+
+[saved_engine.chamber.roof.PentRoof]
+exhaust_angle = 0.3141592653589793
+intake_angle = 0.3141592653589793
+
+[saved_engine.charge_motion]
+enabled = true
+swirl = 0.0
+tumble = 0.15
+
+[saved_engine.cooling]
+cooling = "Liquid"
+
+[saved_engine.cooling.fan]
+air_speed = 6.0
+off_temperature = 366.15
+on_temperature = 371.15
+
+[saved_engine.crank]
+j0 = 0.11249999999999999
+m_alt = 0.55
+
+[[saved_engine.cylinders]]
+axial = 0.0
+bank = 0
+firing_angle = 0.0
+
+[[saved_engine.cylinders]]
+axial = 0.096
+bank = 0
+firing_angle = 8.377580409572781
+
+[[saved_engine.cylinders]]
+axial = 0.192
+bank = 0
+firing_angle = 4.1887902047863905
+
+[saved_engine.decompressor]
+cut_out_speed = 83.77580409572782
+enabled = false
+end = -0.2617993877991494
+lift = 0.0003
+start = -2.6179938779914944
+
+[saved_engine.diesel]
+cetane = 51.0
+ebu_constant = 4.0
+premixed_duration = 0.17453292519943295
+
+[[saved_engine.ducts.links]]
+
+[saved_engine.ducts.links.Open]
+end_correction = true
+position = [0.35, 0.4, 0.45]
+track = "intake"
+
+[saved_engine.ducts.links.Open.port]
+end = "Left"
+pipe = 0
+
+[[saved_engine.ducts.links]]
+
+[saved_engine.ducts.links.Volume]
+loss = 0.0
+volume = 0
+
+[saved_engine.ducts.links.Volume.port]
+end = "Right"
+pipe = 0
+
+[[saved_engine.ducts.links]]
+
+[saved_engine.ducts.links.Volume]
+loss = 0.05
+volume = 0
+
+[saved_engine.ducts.links.Volume.port]
+end = "Left"
+pipe = 1
+
+[[saved_engine.ducts.links]]
+
+[saved_engine.ducts.links.Filter.a]
+end = "Right"
+pipe = 1
+
+[saved_engine.ducts.links.Filter.b]
+end = "Left"
+pipe = 2
+
+[saved_engine.ducts.links.Filter.filter]
+area = 0.022500000000000003
+enabled = true
+linear_share = 0.5
+rated_dp = 2500.0
+rated_flow = 0.07500000000000001
+
+[[saved_engine.ducts.links]]
+
+[saved_engine.ducts.links.Compressor]
+turbo = 0
+
+[saved_engine.ducts.links.Compressor.a]
+end = "Right"
+pipe = 2
+
+[saved_engine.ducts.links.Compressor.b]
+end = "Left"
+pipe = 10
+
+[[saved_engine.ducts.links]]
+
+[[saved_engine.ducts.links.Junction.ports]]
+end = "Right"
+pipe = 10
+
+[[saved_engine.ducts.links.Junction.ports]]
+end = "Left"
+pipe = 11
+
+[[saved_engine.ducts.links.Junction.ports]]
+end = "Left"
+pipe = 12
+
+[[saved_engine.ducts.links]]
+
+[saved_engine.ducts.links.Valve]
+cd = 0.61
+diameter = 0.02424871130596428
+discharge = "Atmosphere"
+span = 20000.0
+threshold = 30000.0
+
+[saved_engine.ducts.links.Valve.a]
+end = "Right"
+pipe = 12
+
+[saved_engine.ducts.links.Valve.b]
+end = "Left"
+pipe = 13
+
+[saved_engine.ducts.links.Valve.reference]
+Volume = 1
+
+[saved_engine.ducts.links.Valve.sense.Port]
+end = "Left"
+pipe = 12
+
+[[saved_engine.ducts.links]]
+
+[saved_engine.ducts.links.Open]
+end_correction = true
+position = [0.3, 0.25, 0.35]
+track = "blowoff"
+
+[saved_engine.ducts.links.Open.port]
+end = "Right"
+pipe = 13
+
+[[saved_engine.ducts.links]]
+
+[saved_engine.ducts.links.Volume]
+loss = 0.5
+volume = 2
+
+[saved_engine.ducts.links.Volume.port]
+end = "Right"
+pipe = 11
+
+[[saved_engine.ducts.links]]
+
+[saved_engine.ducts.links.Volume]
+loss = 0.5
+volume = 2
+
+[saved_engine.ducts.links.Volume.port]
+end = "Left"
+pipe = 14
+
+[[saved_engine.ducts.links]]
+
+[[saved_engine.ducts.links.Junction.ports]]
+end = "Right"
+pipe = 14
+
+[[saved_engine.ducts.links.Junction.ports]]
+end = "Left"
+pipe = 3
+
+[[saved_engine.ducts.links]]
+
+[saved_engine.ducts.links.Throttle]
+bore = 0.05196152422706631
+closed_angle = 0.13962634015954636
+shaft_diameter = 0.008660254037844387
+
+[saved_engine.ducts.links.Throttle.a]
+end = "Right"
+pipe = 3
+
+[saved_engine.ducts.links.Throttle.b]
+end = "Left"
+pipe = 15
+
+[[saved_engine.ducts.links]]
+
+[saved_engine.ducts.links.Volume]
+loss = 0.0
+volume = 1
+
+[saved_engine.ducts.links.Volume.port]
+end = "Right"
+pipe = 15
+
+[[saved_engine.ducts.links]]
+
+[saved_engine.ducts.links.Volume]
+loss = 0.05
+volume = 1
+
+[saved_engine.ducts.links.Volume.port]
+end = "Left"
+pipe = 4
+
+[[saved_engine.ducts.links]]
+
+[[saved_engine.ducts.links.Junction.ports]]
+end = "Right"
+pipe = 4
+
+[[saved_engine.ducts.links.Junction.ports]]
+end = "Left"
+pipe = 5
+
+[[saved_engine.ducts.links]]
+
+[saved_engine.ducts.links.Valves]
+cylinder = 0
+kind = "Intake"
+
+[saved_engine.ducts.links.Valves.port]
+end = "Right"
+pipe = 5
+
+[[saved_engine.ducts.links]]
+
+[saved_engine.ducts.links.Volume]
+loss = 0.05
+volume = 1
+
+[saved_engine.ducts.links.Volume.port]
+end = "Left"
+pipe = 6
+
+[[saved_engine.ducts.links]]
+
+[[saved_engine.ducts.links.Junction.ports]]
+end = "Right"
+pipe = 6
+
+[[saved_engine.ducts.links.Junction.ports]]
+end = "Left"
+pipe = 7
+
+[[saved_engine.ducts.links]]
+
+[saved_engine.ducts.links.Valves]
+cylinder = 2
+kind = "Intake"
+
+[saved_engine.ducts.links.Valves.port]
+end = "Right"
+pipe = 7
+
+[[saved_engine.ducts.links]]
+
+[saved_engine.ducts.links.Volume]
+loss = 0.05
+volume = 1
+
+[saved_engine.ducts.links.Volume.port]
+end = "Left"
+pipe = 8
+
+[[saved_engine.ducts.links]]
+
+[[saved_engine.ducts.links.Junction.ports]]
+end = "Right"
+pipe = 8
+
+[[saved_engine.ducts.links.Junction.ports]]
+end = "Left"
+pipe = 9
+
+[[saved_engine.ducts.links]]
+
+[saved_engine.ducts.links.Valves]
+cylinder = 1
+kind = "Intake"
+
+[saved_engine.ducts.links.Valves.port]
+end = "Right"
+pipe = 9
+
+[[saved_engine.ducts.links]]
+
+[saved_engine.ducts.links.Valves]
+cylinder = 0
+kind = "Exhaust"
+
+[saved_engine.ducts.links.Valves.port]
+end = "Left"
+pipe = 16
+
+[[saved_engine.ducts.links]]
+
+[[saved_engine.ducts.links.Junction.ports]]
+end = "Right"
+pipe = 16
+
+[[saved_engine.ducts.links.Junction.ports]]
+end = "Left"
+pipe = 17
+
+[[saved_engine.ducts.links]]
+
+[saved_engine.ducts.links.Valves]
+cylinder = 2
+kind = "Exhaust"
+
+[saved_engine.ducts.links.Valves.port]
+end = "Left"
+pipe = 18
+
+[[saved_engine.ducts.links]]
+
+[[saved_engine.ducts.links.Junction.ports]]
+end = "Right"
+pipe = 18
+
+[[saved_engine.ducts.links.Junction.ports]]
+end = "Left"
+pipe = 19
+
+[[saved_engine.ducts.links]]
+
+[saved_engine.ducts.links.Valves]
+cylinder = 1
+kind = "Exhaust"
+
+[saved_engine.ducts.links.Valves.port]
+end = "Left"
+pipe = 20
+
+[[saved_engine.ducts.links]]
+
+[[saved_engine.ducts.links.Junction.ports]]
+end = "Right"
+pipe = 20
+
+[[saved_engine.ducts.links.Junction.ports]]
+end = "Left"
+pipe = 21
+
+[[saved_engine.ducts.links]]
+
+[saved_engine.ducts.links.Volume]
+loss = 0.0
+volume = 4
+
+[saved_engine.ducts.links.Volume.port]
+end = "Right"
+pipe = 17
+
+[[saved_engine.ducts.links]]
+
+[saved_engine.ducts.links.Volume]
+loss = 0.0
+volume = 4
+
+[saved_engine.ducts.links.Volume.port]
+end = "Right"
+pipe = 21
+
+[[saved_engine.ducts.links]]
+
+[saved_engine.ducts.links.Volume]
+loss = 0.0
+volume = 4
+
+[saved_engine.ducts.links.Volume.port]
+end = "Left"
+pipe = 22
+
+[[saved_engine.ducts.links]]
+
+[saved_engine.ducts.links.Volume]
+loss = 0.0
+volume = 5
+
+[saved_engine.ducts.links.Volume.port]
+end = "Right"
+pipe = 19
+
+[[saved_engine.ducts.links]]
+
+[saved_engine.ducts.links.Volume]
+loss = 0.0
+volume = 5
+
+[saved_engine.ducts.links.Volume.port]
+end = "Left"
+pipe = 23
+
+[[saved_engine.ducts.links]]
+
+[saved_engine.ducts.links.Volume]
+loss = 0.0
+volume = 6
+
+[saved_engine.ducts.links.Volume.port]
+end = "Right"
+pipe = 22
+
+[[saved_engine.ducts.links]]
+
+[saved_engine.ducts.links.Volume]
+loss = 0.0
+volume = 6
+
+[saved_engine.ducts.links.Volume.port]
+end = "Right"
+pipe = 23
+
+[[saved_engine.ducts.links]]
+
+[saved_engine.ducts.links.Volume]
+loss = 0.0
+volume = 6
+
+[saved_engine.ducts.links.Volume.port]
+end = "Left"
+pipe = 27
+
+[[saved_engine.ducts.links]]
+
+[[saved_engine.ducts.links.Junction.ports]]
+end = "Right"
+pipe = 27
+
+[[saved_engine.ducts.links.Junction.ports]]
+end = "Left"
+pipe = 28
+
+[[saved_engine.ducts.links.Junction.ports]]
+end = "Left"
+pipe = 29
+
+[[saved_engine.ducts.links]]
+
+[saved_engine.ducts.links.Turbine]
+turbo = 0
+
+[saved_engine.ducts.links.Turbine.a]
+end = "Right"
+pipe = 28
+
+[saved_engine.ducts.links.Turbine.b]
+end = "Left"
+pipe = 30
+
+[[saved_engine.ducts.links]]
+
+[saved_engine.ducts.links.Valve]
+cd = 0.61
+diameter = 0.021650635094610966
+discharge = "Atmosphere"
+span = 25000.0
+threshold = 70000.0
+
+[saved_engine.ducts.links.Valve.a]
+end = "Right"
+pipe = 29
+
+[saved_engine.ducts.links.Valve.b]
+end = "Left"
+pipe = 31
+
+[saved_engine.ducts.links.Valve.sense.Port]
+end = "Right"
+pipe = 14
+
+[[saved_engine.ducts.links]]
+
+[[saved_engine.ducts.links.Junction.ports]]
+end = "Right"
+pipe = 30
+
+[[saved_engine.ducts.links.Junction.ports]]
+end = "Right"
+pipe = 31
+
+[[saved_engine.ducts.links.Junction.ports]]
+end = "Left"
+pipe = 24
+
+[[saved_engine.ducts.links]]
+
+[[saved_engine.ducts.links.Junction.ports]]
+end = "Right"
+pipe = 24
+
+[[saved_engine.ducts.links.Junction.ports]]
+end = "Left"
+pipe = 25
+
+[[saved_engine.ducts.links]]
+
+[[saved_engine.ducts.links.Junction.ports]]
+end = "Right"
+pipe = 25
+
+[[saved_engine.ducts.links.Junction.ports]]
+end = "Left"
+pipe = 26
+
+[[saved_engine.ducts.links]]
+
+[saved_engine.ducts.links.Open]
+end_correction = true
+position = [-1.6, -0.3, 0.2]
+track = "exhaust"
+
+[saved_engine.ducts.links.Open.port]
+end = "Right"
+pipe = 26
+
+[[saved_engine.ducts.perforates]]
+pipe = 25
+range = [0.03, 0.39]
+
+[saved_engine.ducts.perforates.perforate]
+cd = 0.7
+hole_diameter = 0.0035
+porosity = 0.1
+
+[saved_engine.ducts.perforates.perforate.absorbent]
+resistivity = 15000.0
+thickness = 0.04
+
+[saved_engine.ducts.perforates.target]
+Volume = 3
+
+[[saved_engine.ducts.pipes]]
+cylinder = 0
+d_left = 0.05196152422706631
+d_right = 0.05196152422706631
+dx = 0.03
+emissivity = 0.8
+friction = "Blasius"
+heat = "Adiabatic"
+initial_temperature = 298.15
+length = 0.25
+name = "snorkel"
+wall = "CarbonSteel"
+wall_thickness = 0.0015
+
+[[saved_engine.ducts.pipes]]
+cylinder = 0
+d_left = 0.060621778264910706
+d_right = 0.060621778264910706
+dx = 0.03
+emissivity = 0.8
+friction = "Blasius"
+heat = "Adiabatic"
+initial_temperature = 298.15
+length = 0.04
+name = "airbox_out"
+wall = "CarbonSteel"
+wall_thickness = 0.0015
+
+[[saved_engine.ducts.pipes]]
+cylinder = 0
+d_left = 0.05629165124598851
+d_right = 0.05629165124598851
+dx = 0.03
+emissivity = 0.8
+friction = "Blasius"
+heat = "Adiabatic"
+initial_temperature = 298.15
+length = 0.35000000000000003
+name = "clean_duct"
+wall = "CarbonSteel"
+wall_thickness = 0.0015
+
+[[saved_engine.ducts.pipes]]
+cylinder = 0
+d_left = 0.05196152422706631
+d_right = 0.05196152422706631
+dx = 0.03
+emissivity = 0.3
+friction = "Blasius"
+heat = "Colburn"
+initial_temperature = 298.15
+length = 0.08
+name = "throttle_body"
+wall = "AluminiumAlloy"
+wall_thickness = 0.003
+
+[[saved_engine.ducts.pipes]]
+cylinder = 0
+d_left = 0.042
+d_right = 0.038
+dx = 0.03
+emissivity = 0.3
+friction = "Blasius"
+heat = "Colburn"
+initial_temperature = 298.15
+length = 0.3
+name = "runner1"
+wall = "AluminiumAlloy"
+wall_thickness = 0.003
+
+[[saved_engine.ducts.pipes]]
+cylinder = 0
+d_left = 0.038
+d_right = 0.036000000000000004
+dx = 0.03
+emissivity = 0.8
+friction = "Blasius"
+head_port = "Intake"
+heat = "CatonHeywood"
+initial_temperature = 298.15
+length = 0.09
+name = "intake_port1"
+wall = "CarbonSteel"
+wall_thickness = 0.0015
+
+[[saved_engine.ducts.pipes]]
+cylinder = 2
+d_left = 0.042
+d_right = 0.038
+dx = 0.03
+emissivity = 0.3
+friction = "Blasius"
+heat = "Colburn"
+initial_temperature = 298.15
+length = 0.3
+name = "runner3"
+wall = "AluminiumAlloy"
+wall_thickness = 0.003
+
+[[saved_engine.ducts.pipes]]
+cylinder = 2
+d_left = 0.038
+d_right = 0.036000000000000004
+dx = 0.03
+emissivity = 0.8
+friction = "Blasius"
+head_port = "Intake"
+heat = "CatonHeywood"
+initial_temperature = 298.15
+length = 0.09
+name = "intake_port3"
+wall = "CarbonSteel"
+wall_thickness = 0.0015
+
+[[saved_engine.ducts.pipes]]
+cylinder = 1
+d_left = 0.042
+d_right = 0.038
+dx = 0.03
+emissivity = 0.3
+friction = "Blasius"
+heat = "Colburn"
+initial_temperature = 298.15
+length = 0.3
+name = "runner2"
+wall = "AluminiumAlloy"
+wall_thickness = 0.003
+
+[[saved_engine.ducts.pipes]]
+cylinder = 1
+d_left = 0.038
+d_right = 0.036000000000000004
+dx = 0.03
+emissivity = 0.8
+friction = "Blasius"
+head_port = "Intake"
+heat = "CatonHeywood"
+initial_temperature = 298.15
+length = 0.09
+name = "intake_port2"
+wall = "CarbonSteel"
+wall_thickness = 0.0015
+
+[[saved_engine.ducts.pipes]]
+cylinder = 0
+d_left = 0.03897114317029973
+d_right = 0.03897114317029973
+dx = 0.025
+emissivity = 0.3
+friction = "Blasius"
+heat = "Colburn"
+initial_temperature = 298.15
+length = 0.4
+name = "charge_pipe"
+wall = "AluminiumAlloy"
+wall_thickness = 0.002
+
+[[saved_engine.ducts.pipes]]
+cylinder = 0
+d_left = 0.04330127018922193
+d_right = 0.04330127018922193
+dx = 0.025
+emissivity = 0.3
+friction = "Blasius"
+heat = "Colburn"
+initial_temperature = 298.15
+length = 0.1
+name = "ic_in"
+wall = "AluminiumAlloy"
+wall_thickness = 0.002
+
+[[saved_engine.ducts.pipes]]
+cylinder = 0
+d_left = 0.02424871130596428
+d_right = 0.02424871130596428
+dx = 0.02
+emissivity = 0.3
+friction = "Blasius"
+heat = "Colburn"
+initial_temperature = 298.15
+length = 0.08
+name = "bov_pipe"
+wall = "AluminiumAlloy"
+wall_thickness = 0.002
+
+[[saved_engine.ducts.pipes]]
+cylinder = 0
+d_left = 0.027712812921102035
+d_right = 0.027712812921102035
+dx = 0.02
+emissivity = 0.3
+friction = "Blasius"
+heat = "Colburn"
+initial_temperature = 298.15
+length = 0.06
+name = "bov_vent"
+wall = "AluminiumAlloy"
+wall_thickness = 0.002
+
+[[saved_engine.ducts.pipes]]
+cylinder = 0
+d_left = 0.04330127018922193
+d_right = 0.04330127018922193
+dx = 0.025
+emissivity = 0.3
+friction = "Blasius"
+heat = "Colburn"
+initial_temperature = 298.15
+length = 0.3
+name = "ic_out"
+wall = "AluminiumAlloy"
+wall_thickness = 0.002
+
+[[saved_engine.ducts.pipes]]
+cylinder = 0
+d_left = 0.05196152422706631
+d_right = 0.05196152422706631
+dx = 0.03
+emissivity = 0.3
+friction = "Blasius"
+heat = "Colburn"
+initial_temperature = 298.15
+length = 0.06
+name = "plenum_inlet"
+wall = "AluminiumAlloy"
+wall_thickness = 0.003
+
+[[saved_engine.ducts.pipes]]
+cylinder = 0
+d_left = 0.032
+d_right = 0.034
+dx = 0.02
+emissivity = 0.8
+friction = "Blasius"
+head_port = "Exhaust"
+heat = "CatonHeywood"
+initial_temperature = 700.0
+length = 0.08
+name = "exhaust_port1"
+wall = "CarbonSteel"
+wall_thickness = 0.0015
+
+[[saved_engine.ducts.pipes]]
+cylinder = 0
+d_left = 0.038
+d_right = 0.038
+dx = 0.04
+emissivity = 0.8
+friction = "Blasius"
+heat = "Colburn"
+initial_temperature = 650.0
+length = 0.45
+name = "primary1"
+wall = "CarbonSteel"
+wall_thickness = 0.0015
+
+[[saved_engine.ducts.pipes]]
+cylinder = 2
+d_left = 0.032
+d_right = 0.034
+dx = 0.02
+emissivity = 0.8
+friction = "Blasius"
+head_port = "Exhaust"
+heat = "CatonHeywood"
+initial_temperature = 700.0
+length = 0.08
+name = "exhaust_port3"
+wall = "CarbonSteel"
+wall_thickness = 0.0015
+
+[[saved_engine.ducts.pipes]]
+cylinder = 2
+d_left = 0.038
+d_right = 0.038
+dx = 0.04
+emissivity = 0.8
+friction = "Blasius"
+heat = "Colburn"
+initial_temperature = 650.0
+length = 0.45
+name = "primary3"
+wall = "CarbonSteel"
+wall_thickness = 0.0015
+
+[[saved_engine.ducts.pipes]]
+cylinder = 1
+d_left = 0.032
+d_right = 0.034
+dx = 0.02
+emissivity = 0.8
+friction = "Blasius"
+head_port = "Exhaust"
+heat = "CatonHeywood"
+initial_temperature = 700.0
+length = 0.08
+name = "exhaust_port2"
+wall = "CarbonSteel"
+wall_thickness = 0.0015
+
+[[saved_engine.ducts.pipes]]
+cylinder = 1
+d_left = 0.038
+d_right = 0.038
+dx = 0.04
+emissivity = 0.8
+friction = "Blasius"
+heat = "Colburn"
+initial_temperature = 650.0
+length = 0.45
+name = "primary2"
+wall = "CarbonSteel"
+wall_thickness = 0.0015
+
+[[saved_engine.ducts.pipes]]
+cylinder = 0
+d_left = 0.045
+d_right = 0.045
+dx = 0.04
+emissivity = 0.8
+friction = "Blasius"
+heat = "Colburn"
+initial_temperature = 620.0
+length = 0.4
+name = "secondary14"
+wall = "CarbonSteel"
+wall_thickness = 0.0015
+
+[[saved_engine.ducts.pipes]]
+cylinder = 0
+d_left = 0.045
+d_right = 0.045
+dx = 0.04
+emissivity = 0.8
+friction = "Blasius"
+heat = "Colburn"
+initial_temperature = 620.0
+length = 0.4
+name = "secondary23"
+wall = "CarbonSteel"
+wall_thickness = 0.0015
+
+[[saved_engine.ducts.pipes]]
+cylinder = 0
+d_left = 0.04330127018922193
+d_right = 0.04330127018922193
+dx = 0.04
+emissivity = 0.8
+friction = "Blasius"
+heat = "Colburn"
+initial_temperature = 580.0
+length = 0.9
+name = "front_pipe"
+wall = "CarbonSteel"
+wall_thickness = 0.0015
+
+[[saved_engine.ducts.pipes]]
+cylinder = 0
+d_left = 0.04330127018922193
+d_right = 0.04330127018922193
+dx = 0.04
+emissivity = 0.3
+friction = "Blasius"
+heat = "Colburn"
+initial_temperature = 550.0
+length = 0.42
+name = "silencer_core"
+wall = "StainlessSteel"
+wall_thickness = 0.001
+
+[[saved_engine.ducts.pipes]]
+cylinder = 0
+d_left = 0.04330127018922193
+d_right = 0.04330127018922193
+dx = 0.04
+emissivity = 0.3
+friction = "Blasius"
+heat = "Colburn"
+initial_temperature = 500.0
+length = 0.5
+name = "tailpipe"
+wall = "StainlessSteel"
+wall_thickness = 0.001
+
+[[saved_engine.ducts.pipes]]
+cylinder = 0
+d_left = 0.03897114317029973
+d_right = 0.03897114317029973
+dx = 0.025
+emissivity = 0.7
+friction = "Blasius"
+heat = "Colburn"
+initial_temperature = 900.0
+length = 0.08
+name = "turbine_in"
+wall = "CastIron"
+wall_thickness = 0.004
+
+[[saved_engine.ducts.pipes]]
+cylinder = 0
+d_left = 0.034641016151377546
+d_right = 0.034641016151377546
+dx = 0.02
+emissivity = 0.7
+friction = "Blasius"
+heat = "Colburn"
+initial_temperature = 900.0
+length = 0.06
+name = "turbine_feed"
+wall = "CastIron"
+wall_thickness = 0.004
+
+[[saved_engine.ducts.pipes]]
+cylinder = 0
+d_left = 0.021650635094610966
+d_right = 0.021650635094610966
+dx = 0.02
+emissivity = 0.7
+friction = "Blasius"
+heat = "Colburn"
+initial_temperature = 900.0
+length = 0.06
+name = "wg_pipe"
+wall = "CastIron"
+wall_thickness = 0.004
+
+[[saved_engine.ducts.pipes]]
+cylinder = 0
+d_left = 0.047631397208144126
+d_right = 0.047631397208144126
+dx = 0.025
+emissivity = 0.8
+friction = "Blasius"
+heat = "Colburn"
+initial_temperature = 750.0
+length = 0.3
+name = "downpipe"
+wall = "CarbonSteel"
+wall_thickness = 0.0015
+
+[[saved_engine.ducts.pipes]]
+cylinder = 0
+d_left = 0.021650635094610966
+d_right = 0.021650635094610966
+dx = 0.02
+emissivity = 0.8
+friction = "Blasius"
+heat = "Colburn"
+initial_temperature = 750.0
+length = 0.06
+name = "wg_out"
+wall = "CarbonSteel"
+wall_thickness = 0.0015
+
+[[saved_engine.ducts.turbos]]
+bearing = 0.0000006749999999999998
+inertia = 0.0000146141786888624
+initial_speed = 3627.5987284684356
+name = "t1"
+
+[saved_engine.ducts.turbos.compressor]
+backsweep = 0.5235987755982988
+blades = 12.0
+design_flow_coefficient = 0.075
+duct_length = 0.3
+eta_max = 0.75
+exit_width = 0.003897114317029974
+inducer_diameter = 0.038105117766515297
+tip_diameter = 0.05196152422706631
+
+[saved_engine.ducts.turbos.turbine]
+eta_max = 0.7
+nozzle_area = 0.000525
+tip_diameter = 0.04676537180435968
+
+[[saved_engine.ducts.volumes]]
+heat_conductance = 0.0
+initial_temperature = 298.15
+name = "airbox"
+volume = 0.006
+
+[[saved_engine.ducts.volumes]]
+heat_conductance = 0.0
+initial_temperature = 298.15
+name = "plenum"
+volume = 0.0022500000000000003
+
+[[saved_engine.ducts.volumes]]
+heat_conductance = 135.0
+initial_temperature = 320.0
+name = "intercooler"
+volume = 0.003
+
+[[saved_engine.ducts.volumes]]
+heat_conductance = 0.0
+initial_temperature = 500.0
+name = "silencer_shell"
+volume = 0.0045000000000000005
+
+[[saved_engine.ducts.volumes]]
+heat_conductance = 0.0
+initial_temperature = 650.0
+name = "merge14"
+volume = 0.00015
+
+[[saved_engine.ducts.volumes]]
+heat_conductance = 0.0
+initial_temperature = 650.0
+name = "merge23"
+volume = 0.000075
+
+[[saved_engine.ducts.volumes]]
+heat_conductance = 0.0
+initial_temperature = 620.0
+name = "collector"
+volume = 0.0001125
+
+[saved_engine.ecu]
+closed_loop = true
+enabled = false
+gain = 1.0
+injector_error = 1.0
+learning = true
+learning_rate = 1.0
+limit = 0.25
+load_axis = "Pressure"
+sensor = "Wideband"
+sensor_heating = 15.0
+sensor_pipes = []
+sensor_time = 0.06
+
+[saved_engine.ecu.advance]
+loads = [20000.0, 36000.0, 53000.0, 69000.0, 85000.0, 102000.0, 118000.0, 135000.0, 151000.0, 167000.0, 184000.0, 200000.0]
+speeds = [62.83185307179586, 104.71975511965977, 157.07963267948966, 209.43951023931953, 272.2713633111154, 335.1032163829112, 397.9350694547071, 460.766922526503, 523.5987755982989, 596.9026041820607, 659.7344572538565, 733.0382858376183]
+values = [0.13962634015954636, 0.9808750396208132, 1.0297442586766545, 1.0035643198967394, 0.9826203688728075, 0.9861110273767962, 0.9616764178488756, 0.9721483933608416, 0.9634217471008699, 0.6876597252857658, 0.7190756518216638, 0.7976154681614086, 0.13962634015954636, 0.9808750396208132, 0.6614797865058508, 0.6021385919380436, 0.5619960191421741, 0.6230825429619757, 0.630063859969953, 0.5811946409141117, 0.6440264939859076, 0.5846852994181004, 0.5811946409141117, 0.6108652381980153, 0.13962634015954636, 0.47472955654245763, 0.4328416544945937, 0.4310963252425994, 0.46600291028248597, 0.4782202150464463, 0.48171087355043496, 0.4904375198104066, 0.49567350756638956, 0.5096361415823443, 0.5096361415823443, 0.5253441048502933, 0.13962634015954636, 0.24958208303518914, 0.35255650890285456, 0.38048177693476387, 0.4118977034706618, 0.36477381366681483, 0.4328416544945937, 0.45553093477052004, 0.4520402762665313, 0.4625122517784973, 0.46949356878647464, 0.48171087355043496, 0.13962634015954636, 0.15009831567151233, 0.20943951023931956, 0.3420845333908886, 0.3735004599267865, 0.3961897402027128, 0.39793506945470714, 0.41364303272265607, 0.39793506945470714, 0.4310963252425994, 0.4363323129985824, 0.4520402762665313, 0.13962634015954636, 0.0645771823237902, 0.1361356816555577, 0.21642082724729686, 0.2879793265790644, 0.3089232776029963, 0.30019663134302466, 0.3490658503988659, 0.312413936106985, 0.3752457891787809, 0.38222710618675815, 0.43458698374658805, 0.13962634015954636, 0.041887902047863905, 0.1291543646475804, 0.13962634015954636, 0.1954768762233649, 0.25481807079117214, 0.2129301687433082, 0.23212879051524585, 0.21642082724729686, 0.2775073510670984, 0.2984513020910304, 0.39793506945470714, 0.13962634015954636, 0.041887902047863905, 0.1291543646475804, 0.13962634015954636, 0.10297442586766545, 0.15184364492350666, 0.158824961931484, 0.10995574287564276, 0.11519173063162574, 0.18500490071139894, 0.20245819323134223, 0.3246312408709453, 0.13962634015954636, 0.041887902047863905, 0.1291543646475804, 0.13962634015954636, 0.0942477796076938, 0.06806784082777885, 0.06981317007977318, 0.06632251157578452, 0.07853981633974483, 0.06981317007977318, 0.12391837689159739, 0.2181661564992912, 0.13962634015954636, 0.041887902047863905, 0.1291543646475804, 0.13962634015954636, 0.0942477796076938, 0.041887902047863905, 0.041887902047863905, 0.041887902047863905, 0.0471238898038469, 0.04014257279586958, 0.04537856055185257, 0.1710422666954443, 0.13962634015954636, 0.041887902047863905, 0.1291543646475804, 0.13962634015954636, 0.0942477796076938, 0.0, 0.0, 0.0017453292519943296, 0.003490658503988659, 0.005235987755982988, 0.0017453292519943296, 0.06981317007977318, 0.13962634015954636, 0.041887902047863905, 0.1291543646475804, 0.13962634015954636, 0.0942477796076938, 0.0, 0.0, 0.0, 0.0, 0.0, -0.0, 0.06981317007977318]
+
+[saved_engine.ecu.lambda]
+loads = [20000.0, 36000.0, 53000.0, 69000.0, 85000.0, 102000.0, 118000.0, 135000.0, 151000.0, 167000.0, 184000.0, 200000.0]
+speeds = [62.83185307179586, 104.71975511965977, 157.07963267948966, 209.43951023931953, 272.2713633111154, 335.1032163829112, 397.9350694547071, 460.766922526503, 523.5987755982989, 596.9026041820607, 659.7344572538565, 733.0382858376183]
+values = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9]
+
+[saved_engine.ecu.learned]
+loads = [20000.0, 36000.0, 53000.0, 69000.0, 85000.0, 102000.0, 118000.0, 135000.0, 151000.0, 167000.0, 184000.0, 200000.0]
+speeds = [62.83185307179586, 104.71975511965977, 157.07963267948966, 209.43951023931953, 272.2713633111154, 335.1032163829112, 397.9350694547071, 460.766922526503, 523.5987755982989, 596.9026041820607, 659.7344572538565, 733.0382858376183]
+values = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+[saved_engine.ecu.ve]
+loads = [20000.0, 36000.0, 53000.0, 69000.0, 85000.0, 102000.0, 118000.0, 135000.0, 151000.0, 167000.0, 184000.0, 200000.0]
+speeds = [62.83185307179586, 104.71975511965977, 157.07963267948966, 209.43951023931953, 272.2713633111154, 335.1032163829112, 397.9350694547071, 460.766922526503, 523.5987755982989, 596.9026041820607, 659.7344572538565, 733.0382858376183]
+values = [0.469, 0.436, 0.438, 0.493, 0.556, 0.485, 0.518, 0.617, 0.68, 0.76, 0.7290000000000001, 0.67, 0.469, 0.436, 0.54, 0.62, 0.7140000000000001, 0.672, 0.685, 0.795, 0.835, 0.8620000000000001, 0.84, 0.788, 0.469, 0.561, 0.643, 0.733, 0.797, 0.795, 0.838, 0.883, 0.9259999999999999, 0.946, 0.91, 0.866, 0.555, 0.639, 0.713, 0.79, 0.8590000000000001, 0.877, 0.9009999999999999, 0.934, 0.965, 1.001, 0.9640000000000001, 0.913, 0.7020000000000001, 0.7090000000000001, 0.766, 0.835, 0.9, 0.941, 0.9500000000000001, 0.976, 1.023, 1.032, 0.9940000000000001, 0.9400000000000001, 0.9159999999999999, 0.775, 0.8150000000000001, 0.888, 0.943, 0.9940000000000001, 0.996, 1.0050000000000001, 1.051, 1.057, 1.0190000000000001, 0.956, 0.9329999999999999, 0.78, 0.821, 0.882, 0.9740000000000001, 1.0150000000000001, 1.014, 1.0270000000000001, 1.064, 1.072, 1.04, 0.975, 0.9329999999999999, 0.78, 0.821, 0.882, 0.998, 1.031, 1.038, 1.061, 1.09, 1.098, 1.067, 0.9990000000000001, 0.9329999999999999, 0.78, 0.821, 0.882, 1.0050000000000001, 1.044, 1.054, 1.082, 1.101, 1.1159999999999999, 1.085, 1.016, 0.9329999999999999, 0.78, 0.821, 0.882, 1.0050000000000001, 1.056, 1.066, 1.093, 1.107, 1.128, 1.095, 1.04, 0.9329999999999999, 0.78, 0.821, 0.882, 1.0050000000000001, 1.066, 1.071, 1.097, 1.113, 1.136, 1.105, 1.0370000000000001, 0.9329999999999999, 0.78, 0.821, 0.882, 1.0050000000000001, 1.066, 1.071, 1.098, 1.114, 1.137, 1.105, 1.0370000000000001]
+
+[saved_engine.exhaust]
+p = 101325.0
+t = 900.0
+
+[saved_engine.exhaust_law]
+acceleration_share = 0.27
+cycle_angle = 12.566370614359172
+duration = 5.061454830783557
+lash = 0.00015
+max_lift = 0.0085
+opening = 1.8325957145940452
+ramp_duration = 0.3490658503988659
+ramp_height = 0.0003
+
+[saved_engine.flow_exhaust]
+points = [[0.0, 0.0], [0.02, 0.074], [0.05, 0.174], [0.075, 0.244], [0.1, 0.304], [0.125, 0.352], [0.15, 0.394], [0.175, 0.431], [0.2, 0.46], [0.25, 0.503], [0.3, 0.531], [0.35, 0.551], [0.4, 0.565], [0.48, 0.578]]
+
+[saved_engine.flow_intake]
+points = [[0.0, 0.0], [0.02, 0.058], [0.05, 0.142], [0.075, 0.204], [0.1, 0.261], [0.125, 0.309], [0.15, 0.348], [0.175, 0.377], [0.2, 0.399], [0.25, 0.432], [0.3, 0.455], [0.35, 0.474], [0.4, 0.487], [0.46, 0.494]]
+
+[saved_engine.friction]
+a = 35000.0
+b = 0.005
+c = 9000.0
+d = 90.0
+
+[saved_engine.fuel]
+h = 18.0
+key = "isooctane"
+lhv = 44300000.0
+
+[saved_engine.fuel_system]
+fuel_cut = true
+fuel_cut_speed = 157.07963267948966
+fuel_temperature = 298.15
+injector_distance = 0.06
+kind = "PortInjection"
+rail_pressure = 300000.0
+start_of_injection = 0.0
+
+[saved_engine.fuel_system.film]
+tau = 0.1
+x = 0.0
+
+[saved_engine.fuel_system.injector]
+dead_time = 0.0008
+dp_rated = 300000.0
+static_flow = 0.0034500000000000004
+
+[saved_engine.intake]
+p = 101325.0
+t = 298.15
+
+[saved_engine.intake_law]
+acceleration_share = 0.27
+cycle_angle = 12.566370614359172
+duration = 5.061454830783557
+lash = 0.00015
+max_lift = 0.0095
+opening = 5.672320068981571
+ramp_duration = 0.3490658503988659
+ramp_height = 0.0003
+
+[saved_engine.kin]
+bore = 0.0875
+compression_ratio = 9.5
+pin_offset = 0.0
+rod_length = 0.14300000000000002
+stroke = 0.08600000000000001
+
+[saved_engine.layout]
+bore = 0.0875
+plug_hole_diameter = 0.012
+
+[[saved_engine.layout.plugs]]
+advance_offset = 0.0
+protrusion = 0.002
+x = 0.015673452882872963
+y = 0.02551534663019541
+
+[[saved_engine.layout.valves]]
+head_diameter = 0.032
+kind = "Intake"
+lift_scale = 1.0
+mass = 0.045
+phase_offset = 0.0
+seat_width = 0.002
+stem_diameter = 0.0064
+x = -0.010015534226541625
+y = 0.021545969176843004
+
+[[saved_engine.layout.valves]]
+head_diameter = 0.032
+kind = "Intake"
+lift_scale = 1.0
+mass = 0.045
+phase_offset = 0.0
+seat_width = 0.002
+stem_diameter = 0.0064
+x = -0.01985443438950984
+y = -0.013068153723237734
+
+[[saved_engine.layout.valves]]
+head_diameter = 0.027
+kind = "Exhaust"
+lift_scale = 1.0
+mass = 0.04
+phase_offset = 0.0
+seat_width = 0.002
+stem_diameter = 0.0054
+x = 0.02588850490916881
+y = 0.004355030412291835
+
+[[saved_engine.layout.valves]]
+head_diameter = 0.027
+kind = "Exhaust"
+lift_scale = 1.0
+mass = 0.04
+phase_offset = 0.0
+seat_width = 0.002
+stem_diameter = 0.0054
+x = 0.012013087955349831
+y = -0.023363646044608454
+
+[saved_engine.starter]
+battery_resistance_share = 0.4
+battery_voltage = 12.7
+engaged = false
+free_speed = 31.41592653589793
+nominal_voltage = 12.7
+stall_torque = 300.0
+
+[saved_engine.turbulence]
+c_u = 0.5
+
+[saved_engine.woschni]
+c1_closed = 2.28
+c1_gas_exchange = 6.18
+c2_combustion = 0.00324
+scale = 1.0

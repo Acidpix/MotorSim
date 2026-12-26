@@ -5,7 +5,7 @@ pub const MAX_AXIS: usize = 24;
 
 /// Table over engine speed (columns, rad/s) and load (rows, Pa or throttle opening), bilinear between
 /// its nodes and constant beyond its edges.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Map2 {
     speeds: Vec<f64>,
     loads: Vec<f64>,
