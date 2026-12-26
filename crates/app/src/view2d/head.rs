@@ -54,6 +54,6 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot) {
             fill_poly(&painter, clip_convex(&disc, &bore), col, Stroke::new(1.5_f32, Color32::from_rgb(255, 235, 160)));
         }
     }
-    painter.text(rect.left_center() + Vec2::new(4.0, 0.0), Align2::LEFT_CENTER, t!("ADM", "INT"), FontId::proportional(11.0), Color32::from_rgb(110, 180, 255));
-    painter.text(rect.right_center() - Vec2::new(4.0, 0.0), Align2::RIGHT_CENTER, t!("ECH", "EXH"), FontId::proportional(11.0), Color32::from_rgb(255, 120, 90));
+    painter.text(rect.left_center() + Vec2::new(4.0, 0.0), Align2::LEFT_CENTER, t!("INT"), FontId::proportional(11.0), Color32::from_rgb(110, 180, 255));
+    painter.text(rect.right_center() - Vec2::new(4.0, 0.0), Align2::RIGHT_CENTER, t!("EXH"), FontId::proportional(11.0), Color32::from_rgb(255, 120, 90));
 }

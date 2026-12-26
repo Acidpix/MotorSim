@@ -54,10 +54,10 @@ impl View {
 
     fn label(self) -> &'static str {
         match self {
-            View::Tiles => t!("Grandes tuiles", "Large tiles"),
-            View::SmallTiles => t!("Petites tuiles", "Small tiles"),
-            View::List => t!("Liste", "List"),
-            View::Table => t!("Tableau comparatif", "Comparison table"),
+            View::Tiles => t!("Large tiles"),
+            View::SmallTiles => t!("Small tiles"),
+            View::List => t!("List"),
+            View::Table => t!("Comparison table"),
         }
     }
 }
@@ -86,14 +86,14 @@ impl Sort {
 
     fn label(self) -> &'static str {
         match self {
-            Sort::Layout => t!("Architecture", "Layout"),
-            Sort::Name => t!("Nom", "Name"),
-            Sort::Displacement => t!("Cylindrée", "Displacement"),
-            Sort::Bore => t!("Alésage", "Bore"),
-            Sort::Stroke => t!("Course", "Stroke"),
-            Sort::Compression => t!("Rapport vol.", "Compression"),
-            Sort::Valves => t!("Soupapes", "Valves"),
-            Sort::Speed => t!("Régime max", "Max speed"),
+            Sort::Layout => t!("Layout"),
+            Sort::Name => t!("Name"),
+            Sort::Displacement => t!("Displacement"),
+            Sort::Bore => t!("Bore"),
+            Sort::Stroke => t!("Stroke"),
+            Sort::Compression => t!("Compression (ratio, short)"),
+            Sort::Valves => t!("Valves"),
+            Sort::Speed => t!("Max speed"),
         }
     }
 
@@ -129,7 +129,7 @@ impl Sort {
             Sort::Bore => format!("{:.1} mm", c.kin.bore.si() * 1e3),
             Sort::Stroke => format!("{:.1} mm", c.kin.stroke.si() * 1e3),
             Sort::Compression => format!("{:.1} : 1", c.kin.compression_ratio),
-            Sort::Valves if c.two_stroke.is_some() => t!("lumières", "ports").into(),
+            Sort::Valves if c.two_stroke.is_some() => t!("ports").into(),
             Sort::Valves => valves(c).to_string(),
             Sort::Speed => max_speed(c),
         }
@@ -154,28 +154,28 @@ impl Facet {
 
     fn label(self) -> &'static str {
         match self {
-            Facet::Layout => t!("Architecture", "Layout"),
-            Facet::Cylinders => t!("Cylindres", "Cylinders"),
-            Facet::Size => t!("Cylindrée", "Displacement"),
-            Facet::Cycle => "Cycle",
-            Facet::Ignition => t!("Allumage", "Ignition"),
-            Facet::Aspiration => t!("Suralimentation", "Aspiration"),
-            Facet::Fuelling => t!("Alimentation", "Fuel system"),
-            Facet::Cooling => t!("Refroidissement", "Cooling"),
+            Facet::Layout => t!("Layout"),
+            Facet::Cylinders => t!("Cylinders"),
+            Facet::Size => t!("Displacement"),
+            Facet::Cycle => t!("Cycle"),
+            Facet::Ignition => t!("Ignition"),
+            Facet::Aspiration => t!("Aspiration"),
+            Facet::Fuelling => t!("Fuel system"),
+            Facet::Cooling => t!("Cooling"),
         }
     }
 
     /// Names of its values, in the order of [`Facet::value`].
     fn values(self) -> Vec<&'static str> {
         match self {
-            Facet::Layout => vec![t!("Mono", "Single"), t!("En ligne", "Inline"), t!("En V", "V"), t!("À plat", "Flat")],
-            Facet::Cylinders => vec!["1", "2", "3", "4", "5 – 6", "7 – 8", t!("9 et plus", "9 and more")],
-            Facet::Size => vec![t!("moins de 250 cm³", "below 250 cm³"), "250 – 750 cm³", "750 – 1500 cm³", "1500 – 3000 cm³", t!("plus de 3000 cm³", "above 3000 cm³")],
-            Facet::Cycle => vec![t!("2 temps", "2-stroke"), t!("4 temps", "4-stroke")],
-            Facet::Ignition => vec![t!("Commandé (bougie)", "Spark"), "Diesel", t!("Sans combustion", "No combustion")],
-            Facet::Aspiration => vec![t!("Atmosphérique", "Natural"), "Turbo"],
-            Facet::Fuelling => vec![t!("Mélange préparé", "Premixed charge"), t!("Carburateur", "Carburettor"), t!("Injection indirecte", "Port injection"), t!("Injection directe", "Direct injection")],
-            Facet::Cooling => vec!["Air", t!("Eau", "Water")],
+            Facet::Layout => vec![t!("Single"), t!("Inline"), t!("V"), t!("Flat")],
+            Facet::Cylinders => vec!["1", "2", "3", "4", "5 – 6", "7 – 8", t!("9 and more")],
+            Facet::Size => vec![t!("below 250 cm³"), "250 – 750 cm³", "750 – 1500 cm³", "1500 – 3000 cm³", t!("above 3000 cm³")],
+            Facet::Cycle => vec![t!("2-stroke"), t!("4-stroke")],
+            Facet::Ignition => vec![t!("Spark"), t!("Diesel"), t!("No combustion")],
+            Facet::Aspiration => vec![t!("Natural"), "Turbo"],
+            Facet::Fuelling => vec![t!("Premixed charge"), t!("Carburettor"), t!("Port injection"), t!("Direct injection")],
+            Facet::Cooling => vec![t!("Air"), t!("Water")],
         }
     }
 
@@ -567,7 +567,7 @@ fn air_cooled(c: &EngineConfig) -> bool {
 }
 
 fn max_speed(c: &EngineConfig) -> String {
-    if c.rev_limit.is_finite() { tf!("{:.0} tr/min", "{:.0} rpm", c.rev_limit * RPM) } else { "—".into() }
+    if c.rev_limit.is_finite() { tf!("{:.0} rpm", c.rev_limit * RPM) } else { "—".into() }
 }
 
 /// Order of the architectures.
@@ -586,10 +586,10 @@ fn rank(c: &EngineConfig) -> f64 {
 pub fn title(c: &EngineConfig) -> String {
     let n = c.cylinders.len();
     match (c.arrangement, n) {
-        (_, 1) => t!("Monocylindre", "Single-cylinder").into(),
-        (Arrangement::Inline, 2) => t!("Bicylindre en ligne", "Inline twin").into(),
-        (Arrangement::Inline, _) => tf!("{n} en ligne", "Inline-{n}"),
-        (Arrangement::V { bank_angle }, 2) => tf!("Bicylindre en V {:.0}°", "V-twin {:.0}°", bank_angle.to_degrees()),
+        (_, 1) => t!("Single-cylinder").into(),
+        (Arrangement::Inline, 2) => t!("Inline twin").into(),
+        (Arrangement::Inline, _) => tf!("Inline-{n}"),
+        (Arrangement::V { bank_angle }, 2) => tf!("V-twin {:.0}°", bank_angle.to_degrees()),
         (Arrangement::V { bank_angle }, _) => format!("V{n} {:.0}°", bank_angle.to_degrees()),
         (Arrangement::Flat, 2) => "Flat-twin".into(),
         (Arrangement::Flat, _) => format!("Flat-{n}"),
@@ -598,7 +598,7 @@ pub fn title(c: &EngineConfig) -> String {
 
 /// What sets the engine apart, with a colour.
 fn tags(c: &EngineConfig) -> Vec<(String, Color32)> {
-    let mut v = vec![if c.two_stroke.is_some() { (t!("2 temps", "2-stroke").to_string(), warn()) } else { (t!("4 temps", "4-stroke").to_string(), muted()) }];
+    let mut v = vec![if c.two_stroke.is_some() { (t!("2-stroke").to_string(), warn()) } else { (t!("4-stroke").to_string(), muted()) }];
     if turbo(c) {
         v.push(("Turbo".into(), accent()));
     }
@@ -606,12 +606,12 @@ fn tags(c: &EngineConfig) -> Vec<(String, Color32)> {
         v.push(("Diesel".into(), accent2()));
     }
     match &c.fuel_system.kind {
-        FuelSystemKind::Carburettor(_) => v.push((t!("Carburateur", "Carburettor").into(), good())),
-        FuelSystemKind::PortInjection => v.push((t!("Injection indirecte", "Port injection").into(), muted())),
-        FuelSystemKind::DirectInjection => v.push((t!("Injection directe", "Direct injection").into(), muted())),
+        FuelSystemKind::Carburettor(_) => v.push((t!("Carburettor").into(), good())),
+        FuelSystemKind::PortInjection => v.push((t!("Port injection").into(), muted())),
+        FuelSystemKind::DirectInjection => v.push((t!("Direct injection").into(), muted())),
         FuelSystemKind::Premixed => {}
     }
-    v.push((if air_cooled(c) { t!("Refroidi par air", "Air-cooled") } else { t!("Refroidi par eau", "Water-cooled") }.into(), muted()));
+    v.push((if air_cooled(c) { t!("Air-cooled") } else { t!("Water-cooled") }.into(), muted()));
     v
 }
 
@@ -643,7 +643,7 @@ fn chips(p: &Painter, at: Pos2, c: &EngineConfig, width: f32) {
 
 /// "Running" badge with its left centre at `at`; returns its width.
 fn badge(p: &Painter, at: Pos2) -> f32 {
-    let g = p.layout_no_wrap(t!("En cours", "Current").into(), strong(11.0), bg());
+    let g = p.layout_no_wrap(t!("Current").into(), strong(11.0), bg());
     let r = Rect::from_min_size(pos2(at.x, at.y - 9.0), vec2(g.size().x + 14.0, 18.0));
     p.rect_filled(r, 9.0, good());
     p.galley(pos2(r.min.x + 7.0, r.center().y - g.size().y / 2.0), g, bg());
@@ -773,7 +773,7 @@ impl App {
         if !self.library.loaded {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(t!("Lecture des préréglages…", "Reading the presets…"));
+                ui.label(t!("Reading the presets…"));
             });
             return;
         }
@@ -783,14 +783,14 @@ impl App {
             let none = self.library.tab == Tab::Mine && !self.library.entries.iter().any(|e| e.mine);
             ui.vertical_centered(|ui| {
                 if !none {
-                    ui.label(RichText::new(t!("Aucun moteur ne correspond.", "No engine matches.")).color(muted()));
+                    ui.label(RichText::new(t!("No engine matches.")).color(muted()));
                     return;
                 }
                 ui.label(RichText::new(ic::FLOPPY_DISK).size(36.0).color(muted()));
-                ui.label(RichText::new(t!("Vos moteurs apparaîtront ici.", "Your engines will appear here.")).font(strong(15.0)));
-                ui.label(RichText::new(t!("Réglez un moteur, puis enregistrez-le : il garde tous ses réglages, conduits et cartes compris.", "Set up an engine, then save it: it keeps all its settings, ducts and maps included.")).color(muted()));
+                ui.label(RichText::new(t!("Your engines will appear here.")).font(strong(15.0)));
+                ui.label(RichText::new(t!("Set up an engine, then save it: it keeps all its settings, ducts and maps included.")).color(muted()));
                 ui.add_space(6.0);
-                if ui.button(tf!("{}  Enregistrer le moteur en cours…", "{}  Save the running engine…", ic::FLOPPY_DISK)).clicked() {
+                if ui.button(tf!("{}  Save the running engine…", ic::FLOPPY_DISK)).clicked() {
                     self.ask_save();
                 }
             });
@@ -827,7 +827,7 @@ impl App {
     /// Asks for the name under which to save the running engine.
     pub(crate) fn ask_save(&mut self) {
         let mine = self.library.entries.iter().any(|e| e.mine && Some(&e.id) == self.library.current.as_ref());
-        let name = if mine { self.cfg.name.clone() } else { tf!("{} perso", "My {}", title(&self.cfg)) };
+        let name = if mine { self.cfg.name.clone() } else { tf!("My {}", title(&self.cfg)) };
         self.library.dialog = Some(Dialog::Save { name, error: None, fresh: true });
     }
 
@@ -852,15 +852,15 @@ impl App {
             Dialog::Save { mut name, mut error, mut fresh } => {
                 let modal = egui::Modal::new(egui::Id::unique("library_save")).show(ctx, |ui| {
                     ui.set_width(380.0);
-                    ui.label(RichText::new(t!("Enregistrer le moteur", "Save the engine")).font(strong(17.0)));
+                    ui.label(RichText::new(t!("Save the engine")).font(strong(17.0)));
                     ui.add_space(4.0);
-                    let field = ui.add(egui::TextEdit::singleline(&mut name).char_limit(80).hint_text(t!("nom du moteur", "name of the engine")).desired_width(f32::INFINITY));
+                    let field = ui.add(egui::TextEdit::singleline(&mut name).char_limit(80).hint_text(t!("name of the engine")).desired_width(f32::INFINITY));
                     if std::mem::take(&mut fresh) {
                         field.request_focus();
                     }
                     let path = file_for(&name).and_then(|f| Some(self.library.user_dir.as_ref()?.join(f)));
                     let taken = path.as_ref().is_some_and(|p| p.exists());
-                    let note = if taken { t!("Un moteur porte déjà ce nom : il sera remplacé.", "An engine already has this name: it will be replaced.") } else { t!("Tous les réglages sont gardés, conduits et cartes compris.", "All the settings are kept, ducts and maps included.") };
+                    let note = if taken { t!("An engine already has this name: it will be replaced.") } else { t!("All the settings are kept, ducts and maps included.") };
                     ui.label(RichText::new(note).size(12.5).color(if taken { warn() } else { muted() }));
                     if let Some(e) = &error {
                         ui.colored_label(bad(), e);
@@ -868,11 +868,11 @@ impl App {
                     ui.add_space(8.0);
                     let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                     ui.horizontal(|ui| {
-                        let label = if taken { t!("Remplacer", "Replace") } else { t!("Enregistrer", "Save") };
+                        let label = if taken { t!("Replace") } else { t!("Save") };
                         let b = egui::Button::new(RichText::new(label).font(strong(14.0)).color(bg())).fill(if taken { warn() } else { accent() });
                         // Enter does not replace an engine.
                         let ok = ui.add_enabled(path.is_some(), b).clicked() || entered && !taken;
-                        if ui.button(t!("Annuler", "Cancel")).clicked() {
+                        if ui.button(t!("Cancel")).clicked() {
                             keep = false;
                         }
                         if let Some(p) = path.filter(|_| ok) {
@@ -892,14 +892,14 @@ impl App {
                 let (name, path) = (names(e).0, e.path.clone());
                 let modal = egui::Modal::new(egui::Id::unique("library_delete")).show(ctx, |ui| {
                     ui.set_width(380.0);
-                    ui.label(RichText::new(tf!("Supprimer « {name} » ?", "Delete “{name}”?")).font(strong(17.0)));
-                    ui.label(RichText::new(t!("Le fichier est effacé définitivement.", "The file is deleted for good.")).color(muted()));
+                    ui.label(RichText::new(tf!("Delete “{name}”?")).font(strong(17.0)));
+                    ui.label(RichText::new(t!("The file is deleted for good.")).color(muted()));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if ui.add(egui::Button::new(RichText::new(t!("Supprimer", "Delete")).font(strong(14.0)).color(bg())).fill(bad())).clicked() {
+                        if ui.add(egui::Button::new(RichText::new(t!("Delete")).font(strong(14.0)).color(bg())).fill(bad())).clicked() {
                             done = true;
                         }
-                        if ui.button(t!("Annuler", "Cancel")).clicked() {
+                        if ui.button(t!("Cancel")).clicked() {
                             keep = false;
                         }
                     });
@@ -920,7 +920,7 @@ impl App {
     /// Shipped engines, and those of the user.
     fn library_tabs(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            for (tab, icon, name) in [(Tab::Shipped, ic::BOOKS, t!("Moteurs fournis", "Shipped engines")), (Tab::Mine, ic::USER, t!("Mes moteurs", "My engines"))] {
+            for (tab, icon, name) in [(Tab::Shipped, ic::BOOKS, t!("Shipped engines")), (Tab::Mine, ic::USER, t!("My engines"))] {
                 let n = self.library.entries.iter().filter(|e| e.mine == (tab == Tab::Mine)).count();
                 let on = self.library.tab == tab;
                 let g = ui.painter().layout_no_wrap(format!("{icon}  {name}  ({n})"), strong(14.5), Color32::WHITE);
@@ -935,7 +935,7 @@ impl App {
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(tf!("{}  Enregistrer le moteur en cours…", "{}  Save the running engine…", ic::FLOPPY_DISK)).clicked() {
+                if ui.button(tf!("{}  Save the running engine…", ic::FLOPPY_DISK)).clicked() {
                     self.ask_save();
                 }
             });
@@ -955,14 +955,14 @@ impl App {
     fn library_toolbar(&mut self, ui: &mut egui::Ui) {
         let before = self.prefs.library;
         ui.horizontal_wrapped(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.library.search).hint_text(tf!("{}  rechercher un moteur", "{}  search an engine", ic::MAGNIFYING_GLASS)).desired_width(190.0));
+            ui.add(egui::TextEdit::singleline(&mut self.library.search).hint_text(tf!("{}  search an engine", ic::MAGNIFYING_GLASS)).desired_width(190.0));
             let p = &mut self.prefs.library;
             egui::ComboBox::from_id_salt("library_sort").width(120.0).selected_text(p.sort.label()).show_ui(ui, |ui| {
                 for s in Sort::COLUMNS {
                     ui.selectable_value(&mut p.sort, s, s.label());
                 }
             });
-            let (icon, tip) = if p.descending { (ic::SORT_DESCENDING, t!("Ordre décroissant", "Descending order")) } else { (ic::SORT_ASCENDING, t!("Ordre croissant", "Ascending order")) };
+            let (icon, tip) = if p.descending { (ic::SORT_DESCENDING, t!("Descending order")) } else { (ic::SORT_ASCENDING, t!("Ascending order")) };
             if icon_button(ui, icon, tip, false).clicked() {
                 p.descending = !p.descending;
             }
@@ -974,10 +974,10 @@ impl App {
                 }
             }
             ui.separator();
-            if icon_button(ui, ic::ARROWS_CLOCKWISE, t!("Relire le dossier des préréglages", "Read the presets folder again"), false).clicked() {
+            if icon_button(ui, ic::ARROWS_CLOCKWISE, t!("Read the presets folder again"), false).clicked() {
                 self.library.refresh(ui.ctx());
             }
-            if ui.button(tf!("{}  Ouvrir un fichier…", "{}  Open a file…", ic::FOLDER_OPEN)).clicked() {
+            if ui.button(tf!("{}  Open a file…", ic::FOLDER_OPEN)).clicked() {
                 self.open_preset();
             }
         });
@@ -996,13 +996,13 @@ impl App {
         let count = |filter: &Filter, f: Facet, v: usize| entries.iter().filter_map(|e| e.cfg.as_ref().ok()).filter(|c| f.value(c) == v && filter.passes(c, Some(f))).count();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            if text_button(ui, &format!("{} {}", ic::STAR, t!("Favoris", "Favourites")), t!("Les favoris seulement", "Favourites only"), filter.favourites).clicked() {
+            if text_button(ui, &format!("{} {}", ic::STAR, t!("Favourites")), t!("Favourites only"), filter.favourites).clicked() {
                 filter.favourites = !filter.favourites;
             }
             ui.separator();
             for (v, name) in Facet::Layout.values().into_iter().enumerate() {
                 let n = count(filter, Facet::Layout, v);
-                if text_button(ui, name, &tf!("{n} moteur(s)", "{n} engine(s)"), filter.is_on(Facet::Layout, v)).clicked() {
+                if text_button(ui, name, &tf!("{n} engine(s)"), filter.is_on(Facet::Layout, v)).clicked() {
                     filter.toggle(Facet::Layout, v);
                 }
             }
@@ -1012,7 +1012,7 @@ impl App {
                 let on: Vec<&str> = names.iter().enumerate().filter(|(v, _)| filter.is_on(f, *v)).map(|(_, n)| *n).collect();
                 let label = match on[..] {
                     [] => f.label().to_string(),
-                    [one] => tf!("{} : {one}", "{}: {one}", f.label()),
+                    [one] => tf!("{}: {one}", f.label()),
                     _ => format!("{} ({})", f.label(), on.len()),
                 };
                 let mut button = egui::Button::new(RichText::new(format!("{label}  {}", ic::CARET_DOWN)).color(if on.is_empty() { soft() } else { accent() }));
@@ -1031,11 +1031,11 @@ impl App {
                     }
                 });
             }
-            if (*filter != Filter::default() || !search.is_empty()) && text_button(ui, &format!("{} {}", ic::X, t!("Effacer", "Clear")), t!("Efface les filtres et la recherche", "Clears the filters and the search"), false).clicked() {
+            if (*filter != Filter::default() || !search.is_empty()) && text_button(ui, &format!("{} {}", ic::X, t!("Clear")), t!("Clears the filters and the search"), false).clicked() {
                 (*filter, *search) = (Filter::default(), String::new());
             }
             ui.add_space(4.0);
-            ui.label(RichText::new(tf!("{shown} sur {} moteurs", "{shown} of {} engines", entries.len())).color(muted()));
+            ui.label(RichText::new(tf!("{shown} of {} engines", entries.len())).color(muted()));
         });
     }
 
@@ -1148,7 +1148,7 @@ impl App {
                     p.circle_filled(c, 3.5, warn());
                 }
                 p.text(c, Align2::CENTER_CENTER, ic::STAR, FontId::proportional(16.0), col);
-                hit.on_hover_text(if favourite { t!("Retirer des favoris", "Remove from the favourites") } else { t!("Ajouter aux favoris", "Add to the favourites") });
+                hit.on_hover_text(if favourite { t!("Remove from the favourites") } else { t!("Add to the favourites") });
             }
             // Under the drawing only, not over the engine that turns.
             let caption = match view {
@@ -1174,7 +1174,7 @@ impl App {
             Some(Entry { cfg: Err(e), path, .. }) => {
                 ui.label(RichText::new(format!("{}  {}", ic::WARNING, file_name(path))).font(strong(16.0)).color(bad()));
                 ui.label(e);
-                if entry.is_some_and(|e| e.mine) && ui.button(tf!("{}  Supprimer…", "{}  Delete…", ic::TRASH)).clicked() {
+                if entry.is_some_and(|e| e.mine) && ui.button(tf!("{}  Delete…", ic::TRASH)).clicked() {
                     self.library.dialog = id.map(Dialog::Delete);
                 }
                 return;
@@ -1198,18 +1198,18 @@ impl App {
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             if let Some(e) = entry {
-                let label = if is_current { tf!("{}  Recharger", "{}  Reload", ic::ARROWS_CLOCKWISE) } else { tf!("{}  Ouvrir ce moteur", "{}  Open this engine", ic::ARROW_SQUARE_OUT) };
+                let label = if is_current { tf!("{}  Reload", ic::ARROWS_CLOCKWISE) } else { tf!("{}  Open this engine", ic::ARROW_SQUARE_OUT) };
                 let b = egui::Button::new(RichText::new(label).font(strong(14.0)).color(if is_current { text() } else { bg() })).min_size(vec2(0.0, 32.0));
                 let b = if is_current { b } else { b.fill(accent()) };
-                open = ui.add(b).on_hover_text(t!("Remplace le moteur en cours et ses réglages.", "Replaces the running engine and its settings.")).clicked();
+                open = ui.add(b).on_hover_text(t!("Replaces the running engine and its settings.")).clicked();
                 let on = self.prefs.favorites.contains(&e.path);
-                favourite = icon_button(ui, ic::STAR, t!("Favori", "Favourite"), on).clicked();
+                favourite = icon_button(ui, ic::STAR, t!("Favourite"), on).clicked();
             }
             if is_current {
-                save = mine && icon_button(ui, ic::FLOPPY_DISK, t!("Enregistrer les réglages actuels dans ce moteur", "Save the present settings in this engine"), false).clicked();
-                save_as = icon_button(ui, ic::FLOPPY_DISK_BACK, t!("Enregistrer sous un autre nom…", "Save under another name…"), false).clicked();
+                save = mine && icon_button(ui, ic::FLOPPY_DISK, t!("Save the present settings in this engine"), false).clicked();
+                save_as = icon_button(ui, ic::FLOPPY_DISK_BACK, t!("Save under another name…"), false).clicked();
             }
-            delete = mine && icon_button(ui, ic::TRASH, t!("Supprimer ce moteur…", "Delete this engine…"), false).clicked();
+            delete = mine && icon_button(ui, ic::TRASH, t!("Delete this engine…"), false).clicked();
             if is_current {
                 let (r, _) = ui.allocate_exact_size(vec2(74.0, 32.0), Sense::hover());
                 badge(ui.painter(), r.left_center());
@@ -1294,7 +1294,7 @@ fn item(p: &Painter, r: Rect, e: &Entry, art: &mut Art, view: View, st: &State) 
             cut(p, pos2(r.center().x, r.max.y - 26.0), Align2::CENTER_CENTER, &title, strong(12.5), text(), w);
             if let Some(c) = c {
                 // What tells apart engines of the same architecture.
-                let special = tags(c).into_iter().map(|t| t.0).find(|t| ["Turbo", "Diesel", t!("Carburateur", "Carburettor"), t!("2 temps", "2-stroke")].contains(&t.as_str()));
+                let special = tags(c).into_iter().map(|t| t.0).find(|t| ["Turbo", "Diesel", t!("Carburettor"), t!("2-stroke")].contains(&t.as_str()));
                 let line = special.map_or(size(c), |s| format!("{} · {s}", size(c)));
                 cut(p, pos2(r.center().x, r.max.y - 11.0), Align2::CENTER_CENTER, &line, FontId::proportional(11.0), muted(), w);
             }

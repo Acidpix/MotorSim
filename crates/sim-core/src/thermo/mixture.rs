@@ -16,6 +16,7 @@
 //! 298.15 K releases exactly `lhv + h_fg`, and 1 kg of liquid fuel entering the gas at
 //! [`GasModel::fuel_h_liquid`] releases exactly `lhv` once evaporated and burned.
 
+use crate::tf;
 use crate::combustion::laminar_speed::FlameSpeedFit;
 
 use super::equilibrium::EquilibriumTable;
@@ -85,7 +86,7 @@ impl serde::Serialize for FuelSpec {
 impl<'de> serde::Deserialize<'de> for FuelSpec {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let SavedFuel { key, lhv, h } = SavedFuel::deserialize(d)?;
-        let fuel = Self::by_key(&key).ok_or_else(|| serde::de::Error::custom(format!("unknown fuel '{key}'")))?;
+        let fuel = Self::by_key(&key).ok_or_else(|| serde::de::Error::custom(tf!("unknown fuel '{key}'")))?;
         Ok(Self { lhv, h, ..fuel })
     }
 }

@@ -1,7 +1,7 @@
 //! Load on the crankshaft: free, brake torque, held speed or a vehicle rolling behind the engine.
 
-use sim_core::lang::pick;
-use sim_core::t;
+use sim_core::lang::{Lang, pick};
+use sim_core::{t, tl};
 use std::f64::consts::{PI, TAU};
 
 use eframe::egui::{self, RichText};
@@ -31,8 +31,8 @@ pub enum LoadMode {
 
 /// A ready-made vehicle. Typical orders of magnitude of its class, illustrative, not a real model.
 struct Class {
-    /// French and English.
-    name: [&'static str; 2],
+    /// In every language.
+    name: [&'static str; Lang::COUNT],
     mass: f64,
     wheel_radius: f64,
     /// Overall ratios (gear × final drive).
@@ -46,11 +46,11 @@ struct Class {
 }
 
 const CLASSES: [Class; 5] = [
-    Class { name: ["Moto 125 de course", "125 cc racing motorcycle"], mass: 155.0, wheel_radius: 0.29, ratios: &[14.0, 11.2, 9.2, 7.8, 6.8, 6.0], crr: 0.015, cd_area: 0.28, axle: (4_000.0, 20.0) },
-    Class { name: ["Moto routière", "Road motorcycle"], mass: 260.0, wheel_radius: 0.31, ratios: &[12.5, 8.4, 6.4, 5.4, 4.7], crr: 0.015, cd_area: 0.5, axle: (6_000.0, 40.0) },
-    Class { name: ["Berline", "Saloon car"], mass: 1400.0, wheel_radius: 0.31, ratios: &[14.6, 8.3, 5.6, 4.2, 3.3], crr: 0.012, cd_area: 0.65, axle: (20_000.0, 100.0) },
-    Class { name: ["Sportive", "Sports car"], mass: 1600.0, wheel_radius: 0.34, ratios: &[10.5, 7.0, 5.0, 3.8, 3.0, 2.5], crr: 0.012, cd_area: 0.68, axle: (25_000.0, 120.0) },
-    Class { name: ["Fourgon chargé", "Loaded van"], mass: 3500.0, wheel_radius: 0.35, ratios: &[17.0, 9.5, 6.2, 4.4, 3.4], crr: 0.012, cd_area: 1.6, axle: (25_000.0, 150.0) },
+    Class { name: tl!("125 cc racing motorcycle"), mass: 155.0, wheel_radius: 0.29, ratios: &[14.0, 11.2, 9.2, 7.8, 6.8, 6.0], crr: 0.015, cd_area: 0.28, axle: (4_000.0, 20.0) },
+    Class { name: tl!("Road motorcycle"), mass: 260.0, wheel_radius: 0.31, ratios: &[12.5, 8.4, 6.4, 5.4, 4.7], crr: 0.015, cd_area: 0.5, axle: (6_000.0, 40.0) },
+    Class { name: tl!("Saloon car"), mass: 1400.0, wheel_radius: 0.31, ratios: &[14.6, 8.3, 5.6, 4.2, 3.3], crr: 0.012, cd_area: 0.65, axle: (20_000.0, 100.0) },
+    Class { name: tl!("Sports car"), mass: 1600.0, wheel_radius: 0.34, ratios: &[10.5, 7.0, 5.0, 3.8, 3.0, 2.5], crr: 0.012, cd_area: 0.68, axle: (25_000.0, 120.0) },
+    Class { name: tl!("Loaded van"), mass: 3500.0, wheel_radius: 0.35, ratios: &[17.0, 9.5, 6.2, 4.4, 3.4], crr: 0.012, cd_area: 1.6, axle: (25_000.0, 150.0) },
 ];
 
 /// Settings of the load.
@@ -228,10 +228,10 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             for (m, label, tip) in [
-                (LoadMode::Free, t!("Libre", "Free"), t!("Rien n'est relié au vilebrequin", "Nothing is connected to the crankshaft")),
-                (LoadMode::Brake, t!("Frein", "Brake"), t!("Couple résistant constant : le régime s'établit là où le moteur donne ce couple", "Constant resisting torque: the speed settles where the engine gives that torque")),
-                (LoadMode::Hold, t!("Banc", "Dyno"), t!("Régime tenu : le banc absorbe tout le couple, ou entraîne le moteur s'il n'en donne pas assez", "Held speed: the dyno absorbs all the torque, or motors the engine if it gives too little")),
-                (LoadMode::Vehicle, t!("Véhicule", "Vehicle"), t!("Le moteur entraîne un véhicule : masse, roulement, air, pente, embrayage et boîte", "The engine drives a vehicle: mass, rolling, air, slope, clutch and gearbox")),
+                (LoadMode::Free, t!("Free"), t!("Nothing is connected to the crankshaft")),
+                (LoadMode::Brake, t!("Brake"), t!("Constant resisting torque: the speed settles where the engine gives that torque")),
+                (LoadMode::Hold, t!("Dyno"), t!("Held speed: the dyno absorbs all the torque, or motors the engine if it gives too little")),
+                (LoadMode::Vehicle, t!("Vehicle"), t!("The engine drives a vehicle: mass, rolling, air, slope, clutch and gearbox")),
             ] {
                 if text_button(ui, label, tip, self.load.mode == m).clicked() && self.load.mode != m {
                     self.load.mode = m;
@@ -242,7 +242,7 @@ impl App {
         });
         ui.add_space(6.0);
         let Some(t) = &self.telemetry else {
-            ui.label(t!("En attente de la simulation…", "Waiting for the simulation…"));
+            ui.label(t!("Waiting for the simulation…"));
             return;
         };
         let omega = t.snapshot.omega;
@@ -260,30 +260,30 @@ impl App {
         let l = &mut self.load;
         match l.mode {
             LoadMode::Free => {
-                ui.label(RichText::new(t!("Aucune résistance : le moteur ne lutte que contre ses frottements.", "No resistance: the engine only fights its own friction.")).color(muted()));
+                ui.label(RichText::new(t!("No resistance: the engine only fights its own friction.")).color(muted()));
             }
             LoadMode::Brake => {
                 wide(ui);
                 let max = (1.2 * strong_torque(&self.cfg)).ceil();
-                changed |= ui.add(egui::Slider::new(&mut l.brake_torque, 0.0..=max).fixed_decimals(0).suffix(" N·m")).on_hover_text(t!("Couple résistant au vilebrequin", "Resisting torque at the crankshaft")).changed();
+                changed |= ui.add(egui::Slider::new(&mut l.brake_torque, 0.0..=max).fixed_decimals(0).suffix(" N·m")).on_hover_text(t!("Resisting torque at the crankshaft")).changed();
                 ui.add_space(4.0);
-                two(ui, (ic::SPEEDOMETER, t!("Couple absorbé", "Absorbed torque"), fig(torque, 4, 0), "N·m"), (ic::LIGHTNING, t!("Puissance absorbée", "Absorbed power"), fig(torque * omega / 1e3, 5, 1), "kW"));
-                ui.small(RichText::new(t!("Si le moteur donne moins que ce couple, il ralentit et cale.", "If the engine gives less than this torque, it slows down and stalls.")).color(muted()));
+                two(ui, (ic::SPEEDOMETER, t!("Absorbed torque"), fig(torque, 4, 0), "N·m"), (ic::LIGHTNING, t!("Absorbed power"), fig(torque * omega / 1e3, 5, 1), "kW"));
+                ui.small(RichText::new(t!("If the engine gives less than this torque, it slows down and stalls.")).color(muted()));
             }
             LoadMode::Hold => {
                 wide(ui);
                 let max = (1.1 * top_speed(&self.cfg) * RPM / 500.0).ceil() * 500.0;
                 let max = max.max(l.hold_rpm);
-                changed |= ui.add(egui::Slider::new(&mut l.hold_rpm, 100.0..=max).fixed_decimals(0).suffix(t!(" tr/min", " rpm"))).on_hover_text(t!("Régime tenu par le banc", "Speed held by the dyno")).changed();
+                changed |= ui.add(egui::Slider::new(&mut l.hold_rpm, 100.0..=max).fixed_decimals(0).suffix(t!(" rpm"))).on_hover_text(t!("Speed held by the dyno")).changed();
                 ui.add_space(4.0);
                 let f = |v: Option<f64>, w, p| fig(v.unwrap_or(f64::NAN), w, p);
-                two(ui, (ic::SPEEDOMETER, t!("Couple mesuré", "Measured torque"), f(last.map(|l| l.0), 5, 1), "N·m"), (ic::LIGHTNING, t!("Puissance mesurée", "Measured power"), f(last.map(|l| l.1), 5, 1), "kW"));
-                ui.small(RichText::new(t!("Moyennes du dernier cycle. Négatif : le banc entraîne le moteur.", "Averages of the last cycle. Negative: the dyno motors the engine.")).color(muted()));
+                two(ui, (ic::SPEEDOMETER, t!("Measured torque"), f(last.map(|l| l.0), 5, 1), "N·m"), (ic::LIGHTNING, t!("Measured power"), f(last.map(|l| l.1), 5, 1), "kW"));
+                ui.small(RichText::new(t!("Averages of the last cycle. Negative: the dyno motors the engine.")).color(muted()));
             }
             LoadMode::Vehicle => {
                 let v = vehicle.map_or(0.0, |v| v.0);
                 let gear = if l.gear == 0 { "N".to_string() } else { l.gear.to_string() };
-                two(ui, (ic::SPEEDOMETER, t!("Vitesse", "Speed"), fig(v * 3.6, 3, 0), "km/h"), (ic::GEAR, t!("Rapport", "Gear"), gear, if l.auto { "auto" } else { t!("manuel", "manual") }));
+                two(ui, (ic::SPEEDOMETER, t!("Road speed"), fig(v * 3.6, 3, 0), "km/h"), (ic::GEAR, t!("Gear"), gear, if l.auto { "auto" } else { t!("manual") }));
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 3.0;
                     ui.spacing_mut().button_padding.x = 7.0;
@@ -295,17 +295,17 @@ impl App {
                             changed = true;
                         }
                     }
-                    ui.checkbox(&mut l.auto, "Auto").on_hover_text(t!("Rapports passés automatiquement selon le régime et le papillon", "Gears shifted automatically from the engine speed and the throttle"));
-                    let held = ui.button(t!("Freiner", "Brake")).on_hover_text(t!("Freins des roues, tant que le bouton est maintenu", "Wheel brakes, as long as the button is held")).is_pointer_button_down_on();
+                    ui.checkbox(&mut l.auto, t!("Auto")).on_hover_text(t!("Gears shifted automatically from the engine speed and the throttle"));
+                    let held = ui.button(t!("Apply brakes")).on_hover_text(t!("Wheel brakes, as long as the button is held")).is_pointer_button_down_on();
                     changed |= held != l.pedal;
                     l.pedal = held;
                 });
                 ui.add_space(2.0);
-                row_with(ui, Some(ic::TRIANGLE), t!("Pente", "Slope"), |ui| {
+                row_with(ui, Some(ic::TRIANGLE), t!("Slope"), |ui| {
                     ui.spacing_mut().slider_width = (ui.available_width() - 62.0).max(40.0);
                     changed |= ui.add(egui::Slider::new(&mut l.slope, -15.0..=30.0).fixed_decimals(0).suffix(" %")).changed();
                 });
-                row_with(ui, Some(ic::CAR_PROFILE), t!("Véhicule", "Vehicle"), |ui| {
+                row_with(ui, Some(ic::CAR_PROFILE), t!("Vehicle"), |ui| {
                     egui::ComboBox::from_id_salt("vehicle_class").width(ui.available_width() - 8.0).selected_text(pick(CLASSES[l.class].name)).show_ui(ui, |ui| {
                         for (k, c) in CLASSES.iter().enumerate() {
                             if ui.selectable_label(l.class == k, pick(c.name)).clicked() {
@@ -315,23 +315,23 @@ impl App {
                         }
                     });
                 })
-                .on_hover_text(t!("Ordres de grandeur de chaque catégorie, pas un modèle réel.", "Orders of magnitude for each category, not a real model."));
+                .on_hover_text(t!("Orders of magnitude for each category, not a real model."));
                 let mut field = |ui: &mut egui::Ui, icon, key, v: &mut f64, range, speed, prec, unit: &str| {
                     row_with(ui, Some(icon), key, |ui| changed |= ui.add(egui::DragValue::new(v).range(range).speed(speed).fixed_decimals(prec).suffix(unit)).changed());
                 };
-                field(ui, ic::BARBELL, t!("Masse", "Mass"), &mut l.mass, 50.0..=40_000.0, 5.0, 0, " kg");
-                field(ui, ic::WIND, t!("Traînée S·Cx", "Drag Cd·A"), &mut l.cd_area, 0.05..=12.0, 0.005, 2, " m²");
-                field(ui, ic::TIRE, t!("Roulement", "Rolling"), &mut l.crr, 0.002..=0.1, 0.0002, 3, "");
+                field(ui, ic::BARBELL, t!("Mass"), &mut l.mass, 50.0..=40_000.0, 5.0, 0, " kg");
+                field(ui, ic::WIND, t!("Drag Cd·A"), &mut l.cd_area, 0.05..=12.0, 0.005, 2, " m²");
+                field(ui, ic::TIRE, t!("Rolling"), &mut l.crr, 0.002..=0.1, 0.0002, 3, "");
                 let force = l.drive(&self.cfg).vehicle.resistance(v);
-                row(ui, Some(ic::ARROW_FAT_LINE_LEFT), t!("Résistance", "Resistance"), &format!("{} N", fig(force, 5, 0)), None).on_hover_text(t!("Force à vaincre à cette vitesse : roulement, pente et air", "Force to overcome at this speed: rolling, slope and air"));
-                row(ui, Some(ic::ENGINE), t!("Couple", "Torque"), &format!("{} N·m", fig(torque, 5, 0)), None).on_hover_text(t!("Couple que le véhicule prend au vilebrequin", "Torque the vehicle takes from the crankshaft"));
+                row(ui, Some(ic::ARROW_FAT_LINE_LEFT), t!("Resistance"), &format!("{} N", fig(force, 5, 0)), None).on_hover_text(t!("Force to overcome at this speed: rolling, slope and air"));
+                row(ui, Some(ic::ENGINE), t!("Torque"), &format!("{} N·m", fig(torque, 5, 0)), None).on_hover_text(t!("Torque the vehicle takes from the crankshaft"));
                 let (state, col) = match vehicle.and_then(|v| v.1) {
-                    None => (t!("point mort", "neutral"), muted()),
-                    Some(sync) if (omega - sync).abs() < 0.03 * omega.max(50.0) => (t!("fermé", "closed"), good()),
-                    Some(_) if omega < 0.2 * top_speed(&self.cfg) => (t!("ouvert (régime trop bas)", "open (engine speed too low)"), bad()),
-                    Some(_) => (t!("glisse", "slipping"), warn()),
+                    None => (t!("neutral"), muted()),
+                    Some(sync) if (omega - sync).abs() < 0.03 * omega.max(50.0) => (t!("closed"), good()),
+                    Some(_) if omega < 0.2 * top_speed(&self.cfg) => (t!("open (engine speed too low)"), bad()),
+                    Some(_) => (t!("slipping"), warn()),
                 };
-                row_with(ui, Some(ic::CIRCLE_HALF), t!("Embrayage", "Clutch"), |ui| {
+                row_with(ui, Some(ic::CIRCLE_HALF), t!("Clutch"), |ui| {
                     ui.colored_label(col, state);
                 });
             }

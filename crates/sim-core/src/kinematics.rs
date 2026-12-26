@@ -16,14 +16,34 @@
 //! - Displacement with a pin offset is the true stroke `s_max − s_min` (Heywood eq. 2.6 generalised
 //!   to offset cranks); with `e = 0` it reduces to `A_p · 2r`.
 
+use crate::{t, tf};
 use crate::units::Length;
 use std::f64::consts::PI;
+
+/// Name of a dimension or of a counted part, as an error message shows it. The errors keep the
+/// identifier.
+pub(crate) fn quantity_name(id: &'static str) -> &'static str {
+    match id {
+        "bore" => t!("bore"),
+        "stroke" => t!("stroke"),
+        "rod_length" => t!("rod length"),
+        "pin_offset" => t!("pin offset"),
+        "intake valves" => t!("intake valves"),
+        "exhaust valves" => t!("exhaust valves"),
+        "spark plugs" => t!("spark plugs"),
+        "intake diameter" => t!("intake diameter"),
+        "exhaust diameter" => t!("exhaust diameter"),
+        "min bridge" => t!("minimum bridge"),
+        "plug hole diameter" => t!("plug hole diameter"),
+        other => other,
+    }
+}
 
 /// Errors raised when building a [`SliderCrank`].
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum KinematicsError {
     /// A dimension that must be strictly positive is not.
-    #[error("{name} must be strictly positive, got {value} m")]
+    #[error("{}", tf!("{name} must be strictly positive, got {value} m", name = quantity_name(.name), value = .value))]
     NonPositive {
         /// Name of the offending parameter.
         name: &'static str,
@@ -31,7 +51,7 @@ pub enum KinematicsError {
         value: f64,
     },
     /// A value that must be finite is NaN or infinite.
-    #[error("{name} must be finite, got {value}")]
+    #[error("{}", tf!("{name} must be finite, got {value}", name = quantity_name(.name), value = .value))]
     NonFinite {
         /// Name of the offending parameter.
         name: &'static str,
@@ -39,7 +59,7 @@ pub enum KinematicsError {
         value: f64,
     },
     /// The connecting rod is not longer than crank radius plus pin offset.
-    #[error("connecting rod too short: l = {rod} m must exceed crank radius + |pin offset| = {min} m")]
+    #[error("{}", tf!("connecting rod too short: l = {rod} m must exceed crank radius + |pin offset| = {min} m", rod = .rod, min = .min))]
     RodTooShort {
         /// Connecting-rod length in metres.
         rod: f64,
@@ -47,7 +67,7 @@ pub enum KinematicsError {
         min: f64,
     },
     /// The compression ratio must be greater than 1.
-    #[error("compression ratio must be greater than 1, got {0}")]
+    #[error("{}", tf!("compression ratio must be greater than 1, got {r}", r = .0))]
     CompressionRatio(f64),
 }
 

@@ -41,6 +41,7 @@ mod tests;
 pub use mixer::{CallbackMixer, FADE_SECONDS, MixerShared};
 pub use output::{CpalOutput, NullOutput, OutputBackend, OutputConfig};
 
+use sim_core::tf;
 use crate::model::{FrameRenderer, ModelCommand, SimModel, rates_match};
 use rtrb::{Consumer, Producer, RingBuffer};
 use sim::{Msg, RtShared, Sim, Sink};
@@ -52,23 +53,23 @@ use std::thread::JoinHandle;
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeError {
     /// The audio device or its backend failed.
-    #[error("audio device: {0}")]
+    #[error("{}", tf!("audio device: {e}", e = .0))]
     Device(String),
     /// The resampler could not be built.
-    #[error("resampler: {0}")]
+    #[error("{}", tf!("resampler: {e}", e = .0))]
     Resampler(String),
     /// The renderer declares no track.
-    #[error("the renderer has no output track")]
+    #[error("{}", tf!("the renderer has no output track"))]
     NoTracks,
     /// The control queue to the simulation thread is full (message dropped).
-    #[error("control queue full")]
+    #[error("{}", tf!("control queue full"))]
     QueueFull,
     /// The simulation thread could not be spawned.
-    #[error("cannot spawn the simulation thread: {0}")]
+    #[error("{}", tf!("cannot spawn the simulation thread: {e}", e = .0))]
     Spawn(String),
     /// The renderer was built for another internal rate than the model's step (the sound would
     /// play too slow or too fast).
-    #[error("renderer built for {renderer_hz} Hz, model steps at {model_hz} Hz")]
+    #[error("{}", tf!("renderer built for {renderer_hz} Hz, model steps at {model_hz} Hz", renderer_hz = .renderer_hz, model_hz = .model_hz))]
     RateMismatch {
         /// Internal rate of the renderer, Hz.
         renderer_hz: f64,
@@ -76,7 +77,7 @@ pub enum RuntimeError {
         model_hz: f64,
     },
     /// The new renderer does not produce the same tracks as the running one.
-    #[error("the renderer does not produce the same tracks")]
+    #[error("{}", tf!("the renderer does not produce the same tracks"))]
     TrackMismatch,
 }
 

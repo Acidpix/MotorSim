@@ -35,19 +35,19 @@ impl Which {
 
     fn label(self) -> &'static str {
         match self {
-            Which::Ve => t!("Remplissage", "Volumetric efficiency"),
-            Which::Lambda => t!("λ cible", "Target λ"),
-            Which::Advance => t!("Avance", "Advance"),
-            Which::Learned => t!("Appris", "Learned"),
+            Which::Ve => t!("Volumetric efficiency"),
+            Which::Lambda => t!("Target λ"),
+            Which::Advance => t!("Advance"),
+            Which::Learned => t!("Learned"),
         }
     }
 
     fn tip(self) -> &'static str {
         match self {
-            Which::Ve => t!("Air admis, en % de la cylindrée à la densité du collecteur : fixe la quantité d'essence", "Inducted air, in % of the displacement at manifold density: sets the fuel quantity"),
-            Which::Lambda => t!("Mélange visé : 1 stœchiométrique, moins de 1 riche, plus de 1 pauvre", "Mixture aimed at: 1 stoichiometric, below 1 rich, above 1 lean"),
-            Which::Advance => t!("Avance à l'allumage, degrés avant le PMH", "Spark advance, degrees before TDC"),
-            Which::Learned => t!("Ce que la sonde a appris, en % d'essence ajoutée (lecture seule)", "What the sensor has learned, in % of fuel added (read only)"),
+            Which::Ve => t!("Inducted air, in % of the displacement at manifold density: sets the fuel quantity"),
+            Which::Lambda => t!("Mixture aimed at: 1 stoichiometric, below 1 rich, above 1 lean"),
+            Which::Advance => t!("Spark advance, degrees before TDC"),
+            Which::Learned => t!("What the sensor has learned, in % of fuel added (read only)"),
         }
     }
 
@@ -261,14 +261,14 @@ fn place(axis: &[f64], x: f64) -> f64 {
 
 fn status_text(s: LoopStatus) -> (&'static str, Color32) {
     match s {
-        LoopStatus::Off => (t!("arrêtée", "off"), muted()),
-        LoopStatus::SensorCold => (t!("sonde en chauffe", "sensor heating"), warn()),
-        LoopStatus::Cranking => (t!("moteur trop lent", "engine too slow"), muted()),
-        LoopStatus::FuelCut => (t!("coupure en décélération", "overrun fuel cut"), warn()),
-        LoopStatus::NoSpark => (t!("allumage coupé", "ignition cut"), warn()),
-        LoopStatus::Misfire => (t!("ratés", "misfires"), bad()),
-        LoopStatus::OutOfRange => (t!("cible hors de portée de la sonde", "target out of the sensor's range"), warn()),
-        LoopStatus::Active => (t!("en action", "active"), good()),
+        LoopStatus::Off => (t!("off (loop)"), muted()),
+        LoopStatus::SensorCold => (t!("sensor heating"), warn()),
+        LoopStatus::Cranking => (t!("engine too slow"), muted()),
+        LoopStatus::FuelCut => (t!("overrun fuel cut"), warn()),
+        LoopStatus::NoSpark => (t!("ignition cut"), warn()),
+        LoopStatus::Misfire => (t!("misfires"), bad()),
+        LoopStatus::OutOfRange => (t!("target out of the sensor's range"), warn()),
+        LoopStatus::Active => (t!("active"), good()),
     }
 }
 
@@ -302,7 +302,7 @@ impl App {
     /// Map editor.
     pub(crate) fn pane_ecu_maps(&mut self, ui: &mut egui::Ui) {
         if !has_ignition(&self.cfg) {
-            ui.label(t!("Les cartes concernent les moteurs à allumage commandé : ce moteur est un diesel ou n'est pas allumé.", "The maps are for spark-ignition engines: this one is a diesel or is not fired."));
+            ui.label(t!("The maps are for spark-ignition engines: this one is a diesel or is not fired."));
             return;
         }
         let inject = has_injection(&self.cfg);
@@ -324,7 +324,7 @@ impl App {
             for w in Which::ALL {
                 let on = inject || w == Which::Advance;
                 ui.add_enabled_ui(on, |ui| {
-                    let tip = if on { w.tip() } else { t!("Ce moteur n'a pas d'injecteurs électroniques", "This engine has no electronic injectors") };
+                    let tip = if on { w.tip() } else { t!("This engine has no electronic injectors") };
                     if text_button(ui, w.label(), tip, which == w).clicked() {
                         self.ecu_ui.which = w;
                         self.ecu_ui.typing = None;
@@ -336,37 +336,37 @@ impl App {
                 let m = which.of_mut(&mut e);
                 let at = m.index(b.from[0].min(m.loads().len() - 1), b.from[1].min(m.speeds().len() - 1));
                 let mut v = m.values()[at] * k;
-                if ui.add(egui::DragValue::new(&mut v).range(bounds[0]..=bounds[1]).speed(step * 0.2).fixed_decimals(prec)).on_hover_text(t!("Valeur des cases choisies. On peut aussi taper un nombre dans la carte, puis Entrée.", "Value of the selected cells. A number can also be typed in the map, then Enter.")).changed() {
+                if ui.add(egui::DragValue::new(&mut v).range(bounds[0]..=bounds[1]).speed(step * 0.2).fixed_decimals(prec)).on_hover_text(t!("Value of the selected cells. A number can also be typed in the map, then Enter.")).changed() {
                     change(m, &b, si, |_| v / k);
                 }
-                if icon_button(ui, ic::MINUS, t!("Diminuer (touche −)", "Decrease (− key)"), false).clicked() {
+                if icon_button(ui, ic::MINUS, t!("Decrease (− key)"), false).clicked() {
                     change(m, &b, si, |x| x - step / k);
                 }
-                if icon_button(ui, ic::PLUS, t!("Augmenter (touche +)", "Increase (+ key)"), false).clicked() {
+                if icon_button(ui, ic::PLUS, t!("Increase (+ key)"), false).clicked() {
                     change(m, &b, si, |x| x + step / k);
                 }
-                if icon_button(ui, ic::GRID_NINE, t!("Interpoler entre les coins de la sélection", "Interpolate between the corners of the selection"), false).clicked() {
+                if icon_button(ui, ic::GRID_NINE, t!("Interpolate between the corners of the selection"), false).clicked() {
                     interpolate(m, &b);
                 }
-                if icon_button(ui, ic::WAVE_SINE, t!("Lisser la sélection", "Smooth the selection"), false).clicked() {
+                if icon_button(ui, ic::WAVE_SINE, t!("Smooth the selection"), false).clicked() {
                     smooth(m, &b);
                 }
                 ui.separator();
             }
-            if icon_button(ui, ic::ARROW_U_UP_LEFT, t!("Annuler (Ctrl+Z)", "Undo (Ctrl+Z)"), false).clicked() {
+            if icon_button(ui, ic::ARROW_U_UP_LEFT, t!("Undo (Ctrl+Z)"), false).clicked() {
                 undo = Some(false);
             }
-            if icon_button(ui, ic::ARROW_U_UP_RIGHT, t!("Rétablir (Ctrl+Y)", "Redo (Ctrl+Y)"), false).clicked() {
+            if icon_button(ui, ic::ARROW_U_UP_RIGHT, t!("Redo (Ctrl+Y)"), false).clicked() {
                 undo = Some(true);
             }
-            if icon_button(ui, ic::MOUNTAINS, t!("Vue en relief (glisser pour tourner)", "Relief view (drag to turn)"), self.ecu_ui.relief).clicked() {
+            if icon_button(ui, ic::MOUNTAINS, t!("Relief view (drag to turn)"), self.ecu_ui.relief).clicked() {
                 self.ecu_ui.relief = !self.ecu_ui.relief;
             }
         });
         if !self.cfg.ecu.enabled {
             ui.horizontal(|ui| {
-                ui.colored_label(warn(), format!("{}  {}", ic::INFO, t!("Le moteur suit encore la commande idéale.", "The engine still follows the ideal control.")));
-                if ui.button(t!("Activer les cartes", "Enable the maps")).clicked() {
+                ui.colored_label(warn(), format!("{}  {}", ic::INFO, t!("The engine still follows the ideal control.")));
+                if ui.button(t!("Enable the maps")).clicked() {
                     e.enabled = true;
                 }
             });
@@ -392,11 +392,11 @@ impl App {
     /// λ, target and corrections over time.
     pub(crate) fn pane_ecu_history(&mut self, ui: &mut egui::Ui) {
         if !has_injection(&self.cfg) {
-            ui.label(RichText::new(t!("Pas de sonde : ce moteur n'a pas d'injecteurs électroniques.", "No sensor: this engine has no electronic injectors.")).color(muted()));
+            ui.label(RichText::new(t!("No sensor: this engine has no electronic injectors.")).color(muted()));
             return;
         }
         if self.ecu_ui.past.iter().all(|h| h.is_empty()) {
-            ui.label(RichText::new(t!("Activer les cartes pour voir la sonde.", "Enable the maps to see the sensor.")).color(muted()));
+            ui.label(RichText::new(t!("Enable the maps to see the sensor.")).color(muted()));
             return;
         }
         let end = self.ecu_ui.past.iter().filter_map(|h| h.back()).map(|p| p.t).fold(0.0, f64::max);
@@ -410,17 +410,17 @@ impl App {
         plot("lambda", h * 0.56).include_y(0.95).include_y(1.05).show(ui, |pl| {
             for (k, h) in self.ecu_ui.past.iter().enumerate() {
                 if k == 0 {
-                    pl.line(Line::new(t!("λ cible", "target λ"), curve(h, &|p| p.target)).color(soft()).width(1.2_f32));
+                    pl.line(Line::new(t!("target λ"), curve(h, &|p| p.target)).color(soft()).width(1.2_f32));
                 }
                 // The scale stays readable during a fuel cut.
-                pl.line(Line::new(name(t!("λ sonde", "sensor λ"), k), curve(h, &|p| p.lambda.min(1.6))).color(tone[k % 4]).width(1.8_f32));
+                pl.line(Line::new(name(t!("sensor λ"), k), curve(h, &|p| p.lambda.min(1.6))).color(tone[k % 4]).width(1.8_f32));
             }
         });
-        plot("correction", h * 0.44 - 4.0).x_axis_label(t!("Temps (s)", "Time (s)")).include_y(-5.0).include_y(5.0).show(ui, |pl| {
+        plot("correction", h * 0.44 - 4.0).x_axis_label(t!("Time (s)")).include_y(-5.0).include_y(5.0).show(ui, |pl| {
             for (k, h) in self.ecu_ui.past.iter().enumerate() {
-                pl.line(Line::new(name(t!("correction (%)", "correction (%)"), k), curve(h, &|p| 100.0 * p.correction)).color(tone[k % 4]).width(1.8_f32));
+                pl.line(Line::new(name(t!("correction (%)"), k), curve(h, &|p| 100.0 * p.correction)).color(tone[k % 4]).width(1.8_f32));
                 if k == 0 {
-                    pl.line(Line::new(t!("appris (%)", "learned (%)"), curve(h, &|p| 100.0 * p.learned)).color(accent2()).width(1.4_f32));
+                    pl.line(Line::new(t!("learned (%)"), curve(h, &|p| 100.0 * p.learned)).color(accent2()).width(1.4_f32));
                 }
             }
         });
@@ -429,7 +429,7 @@ impl App {
     /// State of the unit, switches and actions.
     pub(crate) fn pane_ecu_control(&mut self, ui: &mut egui::Ui) {
         if !has_ignition(&self.cfg) {
-            ui.label(RichText::new(t!("Sans effet sur ce moteur.", "No effect on this engine.")).color(muted()));
+            ui.label(RichText::new(t!("No effect on this engine.")).color(muted()));
             return;
         }
         let inject = has_injection(&self.cfg);
@@ -438,10 +438,10 @@ impl App {
         let snap = self.telemetry.as_ref().map(|t| (t.snapshot.omega, t.snapshot.advance_deg));
         let third = ((ui.available_width() - 16.0) / 3.0).max(64.0);
         ui.horizontal(|ui| {
-            let axis = if e.load_axis == LoadAxis::Pressure { ("kPa", 1e-3, t!("Pression adm.", "Intake press.")) } else { ("%", 100.0, t!("Papillon", "Throttle")) };
-            instrument(ui, ic::GAUGE, t!("Régime", "Speed"), &fig(snap.map_or(f64::NAN, |s| s.0 * RPM), 5, 0), t!("tr/min", "rpm"), None, third);
+            let axis = if e.load_axis == LoadAxis::Pressure { ("kPa", 1e-3, t!("Intake press.")) } else { ("%", 100.0, t!("Throttle")) };
+            instrument(ui, ic::GAUGE, t!("Speed"), &fig(snap.map_or(f64::NAN, |s| s.0 * RPM), 5, 0), t!("rpm"), None, third);
             instrument(ui, ic::ARROWS_IN_LINE_VERTICAL, axis.2, &fig(sample.as_ref().map_or(f64::NAN, |s| s.load * axis.1), 3, 0), axis.0, None, third);
-            instrument(ui, ic::LIGHTNING, t!("Avance", "Advance"), &fig(snap.map_or(f64::NAN, |s| s.1), 4, 1), "°", None, third);
+            instrument(ui, ic::LIGHTNING, t!("Advance"), &fig(snap.map_or(f64::NAN, |s| s.1), 4, 1), "°", None, third);
         });
         ui.add_space(4.0);
         let switch = |ui: &mut egui::Ui, icon, label, v: &mut bool, tip: &str| {
@@ -450,11 +450,11 @@ impl App {
             })
             .on_hover_text(tip);
         };
-        switch(ui, ic::CIRCUITRY, t!("Cartes actives", "Maps enabled"), &mut e.enabled, t!("Le moteur suit les cartes. Sinon : commande idéale, comme avant.", "The engine follows the maps. Otherwise: ideal control, as before."));
-        row_with(ui, Some(ic::ARROWS_VERTICAL), t!("Axe de charge", "Load axis"), |ui| {
+        switch(ui, ic::CIRCUITRY, t!("Maps enabled"), &mut e.enabled, t!("The engine follows the maps. Otherwise: ideal control, as before."));
+        row_with(ui, Some(ic::ARROWS_VERTICAL), t!("Load axis"), |ui| {
             for (a, label, tip) in [
-                (LoadAxis::Pressure, t!("Pression", "Pressure"), t!("Pression dans l'admission : le choix courant, nécessaire avec un turbo", "Intake pressure: the usual choice, needed with a turbocharger")),
-                (LoadAxis::Throttle, t!("Papillon", "Throttle"), t!("Ouverture du papillon : pour les papillons individuels, sans plénum", "Throttle opening: for individual throttles, without a plenum")),
+                (LoadAxis::Pressure, t!("Pressure"), t!("Intake pressure: the usual choice, needed with a turbocharger")),
+                (LoadAxis::Throttle, t!("Throttle"), t!("Throttle opening: for individual throttles, without a plenum")),
             ] {
                 if ui.selectable_label(e.load_axis == a, label).on_hover_text(tip).clicked() && e.load_axis != a {
                     // Other axis, other maps: start again from an estimate, with the same settings.
@@ -465,56 +465,56 @@ impl App {
         });
         let mut learned_reset = false;
         if inject {
-            switch(ui, ic::ARROWS_CLOCKWISE, t!("Correction lambda", "Lambda correction"), &mut e.closed_loop, t!("La sonde corrige l'injection en continu", "The sensor corrects the injection continuously"));
-            switch(ui, ic::GRADUATION_CAP, t!("Apprentissage", "Learning"), &mut e.learning, t!("À régime stable, la correction passe peu à peu dans la carte « Appris »", "At a steady point, the correction slowly moves into the “Learned” map"));
-            row_with(ui, Some(ic::BROADCAST), t!("Sonde", "Sensor"), |ui| {
-                ui.selectable_value(&mut e.sensor, LambdaSensor::Wideband, t!("Large bande", "Wideband")).on_hover_text(t!("Mesure λ", "Measures λ"));
-                ui.selectable_value(&mut e.sensor, LambdaSensor::Switching, t!("Étroite", "Switching")).on_hover_text(t!("Distingue seulement riche et pauvre autour de λ = 1", "Only tells rich from lean around λ = 1"));
+            switch(ui, ic::ARROWS_CLOCKWISE, t!("Lambda correction"), &mut e.closed_loop, t!("The sensor corrects the injection continuously"));
+            switch(ui, ic::GRADUATION_CAP, t!("Learning"), &mut e.learning, t!("At a steady point, the correction slowly moves into the “Learned” map"));
+            row_with(ui, Some(ic::BROADCAST), t!("Sensor"), |ui| {
+                ui.selectable_value(&mut e.sensor, LambdaSensor::Wideband, t!("Wideband")).on_hover_text(t!("Measures λ"));
+                ui.selectable_value(&mut e.sensor, LambdaSensor::Switching, t!("Switching")).on_hover_text(t!("Only tells rich from lean around λ = 1"));
             });
             if let Some(s) = &sample {
                 ui.add_space(6.0);
-                section(ui, t!("Boucle", "Loop"));
+                section(ui, t!("Loop"));
                 for (k, b) in s.banks.iter().enumerate() {
                     let (state, col) = status_text(b.status);
-                    let read = if e.sensor == LambdaSensor::Wideband { format!("λ {}", if b.lambda > 3.0 { t!("air", "air").to_string() } else { format!("{:.3}", b.lambda) }) } else { format!("{:.2} V", b.voltage) };
-                    let tip = tf!("Sonde dans « {} » (cylindres {})", "Sensor in “{}” (cylinders {})", b.pipe, b.cylinders.iter().map(|c| (c + 1).to_string()).collect::<Vec<_>>().join(", "));
-                    row_with(ui, Some(ic::WAVEFORM), &if s.banks.len() > 1 { tf!("Sonde {}", "Sensor {}", k + 1) } else { t!("Mesure", "Reading").to_string() }, |ui| {
+                    let read = if e.sensor == LambdaSensor::Wideband { format!("λ {}", if b.lambda > 3.0 { t!("air").to_string() } else { format!("{:.3}", b.lambda) }) } else { format!("{:.2} V", b.voltage) };
+                    let tip = tf!("Sensor in “{}” (cylinders {})", b.pipe, b.cylinders.iter().map(|c| (c + 1).to_string()).collect::<Vec<_>>().join(", "));
+                    row_with(ui, Some(ic::WAVEFORM), &if s.banks.len() > 1 { tf!("Sensor {}", k + 1) } else { t!("Reading").to_string() }, |ui| {
                         ui.label(RichText::new(format!("{read}   {:+.1} %", 100.0 * b.correction)).font(strong(13.5)));
                     })
                     .on_hover_text(tip);
-                    row_with(ui, Some(ic::CIRCLE_HALF), t!("État", "State"), |ui| {
+                    row_with(ui, Some(ic::CIRCLE_HALF), t!("State"), |ui| {
                         ui.colored_label(col, state);
                     });
                     if b.correction.abs() > 0.98 * e.limit {
-                        ui.colored_label(bad(), format!("{}  {}", ic::WARNING, t!("Correction en butée : la carte de remplissage est trop fausse ici.", "Correction at its limit: the volumetric efficiency map is too far off here.")));
+                        ui.colored_label(bad(), format!("{}  {}", ic::WARNING, t!("Correction at its limit: the volumetric efficiency map is too far off here.")));
                     }
                 }
                 let (w, duty) = s.injection;
-                row_with(ui, Some(ic::DROP), t!("Injection", "Injection"), |ui| {
+                row_with(ui, Some(ic::DROP), t!("Injection"), |ui| {
                     ui.label(format!("{:.2} ms · {:.0} %", w * 1e3, duty * 100.0));
                 })
-                .on_hover_text(t!("Temps d'ouverture de l'injecteur, et part du cycle", "Opening time of the injector, and share of the cycle"));
+                .on_hover_text(t!("Opening time of the injector, and share of the cycle"));
                 if duty > 0.9 {
-                    ui.colored_label(bad(), format!("{}  {}", ic::WARNING, t!("Injecteurs ouverts presque en permanence : trop petits pour ce régime.", "Injectors open almost all the time: too small for this speed.")));
+                    ui.colored_label(bad(), format!("{}  {}", ic::WARNING, t!("Injectors open almost all the time: too small for this speed.")));
                 }
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button(format!("{}  {}", ic::CHECK, t!("Intégrer à la carte", "Merge into the map"))).on_hover_text(t!("Multiplie le remplissage par ce qui a été appris, puis remet l'appris à zéro", "Multiplies the volumetric efficiency by what was learned, then clears it")).clicked() {
+                    if ui.button(format!("{}  {}", ic::CHECK, t!("Merge into the map"))).on_hover_text(t!("Multiplies the volumetric efficiency by what was learned, then clears it")).clicked() {
                         let l = s.learned.resampled(e.ve.speeds(), e.ve.loads());
                         e.ve.values_mut().iter_mut().zip(l.values()).for_each(|(v, l)| *v *= 1.0 + l);
                         learned_reset = true;
                     }
-                    if ui.button(format!("{}  {}", ic::ERASER, t!("Effacer l'appris", "Clear learned"))).clicked() {
+                    if ui.button(format!("{}  {}", ic::ERASER, t!("Clear learned"))).clicked() {
                         learned_reset = true;
                     }
                 });
             }
         } else {
             ui.add_space(4.0);
-            ui.label(RichText::new(t!("Ce moteur n'a pas d'injecteurs électroniques : seule la carte d'avance agit.", "This engine has no electronic injectors: only the advance map acts.")).color(muted()));
+            ui.label(RichText::new(t!("This engine has no electronic injectors: only the advance map acts.")).color(muted()));
         }
         ui.add_space(4.0);
-        ui.small(RichText::new(t!("Gains, limites et temps de réponse : Configuration, groupe Calculateur.", "Gains, limits and response times: Configuration, Control unit group.")).color(muted()));
+        ui.small(RichText::new(t!("Gains, limits and response times: Configuration, Control unit group.")).color(muted()));
         if e != self.cfg.ecu {
             self.edit_ecu(e);
         }
@@ -673,15 +673,15 @@ fn grid(ui: &mut egui::Ui, rect: Rect, st: &mut EcuUi, which: Which, e: &mut Ecu
             }
             let axis = axis.to_vec();
             let mut set = |v: Vec<f64>| axes = Some(if speed { (v, e.ve.loads().to_vec()) } else { (e.ve.speeds().to_vec(), v) });
-            r.on_hover_text(t!("Double clic : changer cette valeur. Clic droit : ajouter ou retirer.", "Double click: change this value. Right click: add or remove.")).context_menu(|ui| {
-                if ui.add_enabled(axis.len() < sim_core::ecu::map::MAX_AXIS, egui::Button::new(t!("Ajouter une ligne ou colonne après", "Add a row or column after"))).clicked() {
+            r.on_hover_text(t!("Double click: change this value. Right click: add or remove.")).context_menu(|ui| {
+                if ui.add_enabled(axis.len() < sim_core::ecu::map::MAX_AXIS, egui::Button::new(t!("Add a row or column after"))).clicked() {
                     let mut v = axis.clone();
                     let x = if i + 1 < v.len() { 0.5 * (v[i] + v[i + 1]) } else { 2.0 * v[i] - v[i - 1] };
                     v.insert(i + 1, x);
                     set(v);
                     ui.close();
                 }
-                if ui.add_enabled(axis.len() > 2, egui::Button::new(t!("Retirer", "Remove"))).clicked() {
+                if ui.add_enabled(axis.len() > 2, egui::Button::new(t!("Remove"))).clicked() {
                     let mut v = axis.clone();
                     v.remove(i);
                     set(v);
@@ -690,8 +690,8 @@ fn grid(ui: &mut egui::Ui, rect: Rect, st: &mut EcuUi, which: Which, e: &mut Ecu
             });
         }
     }
-    p.text(pos2(area.center().x, rect.max.y), Align2::CENTER_BOTTOM, t!("Régime (tr/min)", "Speed (rpm)"), FontId::proportional(11.0), muted());
-    p.text(pos2(rect.min.x + 2.0, rect.max.y), Align2::LEFT_BOTTOM, if e.load_axis == LoadAxis::Pressure { "kPa" } else { t!("Papillon %", "Throttle %") }, FontId::proportional(11.0), muted());
+    p.text(pos2(area.center().x, rect.max.y), Align2::CENTER_BOTTOM, t!("Speed (rpm)"), FontId::proportional(11.0), muted());
+    p.text(pos2(rect.min.x + 2.0, rect.max.y), Align2::LEFT_BOTTOM, if e.load_axis == LoadAxis::Pressure { "kPa" } else { t!("Throttle %") }, FontId::proportional(11.0), muted());
     if let Some((s, l)) = axes.filter(|(s, l)| Map2::new(s.clone(), l.clone(), vec![0.0; s.len() * l.len()]).is_ok() && s[0] > 0.0 && l[0] > 0.0) {
         set_axes(e, &s, &l);
     }
@@ -749,7 +749,7 @@ fn relief(ui: &mut egui::Ui, rect: Rect, m: &Map2, point: Option<(f64, f64)>, tu
         let (q, _) = at(x, y, unit(m.at(w, l)));
         p.circle(q, 6.0, Color32::from_black_alpha(90), Stroke::new(2.0_f32, Color32::WHITE));
     }
-    for (x, y, s) in [(0.5, -0.1, t!("régime →", "speed →")), (1.1, 0.5, t!("charge →", "load →"))] {
+    for (x, y, s) in [(0.5, -0.1, t!("speed →")), (1.1, 0.5, t!("load →"))] {
         p.text(at(x, y, 0.0).0, Align2::CENTER_CENTER, s, FontId::proportional(12.0), soft());
     }
 }

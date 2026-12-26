@@ -5,6 +5,7 @@
 //! a single-cylinder engine are first cut into a cylinder part and a shared part, joined by a plenum and a
 //! collector.
 
+use crate::{t, tf};
 use super::{DuctLink, DuctOwner, DuctPipe, DuctSystem, DuctVolume, End, PerforateTarget, PortRef, Sense, ValveKind, invalid};
 use crate::engine::config::CylinderPlacement;
 use crate::preset::PresetError;
@@ -62,7 +63,7 @@ pub fn port_key(p: PortRef) -> (usize, bool) {
 }
 
 fn unsupported(what: &str) -> PresetError {
-    invalid("engine.cylinders", format!("the duct network cannot follow the number of cylinders: {what}"))
+    invalid("engine.cylinders", tf!("the duct network cannot follow the number of cylinders: {what}"))
 }
 
 impl DuctSystem {
@@ -85,11 +86,11 @@ impl DuctSystem {
         let mut moved = Vec::new();
         for kind in [ValveKind::Intake, ValveKind::Exhaust] {
             let intake = kind == ValveKind::Intake;
-            let mut at = far(self.valve_port(0, kind).ok_or_else(|| unsupported("no valve port"))?);
+            let mut at = far(self.valve_port(0, kind).ok_or_else(|| unsupported(t!("no valve port")))?);
             own.insert(at.pipe);
             let mut li;
             loop {
-                li = self.link_at(at).ok_or_else(|| unsupported("a pipe end is open"))?;
+                li = self.link_at(at).ok_or_else(|| unsupported(t!("a pipe end is open")))?;
                 // The exhaust keeps its first pipe outside the head, the intake its pipes up to the first element.
                 if !intake && self.pipes[at.pipe].head_port.is_none() {
                     break;
@@ -355,20 +356,20 @@ impl DuctSystem {
             let to: Vec<usize> = match cyls.as_slice() {
                 [] => vec![0],
                 [t] => copies(*t),
-                _ => return Err(unsupported("two cylinders are joined by a single element")),
+                _ => return Err(unsupported(t!("two cylinders are joined by a single element"))),
             };
             let shared_end = owners.contains(&None) && !matches!(l, DuctLink::Volume { port, .. } if own.pipes[port.pipe].is_some());
             if !cyls.is_empty() && shared_end && to.len() > 1 {
-                return Err(unsupported("a shared pipe is fed by one cylinder through an element that has two ends"));
+                return Err(unsupported(t!("a shared pipe is fed by one cylinder through an element that has two ends")));
             }
             for k in to {
                 let mut n = l.clone();
                 for p in Self::link_ports_mut(&mut n) {
-                    *p = port(*p, k).ok_or_else(|| unsupported("a pipe is missing"))?;
+                    *p = port(*p, k).ok_or_else(|| unsupported(t!("a pipe is missing")))?;
                 }
                 match &mut n {
                     DuctLink::Valves { cylinder, .. } => *cylinder = k,
-                    DuctLink::Volume { volume, .. } => *volume = *vol_at.get(&(*volume, k)).ok_or_else(|| unsupported("a volume is missing"))?,
+                    DuctLink::Volume { volume, .. } => *volume = *vol_at.get(&(*volume, k)).ok_or_else(|| unsupported(t!("a volume is missing")))?,
                     DuctLink::Open { position, .. } => {
                         if let [t] = cyls.as_slice() {
                             position[0] += c.new[k].axial - c.old[*t].axial;
@@ -381,10 +382,10 @@ impl DuctSystem {
                                 Sense::Port(p) => first(&|k| port(p, k).map(Sense::Port)),
                                 Sense::Volume(v) => first(&|k| vol_at.get(&(v, k)).map(|&v| Sense::Volume(v))),
                             }
-                            .ok_or_else(|| unsupported("a valve reads the pressure of a removed duct"))?;
+                            .ok_or_else(|| unsupported(t!("a valve reads the pressure of a removed duct")))?;
                         }
                     }
-                    DuctLink::Compressor { .. } | DuctLink::Turbine { .. } if k > 0 && !cyls.is_empty() => return Err(unsupported("each cylinder has its own turbocharger")),
+                    DuctLink::Compressor { .. } | DuctLink::Turbine { .. } if k > 0 && !cyls.is_empty() => return Err(unsupported(t!("each cylinder has its own turbocharger"))),
                     _ => {}
                 }
                 out.links.push(n);
@@ -392,7 +393,7 @@ impl DuctSystem {
         }
         for f in &base.perforates {
             for k in own.pipes[f.pipe].map_or(vec![0], &copies) {
-                let missing = || unsupported("a silencer is shared in an unexpected way");
+                let missing = || unsupported(t!("a silencer is shared in an unexpected way"));
                 out.perforates.push(super::DuctPerforate {
                     pipe: *pipe_at.get(&(f.pipe, k)).ok_or_else(missing)?,
                     target: match f.target {
@@ -435,7 +436,7 @@ impl DuctSystem {
                     }
                 }
                 if out.links.iter().any(|l| matches!(l, DuctLink::Compressor { .. } | DuctLink::Turbine { .. }) && Self::link_ports(l).iter().any(mine)) {
-                    return Err(unsupported("a turbocharger would lose its cylinders"));
+                    return Err(unsupported(t!("a turbocharger would lose its cylinders")));
                 }
                 out.links.retain(|l| !Self::link_ports(l).iter().any(mine));
             }
@@ -448,7 +449,7 @@ impl DuctSystem {
             Sense::Volume(v) => dead_vol[*v],
         };
         if out.links.iter().any(|l| matches!(l, DuctLink::Valve { sense, reference, .. } if gone(sense) || reference.as_ref().is_some_and(gone))) {
-            return Err(unsupported("a valve reads the pressure of a removed duct"));
+            return Err(unsupported(t!("a valve reads the pressure of a removed duct")));
         }
         let kept = out.compact(&dead_pipe, &dead_vol);
         out.validate(n_new)?;
@@ -560,7 +561,7 @@ impl DuctSystem {
     pub fn insert_venturi(&mut self, ratio: f64, cylinders: usize) -> Result<[PortRef; 3], PresetError> {
         let mut plates = self.links.iter().enumerate().filter_map(|(i, l)| if let DuctLink::Throttle { a, b, .. } = l { Some((i, *a, *b)) } else { None });
         let (Some((li, a, b)), None) = (plates.next(), plates.next()) else {
-            return Err(invalid("fuel_system.type", crate::t!("un carburateur demande un moteur à un seul papillon", "a carburettor needs an engine with exactly one throttle")));
+            return Err(invalid("fuel_system.type", crate::t!("a carburettor needs an engine with exactly one throttle")));
         };
         let src = self.pipes[a.pipe].clone();
         let d = if a.end == End::Right { src.d_right } else { src.d_left };
@@ -636,7 +637,7 @@ impl DuctSystem {
             best.extend(last.filter(|l| !best.iter().any(|b| b.1 == l.1)));
         }
         if best.is_empty() {
-            return Err(invalid("mixture.fuel", crate::t!("l'admission n'a pas de joint où placer un papillon", "the intake has no joint where a throttle could go")));
+            return Err(invalid("mixture.fuel", crate::t!("the intake has no joint where a throttle could go")));
         }
         for (_, li, down) in best {
             let DuctLink::Junction { ports } = &self.links[li] else { continue };

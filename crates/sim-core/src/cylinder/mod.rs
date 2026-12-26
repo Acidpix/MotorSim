@@ -20,6 +20,7 @@
 
 pub mod charge_motion;
 
+use crate::tf;
 use crate::thermo::mixture::{fractions, total, Composition, GasModel};
 use crate::thermo::species::P_REF;
 
@@ -66,7 +67,7 @@ pub struct Thermo {
 #[derive(Debug, Clone, thiserror::Error, PartialEq)]
 pub enum ZoneError {
     /// Newton iteration did not converge.
-    #[error("two-zone solver did not converge (T_u = {t_u:.1} K, T_b = {t_b:.1} K)")]
+    #[error("{}", tf!("two-zone solver did not converge (T_u = {t_u:.1} K, T_b = {t_b:.1} K)", t_u = .t_u, t_b = .t_b))]
     NoConvergence {
         /// Last unburned temperature.
         t_u: f64,

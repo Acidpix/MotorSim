@@ -1773,6 +1773,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "62adaabb884c94955b19907d60019f4e145d091c75345379e70d1ee696f7854f"
 
 [[package]]
+name = "i18n"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+ "toml",
+]
+
+[[package]]
 name = "icu_collections"
 version = "2.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3582,6 +3592,7 @@ name = "sim-core"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "i18n",
  "libc",
  "serde",
  "thiserror 2.0.21",

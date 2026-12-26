@@ -17,6 +17,7 @@ pub mod sensor;
 pub use map::Map2;
 pub use sensor::{ExhaustTap, IntakeTap, LAMBDA_MAX, gas_lambda, switching_voltage};
 
+use crate::{t, tf};
 use crate::engine::config::{CombustionKind, EngineConfig};
 use crate::engine::duct_runtime::DuctRuntime;
 use crate::engine::ducts::DuctLink;
@@ -213,11 +214,11 @@ impl EcuConfig {
 
     /// Refuses values no engine could run with.
     pub fn check(&self) -> Result<(), String> {
-        let within = |m: &Map2, lo: f64, hi: f64, what: &str| if m.values().iter().all(|v| (lo..=hi).contains(v)) { Ok(()) } else { Err(format!("{what} must stay between {lo} and {hi}")) };
-        within(&self.ve, 0.01, 3.0, "volumetric efficiency")?;
-        within(&self.lambda, 0.5, 2.0, "target lambda")?;
+        let within = |m: &Map2, lo: f64, hi: f64, what: &str| if m.values().iter().all(|v| (lo..=hi).contains(v)) { Ok(()) } else { Err(tf!("{what} must stay between {lo} and {hi}")) };
+        within(&self.ve, 0.01, 3.0, t!("volumetric efficiency"))?;
+        within(&self.lambda, 0.5, 2.0, t!("target lambda"))?;
         within(&self.advance, -0.8, 1.4, "advance (rad)")?;
-        within(&self.learned, -0.5, 0.5, "learned correction")
+        within(&self.learned, -0.5, 0.5, t!("learned correction"))
     }
 
     /// The `[ecu]` section of a preset, or a map file.

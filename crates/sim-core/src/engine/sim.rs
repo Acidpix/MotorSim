@@ -17,6 +17,7 @@
 //! into a reservoir is lost and the reservoir always supplies its own fixed state); all plugs of a
 //! cylinder fire together (one common flame radius); the crankshaft is rigid (no torsional modes).
 
+use crate::{t, tf};
 use std::f64::consts::{PI, TAU};
 
 use super::config::{CombustionKind, EngineConfig, Reservoir, ThermalStart};
@@ -135,7 +136,7 @@ pub enum SimError {
     #[error(transparent)]
     Zone(#[from] ZoneError),
     /// Invalid configuration.
-    #[error("invalid configuration: {0}")]
+    #[error("{}", tf!("invalid configuration: {e}", e = .0))]
     Config(String),
 }
 
@@ -815,13 +816,13 @@ impl Engine {
         for p in &cfg.layout.plugs {
             let tip = cfg.chamber.plug_point(p.x.si(), p.y.si(), p.protrusion.si());
             if !cfg.chamber.contains(tip, deck_gap) {
-                return Err(SimError::Config("the piston dome hits the spark plug at TDC: lower the dome or the compression ratio".into()));
+                return Err(SimError::Config(t!("the piston dome hits the spark plug at TDC: lower the dome or the compression ratio").into()));
             }
         }
         cfg.layout.validate(cfg.min_bridge).map_err(|e| SimError::Config(e.to_string()))?;
         let n_cyl = cfg.cylinders.len();
         if n_cyl == 0 {
-            return Err(SimError::Config("at least one cylinder is required".into()));
+            return Err(SimError::Config(t!("at least one cylinder is required").into()));
         }
 
         // Flame tables (for both flame and Wiebe models: the Wiebe model uses them for wetted areas).
@@ -938,7 +939,7 @@ impl Engine {
                 surfaces.push((Surface::Liner(i), n));
             }
             if surfaces.len() > MAX_SURFACES {
-                return Err(SimError::Config("too many wall surfaces".into()));
+                return Err(SimError::Config(t!("too many wall surfaces").into()));
             }
             let mut head_ports = [Vec::new(), Vec::new()];
             if let Some(d) = &ducts {

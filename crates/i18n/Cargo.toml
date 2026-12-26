@@ -1,0 +1,16 @@
+[package]
+name = "i18n"
+description = "Translation macros: the interface texts in every language, checked at compile time."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = "2"
+toml.workspace = true

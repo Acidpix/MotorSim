@@ -24,14 +24,14 @@ impl DlssQuality {
     /// All, from the finest.
     pub const ALL: [DlssQuality; 5] = [DlssQuality::Native, DlssQuality::Quality, DlssQuality::Balanced, DlssQuality::Performance, DlssQuality::UltraPerformance];
 
-    /// French label.
+    /// Label in the current language.
     pub fn label(self) -> &'static str {
         match self {
-            DlssQuality::Native => "Native (DLAA)",
-            DlssQuality::Quality => t!("Qualité", "Quality"),
-            DlssQuality::Balanced => t!("Équilibré", "Balanced"),
-            DlssQuality::Performance => "Performance",
-            DlssQuality::UltraPerformance => "Ultra performance",
+            DlssQuality::Native => t!("Native (DLAA)"),
+            DlssQuality::Quality => t!("Quality"),
+            DlssQuality::Balanced => t!("Balanced"),
+            DlssQuality::Performance => t!("Performance"),
+            DlssQuality::UltraPerformance => t!("Ultra performance"),
         }
     }
 }
@@ -87,12 +87,12 @@ impl Missing {
     /// Sentence for the interface.
     pub fn label(self) -> &'static str {
         match self {
-            Missing::System => t!("DLSS n'est pris en charge que sous Windows", "DLSS is only supported on Windows"),
-            Missing::Driver => t!("aucun pilote NVIDIA avec NGX", "no NVIDIA driver with NGX"),
-            Missing::Library => t!("DLSS Ray Reconstruction introuvable : installer un pilote NVIDIA 620 ou plus récent", "DLSS Ray Reconstruction not found: install NVIDIA driver 620 or newer"),
-            Missing::OldDriver => t!("pilote NVIDIA trop ancien : installer la version 620 ou plus récente", "NVIDIA driver too old: install version 620 or newer"),
-            Missing::Card => t!("DLSS Ray Reconstruction demande une carte GeForce RTX", "DLSS Ray Reconstruction needs a GeForce RTX card"),
-            Missing::Disabled => t!("DLSS désactivé par MOTORSIM_NO_DLSS", "DLSS disabled by MOTORSIM_NO_DLSS"),
+            Missing::System => t!("DLSS is only supported on Windows"),
+            Missing::Driver => t!("no NVIDIA driver with NGX"),
+            Missing::Library => t!("DLSS Ray Reconstruction not found: install NVIDIA driver 620 or newer"),
+            Missing::OldDriver => t!("NVIDIA driver too old: install version 620 or newer"),
+            Missing::Card => t!("DLSS Ray Reconstruction needs a GeForce RTX card"),
+            Missing::Disabled => t!("DLSS disabled by MOTORSIM_NO_DLSS"),
         }
     }
 }
@@ -108,7 +108,7 @@ mod imp {
     use wgpu::hal::api::Vulkan;
 
     fn said(e: Failure) -> String {
-        tf!("DLSS : {e}", "DLSS: {e}")
+        tf!("DLSS: {e}")
     }
 
     /// Instance with the Vulkan extensions DLSS asks for.
@@ -298,7 +298,7 @@ mod imp {
 
         /// Records the reconstruction. The returned commands go right after those of `enc`.
         pub fn encode(&mut self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder, i: &Inputs) -> Result<wgpu::CommandBuffer, String> {
-            let (Some(c), Some(adapter)) = (&self.context, &gpu.adapter) else { return Err(t!("DLSS : non préparé", "DLSS: not prepared").into()) };
+            let (Some(c), Some(adapter)) = (&self.context, &gpu.adapter) else { return Err(t!("DLSS: not prepared").into()) };
             let read = [Some(i.color), Some(i.diffuse), Some(i.specular), Some(i.normal), Some(i.depth), Some(i.motion), Some(i.hit), i.overlay];
             let state = |v: &wgpu::TextureView, state| wgpu::TextureTransition { texture: v.texture().clone(), selector: None, state };
             let moves: Vec<_> = read.iter().flatten().map(|v| state(v, wgpu::TextureUses::RESOURCE)).chain([state(i.output, wgpu::TextureUses::STORAGE_READ_WRITE)]).collect();

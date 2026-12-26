@@ -2080,17 +2080,28 @@ Non représentés : raies de la turbine, bruit de « scie » au-delà de Mach 1 
 
 ### 33.4 Langue de l'interface
 
-- **Français ou anglais**, au choix dans Paramètres › Général ; effet immédiat, choix enregistré (`language` dans
-  `prefs.json`). Un nouvel utilisateur commence dans la langue du système (français, sinon anglais) ; un fichier de
-  préférences antérieur reste en français.
-- **Les deux textes sont côte à côte dans le code** (`sim_core::lang`) : `t!("français", "english")` pour un texte,
-  `tf!("{} pièces", "{} parts", n)` pour un motif, `pick([fr, en])` pour une table. Une traduction ne peut donc pas
-  manquer, et les variables des deux motifs sont vérifiées à la compilation.
+- **Neuf langues** au choix dans Paramètres › Général : français, anglais, allemand, espagnol, italien, portugais
+  (du Portugal), roumain, néerlandais et polonais. Effet immédiat, choix enregistré (`language` dans `prefs.json`).
+  Un nouvel utilisateur commence dans la langue du système (anglais si elle n'en fait pas partie) ; un fichier de
+  préférences antérieur à ce réglage reste en français.
+- **Le code ne contient que la clé, en anglais** : `t!("Speed")` pour un texte, `tf!("{n} parts")` pour un motif,
+  `tl!` pour une table constante lue avec `lang::pick`.
+- **Les neuf langues sont dans `locales/<code>.toml`**, français et anglais compris. Ces macros sont procédurales
+  (`crates/i18n`) : un texte absent d'un des catalogues **empêche la compilation**, et les arguments de chaque
+  motif traduit sont vérifiés par `format!`. Les traductions sont compilées dans le programme.
+- **Un mot anglais à deux sens** : deux clés, dont une le précise (`"Stop (cancel)"`), et `en.toml` donne le mot
+  affiché.
+- `cargo test -p i18n` signale les entrées manquantes, inutilisées ou aux arguments différents.
+- Ajouter une langue : une variante dans `sim_core::lang`, une ligne dans `CATALOGS` (`crates/i18n`) et son
+  catalogue. La police Inter fournie couvre l'alphabet latin, le grec et le cyrillique sont à vérifier.
 - Les **groupes de paramètres** (`ParamSpec::group`) sont des clés stables, en français ; `group_label` donne le texte
   affiché. Fichiers, identifiants, CSV et résultats ne dépendent pas de la langue.
 - **Test** : toutes les pages, tous les groupes et toutes les vues sont dessinés en anglais sur chaque préréglage ;
   aucun texte français ne doit y rester, infobulles des paramètres comprises. Les autres infobulles n'y passent pas.
-- Non traduits : noms des préréglages (anglais), erreurs de lecture des préréglages (anglais), ce document (français).
+- Un message d'erreur déjà affiché garde sa langue jusqu'à la prochaine action.
+- Non traduits : noms des préréglages (anglais), messages des bibliothèques externes (système, carte graphique),
+  sorties des exemples en ligne de commande, ce document (français). Les traductions autres que le français et
+  l'anglais n'ont pas été relues par un locuteur natif.
 
 ### 33.5 Bibliothèque (demande du 25/12/2026)
 

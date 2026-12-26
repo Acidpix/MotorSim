@@ -1,6 +1,7 @@
 //! GPU path tracer (architecture §34.5): progressive accumulation, two-level BVH, environment
 //! importance sampling, thin-lens depth of field, motion blur over several poses of the scene.
 
+use sim_core::t;
 use crate::bvh::{self, Aabb, Node};
 use crate::camera::Camera;
 use crate::env::{EnvMap, exposure_scale};
@@ -688,7 +689,7 @@ impl PathTracer {
 
     /// Mean radiance of every pixel (cd/m² units), for tests and exports.
     pub fn read_radiance(&self, gpu: &Gpu) -> Result<Vec<[f32; 3]>, String> {
-        let t = self.targets.as_ref().ok_or("nothing rendered")?;
+        let t = self.targets.as_ref().ok_or(t!("nothing rendered"))?;
         let size = t.accum.size();
         let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("pt readback"), size, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
         let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("pt readback") });

@@ -14,6 +14,8 @@
 //! penalties and a weak pull of the plugs towards the centre. Given the same spec, the result is
 //! always the same.
 
+use crate::{t, tf};
+use crate::kinematics::quantity_name;
 use crate::flow::valve::{Valve, ValveKind};
 use crate::units::{Angle, Length, Mass};
 
@@ -94,7 +96,7 @@ pub struct LayoutSpec {
 #[derive(Debug, thiserror::Error)]
 pub enum LayoutError {
     /// A count is outside its allowed range.
-    #[error("{what} count {value} is outside the allowed range {min}..={max}")]
+    #[error("{}", tf!("{what} count {value} is outside the allowed range {min}..={max}", what = quantity_name(.what), value = .value, min = .min, max = .max))]
     CountOutOfRange {
         /// Name of the counted item.
         what: &'static str,
@@ -106,7 +108,7 @@ pub enum LayoutError {
         max: usize,
     },
     /// A dimension is not a finite, non-negative (or, for sizes, strictly positive) value.
-    #[error("invalid {name}: {value} m")]
+    #[error("{}", tf!("invalid {name}: {value} m", name = quantity_name(.name), value = .value))]
     InvalidDimension {
         /// Name of the dimension.
         name: &'static str,
@@ -114,7 +116,7 @@ pub enum LayoutError {
         value: f64,
     },
     /// A valve head or plug hole reaches out of the bore (or into the bridge margin).
-    #[error("{item} is not inside the bore: missing {missing_mm:.2} mm of clearance to the bore edge (required bridge {min_bridge_mm:.2} mm)")]
+    #[error("{}", tf!("{item} is not inside the bore: missing {missing_mm:.2} mm of clearance to the bore edge (required bridge {min_bridge_mm:.2} mm)", item = .item, missing_mm = .missing_mm, min_bridge_mm = .min_bridge_mm))]
     OutsideBore {
         /// Name of the offending item.
         item: String,
@@ -124,7 +126,7 @@ pub enum LayoutError {
         min_bridge_mm: f64,
     },
     /// Two items are closer than the required bridge.
-    #[error("{a} and {b} are too close: missing {missing_mm:.2} mm of bridge (required {min_bridge_mm:.2} mm)")]
+    #[error("{}", tf!("{a} and {b} are too close: missing {missing_mm:.2} mm of bridge (required {min_bridge_mm:.2} mm)", a = .a, b = .b, missing_mm = .missing_mm, min_bridge_mm = .min_bridge_mm))]
     Overlap {
         /// First item.
         a: String,
@@ -136,7 +138,7 @@ pub enum LayoutError {
         min_bridge_mm: f64,
     },
     /// No feasible default layout was found for the requested items.
-    #[error("cannot place {description} in a {bore_mm:.1} mm bore: {worst} lacks {missing_mm:.2} mm of clearance (required bridge {min_bridge_mm:.2} mm)")]
+    #[error("{}", tf!("cannot place {description} in a {bore_mm:.1} mm bore: {worst} lacks {missing_mm:.2} mm of clearance (required bridge {min_bridge_mm:.2} mm)", description = .description, bore_mm = .bore_mm, worst = .worst, missing_mm = .missing_mm, min_bridge_mm = .min_bridge_mm))]
     Infeasible {
         /// Description of the requested items.
         description: String,
@@ -162,9 +164,9 @@ enum Role {
 impl Role {
     fn label(self) -> &'static str {
         match self {
-            Role::Intake => "intake valve",
-            Role::Exhaust => "exhaust valve",
-            Role::Plug => "spark plug hole",
+            Role::Intake => t!("intake valve"),
+            Role::Exhaust => t!("exhaust valve"),
+            Role::Plug => t!("spark plug hole"),
         }
     }
 }
@@ -475,8 +477,8 @@ pub fn default_layout(spec: &LayoutSpec) -> Result<HeadLayout, LayoutError> {
         if w.clearance < mb {
             let missing_mm = (mb - w.clearance) / MM;
             let worst_name = match w.b {
-                None => format!("{} (to the bore edge)", w.a),
-                Some(b) => format!("{} and {}", w.a, b),
+                None => tf!("{} (to the bore edge)", w.a),
+                Some(b) => tf!("{} and {}", w.a, b),
             };
             return Err(LayoutError::Infeasible {
                 description: describe(spec),
@@ -554,8 +556,7 @@ fn check_count(what: &'static str, value: usize, min: usize, max: usize) -> Resu
 
 /// Human-readable description of the requested items, for error messages.
 fn describe(spec: &LayoutSpec) -> String {
-    format!(
-        "{} intake valve(s) of {:.1} mm, {} exhaust valve(s) of {:.1} mm and {} plug hole(s) of {:.1} mm",
+    tf!("{} intake valve(s) of {:.1} mm, {} exhaust valve(s) of {:.1} mm and {} plug hole(s) of {:.1} mm",
         spec.n_intake,
         spec.intake_diameter.mm(),
         spec.n_exhaust,

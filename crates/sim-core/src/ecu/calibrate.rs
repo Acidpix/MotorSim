@@ -1,6 +1,7 @@
 //! Automatic calibration on a virtual bench: the engine is held at each speed of the maps while the throttle
 //! goes through the loads; the volumetric efficiency is measured, and the best spark advance searched.
 
+use crate::t;
 use super::{EcuConfig, LoadAxis, has_injection};
 use crate::engine::config::ThermalStart;
 use crate::engine::sim::SimError;
@@ -68,7 +69,7 @@ fn settle(e: &mut Engine, most: usize) -> Result<CycleResult, SimError> {
             break;
         }
     }
-    last.ok_or_else(|| SimError::Config("no completed cycle".into()))
+    last.ok_or_else(|| SimError::Config(t!("no completed cycle").into()))
 }
 
 /// Calibrates the column `speed` (index) of the maps of `cfg`, on a warm engine. `done` is called after every

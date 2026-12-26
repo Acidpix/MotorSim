@@ -7,6 +7,7 @@
 //!
 //! [`GasModel::fuel_h_liquid`]: crate::thermo::mixture::GasModel::fuel_h_liquid
 
+use crate::{t, tf};
 use crate::engine::ducts::{DuctSystem, PortRef};
 use crate::preset::{PresetError, Table};
 use crate::units::Dim;
@@ -314,7 +315,7 @@ impl FuelSystem {
         if kind == "premixed" {
             return Ok(fs);
         }
-        let need_ducts = |what: &str| PresetError::Invalid { key: "fuel_system.type".into(), msg: format!("{what} needs intake ducts ([[pipe]] and [[link]])") };
+        let need_ducts = |what: &str| PresetError::Invalid { key: "fuel_system.type".into(), msg: tf!("{what} needs intake ducts ([[pipe]] and [[link]])") };
         fs.fuel_temperature = t.quantity_or("fuel_system.fuel_temperature", Dim::Temperature, t_amb)?;
         fs.film = WallFilm {
             x: t.number_or("fuel_system.film_fraction", 0.0)?.clamp(0.0, 0.95),
@@ -324,7 +325,7 @@ impl FuelSystem {
         fs.fuel_cut_speed = t.quantity_or("fuel_system.fuel_cut_speed", Dim::AngularVelocity, 1500.0 * std::f64::consts::TAU / 60.0)?;
         match kind.as_str() {
             "carburettor" => {
-                let d = ducts.ok_or_else(|| need_ducts("a carburettor"))?;
+                let d = ducts.ok_or_else(|| need_ducts(t!("a carburettor")))?;
                 let port = |k: &str| -> Result<PortRef, PresetError> { d.port(&t.string(&format!("fuel_system.{k}"))?, &format!("fuel_system.{k}")) };
                 fs.kind = FuelSystemKind::Carburettor(Carburettor {
                     venturi: port("venturi")?,
@@ -350,7 +351,7 @@ impl FuelSystem {
             _ => {
                 let direct = kind == "direct_injection";
                 if !direct && ducts.is_none() {
-                    return Err(need_ducts("port injection"));
+                    return Err(need_ducts(t!("port injection (in a sentence)")));
                 }
                 fs.kind = if direct { FuelSystemKind::DirectInjection } else { FuelSystemKind::PortInjection };
                 let q = t.quantity("fuel_system.injector_flow", Dim::VolumeFlow)?;

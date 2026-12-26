@@ -22,28 +22,28 @@ pub fn is_open(phase: f64, open: f64, close: f64) -> bool {
     (phase - open).rem_euclid(720.0) < span
 }
 
-/// Stroke name (French) from the crank angle relative to firing TDC and the cycle length (720° or
+/// Stroke name, in the current language, from the crank angle relative to firing TDC and the cycle length (720° or
 /// 360°).
 pub fn stroke_name_in(angle_atdc_deg: f64, cycle_deg: f64) -> &'static str {
     if cycle_deg < 500.0 {
         // Two-stroke: down stroke = expansion then exhaust and scavenging, up stroke = compression.
         return match angle_atdc_deg.rem_euclid(360.0) {
-            a if a < 90.0 => t!("Combustion-détente", "Combustion-expansion"),
-            a if a < 180.0 => t!("Échappement-balayage", "Exhaust-scavenging"),
-            a if a < 270.0 => t!("Balayage-compression", "Scavenging-compression"),
-            _ => "Compression",
+            a if a < 90.0 => t!("Combustion-expansion"),
+            a if a < 180.0 => t!("Exhaust-scavenging"),
+            a if a < 270.0 => t!("Scavenging-compression"),
+            _ => t!("Compression"),
         };
     }
     stroke_name(angle_atdc_deg)
 }
 
-/// Stroke name (French) from the crank angle relative to firing TDC (four-stroke).
+/// Stroke name, in the current language, from the crank angle relative to firing TDC (four-stroke).
 pub fn stroke_name(angle_atdc_deg: f64) -> &'static str {
     match norm_cycle_deg(angle_atdc_deg) {
-        a if a < 180.0 => t!("Combustion-détente", "Combustion-expansion"),
-        a if a < 360.0 => t!("Échappement", "Exhaust"),
-        a if a < 540.0 => t!("Admission", "Intake"),
-        _ => "Compression",
+        a if a < 180.0 => t!("Combustion-expansion"),
+        a if a < 360.0 => t!("Exhaust"),
+        a if a < 540.0 => t!("Intake"),
+        _ => t!("Compression"),
     }
 }
 
@@ -165,6 +165,7 @@ mod tests {
     #[test]
     fn strokes() {
         let _french = crate::tests::LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        sim_core::lang::set(sim_core::lang::Lang::Fr);
         assert_eq!(stroke_name(90.0), "Combustion-détente");
         assert_eq!(stroke_name(270.0), "Échappement");
         assert_eq!(stroke_name(-270.0), "Admission");

@@ -108,10 +108,10 @@ pub fn study(cfg: &EngineConfig, rpm: f64, finest: Level, tol: f64, max_cycles: 
     ];
     for l in &levels {
         if (snap_rate(l.rate_multiplier) - l.rate_multiplier).abs() > 1e-12 {
-            return Err(tf!("{:.1} kHz est hors de la plage de fréquence interne", "{:.1} kHz is outside the internal rate range", l.rate_multiplier * 48.0));
+            return Err(tf!("{:.1} kHz is outside the internal rate range", l.rate_multiplier * 48.0));
         }
         if !(super::config::MIN_CELL_SCALE..=super::config::MAX_CELL_SCALE).contains(&l.cell_scale) {
-            return Err(tf!("mailles × {} hors de la plage", "cells × {} out of range", l.cell_scale));
+            return Err(tf!("cells × {} out of range", l.cell_scale));
         }
     }
     let mut results = Vec::new();
@@ -119,7 +119,7 @@ pub fn study(cfg: &EngineConfig, rpm: f64, finest: Level, tol: f64, max_cycles: 
     let mut seconds = Vec::new();
     for l in &levels {
         if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-            return Err(t!("annulé", "cancelled").into());
+            return Err(t!("cancelled").into());
         }
         let t0 = std::time::Instant::now();
         let mut c = cfg.clone();
@@ -134,21 +134,21 @@ pub fn study(cfg: &EngineConfig, rpm: f64, finest: Level, tol: f64, max_cycles: 
         e.warm_up(2).map_err(|e| e.to_string())?;
         e.reset_numerics();
         let r = e.run_until_converged(tol, max_cycles).map_err(|e| e.to_string())?;
-        let r = r.ok_or_else(|| tf!("pas de convergence en {max_cycles} cycles à {:.0} kHz", "no convergence in {max_cycles} cycles at {:.0} kHz", l.rate_multiplier * 48.0))?;
+        let r = r.ok_or_else(|| tf!("no convergence in {max_cycles} cycles at {:.0} kHz", l.rate_multiplier * 48.0))?;
         numerics.push(e.numerics());
         results.push(r);
         seconds.push(t0.elapsed().as_secs_f64());
     }
     type Getter = fn(&CycleResult) -> f64;
     let quantities: [(&'static str, &'static str, Getter); 8] = [
-        (t!("PMI", "IMEP"), "bar", |r| r.imep / 1e5),
-        (t!("PME", "BMEP"), "bar", |r| r.bmep / 1e5),
-        (t!("Couple", "Torque"), "N·m", |r| r.torque),
-        (t!("Remplissage", "Volumetric efficiency"), "", |r| r.volumetric_efficiency),
-        (t!("CSE", "BSFC"), "g/kWh", |r| r.bsfc),
+        (t!("IMEP"), "bar", |r| r.imep / 1e5),
+        (t!("BMEP"), "bar", |r| r.bmep / 1e5),
+        (t!("Torque"), "N·m", |r| r.torque),
+        (t!("Volumetric efficiency"), "", |r| r.volumetric_efficiency),
+        (t!("BSFC"), "g/kWh", |r| r.bsfc),
         ("p max", "bar", |r| r.p_max / 1e5),
-        (t!("Angle de p max", "Angle of p max"), "°", |r| r.angle_p_max),
-        (t!("T échappement", "Exhaust T"), "K", |r| r.exhaust_temperature),
+        (t!("Angle of p max"), "°", |r| r.angle_p_max),
+        (t!("Exhaust T"), "K", |r| r.exhaust_temperature),
     ];
     let estimates = quantities
         .iter()

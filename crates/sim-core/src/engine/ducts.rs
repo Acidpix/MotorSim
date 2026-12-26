@@ -53,6 +53,7 @@
 
 pub mod resize;
 
+use crate::{t, tf};
 use crate::flow::face::End;
 use crate::flow::valve::ValveKind;
 use crate::network::{Absorbent, AirFilter, Perforate};
@@ -354,7 +355,7 @@ fn invalid(key: &str, msg: impl Into<String>) -> PresetError {
 fn cylinder_index(t: &Table, key: &str, cylinders: usize) -> Result<usize, PresetError> {
     let c = t.number_or("cylinder", 1.0)?;
     if c < 1.0 || c > cylinders as f64 || c.fract() != 0.0 {
-        return Err(invalid(key, format!("cylinder {c} out of 1..{cylinders}")));
+        return Err(invalid(key, tf!("cylinder {c} out of 1..{cylinders}")));
     }
     Ok(c as usize - 1)
 }
@@ -407,7 +408,7 @@ impl DuctSystem {
             };
             let length = p.quantity("length", Dim::Length)?;
             if length <= 0.0 || d_left <= 0.0 || d_right <= 0.0 {
-                return Err(invalid(&key("length"), "length and diameters must be positive"));
+                return Err(invalid(&key("length"), t!("length and diameters must be positive")));
             }
             let friction = match p.choice_or("friction", &["blasius", "haaland", "inviscid"], "blasius")?.as_str() {
                 "inviscid" => DuctFriction::Inviscid,
@@ -494,7 +495,7 @@ impl DuctSystem {
             let kinds = ["open", "closed", "valves", "ports", "junction", "volume", "throttle", "orifice", "filter", "compressor", "turbine", "valve"];
             let turbo = |k: &str| -> Result<usize, PresetError> {
                 let name = l.string(k).map_err(|_| PresetError::Missing(key(k)))?;
-                sys.turbos.iter().position(|t| t.name == name).ok_or_else(|| invalid(&key(k), format!("unknown turbo '{name}'")))
+                sys.turbos.iter().position(|t| t.name == name).ok_or_else(|| invalid(&key(k), tf!("unknown turbo '{name}'")))
             };
             let sense = |k: &str| -> Result<Sense, PresetError> {
                 let v = l.string(k).map_err(|_| PresetError::Missing(key(k)))?;
@@ -530,7 +531,7 @@ impl DuctSystem {
                         false => return Err(PresetError::Missing(key("ports"))),
                     };
                     if names.len() < 2 {
-                        return Err(invalid(&key("ports"), "a junction needs at least two pipe ends"));
+                        return Err(invalid(&key("ports"), t!("a junction needs at least two pipe ends")));
                     }
                     DuctLink::Junction { ports: names.iter().map(|n| sys.port(n, &key("ports"))).collect::<Result<_, _>>()? }
                 }
@@ -540,7 +541,7 @@ impl DuctSystem {
                         .volumes
                         .iter()
                         .position(|v| v.name == name)
-                        .ok_or_else(|| invalid(&key("volume"), format!("unknown volume '{name}'")))?;
+                        .ok_or_else(|| invalid(&key("volume"), tf!("unknown volume '{name}'")))?;
                     DuctLink::Volume { volume, port: port("port")?, loss: l.number_or("loss", 0.0)? }
                 }
                 "compressor" => DuctLink::Compressor { a: port("upstream")?, b: port("downstream")?, turbo: turbo("turbo")? },
@@ -556,7 +557,7 @@ impl DuctSystem {
                     span: l.quantity("span", Dim::Pressure)?.max(1.0),
                     discharge: if l.has("discharge") {
                         let k = l.string("discharge")?;
-                        Discharge::from_key(&k).ok_or_else(|| invalid(&key("discharge"), format!("'{k}' (expected {})", Discharge::KEYS.join(", "))))?
+                        Discharge::from_key(&k).ok_or_else(|| invalid(&key("discharge"), tf!("'{k}' (expected {})", Discharge::KEYS.join(", "))))?
                     } else {
                         Discharge::default()
                     },
@@ -597,18 +598,18 @@ impl DuctSystem {
         for (i, f) in t.tables("perforate")?.iter().enumerate() {
             let key = |k: &str| format!("perforate[{i}].{k}");
             let name = f.string("pipe").map_err(|_| PresetError::Missing(key("pipe")))?;
-            let pipe = sys.pipes.iter().position(|p| p.name == name).ok_or_else(|| invalid(&key("pipe"), format!("unknown pipe '{name}'")))?;
+            let pipe = sys.pipes.iter().position(|p| p.name == name).ok_or_else(|| invalid(&key("pipe"), tf!("unknown pipe '{name}'")))?;
             let length = sys.pipes[pipe].length;
             let range = (f.quantity_or("from", Dim::Length, 0.0)?, f.quantity_or("to", Dim::Length, length)?.min(length));
             if !(range.0 >= 0.0 && range.1 > range.0) {
-                return Err(invalid(&key("from"), "empty perforated section"));
+                return Err(invalid(&key("from"), t!("empty perforated section")));
             }
             let target = if f.has("volume") {
                 let v = f.string("volume")?;
-                PerforateTarget::Volume(sys.volumes.iter().position(|x| x.name == v).ok_or_else(|| invalid(&key("volume"), format!("unknown volume '{v}'")))?)
+                PerforateTarget::Volume(sys.volumes.iter().position(|x| x.name == v).ok_or_else(|| invalid(&key("volume"), tf!("unknown volume '{v}'")))?)
             } else {
                 let o = f.string("outer").map_err(|_| PresetError::Missing(key("volume")))?;
-                PerforateTarget::Pipe(sys.pipes.iter().position(|x| x.name == o).ok_or_else(|| invalid(&key("outer"), format!("unknown pipe '{o}'")))?)
+                PerforateTarget::Pipe(sys.pipes.iter().position(|x| x.name == o).ok_or_else(|| invalid(&key("outer"), tf!("unknown pipe '{o}'")))?)
             };
             let absorbent = if f.has("absorbent_resistivity") {
                 Some(Absorbent {
@@ -639,13 +640,13 @@ impl DuctSystem {
 
     /// Resolves `"<pipe>:left|right"` (preset key `key`, for error messages).
     pub fn port(&self, s: &str, key: &str) -> Result<PortRef, PresetError> {
-        let (name, end) = s.rsplit_once(':').ok_or_else(|| invalid(key, format!("'{s}': expected '<pipe>:left' or '<pipe>:right'")))?;
+        let (name, end) = s.rsplit_once(':').ok_or_else(|| invalid(key, tf!("'{s}': expected '<pipe>:left' or '<pipe>:right'")))?;
         let end = match end {
             "left" => End::Left,
             "right" => End::Right,
-            _ => return Err(invalid(key, format!("'{s}': end must be 'left' or 'right'"))),
+            _ => return Err(invalid(key, tf!("'{s}': end must be 'left' or 'right'"))),
         };
-        let pipe = self.pipes.iter().position(|p| p.name == name).ok_or_else(|| invalid(key, format!("unknown pipe '{name}'")))?;
+        let pipe = self.pipes.iter().position(|p| p.name == name).ok_or_else(|| invalid(key, tf!("unknown pipe '{name}'")))?;
         Ok(PortRef { pipe, end })
     }
 
@@ -668,7 +669,7 @@ impl DuctSystem {
     pub fn validate(&self, cylinders: usize) -> Result<(), PresetError> {
         for (i, p) in self.pipes.iter().enumerate() {
             if self.pipes[..i].iter().any(|q| q.name == p.name) {
-                return Err(invalid("pipe", format!("duplicate pipe name '{}'", p.name)));
+                return Err(invalid("pipe", tf!("duplicate pipe name '{}'", p.name)));
             }
         }
         let mut used = vec![[0usize; 2]; self.pipes.len()];
@@ -681,7 +682,7 @@ impl DuctSystem {
             for (e, n) in u.iter().enumerate() {
                 if *n != 1 {
                     let end = if e == 0 { "left" } else { "right" };
-                    return Err(invalid("link", format!("pipe end '{}:{end}' is used by {n} links (exactly one required)", self.pipes[i].name)));
+                    return Err(invalid("link", tf!("pipe end '{}:{end}' is used by {n} links (exactly one required)", self.pipes[i].name)));
                 }
             }
         }
@@ -693,7 +694,7 @@ impl DuctSystem {
                     .filter(|l| matches!(l, DuctLink::Valves { kind: k, cylinder, .. } if *k == kind && *cylinder == c))
                     .count();
                 if n != 1 {
-                    return Err(invalid("link", format!("{kind:?} valves of cylinder {} must open onto exactly one pipe end (found {n})", c + 1)));
+                    return Err(invalid("link", tf!("{kind:?} valves of cylinder {} must open onto exactly one pipe end (found {n})", c + 1)));
                 }
             }
         }
@@ -744,7 +745,7 @@ impl DuctSystem {
     /// ranges of Munjal 2014 and Delany & Bazley 1970; typical, to verify).
     pub fn silence_pipe(&mut self, pipe: usize, cylinders: usize) -> Result<(), PresetError> {
         if !self.silencer_sites().iter().any(|s| s.0 == pipe) {
-            return Err(invalid("perforate", "this pipe cannot carry a silencer"));
+            return Err(invalid("perforate", t!("this pipe cannot carry a silencer")));
         }
         let p = &self.pipes[pipe];
         let (length, temperature) = (p.length, p.initial_temperature);
@@ -764,7 +765,7 @@ impl DuctSystem {
     /// Inserts a silencer after the downstream end of exhaust pipe `after`: a 420 mm core of the same
     /// diameter and its shell. Returns the index of the core pipe.
     pub fn insert_silencer(&mut self, after: usize, cylinders: usize) -> Result<usize, PresetError> {
-        let (_, end) = *self.silencer_sites().iter().find(|s| s.0 == after).ok_or_else(|| invalid("perforate", "no silencer can follow this pipe"))?;
+        let (_, end) = *self.silencer_sites().iter().find(|s| s.0 == after).ok_or_else(|| invalid("perforate", t!("no silencer can follow this pipe")))?;
         let old = PortRef { pipe: after, end };
         let src = &self.pipes[after];
         let d = if end == End::Right { src.d_right } else { src.d_left };
@@ -799,7 +800,7 @@ impl DuctSystem {
     /// the same length, or goes away with `delete_core`, its neighbours being joined.
     pub fn remove_silencer(&mut self, k: usize, delete_core: bool, cylinders: usize) -> Result<(), PresetError> {
         if k >= self.perforates.len() {
-            return Err(invalid("perforate", "no such silencer"));
+            return Err(invalid("perforate", t!("no such silencer")));
         }
         let mut s = self.clone();
         let f = s.perforates.remove(k);
@@ -851,10 +852,10 @@ impl DuctSystem {
     fn remove_pipe(&mut self, pipe: usize) -> Result<(), PresetError> {
         let mine = |p: &PortRef| p.pipe == pipe;
         let joint = self.links.iter().position(|l| matches!(l, DuctLink::Junction { ports } if ports.len() == 2 && ports.iter().filter(|p| mine(p)).count() == 1));
-        let j = joint.ok_or_else(|| invalid("pipe", format!("'{}' is not between two pipes: it cannot be removed, only replaced by a plain tube", self.pipes[pipe].name)))?;
+        let j = joint.ok_or_else(|| invalid("pipe", tf!("'{}' is not between two pipes: it cannot be removed, only replaced by a plain tube", self.pipes[pipe].name)))?;
         let senses = |x: &Sense| matches!(x, Sense::Port(p) if mine(p));
         if self.links.iter().any(|l| matches!(l, DuctLink::Valve { sense, reference, .. } if senses(sense) || reference.as_ref().is_some_and(senses))) {
-            return Err(invalid("pipe", format!("a valve reads the pressure of '{}'", self.pipes[pipe].name)));
+            return Err(invalid("pipe", tf!("a valve reads the pressure of '{}'", self.pipes[pipe].name)));
         }
         let DuctLink::Junction { ports } = self.links.remove(j) else { unreachable!("checked above") };
         let (gone, stays) = if mine(&ports[0]) { (ports[0], ports[1]) } else { (ports[1], ports[0]) };

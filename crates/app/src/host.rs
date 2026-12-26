@@ -57,10 +57,10 @@ impl Listener {
     /// French label.
     pub fn label(self) -> &'static str {
         match self {
-            Listener::Rider => t!("Pilote", "Rider"),
-            Listener::Trackside => t!("Bord de piste (4 m)", "Trackside (4 m)"),
-            Listener::Exhaust => t!("Derrière l'échappement (1 m)", "Behind the exhaust (1 m)"),
-            Listener::Intake => t!("Près de l'admission (0,5 m)", "Near the intake (0.5 m)"),
+            Listener::Rider => t!("Rider"),
+            Listener::Trackside => t!("Trackside (4 m)"),
+            Listener::Exhaust => t!("Behind the exhaust (1 m)"),
+            Listener::Intake => t!("Near the intake (0.5 m)"),
         }
     }
 
@@ -145,7 +145,7 @@ impl Host {
         if audio {
             match Runtime::start_default(model.clone(), Box::new(renderer(&model, cfg, listener)?)) {
                 Ok(r) => runtime = Some(r),
-                Err(e) => audio_error = Some(tf!("Pas de sortie audio : {e}. Simulation sans son.", "No audio output: {e}. Simulation without sound.")),
+                Err(e) => audio_error = Some(tf!("No audio output: {e}. Simulation without sound.")),
             }
         }
         let runtime = match runtime {

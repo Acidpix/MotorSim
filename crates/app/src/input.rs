@@ -63,19 +63,19 @@ impl Action {
     /// Label.
     pub fn label(self) -> &'static str {
         match self {
-            Action::ThrottleUp => t!("Papillon : ouvrir", "Throttle: open"),
-            Action::ThrottleDown => t!("Papillon : fermer", "Throttle: close"),
-            Action::ThrottleFull => t!("Papillon à fond (maintenu)", "Full throttle (held)"),
-            Action::Starter => t!("Démarreur (maintenu)", "Starter (held)"),
-            Action::Ignition => t!("Contact", "Ignition"),
-            Action::Pause => t!("Pause / temps réel", "Pause / real time"),
-            Action::Slow => t!("Ralenti", "Slow motion"),
-            Action::StepDegree => t!("Pas d'un degré", "Step by one degree"),
-            Action::StepCycle => t!("Pas d'un cycle", "Step by one cycle"),
-            Action::CycleStart => t!("Début du cycle", "Start of the cycle"),
-            Action::MuteAll => t!("Couper le son", "Mute"),
-            Action::GearUp => t!("Rapport supérieur", "Gear up"),
-            Action::GearDown => t!("Rapport inférieur", "Gear down"),
+            Action::ThrottleUp => t!("Throttle: open"),
+            Action::ThrottleDown => t!("Throttle: close"),
+            Action::ThrottleFull => t!("Full throttle (held)"),
+            Action::Starter => t!("Starter (held)"),
+            Action::Ignition => t!("Ignition key"),
+            Action::Pause => t!("Pause / real time"),
+            Action::Slow => t!("Slow motion"),
+            Action::StepDegree => t!("Step by one degree"),
+            Action::StepCycle => t!("Step by one cycle"),
+            Action::CycleStart => t!("Start of the cycle"),
+            Action::MuteAll => t!("Mute (action)"),
+            Action::GearUp => t!("Gear up"),
+            Action::GearDown => t!("Gear down"),
         }
     }
 }
@@ -184,7 +184,7 @@ impl Bindings {
 
     /// Saves the profile.
     pub fn save(&self) -> Result<(), String> {
-        let p = Self::path().ok_or(t!("aucun dossier de configuration", "no configuration folder"))?;
+        let p = Self::path().ok_or(t!("no configuration folder"))?;
         if let Some(d) = p.parent() {
             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }

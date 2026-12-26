@@ -9,6 +9,8 @@
 
 #![warn(missing_docs)]
 
+use sim_core::tf;
+
 pub mod decimate;
 mod discharge_voice;
 mod dsp;
@@ -36,16 +38,16 @@ pub const OUTPUT_RATE_HZ: f64 = 48_000.0;
 #[derive(Debug, thiserror::Error)]
 pub enum AudioError {
     /// The internal rate is not 1, 2 or 4 times 48 kHz.
-    #[error("internal rate {0} Hz is not 1, 2 or 4 times 48 kHz")]
+    #[error("{}", tf!("internal rate {r} Hz is not 1, 2 or 4 times 48 kHz", r = .0))]
     UnsupportedRate(f64),
     /// The renderer was created without any source.
-    #[error("no acoustic source given")]
+    #[error("{}", tf!("no acoustic source given"))]
     NoSources,
     /// A track name does not exist in the mixer.
-    #[error("unknown track `{0}`")]
+    #[error("{}", tf!("unknown track `{t}`", t = .0))]
     UnknownTrack(String),
     /// Buffers or per-step value lists have inconsistent lengths.
-    #[error("length mismatch: expected {expected}, got {got}")]
+    #[error("{}", tf!("length mismatch: expected {expected}, got {got}", expected = .expected, got = .got))]
     LengthMismatch {
         /// Expected length.
         expected: usize,
@@ -53,7 +55,7 @@ pub enum AudioError {
         got: usize,
     },
     /// The ambient temperature is not a positive finite value.
-    #[error("invalid ambient temperature {0} K")]
+    #[error("{}", tf!("invalid ambient temperature {t} K", t = .0))]
     InvalidTemperature(f64),
     /// Error reported by the WAV encoder or decoder.
     #[error(transparent)]

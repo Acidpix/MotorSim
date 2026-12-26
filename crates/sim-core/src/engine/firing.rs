@@ -63,7 +63,7 @@ pub fn set_sequence(cfg: &mut EngineConfig, order: &[usize]) -> Result<(), Strin
     let mut sorted = order.to_vec();
     sorted.sort_unstable();
     if sorted != (1..=n).collect::<Vec<_>>() {
-        return Err(crate::tf!("l'ordre d'allumage doit citer une fois chaque cylindre de 1 à {n}", "the firing order must name each cylinder from 1 to {n} once"));
+        return Err(crate::tf!("the firing order must name each cylinder from 1 to {n} once"));
     }
     let slots: Vec<f64> = sequence(cfg).iter().map(|c| cfg.cylinders[c - 1].firing_angle).collect();
     let first = order.iter().position(|c| *c == 1).unwrap_or(0);
@@ -96,24 +96,24 @@ pub fn usual_cranks(cfg: &EngineConfig) -> Vec<Crank> {
         (0..n).map(|c| (left[c / 2] + (c % 2) as f64 * (angle + turn)).rem_euclid(cycle)).collect::<Vec<f64>>()
     };
     let mut v: Vec<Crank> = match (cfg.arrangement, n, two_stroke) {
-        (Arrangement::Inline, 2, false) => vec![(t!("360° (réguliers)", "360° (even)"), even), ("180°", deg(&[0.0, 180.0])), ("270°", deg(&[0.0, 270.0]))],
-        (Arrangement::Inline, 2, true) => vec![(t!("180° (réguliers)", "180° (even)"), even), (t!("360° (simultanés)", "360° (together)"), vec![0.0; 2])],
+        (Arrangement::Inline, 2, false) => vec![(t!("360° (even)"), even), ("180°", deg(&[0.0, 180.0])), ("270°", deg(&[0.0, 270.0]))],
+        (Arrangement::Inline, 2, true) => vec![(t!("180° (even)"), even), (t!("360° (together)"), vec![0.0; 2])],
         // T crank of recent triples: pins at 90°, firing every 180°, 270°, 270°.
-        (Arrangement::Inline, 3, false) => vec![(t!("120° (réguliers)", "120° (even)"), even), (t!("en T, 90°", "T, 90°"), deg(&[0.0, 180.0, 450.0]))],
+        (Arrangement::Inline, 3, false) => vec![(t!("120° (even)"), even), (t!("T, 90°"), deg(&[0.0, 180.0, 450.0]))],
         // Cross-plane four: 1-3-2-4 every 270°, 180°, 90°, 180°.
-        (Arrangement::Inline, 4, false) => vec![(t!("plan, 180°", "flat, 180°"), even), (t!("croisé, 90°", "cross, 90°"), deg(&[0.0, 450.0, 270.0, 540.0]))],
-        (Arrangement::Inline, ..) => vec![(t!("réguliers", "even"), even)],
+        (Arrangement::Inline, 4, false) => vec![(t!("flat, 180°"), even), (t!("cross, 90°"), deg(&[0.0, 450.0, 270.0, 540.0]))],
+        (Arrangement::Inline, ..) => vec![(t!("even"), even)],
         (Arrangement::V { bank_angle }, ..) => {
-            let mut v = vec![(t!("réguliers", "even"), even), (t!("manetons communs", "common pins"), common(bank_angle))];
+            let mut v = vec![(t!("even"), even), (t!("common pins"), common(bank_angle))];
             // Cross-plane V8: even firing, two successive firings on the same bank. The mirror image of
             // 1-8-4-3-6-5-7-2, for a crankshaft that goes from the odd bank to the even one.
             if n == 8 && !two_stroke && same(bank_angle, TAU / 4.0, TAU) {
-                v.push((t!("croisé, 90°", "cross, 90°"), ordered(&[1, 2, 7, 5, 6, 3, 4, 8], cycle / 8.0)));
+                v.push((t!("cross, 90°"), ordered(&[1, 2, 7, 5, 6, 3, 4, 8], cycle / 8.0)));
             }
             v
         }
         (Arrangement::Flat, ..) => {
-            let mut v = vec![(t!("réguliers", "even"), even), (t!("manetons communs", "common pins"), common(std::f64::consts::PI))];
+            let mut v = vec![(t!("even"), even), (t!("common pins"), common(std::f64::consts::PI))];
             // Boxer: the two pistons of a facing pair reach top dead centre together and fire one turn apart.
             if !two_stroke {
                 let left = ordered(&firing_order(Arrangement::Inline, n / 2), cycle / n as f64);

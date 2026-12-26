@@ -130,12 +130,12 @@ impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         use sim_core::t;
         let what = match self.0 & 0xfffff {
-            1 => t!("non pris en charge par cette carte", "not supported by this card"),
-            11 => t!("bibliothèque introuvable", "library not found"),
-            12 => t!("pilote NVIDIA trop ancien", "NVIDIA driver too old"),
-            13 => t!("mémoire graphique insuffisante", "not enough graphics memory"),
-            17 => t!("refusé par NVIDIA", "denied by NVIDIA"),
-            _ => t!("erreur du pilote", "driver error"),
+            1 => t!("not supported by this card"),
+            11 => t!("library not found"),
+            12 => t!("NVIDIA driver too old"),
+            13 => t!("not enough graphics memory"),
+            17 => t!("denied by NVIDIA"),
+            _ => t!("driver error"),
         };
         write!(f, "{what} ({:#x})", self.0)
     }

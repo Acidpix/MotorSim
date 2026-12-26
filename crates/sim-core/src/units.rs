@@ -9,6 +9,7 @@
 //! Human-readable constructors (`Pressure::from_bar`, `Angle::from_deg`, ...) and a unit-string parser
 //! ([`parse_quantity`]) are provided for presets, where a bare number for a dimensional quantity is refused.
 
+use crate::{t, tf};
 use serde::{Deserialize, Serialize};
 use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub, SubAssign};
 
@@ -189,10 +190,10 @@ impl Power {
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum UnitError {
     /// The string has no unit, or the number could not be parsed.
-    #[error("invalid quantity '{0}': expected '<number> <unit>', e.g. '86 mm'")]
+    #[error("{}", tf!("invalid quantity '{q}': expected '<number> <unit>', e.g. '86 mm'", q = .0))]
     Malformed(String),
     /// The unit exists but does not match the expected dimension.
-    #[error("unit '{unit}' is not valid for a {expected} (accepted: {accepted})")]
+    #[error("{}", tf!("unit '{unit}' is not valid for a {expected} (accepted: {accepted})", unit = .unit, expected = .expected, accepted = .accepted))]
     WrongUnit {
         /// The unit found.
         unit: String,
@@ -255,28 +256,28 @@ pub enum Dim {
 impl Dim {
     fn name(self) -> &'static str {
         match self {
-            Dim::Length => "length",
-            Dim::Area => "area",
-            Dim::Volume => "volume",
-            Dim::Pressure => "pressure",
-            Dim::Temperature => "temperature",
-            Dim::Angle => "angle",
-            Dim::AngularVelocity => "angular velocity",
-            Dim::Mass => "mass",
-            Dim::Time => "time",
-            Dim::Inertia => "moment of inertia",
-            Dim::Velocity => "velocity",
-            Dim::HeatTransferCoeff => "heat transfer coefficient",
-            Dim::ThermalConductance => "thermal conductance",
-            Dim::ThermalConductivity => "thermal conductivity",
-            Dim::Voltage => "voltage",
-            Dim::SpecificEnergy => "specific energy",
-            Dim::Torque => "torque",
-            Dim::Power => "power",
-            Dim::MassFlow => "mass flow",
-            Dim::VolumeFlow => "volume flow",
-            Dim::FlowResistivity => "flow resistivity",
-            Dim::Ratio => "ratio",
+            Dim::Length => t!("length"),
+            Dim::Area => t!("area"),
+            Dim::Volume => t!("volume"),
+            Dim::Pressure => t!("pressure"),
+            Dim::Temperature => t!("temperature"),
+            Dim::Angle => t!("angle"),
+            Dim::AngularVelocity => t!("angular velocity"),
+            Dim::Mass => t!("mass"),
+            Dim::Time => t!("time"),
+            Dim::Inertia => t!("moment of inertia"),
+            Dim::Velocity => t!("velocity"),
+            Dim::HeatTransferCoeff => t!("heat transfer coefficient"),
+            Dim::ThermalConductance => t!("thermal conductance"),
+            Dim::ThermalConductivity => t!("thermal conductivity"),
+            Dim::Voltage => t!("voltage"),
+            Dim::SpecificEnergy => t!("specific energy"),
+            Dim::Torque => t!("torque"),
+            Dim::Power => t!("power"),
+            Dim::MassFlow => t!("mass flow"),
+            Dim::VolumeFlow => t!("volume flow"),
+            Dim::FlowResistivity => t!("flow resistivity"),
+            Dim::Ratio => t!("ratio"),
         }
     }
 

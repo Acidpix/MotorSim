@@ -4,6 +4,7 @@
 //! a bare number is refused for a dimensional quantity. Dimensionless values (counts, ratios) are
 //! plain TOML numbers. After parsing, everything is SI.
 
+use crate::tf;
 use crate::units::{parse_quantity, Dim, UnitError};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -12,13 +13,13 @@ use std::collections::BTreeMap;
 #[derive(Debug, thiserror::Error)]
 pub enum PresetError {
     /// TOML syntax or structure error.
-    #[error("TOML error: {0}")]
+    #[error("{}", tf!("TOML error: {e}", e = .0))]
     Toml(#[from] toml::de::Error),
     /// A key is missing.
-    #[error("missing key '{0}'")]
+    #[error("{}", tf!("missing key '{k}'", k = .0))]
     Missing(String),
     /// A value has the wrong type or unit.
-    #[error("key '{key}': {source}")]
+    #[error("{}", tf!("key '{key}': {source}", key = .key, source = .source))]
     Unit {
         /// Full key path.
         key: String,
@@ -26,10 +27,10 @@ pub enum PresetError {
         source: UnitError,
     },
     /// Value of the wrong TOML type.
-    #[error("key '{0}': wrong value type")]
+    #[error("{}", tf!("key '{k}': wrong value type", k = .0))]
     Type(String),
     /// Value outside its allowed range or invalid choice.
-    #[error("key '{key}': {msg}")]
+    #[error("{}", tf!("key '{key}': {msg}", key = .key, msg = .msg))]
     Invalid {
         /// Full key path.
         key: String,
@@ -97,7 +98,7 @@ impl Table {
             None => Err(PresetError::Missing(path.into())),
             Some(toml::Value::Integer(i)) if *i >= min as i64 && *i <= max as i64 => Ok(*i as usize),
             Some(toml::Value::Integer(i)) => {
-                Err(PresetError::Invalid { key: path.into(), msg: format!("{i} outside [{min}, {max}]") })
+                Err(PresetError::Invalid { key: path.into(), msg: tf!("{i} outside [{min}, {max}]") })
             }
             Some(_) => Err(PresetError::Type(path.into())),
         }
@@ -109,7 +110,7 @@ impl Table {
             None => Err(PresetError::Missing(path.into())),
             Some(toml::Value::String(s)) if allowed.contains(&s.as_str()) => Ok(s.clone()),
             Some(toml::Value::String(s)) => {
-                Err(PresetError::Invalid { key: path.into(), msg: format!("'{s}' is not one of {allowed:?}") })
+                Err(PresetError::Invalid { key: path.into(), msg: tf!("'{s}' is not one of {allowed:?}") })
             }
             Some(_) => Err(PresetError::Type(path.into())),
         }

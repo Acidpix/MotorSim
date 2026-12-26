@@ -45,7 +45,7 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot) {
     }
 
     // TDC / BDC marks and labels.
-    for (deg, label) in [(0.0, t!("PMH allumage", "firing TDC")), (180.0, t!("PMB", "BDC")), (360.0, t!("PMH", "TDC")), (540.0, t!("PMB", "BDC"))] {
+    for (deg, label) in [(0.0, t!("firing TDC")), (180.0, t!("BDC")), (360.0, t!("TDC")), (540.0, t!("BDC"))] {
         let a = ang(deg);
         let (dir_x, dir_y) = (a.cos(), a.sin());
         painter.line_segment([Pos2::new(c.x + dir_x * (big - 6.0), c.y + dir_y * (big - 6.0)), Pos2::new(c.x + dir_x * (big + 5.0), c.y + dir_y * (big + 5.0))], Stroke::new(2.0_f32, Color32::WHITE));
@@ -58,7 +58,7 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot) {
     let a = ang(720.0 - adv);
     let sp = Pos2::new(c.x + a.cos() * big, c.y + a.sin() * big);
     painter.circle_filled(sp, 5.0, Color32::from_rgb(255, 240, 90));
-    painter.text(sp + Vec2::new(a.cos(), a.sin()) * 12.0, Align2::CENTER_CENTER, t!("étincelle", "spark"), FontId::proportional(9.0), Color32::from_rgb(255, 240, 90));
+    painter.text(sp + Vec2::new(a.cos(), a.sin()) * 12.0, Align2::CENTER_CENTER, t!("spark"), FontId::proportional(9.0), Color32::from_rgb(255, 240, 90));
 
     // Needle.
     let na = ang(finite(snap.angle_atdc_deg, 0.0));
@@ -66,5 +66,5 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot) {
     painter.circle_filled(c, 4.0, Color32::WHITE);
 
     painter.text(c + Vec2::new(0.0, big * 0.2), Align2::CENTER_CENTER, stroke_name_in(snap.angle_atdc_deg, geom.cycle_angle.to_degrees()), FontId::proportional(13.0), Color32::from_rgb(240, 240, 240));
-    painter.text(c + Vec2::new(0.0, big * 0.2 + 16.0), Align2::CENTER_CENTER, tf!("{:+.0}° ap. PMH", "{:+.0}° ATDC", finite(snap.angle_atdc_deg, 0.0)), FontId::proportional(11.0), Color32::from_rgb(190, 190, 200));
+    painter.text(c + Vec2::new(0.0, big * 0.2 + 16.0), Align2::CENTER_CENTER, tf!("{:+.0}° ATDC", finite(snap.angle_atdc_deg, 0.0)), FontId::proportional(11.0), Color32::from_rgb(190, 190, 200));
 }

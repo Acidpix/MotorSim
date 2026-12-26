@@ -43,7 +43,9 @@ licence can be put next to the executable; do not redistribute it with this prog
 Settings › 3D view › Diagnostics says whether it is available, and otherwise why. `MOTORSIM_NO_DLSS=1` leaves
 it out.
 
-The interface is in French or English (Settings › General, « Paramètres › Général »).
+The interface is in French, English, German, Spanish, Italian, Portuguese, Romanian, Dutch or Polish
+(Settings › General, « Paramètres › Général »). Every language, French and English included, is a file of
+`locales/`. A text missing from one of them does not compile.
 
 Architecture, equations and sources: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (French).
 

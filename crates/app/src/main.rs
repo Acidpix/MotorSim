@@ -67,7 +67,7 @@ struct Prefs {
     language: Language,
 }
 
-/// Interface language as stored: `fr` or `en`. A new user starts with the system's.
+/// Interface language as stored: its ISO 639-1 code. A new user starts with the system's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Language(Lang);
 
@@ -103,8 +103,8 @@ fn system_language() -> Lang {
         unsafe extern "system" {
             fn GetUserDefaultUILanguage() -> u16;
         }
-        // SAFETY: no argument and no precondition. The low ten bits are the primary language, 0x0C French.
-        if unsafe { GetUserDefaultUILanguage() } & 0x3FF == 0x0C { Lang::Fr } else { Lang::En }
+        // SAFETY: no argument and no precondition.
+        Lang::from_windows(unsafe { GetUserDefaultUILanguage() })
     }
     #[cfg(target_os = "macos")]
     {
@@ -138,7 +138,7 @@ impl Prefs {
     }
 
     fn save(&self) -> Result<(), String> {
-        let p = Self::path().ok_or(t!("aucun dossier de configuration", "no configuration folder"))?;
+        let p = Self::path().ok_or(t!("no configuration folder"))?;
         if let Some(d) = p.parent() {
             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
@@ -331,7 +331,7 @@ impl App {
                 h.runtime.set_auto_level(self.auto_level);
                 self.host = Some(h);
             }
-            Err(e) => self.banner = Some(tf!("Moteur impossible à démarrer : {e}", "The engine cannot start: {e}")),
+            Err(e) => self.banner = Some(tf!("The engine cannot start: {e}")),
         }
         self.throttle = self.cfg.throttle;
         self.load.restart();
@@ -391,7 +391,7 @@ impl App {
 
     fn open_preset(&mut self) {
         let dialog = rfd::FileDialog::new()
-            .add_filter(t!("Préréglage TOML", "TOML preset"), &["toml"])
+            .add_filter(t!("TOML preset"), &["toml"])
             .set_directory(host::presets_dir());
         if let Some(path) = dialog.pick_file() {
             self.open_preset_path(&path.to_string_lossy());
@@ -626,7 +626,7 @@ impl App {
                     ui.colored_label(theme::bad(), b);
                 }
                 if let Some(e) = self.telemetry.as_ref().and_then(|t| t.error.as_ref()) {
-                    ui.colored_label(theme::bad(), tf!("Simulation arrêtée : {e}", "Simulation stopped: {e}"));
+                    ui.colored_label(theme::bad(), tf!("Simulation stopped: {e}"));
                 }
                 self.cards(ui);
             });
@@ -777,28 +777,28 @@ impl App {
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.menu_button(egui::RichText::new(format!("{}  Menu", ic::LIST)).size(14.0), |ui| {
-                    if ui.button(tf!("{}  Ouvrir un préréglage…", "{}  Open a preset…", ic::FOLDER_OPEN)).clicked() {
+                    if ui.button(tf!("{}  Open a preset…", ic::FOLDER_OPEN)).clicked() {
                         ui.close();
                         self.open_preset();
                     }
-                    if ui.button(tf!("{}  Enregistrer le moteur sous…", "{}  Save the engine as…", ic::FLOPPY_DISK)).clicked() {
+                    if ui.button(tf!("{}  Save the engine as…", ic::FLOPPY_DISK)).clicked() {
                         ui.close();
                         self.ask_save();
                     }
-                    if ui.button(tf!("{}  Réinitialiser le moteur (démarrage à froid)", "{}  Reset the engine (cold start)", ic::ARROWS_CLOCKWISE)).clicked() {
+                    if ui.button(tf!("{}  Reset the engine (cold start)", ic::ARROWS_CLOCKWISE)).clicked() {
                         ui.close();
                         self.rebuild();
                     }
                     ui.separator();
-                    if ui.button(tf!("{}  Quitter", "{}  Quit", ic::SIGN_OUT)).clicked() {
+                    if ui.button(tf!("{}  Quit", ic::SIGN_OUT)).clicked() {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                 });
                 let mute_icon = if self.muted_all { ic::SPEAKER_SLASH } else { ic::SPEAKER_HIGH };
-                if crate::ui_kit::icon_button(ui, mute_icon, t!("Couper / rétablir le son", "Mute / unmute"), self.muted_all).clicked() {
+                if crate::ui_kit::icon_button(ui, mute_icon, t!("Mute / unmute"), self.muted_all).clicked() {
                     self.do_action(input::Action::MuteAll);
                 }
-                if self.rebuild_pending && ui.button(egui::RichText::new(tf!("{}  Appliquer les réglages", "{}  Apply the settings", ic::ARROWS_CLOCKWISE)).color(theme::warn())).clicked() {
+                if self.rebuild_pending && ui.button(egui::RichText::new(tf!("{}  Apply the settings", ic::ARROWS_CLOCKWISE)).color(theme::warn())).clicked() {
                     self.rebuild();
                 }
             });
@@ -816,14 +816,14 @@ impl App {
         };
         ui.horizontal_centered(|ui| {
             let (col, txt) = match (&stats, err) {
-                (_, true) => (theme::bad(), t!("Simulation arrêtée", "Simulation stopped")),
+                (_, true) => (theme::bad(), t!("Simulation stopped")),
                 (Some(s), _) => match s.mode {
-                    sim_audio::runtime::ModeKind::Pause => (theme::warn(), t!("En pause", "Paused")),
-                    sim_audio::runtime::ModeKind::Maximum => (theme::accent(), t!("Vitesse maximale", "Maximum speed")),
-                    sim_audio::runtime::ModeKind::SlowMotion => (theme::accent(), t!("Ralenti", "Slow motion")),
-                    _ => (theme::good(), t!("Simulation en cours", "Simulation running")),
+                    sim_audio::runtime::ModeKind::Pause => (theme::warn(), t!("Paused")),
+                    sim_audio::runtime::ModeKind::Maximum => (theme::accent(), t!("Maximum speed")),
+                    sim_audio::runtime::ModeKind::SlowMotion => (theme::accent(), t!("Slow motion")),
+                    _ => (theme::good(), t!("Simulation running")),
                 },
-                (None, _) => (theme::muted(), t!("Pas de moteur", "No engine")),
+                (None, _) => (theme::muted(), t!("No engine")),
             };
             let (r, _) = ui.allocate_exact_size(egui::vec2(11.0, 11.0), egui::Sense::hover());
             ui.painter().rect_filled(r, 2.0, col);
@@ -833,20 +833,20 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(s) = &stats {
                     let t = s.sim_time;
-                    ui.label(tf!("{}  Temps : {:02}:{:02}:{:04.1}", "{}  Time: {:02}:{:02}:{:04.1}", ic::TIMER, (t / 3600.0) as u64, ((t / 60.0) as u64) % 60, t % 60.0));
+                    ui.label(tf!("{}  Time: {:02}:{:02}:{:04.1}", ic::TIMER, (t / 3600.0) as u64, ((t / 60.0) as u64) % 60, t % 60.0));
                     sep(ui);
-                    ui.label(tf!("{}  × {} temps réel", "{}  × {} real time", ic::GAUGE, fig(s.rtf_achieved, 5, 2)));
+                    ui.label(tf!("{}  × {} real time", ic::GAUGE, fig(s.rtf_achieved, 5, 2)));
                     sep(ui);
                     // Load of the simulation thread: near 100 % in real time, it barely keeps up and
                     // the sound breaks up.
                     let busy = s.mode == sim_audio::runtime::ModeKind::RealTime && s.sim_load > 0.97;
                     let load_col = if busy { theme::warn() } else { theme::text() };
-                    ui.label(egui::RichText::new(tf!("{}  Charge {} %", "{}  Load {} %", ic::CPU, fig(100.0 * s.sim_load, 3, 0))).color(load_col))
-                        .on_hover_text(tf!("{}\n\nUne image de l'interface : {:.1} ms de calcul (hors carte graphique).", "{}\n\nOne image of the interface: {:.1} ms of computation (graphics card not included).",
+                    ui.label(egui::RichText::new(tf!("{}  Load {} %", ic::CPU, fig(100.0 * s.sim_load, 3, 0))).color(load_col))
+                        .on_hover_text(tf!("{}\n\nOne image of the interface: {:.1} ms of computation (graphics card not included).",
                             if busy {
-                                t!("La simulation n'arrive plus à suivre le temps réel : le son se hache. Baisser la fréquence interne, agrandir les mailles des conduits ou régler les fils de calcul (réglages Simulation), ou fermer des programmes.", "The simulation no longer keeps up with real time: the sound breaks up. Lower the internal rate, enlarge the duct cells or adjust the computing threads (Simulation settings), or close other programs.")
+                                t!("The simulation no longer keeps up with real time: the sound breaks up. Lower the internal rate, enlarge the duct cells or adjust the computing threads (Simulation settings), or close other programs.")
                             } else {
-                                t!("Part du temps où le fil de simulation calcule (le reste du temps, il attend la carte son).", "Share of the time the simulation thread computes (the rest of the time it waits for the sound card).")
+                                t!("Share of the time the simulation thread computes (the rest of the time it waits for the sound card).")
                             },
                             self.frame_ms
                         ));
@@ -855,10 +855,10 @@ impl App {
                 ui.label(format!("{}  {:.0} hPa", ic::CLOUD, self.cfg.ambient_pressure / 100.0));
                 sep(ui);
                 if let Some(c) = self.telemetry.as_ref().and_then(|t| t.snapshot.coolant) {
-                    ui.label(tf!("{}  Liquide : {} °C", "{}  Coolant: {} °C", ic::THERMOMETER_HOT, fig(c - 273.15, 3, 0)));
+                    ui.label(tf!("{}  Coolant: {} °C", ic::THERMOMETER_HOT, fig(c - 273.15, 3, 0)));
                     sep(ui);
                 }
-                ui.label(tf!("{}  Air : {} °C", "{}  Air: {} °C", ic::THERMOMETER_SIMPLE, fig(self.cfg.ambient_temperature - 273.15, 3, 0)));
+                ui.label(tf!("{}  Air: {} °C", ic::THERMOMETER_SIMPLE, fig(self.cfg.ambient_temperature - 273.15, 3, 0)));
                 if let Some(p) = &self.input.pad_name {
                     sep(ui);
                     ui.label(format!("{}  {p}", ic::GAME_CONTROLLER));
@@ -1097,7 +1097,7 @@ pub(crate) mod tests {
             }
         }
         lang::set(Lang::Fr);
-        left.retain(|s| french(s) && s != "Français" && s != "Langue / Language");
+        left.retain(|s| french(s) && !Lang::ALL.iter().any(|l| l.name() == s) && s != "Langue / Language");
         left.sort();
         left.dedup();
         assert!(left.is_empty(), "French texts in the English interface:\n{}", left.join("\n"));

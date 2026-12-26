@@ -6,6 +6,11 @@
 
 #![warn(missing_docs)]
 
+// The translation macros name this crate from inside it too.
+extern crate self as sim_core;
+
+pub use i18n::{t, tf, tl};
+
 pub mod combustion;
 pub mod crank;
 pub mod cylinder;

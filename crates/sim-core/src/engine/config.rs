@@ -1,5 +1,6 @@
 //! Engine configuration built from a TOML preset.
 
+use crate::{t, tf};
 use super::ducts::DuctSystem;
 use crate::cylinder::charge_motion::ChargeMotionConfig;
 use crate::combustion::entrainment::{TurbulenceModel, ZIMONT_CONSTANT};
@@ -309,10 +310,10 @@ pub const DEFAULT_SWIRL: f64 = 0.12;
 /// Error text when the clearance volume is smaller than the chamber's fixed volume, with the piston
 /// dome height that would make the compression ratio fit (if one can).
 pub fn clearance_message(chamber: &Chamber, clearance: f64) -> String {
-    let base = "compression ratio too high for the chamber shape (clearance volume below roof + bowl − dome volume)";
+    let base = t!("compression ratio too high for the chamber shape (clearance volume below roof + bowl − dome volume)");
     match (chamber.crown, chamber.dome_height_for_volume(clearance)) {
         (PistonCrown::Bowl { .. }, _) | (_, None) => base.into(),
-        (_, Some(h)) => format!("{base}: needs a piston dome of at least {:.1} mm", h * 1e3),
+        (_, Some(h)) => tf!("{base}: needs a piston dome of at least {:.1} mm", h * 1e3),
     }
 }
 
@@ -329,7 +330,7 @@ pub fn check_ridge(chamber: &Chamber, layout: &HeadLayout) -> Result<(), PresetE
     if room < 0.01 * chamber.bore.si() {
         return Err(PresetError::Invalid {
             key: "chamber".into(),
-            msg: format!("valve angles too different: the ridge of the roof, {:.1} mm off the bore axis, reaches the centre of a valve", ridge.abs() * 1e3),
+            msg: tf!("valve angles too different: the ridge of the roof, {:.1} mm off the bore axis, reaches the centre of a valve", ridge.abs() * 1e3),
         });
     }
     Ok(())
@@ -376,7 +377,7 @@ impl EngineConfig {
                     let key = if t.has(key) { key } else { "chamber.roof_angle" };
                     let a = t.quantity(key, Dim::Angle)?;
                     if !(0.0..=std::f64::consts::FRAC_PI_3).contains(&a) {
-                        return Err(PresetError::Invalid { key: key.into(), msg: "the valve angle must be between 0 and 60°".into() });
+                        return Err(PresetError::Invalid { key: key.into(), msg: t!("the valve angle must be between 0 and 60°").into() });
                     }
                     Ok(deg(a))
                 };
@@ -399,7 +400,7 @@ impl EngineConfig {
             if height.si() < 0.0 || height.si() > max + 1e-12 {
                 return Err(PresetError::Invalid {
                     key: "chamber.dome_height".into(),
-                    msg: format!("dome height must be between 0 and the roof height ({:.2} mm)", max * 1e3),
+                    msg: tf!("dome height must be between 0 and the roof height ({:.2} mm)", max * 1e3),
                 });
             }
         }
@@ -417,7 +418,7 @@ impl EngineConfig {
         let min_bridge = Length::new(t.quantity_or("valves.min_bridge", Dim::Length, 3e-3)?);
         let n_plugs = t.count("ignition.n_plugs", 0, 4)?;
         if !matches!(combustion, CombustionKind::Motoring | CombustionKind::Diesel) && n_plugs == 0 {
-            return Err(PresetError::Invalid { key: "ignition.n_plugs".into(), msg: "a spark-ignition engine needs at least one plug".into() });
+            return Err(PresetError::Invalid { key: "ignition.n_plugs".into(), msg: t!("a spark-ignition engine needs at least one plug").into() });
         }
         let (layout, intake_law, exhaust_law, two_stroke) = if two_stroke_cycle {
             let ts = parse_two_stroke(&t, &kin)?;
@@ -486,7 +487,7 @@ impl EngineConfig {
         fuel.lhv = t.quantity_or("mixture.lower_heating_value", Dim::SpecificEnergy, fuel.lhv)?;
         fuel.h = fuel.c * t.number_or("mixture.hydrogen_to_carbon", fuel.h / fuel.c)?;
         if combustion == CombustionKind::Diesel && fuel.name != "n-dodecane" {
-            return Err(PresetError::Invalid { key: "mixture.fuel".into(), msg: "the diesel combustion model needs mixture.fuel = \"ndodecane\"".into() });
+            return Err(PresetError::Invalid { key: "mixture.fuel".into(), msg: t!("the diesel combustion model needs mixture.fuel = \"ndodecane\"").into() });
         }
         let thermal_start = match t.choice_or("thermal.start", &["warm", "cold"], "warm")?.as_str() {
             "cold" => ThermalStart::Cold,
@@ -665,7 +666,7 @@ impl EngineConfig {
         if let (crate::fuel::FuelSystemKind::Carburettor(k), Some(old)) = (&mut self.fuel_system.kind, &self.ducts) {
             for p in [&mut k.venturi, &mut k.inlet, &mut k.idle_port] {
                 let name = &old.pipes[p.pipe].name;
-                p.pipe = ducts.pipes.iter().position(|q| q.name == *name).ok_or_else(|| PresetError::Invalid { key: "pipe".into(), msg: format!("the carburettor needs '{name}'") })?;
+                p.pipe = ducts.pipes.iter().position(|q| q.name == *name).ok_or_else(|| PresetError::Invalid { key: "pipe".into(), msg: tf!("the carburettor needs '{name}'") })?;
             }
         }
         self.ducts = Some(ducts);
@@ -737,7 +738,7 @@ fn parse_two_stroke(t: &Table, kin: &SliderCrank) -> Result<TwoStroke, PresetErr
     let mut ports = Vec::new();
     for (i, p) in t.tables("port")?.iter().enumerate() {
         let key = |k: &str| format!("port[{i}].{k}");
-        let kind = match p.choice("kind", &["exhaust", "transfer", "intake"]).map_err(|_| invalid(&key("kind"), "exhaust | transfer | intake".into()))?.as_str() {
+        let kind = match p.choice("kind", &["exhaust", "transfer", "intake"]).map_err(|_| invalid(&key("kind"), t!("exhaust | transfer | intake").into()))?.as_str() {
             "exhaust" => PortKind::Exhaust,
             "transfer" => PortKind::Transfer,
             _ => PortKind::Intake,
@@ -761,7 +762,7 @@ fn parse_two_stroke(t: &Table, kin: &SliderCrank) -> Result<TwoStroke, PresetErr
         ));
     }
     if !ports.iter().any(|p| p.kind == PortKind::Exhaust) || !ports.iter().any(|p| p.kind == PortKind::Transfer) {
-        return Err(invalid("port", "a two-stroke engine needs exhaust and transfer ports".into()));
+        return Err(invalid("port", t!("a two-stroke engine needs exhaust and transfer ports").into()));
     }
     let scavenging = if t.has("two_stroke.scavenging_slope") {
         Scavenging::Blair { m: t.number("two_stroke.scavenging_slope")?, c: t.number_or("two_stroke.scavenging_intercept", 0.0)? }
@@ -770,7 +771,7 @@ fn parse_two_stroke(t: &Table, kin: &SliderCrank) -> Result<TwoStroke, PresetErr
         if name == "perfect_mixing" {
             Scavenging::PerfectMixing
         } else {
-            Scavenging::blair_cylinder(&name).ok_or_else(|| invalid("two_stroke.scavenging", format!("unknown cylinder '{name}'")))?
+            Scavenging::blair_cylinder(&name).ok_or_else(|| invalid("two_stroke.scavenging", tf!("unknown cylinder '{name}'")))?
         }
     };
     let reed = if t.has("two_stroke.reed_petals") {
@@ -798,7 +799,7 @@ fn parse_two_stroke(t: &Table, kin: &SliderCrank) -> Result<TwoStroke, PresetErr
         })
     } else {
         if !ports.iter().any(|p| p.kind == PortKind::Intake) {
-            return Err(invalid("port", "without a reed valve the crankcase needs an intake port".into()));
+            return Err(invalid("port", t!("without a reed valve the crankcase needs an intake port").into()));
         }
         None
     };
@@ -840,7 +841,7 @@ fn parse_cylinders(t: &Table, bore: f64, cycle: f64) -> Result<(Vec<CylinderPlac
     let firing: Vec<f64> = if t.has("engine.firing_angles") {
         let a = t.strings("engine.firing_angles")?;
         if a.len() != n {
-            return Err(invalid("engine.firing_angles", format!("{} angles for {n} cylinders", a.len())));
+            return Err(invalid("engine.firing_angles", tf!("{} angles for {n} cylinders", a.len())));
         }
         a.iter()
             .map(|s| {
@@ -858,7 +859,7 @@ fn parse_cylinders(t: &Table, bore: f64, cycle: f64) -> Result<(Vec<CylinderPlac
         let mut sorted = order.clone();
         sorted.sort_unstable();
         if sorted != (1..=n).collect::<Vec<_>>() {
-            return Err(invalid("engine.firing_order", format!("must be a permutation of 1..{n}")));
+            return Err(invalid("engine.firing_order", tf!("must be a permutation of 1..{n}")));
         }
         let mut f = vec![0.0; n];
         for (k, &c) in order.iter().enumerate() {

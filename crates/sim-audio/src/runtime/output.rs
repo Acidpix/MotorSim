@@ -1,5 +1,6 @@
 //! Output backends: the real device (`cpal`) and a headless clock-driven sink for tests.
 
+use sim_core::{t, tf};
 use super::{CallbackMixer, RuntimeError};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -135,7 +136,7 @@ impl OutputBackend for CpalOutput {
         use cpal::traits::{DeviceTrait, HostTrait};
         let device = cpal::default_host()
             .default_output_device()
-            .ok_or_else(|| RuntimeError::Device("no default output device".into()))?;
+            .ok_or_else(|| RuntimeError::Device(t!("no default output device").into()))?;
         let cfg = device.default_output_config().map_err(device_err)?;
         let out = OutputConfig { sample_rate: cfg.sample_rate(), channels: cfg.channels() as usize };
         self.config = Some(cfg);
@@ -178,7 +179,7 @@ fn build_stream(mixer: CallbackMixer) -> Result<cpal::Stream, RuntimeError> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     let device = cpal::default_host()
         .default_output_device()
-        .ok_or_else(|| RuntimeError::Device("no default output device".into()))?;
+        .ok_or_else(|| RuntimeError::Device(t!("no default output device").into()))?;
     let supported = device.default_output_config().map_err(device_err)?;
     let format = supported.sample_format();
     let config: cpal::StreamConfig = supported.into();
@@ -187,7 +188,7 @@ fn build_stream(mixer: CallbackMixer) -> Result<cpal::Stream, RuntimeError> {
         SampleFormat::I16 => build::<i16>(&device, config, mixer),
         SampleFormat::U16 => build::<u16>(&device, config, mixer),
         SampleFormat::I32 => build::<i32>(&device, config, mixer),
-        other => Err(RuntimeError::Device(format!("unsupported sample format {other}"))),
+        other => Err(RuntimeError::Device(tf!("unsupported sample format {other}"))),
     }?;
     stream.play().map_err(device_err)?;
     Ok(stream)

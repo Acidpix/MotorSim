@@ -223,7 +223,7 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
     let mut all = ui.data(|d| d.get_temp::<bool>(all_id)).unwrap_or(n_cyl <= ALL_UP_TO);
     if n_cyl > 1 {
         let mut x = rect.center().x - 70.0;
-        for (label, value) in [(t!("Tous", "All"), true), (t!("Cylindre affiché", "Displayed cylinder"), false)] {
+        for (label, value) in [(t!("All"), true), (t!("Displayed cylinder"), false)] {
             let on = all == value;
             let g = painter.layout_no_wrap(label.into(), FontId::proportional(11.0), Color32::WHITE);
             let r = Rect::from_min_size(pos2(x, rect.min.y + 4.0), g.size() + vec2(14.0, 4.0));
@@ -418,13 +418,13 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
                     let n = c.len() as f64;
                     (c.iter().map(|x| x.p).sum::<f64>() / n, c.iter().map(|x| x.t).sum::<f64>() / n)
                 });
-                tip = Some(tf!("{} : {:.0} mm × Ø {:.0} mm{}", "{}: {:.0} mm × Ø {:.0} mm{}", g.name, g.length * 1e3, g.d_left.max(g.d_right) * 1e3, describe(state)));
+                tip = Some(tf!("{}: {:.0} mm × Ø {:.0} mm{}", g.name, g.length * 1e3, g.d_left.max(g.d_right) * 1e3, describe(state)));
                 name = Some(&g.name);
             }
             Node::Volume(v) => {
                 painter.rect(r, 5.0, vol_color(v), Stroke::new(1.2_f32, EDGE), egui::StrokeKind::Inside);
                 if let Some((n, vol)) = geom.volumes.get(v) {
-                    tip = Some(tf!("{n} : {:.2} L{}", "{n}: {:.2} L{}", vol * 1e3, describe(snap.volumes.get(v).copied())));
+                    tip = Some(tf!("{n}: {:.2} L{}", vol * 1e3, describe(snap.volumes.get(v).copied())));
                     name = Some(n);
                 }
             }
@@ -437,14 +437,14 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
                         let a = open * std::f32::consts::FRAC_PI_2;
                         let d = vec2(a.sin(), -a.cos()) * (0.5 * r.height() - 1.5);
                         painter.line_segment([c - d, c + d], Stroke::new(2.5_f32, Color32::from_rgb(240, 200, 60)));
-                        tip = Some(tf!("Papillon ouvert à {:.0} %", "Throttle open at {:.0} %", open * 100.0));
+                        tip = Some(tf!("Throttle open at {:.0} %", open * 100.0));
                     }
                     LinkGeom::Filter { .. } => {
                         painter.rect(r, 2.0, Color32::from_rgb(48, 51, 58), Stroke::new(1.0_f32, EDGE), egui::StrokeKind::Inside);
                         let n = 4;
                         let zig: Vec<Pos2> = (0..=2 * n).map(|i| pos2(if i % 2 == 0 { r.min.x + 2.0 } else { r.max.x - 2.0 }, r.min.y + r.height() * i as f32 / (2 * n) as f32)).collect();
                         painter.add(Shape::line(zig, Stroke::new(1.3_f32, Color32::from_rgb(220, 205, 160))));
-                        tip = Some(t!("Filtre à air", "Air filter").into());
+                        tip = Some(t!("Air filter").into());
                     }
                     LinkGeom::Turbo { turbine, turbo, .. } => {
                         let rad = 0.5 * r.height().min(r.width());
@@ -456,13 +456,13 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
                             let a = a0 + i as f32 * std::f32::consts::TAU / 6.0;
                             painter.line_segment([c, c + vec2(a.cos(), a.sin()) * rad * 0.8], Stroke::new(1.5_f32, if *turbine { EXHAUST } else { INTAKE }));
                         }
-                        tip = Some(tf!("{} : {:.0} tr/min", "{}: {:.0} rpm", if *turbine { "Turbine" } else { t!("Compresseur", "Compressor") }, speed * 60.0 / std::f64::consts::TAU));
+                        tip = Some(tf!("{}: {:.0} rpm", if *turbine { "Turbine" } else { t!("Compressor") }, speed * 60.0 / std::f64::consts::TAU));
                     }
                     _ => {
                         for s in [-1.0f32, 1.0] {
                             painter.line_segment([pos2(c.x, c.y + s * r.height() * 0.5), pos2(c.x, c.y + s * r.height() * 0.14)], Stroke::new(3.0_f32, Color32::from_rgb(200, 200, 210)));
                         }
-                        tip = Some(t!("Restriction ou vanne", "Restriction or valve").into());
+                        tip = Some(t!("Restriction or valve").into());
                     }
                 }
             }
@@ -518,14 +518,14 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
                 painter.text(at + d, Align2::CENTER_CENTER, c + 1, FontId::proportional(12.0), col);
             }
         }
-        if n_cyl > 1 && ui.interact(r, resp.id.with(("cyl", c)), Sense::click()).on_hover_text(tf!("Cylindre {} : cliquer pour l'afficher en détail", "Cylinder {}: click to show it in detail", c + 1)).clicked() {
+        if n_cyl > 1 && ui.interact(r, resp.id.with(("cyl", c)), Sense::click()).on_hover_text(tf!("Cylinder {}: click to show it in detail", c + 1)).clicked() {
             clicked = Some(c);
         }
     }
-    painter.text(rect.min + vec2(8.0, 6.0), Align2::LEFT_TOP, t!("ADMISSION", "INTAKE"), FontId::proportional(10.0), INTAKE);
-    painter.text(pos2(rect.max.x - 8.0, rect.min.y + 6.0), Align2::RIGHT_TOP, t!("ÉCHAPPEMENT", "EXHAUST"), FontId::proportional(10.0), EXHAUST);
+    painter.text(rect.min + vec2(8.0, 6.0), Align2::LEFT_TOP, t!("INTAKE"), FontId::proportional(10.0), INTAKE);
+    painter.text(pos2(rect.max.x - 8.0, rect.min.y + 6.0), Align2::RIGHT_TOP, t!("EXHAUST"), FontId::proportional(10.0), EXHAUST);
     if geom.pipes.is_empty() {
-        painter.text(pos2(cx, rect.max.y - 40.0), Align2::CENTER_CENTER, t!("Moteur sans conduits : soupapes reliées à des réservoirs.", "Engine without ducts: valves connected to reservoirs."), FontId::proportional(12.0), NAME);
+        painter.text(pos2(cx, rect.max.y - 40.0), Align2::CENTER_CENTER, t!("Engine without ducts: valves connected to reservoirs."), FontId::proportional(12.0), NAME);
     }
     legend(&painter, rect, opts.color_by);
     clicked
@@ -552,7 +552,7 @@ fn col_weights(geom: &EngineGeometry, net: &Net, exhaust: bool) -> Vec<f32> {
 }
 
 fn describe(state: Option<(f64, f64)>) -> String {
-    state.map_or(String::new(), |(p, t)| tf!("\n{:.2} bar · {:.0} °C en moyenne", "\n{:.2} bar · {:.0} °C on average", p / 1e5, t - 273.15))
+    state.map_or(String::new(), |(p, t)| tf!("\n{:.2} bar · {:.0} °C on average", p / 1e5, t - 273.15))
 }
 
 fn quad(m: &mut Mesh, p: [Pos2; 4], left: Color32, right: Color32) {
@@ -604,9 +604,9 @@ fn waves(painter: &egui::Painter, pos: Pos2, dir: f32, size: f32) {
 
 fn legend(painter: &egui::Painter, rect: Rect, color_by: ColorBy) {
     let (lo, hi, unit, lo_s, hi_s) = match color_by {
-        ColorBy::Temperature => (250.0, 2800.0, t!("température du gaz (K)", "gas temperature (K)"), "250".to_string(), "2800".to_string()),
-        ColorBy::Pressure => (-HALF_RANGE_PA, HALF_RANGE_PA, t!("écart à 1 atm (kPa)", "difference from 1 atm (kPa)"), format!("{:.0}", -HALF_RANGE_PA / 1e3), format!("+{:.0}", HALF_RANGE_PA / 1e3)),
-        ColorBy::Composition => (0.0, 1.0, "composition", t!("frais", "fresh").to_string(), t!("brûlé", "burned").to_string()),
+        ColorBy::Temperature => (250.0, 2800.0, t!("gas temperature (K)"), "250".to_string(), "2800".to_string()),
+        ColorBy::Pressure => (-HALF_RANGE_PA, HALF_RANGE_PA, t!("difference from 1 atm (kPa)"), format!("{:.0}", -HALF_RANGE_PA / 1e3), format!("+{:.0}", HALF_RANGE_PA / 1e3)),
+        ColorBy::Composition => (0.0, 1.0, "composition", t!("fresh").to_string(), t!("burned").to_string()),
     };
     let y = rect.max.y - 13.0;
     let txt = Color32::from_rgb(200, 200, 210);

@@ -1,5 +1,6 @@
 //! Calibration table of the control unit: a value over engine speed and load.
 
+use crate::{t, tf};
 /// Most rows or columns of a map.
 pub const MAX_AXIS: usize = 24;
 
@@ -31,13 +32,13 @@ impl Map2 {
     /// A map from its axes (strictly increasing) and values, row by row.
     pub fn new(speeds: Vec<f64>, loads: Vec<f64>, values: Vec<f64>) -> Result<Map2, String> {
         if !valid_axis(&speeds) || !valid_axis(&loads) {
-            return Err(format!("map axes must increase and hold 1 to {MAX_AXIS} values"));
+            return Err(tf!("map axes must increase and hold 1 to {MAX_AXIS} values"));
         }
         if values.len() != speeds.len() * loads.len() {
-            return Err(format!("a map of {} loads and {} speeds needs {} values, not {}", loads.len(), speeds.len(), speeds.len() * loads.len(), values.len()));
+            return Err(tf!("a map of {} loads and {} speeds needs {} values, not {}", loads.len(), speeds.len(), speeds.len() * loads.len(), values.len()));
         }
         if values.iter().any(|v| !v.is_finite()) {
-            return Err("map values must be finite".into());
+            return Err(t!("map values must be finite").into());
         }
         Ok(Map2 { speeds, loads, values })
     }

@@ -208,7 +208,7 @@ fn precision_profile_and_convergence_study() {
     assert!(n.steps > 0 && n.cfl_substeps == 0 && n.burn_limited == 0 && n.outflow_limited == 0, "{n:?}");
 
     let s = study(&cfg(), 4000.0, Level { rate_multiplier: c.rate_multiplier, cell_scale: c.cell_scale }, 1e-3, 40, None).unwrap();
-    for name in ["PMI", "Remplissage"] {
+    for name in ["IMEP", "Volumetric efficiency"] {
         let est = s.estimates.iter().find(|q| q.name == name).unwrap();
         let spread = (est.values[0] - est.values[1]).abs() / est.values[0].abs();
         assert!(spread < 0.005, "{name}: {:?}", est.values);

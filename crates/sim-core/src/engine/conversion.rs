@@ -52,7 +52,7 @@ fn rename(cfg: &mut EngineConfig) {
 /// Changes the number of cylinders, their arrangement, or both; the cylinders fire at even intervals.
 pub fn set_cylinders(cfg: &mut EngineConfig, n: usize, arrangement: Arrangement) -> Result<(), String> {
     if !(1..=MAX_CYLINDERS).contains(&n) {
-        return Err(tf!("entre 1 et {MAX_CYLINDERS} cylindres", "between 1 and {MAX_CYLINDERS} cylinders"));
+        return Err(tf!("between 1 and {MAX_CYLINDERS} cylinders"));
     }
     let n0 = cfg.cylinders.len();
     if n == n0 && arrangement == cfg.arrangement {
@@ -60,7 +60,7 @@ pub fn set_cylinders(cfg: &mut EngineConfig, n: usize, arrangement: Arrangement)
     }
     // Two banks need pairs.
     if n % 2 == 1 && n == n0 && arrangement != Arrangement::Inline {
-        return Err(t!("deux rangées demandent un nombre pair de cylindres", "two banks need an even number of cylinders").into());
+        return Err(t!("two banks need an even number of cylinders").into());
     }
     let arrangement = if n % 2 == 1 { Arrangement::Inline } else { arrangement };
     let old = &cfg.cylinders;
@@ -90,7 +90,7 @@ pub fn set_cylinders(cfg: &mut EngineConfig, n: usize, arrangement: Arrangement)
             .map_err(|e| e.to_string())?;
         if let FuelSystemKind::Carburettor(k) = &mut c.fuel_system.kind {
             for p in [&mut k.venturi, &mut k.inlet, &mut k.idle_port] {
-                *p = *r.ports.get(&port_key(*p)).ok_or(t!("un seul carburateur pour tous les cylindres peut être simulé", "only one carburettor for all the cylinders can be simulated"))?;
+                *p = *r.ports.get(&port_key(*p)).ok_or(t!("only one carburettor for all the cylinders can be simulated"))?;
             }
             // Jets in proportion to the venturi, then on a test run; pump to the engine.
             let (area, count) = r.scale[k.venturi.pipe];
@@ -133,7 +133,7 @@ pub fn set_fuel_system(cfg: &mut EngineConfig, kind: usize) -> Result<(), String
         return Ok(());
     }
     if cfg.combustion == CombustionKind::Diesel {
-        return Err(t!("un diesel demande une injection directe", "a diesel engine needs direct injection").into());
+        return Err(t!("a diesel engine needs direct injection").into());
     }
     let mut c = cfg.clone();
     if let (FuelSystemKind::Carburettor(k), Some(d)) = (&cfg.fuel_system.kind, &mut c.ducts) {
@@ -142,10 +142,10 @@ pub fn set_fuel_system(cfg: &mut EngineConfig, kind: usize) -> Result<(), String
     c.fuel_system = FuelSystem::premixed(cfg.fuel_system.fuel_temperature);
     match kind {
         0 => {}
-        1 => convert_to_injection(&mut c).map_err(|_| t!("l'injection indirecte demande un moteur allumé avec des conduits d'admission", "port injection needs a fired engine with intake ducts"))?,
+        1 => convert_to_injection(&mut c).map_err(|_| t!("port injection needs a fired engine with intake ducts"))?,
         2 => direct_injection(&mut c)?,
         3 => carburettor(&mut c)?,
-        _ => return Err(t!("alimentation inconnue", "unknown fuel system").into()),
+        _ => return Err(t!("unknown fuel system").into()),
     }
     if kind != 0 {
         if !c.fuel_system.fuel_cut_speed.is_finite() {
@@ -173,11 +173,11 @@ fn boost(cfg: &EngineConfig) -> f64 {
 /// a full cylinder within half a turn at the rev limiter **[S]**.
 fn direct_injection(cfg: &mut EngineConfig) -> Result<(), String> {
     if !crate::ecu::has_ignition(cfg) {
-        return Err(t!("le moteur n'a pas d'allumage", "the engine is not fired").into());
+        return Err(t!("the engine is not fired").into());
     }
     if cfg.two_stroke.is_some() {
         // The quantity would follow the inducted air, a large part of which leaves with the scavenging: far too rich.
-        return Err(t!("l'injection directe n'est pas modélisée sur les deux-temps", "direct injection is not modelled on two-stroke engines").into());
+        return Err(t!("direct injection is not modelled on two-stroke engines").into());
     }
     let gas = GasModel::new(cfg.fuel.clone());
     let top = if cfg.rev_limit.is_finite() { cfg.rev_limit } else { 8000.0 * RPM };
@@ -200,9 +200,9 @@ fn carburettor(cfg: &mut EngineConfig) -> Result<(), String> {
     let n = cfg.cylinders.len();
     let cycle = cfg.cycle_angle();
     let gas = GasModel::new(cfg.fuel.clone());
-    let d = cfg.ducts.as_mut().ok_or(t!("un carburateur demande des conduits d'admission", "a carburettor needs intake ducts"))?;
+    let d = cfg.ducts.as_mut().ok_or(t!("a carburettor needs intake ducts"))?;
     if !d.turbos.is_empty() {
-        return Err(t!("le modèle de carburateur n'est pas fait pour un moteur turbo", "the carburettor model is not made for a turbocharged engine").into());
+        return Err(t!("the carburettor model is not made for a turbocharged engine").into());
     }
     let bore = d.links.iter().find_map(|l| if let DuctLink::Throttle { bore, .. } = l { Some(*bore) } else { None }).unwrap_or(0.04);
     let top = if cfg.rev_limit.is_finite() { cfg.rev_limit } else { 8000.0 * RPM };
@@ -257,7 +257,7 @@ fn tune_main_jet(cfg: &mut EngineConfig) -> Result<(), String> {
         let air = e.last_cycle.as_ref().map_or(0.0, |c| c.air_mass);
         let phi = fuel / air.max(1e-12) * e.gas.afr_st;
         if !phi.is_finite() || phi <= 0.0 {
-            return Err(t!("gicleur principal impossible à régler : le moteur n'aspire pas de carburant", "the main jet cannot be set: the engine draws no fuel").into());
+            return Err(t!("the main jet cannot be set: the engine draws no fuel").into());
         }
         if (phi / cfg.phi - 1.0).abs() < 0.03 {
             break;
@@ -279,7 +279,7 @@ fn jet_ratio(a: &FuelSpec, b: &FuelSpec) -> f64 {
 /// that of the fuel. Diesel fuel turns the engine into a compression-ignition one, and any other fuel turns a
 /// diesel into a spark-ignition one.
 pub fn set_fuel(cfg: &mut EngineConfig, index: usize) -> Result<(), String> {
-    let fuel = FuelSpec::KEYS.get(index).and_then(|k| FuelSpec::by_key(k)).ok_or(t!("carburant inconnu", "unknown fuel"))?;
+    let fuel = FuelSpec::KEYS.get(index).and_then(|k| FuelSpec::by_key(k)).ok_or(t!("unknown fuel"))?;
     if fuel.name == cfg.fuel.name {
         return Ok(());
     }
@@ -317,7 +317,7 @@ fn with_ratio(cfg: &EngineConfig, ratio: f64) -> Result<SliderCrank, String> {
 /// injected quantity in proportion to the displacement (and to the boost).
 fn to_diesel(c: &mut EngineConfig, fuel: FuelSpec) -> Result<(), String> {
     if c.two_stroke.is_some() {
-        return Err(t!("le modèle de combustion diesel est fait pour les quatre-temps", "the diesel combustion model is made for four-stroke engines").into());
+        return Err(t!("the diesel combustion model is made for four-stroke engines").into());
     }
     if matches!(c.fuel_system.kind, FuelSystemKind::Carburettor(_)) {
         set_fuel_system(c, 0)?;
@@ -406,7 +406,7 @@ fn to_spark_ignition(c: &mut EngineConfig, fuel: FuelSpec) -> Result<(), String>
         c.ecu = EcuConfig::estimate(c, axis);
     }
     if c.ducts.is_some() {
-        convert_to_injection(c).map_err(|_| t!("l'injection indirecte ne peut pas être montée", "port injection cannot be fitted"))?;
+        convert_to_injection(c).map_err(|_| t!("port injection cannot be fitted"))?;
     }
     Ok(())
 }

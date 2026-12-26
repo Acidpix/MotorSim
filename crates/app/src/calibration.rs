@@ -130,7 +130,7 @@ fn map_file(cfg: &EngineConfig) -> String {
 fn read_maps(text: &str, cfg: &EngineConfig) -> Result<(EcuConfig, Option<String>), String> {
     let t = sim_core::preset::Table::parse(text).map_err(|e| e.to_string())?;
     if !t.has("ecu.speed_rpm") {
-        return Err(t!("ce fichier ne contient pas de cartes", "this file holds no maps").into());
+        return Err(t!("this file holds no maps").into());
     }
     let mut e = EcuConfig::from_table(&t, cfg).map_err(|e| e.to_string())?;
     e.enabled = cfg.ecu.enabled;
@@ -152,9 +152,9 @@ fn to_csv(m: &Map2, axis: LoadAxis, k: f64) -> String {
 /// Reads a CSV written by [`to_csv`] or a spreadsheet (`,` or `;`, decimal point or comma with `;`).
 fn from_csv(text: &str, axis: LoadAxis, k: f64) -> Result<Map2, String> {
     let sep = if text.lines().next().is_some_and(|l| l.contains(';')) { ';' } else { ',' };
-    let number = |s: &str| s.trim().replace(',', ".").parse::<f64>().map_err(|_| tf!("nombre illisible : « {} »", "unreadable number: “{}”", s.trim()));
+    let number = |s: &str| s.trim().replace(',', ".").parse::<f64>().map_err(|_| tf!("unreadable number: “{}”", s.trim()));
     let mut lines = text.lines().filter(|l| !l.trim().is_empty()).map(|l| l.split(sep).collect::<Vec<_>>());
-    let head = lines.next().ok_or_else(|| t!("fichier vide", "empty file").to_string())?;
+    let head = lines.next().ok_or_else(|| t!("empty file").to_string())?;
     let speeds = head[1..].iter().map(|s| number(s).map(|v| v * std::f64::consts::TAU / 60.0)).collect::<Result<Vec<_>, _>>()?;
     let (mut loads, mut values) = (Vec::new(), Vec::new());
     for l in lines {
@@ -178,7 +178,7 @@ impl App {
     /// Calibration, conversion and files.
     pub(crate) fn pane_ecu_tools(&mut self, ui: &mut egui::Ui) {
         if !has_ignition(&self.cfg) {
-            ui.label(RichText::new(t!("Sans effet sur ce moteur.", "No effect on this engine.")).color(muted()));
+            ui.label(RichText::new(t!("No effect on this engine.")).color(muted()));
             return;
         }
         let inject = has_injection(&self.cfg);
@@ -186,23 +186,23 @@ impl App {
         ui.add_enabled_ui(!running, |ui| {
             let o = &mut self.calibration_options;
             if inject {
-                row_with(ui, Some(ic::WIND), t!("Remplissage", "Volumetric efficiency"), |ui| {
+                row_with(ui, Some(ic::WIND), t!("Volumetric efficiency"), |ui| {
                     ui.checkbox(&mut o.ve, "");
                 })
-                .on_hover_text(t!("Mesuré à chaque régime et charge", "Measured at every speed and load"));
+                .on_hover_text(t!("Measured at every speed and load"));
             }
-            row_with(ui, Some(ic::LIGHTNING), t!("Avance", "Advance"), |ui| {
+            row_with(ui, Some(ic::LIGHTNING), t!("Advance"), |ui| {
                 ui.checkbox(&mut o.advance, "");
             })
-            .on_hover_text(t!("Meilleur couple sans cliquetis, cherché à chaque point : bien plus long", "Best torque without knock, searched at every point: much longer"));
+            .on_hover_text(t!("Best torque without knock, searched at every point: much longer"));
             if o.advance {
                 let mut deg = o.knock_margin.to_degrees();
-                row_with(ui, Some(ic::SHIELD), t!("Marge au cliquetis", "Knock margin"), |ui| {
+                row_with(ui, Some(ic::SHIELD), t!("Knock margin"), |ui| {
                     if ui.add(egui::DragValue::new(&mut deg).range(0.0..=10.0).speed(0.05).suffix("°").fixed_decimals(1)).changed() {
                         o.knock_margin = deg.to_radians();
                     }
                 })
-                .on_hover_text(t!("Avance retirée là où le cliquetis limite", "Advance taken off where knock is the limit"));
+                .on_hover_text(t!("Advance taken off where knock is the limit"));
             }
         });
         ui.add_space(4.0);
@@ -210,19 +210,19 @@ impl App {
             let c = self.calibration.as_ref().unwrap();
             let f = c.done as f32 / c.total as f32;
             let spent = c.started.elapsed().as_secs_f64();
-            ui.add(egui::ProgressBar::new(f).text(tf!("{} / {} régimes, {} points", "{} / {} speeds, {} points", c.done, c.total, c.points.load(Ordering::Relaxed))));
+            ui.add(egui::ProgressBar::new(f).text(tf!("{} / {} speeds, {} points", c.done, c.total, c.points.load(Ordering::Relaxed))));
             ui.horizontal(|ui| {
-                if ui.button(t!("Arrêter", "Stop")).clicked() {
+                if ui.button(t!("Stop (cancel)")).clicked() {
                     c.cancel();
                 }
-                ui.label(RichText::new(tf!("{:.0} s écoulées", "{:.0} s elapsed", spent)).color(muted()));
+                ui.label(RichText::new(tf!("{:.0} s elapsed", spent)).color(muted()));
             });
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
         } else {
             let o = Options { ve: self.calibration_options.ve && inject, ..self.calibration_options };
             if ui
-                .add_enabled(o.ve || o.advance, egui::Button::new(format!("{}  {}", ic::MAGIC_WAND, t!("Caler au banc", "Calibrate on the bench"))))
-                .on_hover_text(t!("Fait tourner une copie du moteur, chaud, à tous les régimes et charges des cartes, et remplit les cases. Le moteur affiché ralentit pendant ce temps. Ordre de grandeur sur 6 cœurs, avance comprise : 2 min pour un 4 cylindres, 10 min avec un turbo.", "Runs a copy of the engine, warm, at every speed and load of the maps, and fills the cells. The engine on screen slows down meanwhile. Order of magnitude on 6 cores, advance included: 2 min for a four-cylinder, 10 min with a turbocharger."))
+                .add_enabled(o.ve || o.advance, egui::Button::new(format!("{}  {}", ic::MAGIC_WAND, t!("Calibrate on the bench"))))
+                .on_hover_text(t!("Runs a copy of the engine, warm, at every speed and load of the maps, and fills the cells. The engine on screen slows down meanwhile. Order of magnitude on 6 cores, advance included: 2 min for a four-cylinder, 10 min with a turbocharger."))
                 .clicked()
             {
                 // One step of undo for the whole calibration.
@@ -232,14 +232,14 @@ impl App {
             if let Some(c) = &self.calibration {
                 match c.took {
                     Some(s) => {
-                        ui.colored_label(good(), tf!("Calage terminé en {:.0} s.", "Calibration finished in {:.0} s.", s));
+                        ui.colored_label(good(), tf!("Calibration finished in {:.0} s.", s));
                     }
                     None => {
-                        ui.label(RichText::new(t!("Calage arrêté : les colonnes finies sont gardées.", "Calibration stopped: the finished columns are kept.")).color(muted()));
+                        ui.label(RichText::new(t!("Calibration stopped: the finished columns are kept.")).color(muted()));
                     }
                 }
                 let cells = c.axes.values().len();
-                ui.small(RichText::new(tf!("{} cases sur {cells} hors d'atteinte (valeur de la plus proche), {} limitées par le cliquetis.", "{} cells of {cells} out of reach (nearest value), {} limited by knock.", c.missed, c.knock)).color(muted()));
+                ui.small(RichText::new(tf!("{} cells of {cells} out of reach (nearest value), {} limited by knock.", c.missed, c.knock)).color(muted()));
             }
         }
         if let Some(e) = self.calibration.as_ref().and_then(|c| c.error.as_ref()) {
@@ -250,11 +250,11 @@ impl App {
             let r = convert_to_injection(&mut trial);
             let why = match r {
                 Ok(()) | Err(NoConversion::Injected | NoConversion::NotSpark) => None,
-                Err(NoConversion::Carburettor) => Some(t!("Ce moteur a un carburateur : ses gicleurs font le mélange.", "This engine has a carburettor: its jets make the mixture.")),
-                Err(NoConversion::NoDucts) => Some(t!("Ce moteur n'a pas de conduits d'admission où injecter.", "This engine has no intake ducts to inject into.")),
+                Err(NoConversion::Carburettor) => Some(t!("This engine has a carburettor: its jets make the mixture.")),
+                Err(NoConversion::NoDucts) => Some(t!("This engine has no intake ducts to inject into.")),
             };
             ui.add_space(4.0);
-            if ui.add_enabled(r.is_ok() && !running, egui::Button::new(format!("{}  {}", ic::DROP, t!("Monter des injecteurs", "Fit injectors")))).on_hover_text(t!("Remplace le mélange préparé par un injecteur par cylindre, dimensionné pour ce moteur, et le reconstruit. Rouvrir le préréglage pour revenir en arrière.", "Replaces the premixed charge by one injector per cylinder, sized for this engine, and rebuilds it. Open the preset again to go back.")).clicked() {
+            if ui.add_enabled(r.is_ok() && !running, egui::Button::new(format!("{}  {}", ic::DROP, t!("Fit injectors")))).on_hover_text(t!("Replaces the premixed charge by one injector per cylinder, sized for this engine, and rebuilds it. Open the preset again to go back.")).clicked() {
                 self.cfg = trial;
                 self.rebuild();
             }
@@ -264,17 +264,17 @@ impl App {
         }
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
-            let file = || rfd::FileDialog::new().add_filter(t!("Cartes MotorSim", "MotorSim maps"), &["toml"]);
-            if ui.button(format!("{}  {}", ic::FLOPPY_DISK, t!("Enregistrer…", "Save…"))).on_hover_text(t!("Toutes les cartes et les réglages du calculateur", "All the maps and settings of the control unit")).clicked()
-                && let Some(p) = file().set_file_name(t!("cartes.toml", "maps.toml")).save_file()
+            let file = || rfd::FileDialog::new().add_filter(t!("MotorSim maps"), &["toml"]);
+            if ui.button(format!("{}  {}", ic::FLOPPY_DISK, t!("Save…"))).on_hover_text(t!("All the maps and settings of the control unit")).clicked()
+                && let Some(p) = file().set_file_name(t!("maps.toml")).save_file()
             {
                 self.sync_learned();
                 self.ecu_msg = Some(match std::fs::write(&p, map_file(&self.cfg)) {
-                    Ok(()) => (true, tf!("Enregistré : {}", "Saved: {}", p.display())),
+                    Ok(()) => (true, tf!("Saved: {}", p.display())),
                     Err(e) => (false, e.to_string()),
                 });
             }
-            if ui.button(format!("{}  {}", ic::FOLDER_OPEN, t!("Ouvrir…", "Open…"))).clicked()
+            if ui.button(format!("{}  {}", ic::FOLDER_OPEN, t!("Open…"))).clicked()
                 && let Some(p) = file().pick_file()
             {
                 match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|s| read_maps(&s, &self.cfg)) {
@@ -283,24 +283,24 @@ impl App {
                         self.edit_ecu(e);
                         self.send(ModelCommand::EcuLearned(learned));
                         self.ecu_msg = Some(match other {
-                            Some(n) => (false, tf!("Attention : cartes faites pour « {n} ».", "Beware: maps made for “{n}”.")),
-                            None => (true, t!("Cartes chargées.", "Maps loaded.").into()),
+                            Some(n) => (false, tf!("Beware: maps made for “{n}”.")),
+                            None => (true, t!("Maps loaded.").into()),
                         });
                     }
                     Err(e) => self.ecu_msg = Some((false, e)),
                 }
             }
             let (which, k) = self.ecu_ui.shown();
-            if ui.button(t!("Exporter CSV", "Export CSV")).on_hover_text(t!("La carte affichée, pour un tableur", "The map on screen, for a spreadsheet")).clicked()
-                && let Some(p) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name(t!("carte.csv", "map.csv")).save_file()
+            if ui.button(t!("Export CSV")).on_hover_text(t!("The map on screen, for a spreadsheet")).clicked()
+                && let Some(p) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name(t!("map.csv")).save_file()
             {
                 self.sync_learned();
                 self.ecu_msg = Some(match std::fs::write(&p, to_csv(which.of(&self.cfg.ecu), self.cfg.ecu.load_axis, k)) {
-                    Ok(()) => (true, tf!("Exporté : {}", "Exported: {}", p.display())),
+                    Ok(()) => (true, tf!("Exported: {}", p.display())),
                     Err(e) => (false, e.to_string()),
                 });
             }
-            if ui.button(t!("Importer CSV", "Import CSV")).on_hover_text(t!("Dans la carte affichée, ramenée à ses axes", "Into the map on screen, brought to its axes")).clicked()
+            if ui.button(t!("Import CSV")).on_hover_text(t!("Into the map on screen, brought to its axes")).clicked()
                 && let Some(p) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).pick_file()
             {
                 let read = std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|s| from_csv(&s, self.cfg.ecu.load_axis, k));
@@ -311,7 +311,7 @@ impl App {
                         match e.check() {
                             Ok(()) => {
                                 self.edit_ecu(e);
-                                (true, t!("Carte importée.", "Map imported.").into())
+                                (true, t!("Map imported.").into())
                             }
                             Err(m) => (false, m),
                         }

@@ -234,7 +234,7 @@ impl Drop for ConvergenceJob {
 /// Table of a finished study.
 pub fn convergence_table(ui: &mut egui::Ui, s: &Study) {
     for ((l, n), t) in s.levels.iter().zip(&s.numerics).zip(&s.seconds) {
-        ui.label(tf!("{:.0} kHz, mailles × {:.2} : {t:.1} s ; sous-pas CFL {}, limiteur de combustion {} pas, limiteur de débit {} pas", "{:.0} kHz, cells × {:.2}: {t:.1} s; CFL substeps {}, combustion limiter {} steps, flow limiter {} steps",
+        ui.label(tf!("{:.0} kHz, cells × {:.2}: {t:.1} s; CFL substeps {}, combustion limiter {} steps, flow limiter {} steps",
             l.rate_multiplier * 48.0,
             l.cell_scale,
             n.cfl_substeps,
@@ -243,7 +243,7 @@ pub fn convergence_table(ui: &mut egui::Ui, s: &Study) {
         ));
     }
     egui::Grid::new("convergence").striped(true).show(ui, |ui| {
-        for h in [t!("Grandeur", "Quantity"), t!("Fin", "Fine"), t!("Moyen", "Medium"), t!("Grossier", "Coarse"), t!("Ordre", "Order"), t!("Extrapolé", "Extrapolated"), t!("Incertitude (GCI)", "Uncertainty (GCI)")] {
+        for h in [t!("Quantity"), t!("Fine"), t!("Medium"), t!("Coarse"), t!("Order"), t!("Extrapolated"), t!("Uncertainty (GCI)")] {
             ui.strong(h);
         }
         ui.end_row();
@@ -259,9 +259,7 @@ pub fn convergence_table(ui: &mut egui::Ui, s: &Study) {
         }
     });
     ui.small(
-        t!("Trois niveaux, pas de temps et mailles divisés par 2 à chaque niveau ; extrapolation de Richardson et indice GCI \
-         (Roache 1994, Celik et al. 2008). Un ordre très éloigné de 1 à 2 signale des niveaux hors du domaine asymptotique : \
-         l'incertitude est alors indicative. « — » : convergence oscillante ou déjà atteinte.", "Three levels, time step and cells divided by 2 at each level; Richardson extrapolation and GCI index (Roache 1994, Celik et al. 2008). An order far from 1 to 2 means that the levels are outside the asymptotic range: the uncertainty is then only indicative. “—”: oscillating or already reached convergence."),
+        t!("Three levels, time step and cells divided by 2 at each level; Richardson extrapolation and GCI index (Roache 1994, Celik et al. 2008). An order far from 1 to 2 means that the levels are outside the asymptotic range: the uncertainty is then only indicative. “—”: oscillating or already reached convergence."),
     );
 }
 
@@ -300,7 +298,7 @@ fn curve(ui: &mut egui::Ui, id: &str, ylabel: &str, series: &[(&str, egui::Color
     Plot::new(id.to_string())
         .y_axis_min_width(42.0)
         .height(190.0)
-        .x_axis_label(t!("tr/min", "rpm"))
+        .x_axis_label(t!("rpm"))
         .y_axis_label(ylabel.to_string())
         .legend(Legend::default())
         .show(ui, |pui| {
@@ -314,7 +312,7 @@ fn curve(ui: &mut egui::Ui, id: &str, ylabel: &str, series: &[(&str, egui::Color
 /// Torque/power, VE, BSFC and temperature curves of the bench points.
 pub fn bench_plots(ui: &mut egui::Ui, points: &[BenchPoint]) {
     if points.is_empty() {
-        ui.label(t!("aucun point de banc", "no bench point yet"));
+        ui.label(t!("no bench point yet"));
         return;
     }
     let mut pts: Vec<&BenchPoint> = points.iter().collect();
@@ -322,14 +320,14 @@ pub fn bench_plots(ui: &mut egui::Ui, points: &[BenchPoint]) {
     let xy = |f: &dyn Fn(&BenchPoint) -> f64| -> Vec<[f64; 2]> { pts.iter().map(|p| [p.rpm, f(p)]).collect() };
     egui::ScrollArea::vertical().show(ui, |ui| {
         ui.columns(2, |cols| {
-            curve(&mut cols[0], "bench_torque", t!("couple (N·m)", "torque (N·m)"), &[(t!("couple", "torque"), BLUE, xy(&|p| p.result.torque))]);
-            curve(&mut cols[1], "bench_power", t!("puissance (kW)", "power (kW)"), &[(t!("puissance", "power"), RED, xy(&|p| p.result.power / 1e3))]);
-            curve(&mut cols[0], "bench_bmep", t!("PME (bar)", "BMEP (bar)"), &[(t!("PME", "BMEP"), GREEN, xy(&|p| p.result.bmep / 1e5))]);
-            curve(&mut cols[1], "bench_ve", t!("rendement volumétrique", "volumetric efficiency"), &[(t!("remplissage", "VE"), ORANGE, xy(&|p| p.result.volumetric_efficiency))]);
-            curve(&mut cols[0], "bench_bsfc", t!("CSE (g/kWh)", "BSFC (g/kWh)"), &[(t!("CSE", "BSFC"), PURPLE, xy(&|p| p.result.bsfc))]);
+            curve(&mut cols[0], "bench_torque", t!("torque (N·m)"), &[(t!("torque"), BLUE, xy(&|p| p.result.torque))]);
+            curve(&mut cols[1], "bench_power", t!("power (kW)"), &[(t!("power"), RED, xy(&|p| p.result.power / 1e3))]);
+            curve(&mut cols[0], "bench_bmep", t!("BMEP (bar)"), &[(t!("BMEP"), GREEN, xy(&|p| p.result.bmep / 1e5))]);
+            curve(&mut cols[1], "bench_ve", t!("volumetric efficiency"), &[(t!("VE"), ORANGE, xy(&|p| p.result.volumetric_efficiency))]);
+            curve(&mut cols[0], "bench_bsfc", t!("BSFC (g/kWh)"), &[(t!("BSFC"), PURPLE, xy(&|p| p.result.bsfc))]);
             curve(&mut cols[1], "bench_pmax", "p max (bar)", &[("p max", BLUE, xy(&|p| p.result.p_max / 1e5))]);
-            curve(&mut cols[0], "bench_egt", t!("T échappement (°C)", "exhaust gas T (°C)"), &[(t!("T éch.", "EGT"), RED, xy(&|p| p.result.exhaust_temperature - 273.15))]);
-            curve(&mut cols[1], "bench_adv", t!("avance à l'allumage (° av. PMH)", "spark advance (° BTDC)"), &[(t!("avance", "advance"), GREEN, xy(&|p| p.advance_deg))]);
+            curve(&mut cols[0], "bench_egt", t!("exhaust gas T (°C)"), &[(t!("EGT"), RED, xy(&|p| p.result.exhaust_temperature - 273.15))]);
+            curve(&mut cols[1], "bench_adv", t!("spark advance (° BTDC)"), &[(t!("advance"), GREEN, xy(&|p| p.advance_deg))]);
         });
     });
 }

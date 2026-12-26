@@ -588,9 +588,9 @@ impl View3d {
             Renderer::Fast => self.raster.output(),
         };
         self.export_msg = Some(match out.map(|o| o.save_png(&self.gpu, path)) {
-            Some(Ok(())) => tf!("Image enregistrée : {}", "Image saved: {}", path.display()),
+            Some(Ok(())) => tf!("Image saved: {}", path.display()),
             Some(Err(e)) => e,
-            None => t!("Rien à enregistrer.", "Nothing to save.").into(),
+            None => t!("Nothing to save.").into(),
         });
     }
 
@@ -603,7 +603,7 @@ impl View3d {
         self.sync_scene(ui.ctx(), geom, prefs.detail, !hardware);
         self.sync_environment(prefs);
         let Some(built) = &self.scene else {
-            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, t!("Construction du modèle 3D…", "Building the 3D model…"), egui::FontId::proportional(14.0), Color32::from_gray(170));
+            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, t!("Building the 3D model…"), egui::FontId::proportional(14.0), Color32::from_gray(170));
             return;
         };
         let scene = &built.scene;
@@ -797,14 +797,14 @@ impl View3d {
             painter.circle(p, 7.0, c, egui::Stroke::new(1.5_f32, Color32::from_black_alpha(160)));
         }
         if let (Renderer::Realtime, Some(Err(e))) = (prefs.renderer, &self.live_info) {
-            ui.painter().text(rect.left_bottom() + egui::vec2(10.0, -8.0), egui::Align2::LEFT_BOTTOM, tf!("RTX temps réel indisponible : {e}. Vue rapide affichée.", "RTX real time unavailable: {e}. Fast view shown."), egui::FontId::proportional(12.0), Color32::from_gray(225));
+            ui.painter().text(rect.left_bottom() + egui::vec2(10.0, -8.0), egui::Align2::LEFT_BOTTOM, tf!("RTX real time unavailable: {e}. Fast view shown."), egui::FontId::proportional(12.0), Color32::from_gray(225));
         }
         if let Some((n, target)) = self.progress {
-            let hint = if !prefs.freeze && n < 4 { t!("  ·  figer l'instant pour affiner", "  ·  freeze the moment to refine") } else { "" };
+            let hint = if !prefs.freeze && n < 4 { t!("  ·  freeze the moment to refine") } else { "" };
             ui.painter().text(
                 rect.left_bottom() + egui::vec2(10.0, -8.0),
                 egui::Align2::LEFT_BOTTOM,
-                tf!("Rendu photoréaliste : {n} / {target} éch./pixel{hint}", "Photorealistic rendering: {n} / {target} samples/pixel{hint}"),
+                tf!("Photorealistic rendering: {n} / {target} samples/pixel{hint}"),
                 egui::FontId::proportional(12.0),
                 Color32::from_gray(225),
             );
