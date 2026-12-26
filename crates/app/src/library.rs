@@ -663,14 +663,35 @@ struct Art<'a> {
     preview: bool,
 }
 
+/// Grey of the same lightness as a colour of the theme, scaled by `k`: the drawings of the library are not tinted.
+fn grey(c: Color32, k: f32) -> Color32 {
+    Color32::from_gray((c.intensity() * 255.0 * k).round().clamp(0.0, 255.0) as u8)
+}
+
+/// Paper of the drawings: a little darker than the blueprint sheets.
+fn paper() -> Color32 {
+    let c = blueprint::paper();
+    grey(c, if c.intensity() < 0.5 { 0.7 } else { 0.93 })
+}
+
+/// Lines of the drawings.
+fn ink() -> Color32 {
+    grey(blueprint::ink(), 1.0)
+}
+
+/// Lit lines and halo: on dark paper the lines light up, on light paper they darken.
+fn lit() -> Color32 {
+    if paper().intensity() < 0.5 { Color32::WHITE } else { Color32::BLACK }
+}
+
 /// Light around an engine under the pointer, `glow` from 0 to 1: a halo on the paper, and the outline of the
 /// picture spread around it.
 fn halo(p: &Painter, texture: egui::TextureId, r: Rect, glow: f32) {
     // Ink spread on light paper soon looks like a smudge.
-    let glow = glow * if blueprint::paper().intensity() < 0.5 { 0.75 } else { 0.35 };
+    let glow = glow * if paper().intensity() < 0.5 { 0.75 } else { 0.35 };
     let (c, radius) = (r.center(), 0.62 * r.height());
     let mut disc = egui::Mesh::default();
-    disc.colored_vertex(c, accent().gamma_multiply(0.30 * glow));
+    disc.colored_vertex(c, lit().gamma_multiply(0.30 * glow));
     const N: u32 = 40;
     for k in 0..N {
         let d = egui::Vec2::angled(k as f32 / N as f32 * std::f32::consts::TAU);
@@ -683,7 +704,7 @@ fn halo(p: &Painter, texture: egui::TextureId, r: Rect, glow: f32) {
     for (ring, alpha) in [(1.0, 0.16), (2.4, 0.08)] {
         for k in 0..8 {
             let d = egui::Vec2::angled(k as f32 / 8.0 * std::f32::consts::TAU) * spread * ring;
-            p.image(texture, r.translate(d), uv, accent().gamma_multiply(alpha * glow));
+            p.image(texture, r.translate(d), uv, lit().gamma_multiply(alpha * glow));
         }
     }
 }
@@ -696,9 +717,9 @@ fn picture(p: &Painter, r: Rect, e: &Entry, art: &mut Art, large: bool) {
         return;
     };
     let p = &p.with_clip_rect(r.intersect(p.clip_rect()));
-    p.rect_filled(r, 4.0, blueprint::paper());
+    p.rect_filled(r, 4.0, paper());
     if large {
-        p.rect_stroke(r.shrink(6.0), 2.0, Stroke::new(1.0_f32, blueprint::ink().gamma_multiply(0.45)), egui::StrokeKind::Inside);
+        p.rect_stroke(r.shrink(6.0), 2.0, Stroke::new(1.0_f32, ink().gamma_multiply(0.45)), egui::StrokeKind::Inside);
     }
     match art.drawings.get(&e.id) {
         Some(Some(sizes)) => {
@@ -716,14 +737,12 @@ fn picture(p: &Painter, r: Rect, e: &Entry, art: &mut Art, large: bool) {
             if glow > 0.0 {
                 halo(p, texture, at, glow);
             }
-            // On dark paper the lines light up, on light paper they take the accent.
-            let lit = if blueprint::paper().intensity() < 0.5 { Color32::WHITE } else { accent() };
-            p.image(texture, at, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), mix(blueprint::ink(), lit, 0.45 * glow));
+            p.image(texture, at, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), mix(ink(), lit(), 0.45 * glow));
         }
         // No drawing: the paper stays blank under a sign, faint while it is being made.
         found => {
             let sign = if found.is_some() { ic::ENGINE } else { ic::HOURGLASS };
-            p.text(r.center(), Align2::CENTER_CENTER, sign, FontId::proportional((0.35 * r.height()).min(30.0)), blueprint::ink().gamma_multiply(0.35));
+            p.text(r.center(), Align2::CENTER_CENTER, sign, FontId::proportional((0.35 * r.height()).min(30.0)), ink().gamma_multiply(0.35));
         }
     }
     if turbo(cfg) {
@@ -736,7 +755,7 @@ fn volute(p: &Painter, c: Pos2, r: f32) {
     use std::f32::consts::{FRAC_PI_2, PI};
     let mut pts: Vec<Pos2> = (0..=28).map(|i| i as f32 / 28.0).map(|q| c + egui::Vec2::angled(-FRAC_PI_2 - 1.8 * PI * (1.0 - q)) * r * (0.55 + 0.45 * q)).collect();
     pts.push(c + vec2(1.1 * r, -r));
-    p.circle_filled(c, 1.1 * r, blueprint::paper());
+    p.circle_filled(c, 1.1 * r, paper());
     p.add(egui::Shape::line(pts, Stroke::new(1.4_f32, blueprint::hot_ink())));
     p.circle_stroke(c, 0.3 * r, Stroke::new(1.2_f32, blueprint::hot_ink()));
 }
