@@ -297,3 +297,26 @@ fn the_generic_presets_start_and_idle() {
         }
     });
 }
+
+/// Full throttle blip then release: the overrun fuel cut leaves air in the cylinders and the exhaust,
+/// which the injection must fuel when it resumes, or the engine never fires again and stalls.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn the_engine_recovers_from_the_overrun_fuel_cut() {
+    let mut c = cfg();
+    c.throttle = 0.0;
+    let mut e = Engine::new(c, rpm(1200.0)).unwrap();
+    e.load = sim_core::load::Load::Free;
+    let (mut t, mut top, mut low) = (0.0, 0.0f64, f64::INFINITY);
+    while t < 5.0 {
+        e.ducts.as_mut().unwrap().throttle = if (1.0..1.4).contains(&t) { 1.0 } else { 0.0 };
+        e.step().unwrap();
+        t += e.dt();
+        top = top.max(e.omega());
+        if t > 1.4 {
+            low = low.min(e.omega());
+        }
+    }
+    assert!(top > rpm(2000.0), "the blip must go above the cut-off speed: {:.0} rpm", top / rpm(1.0));
+    assert!(low > rpm(600.0), "lowest speed after the release: {:.0} rpm", low / rpm(1.0));
+}

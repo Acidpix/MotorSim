@@ -98,6 +98,9 @@ impl Material {
     pub const fn dielectric(a: [f32; 3], r: f32) -> Self {
         Material { base: a, alpha: 1.0, metallic: 0.0, roughness: r, emission: [0.0; 3], ior: 0.0, flags: 0 }
     }
+    fn finish_bits(&self) -> u32 {
+        self.flags & flags::FINISH
+    }
     /// The same with the surface finish `f` of [`finish`].
     pub const fn finished(mut self, f: u32) -> Self {
         self.flags = self.flags & !flags::FINISH | f;
@@ -1097,6 +1100,17 @@ impl EngineScene {
     /// Wall temperature by name in the snapshot (first match).
     fn wall(snap: &EngineSnapshot, name: &str) -> Option<f64> {
         snap.walls.iter().find(|(n, _)| *n == name).map(|(_, t)| *t)
+    }
+
+    /// Keeps of `frame` what the start-up film shows: piston with its rings and pin, rod, valves,
+    /// springs with their cups, and camshafts.
+    pub fn keep_moving_train(&self, frame: &mut Frame) {
+        let ids = &self.ids;
+        // The pin and the camshafts are polished; the ends of the crankshaft share their mesh.
+        let pin = |i: &Instance| i.mesh == ids.cylinder_lo && i.material.finish_bits() == 0 && i.material.roughness < 0.2;
+        let parts = [ids.piston, ids.rings, ids.rod, ids.rod_bolts, ids.cam_shaft];
+        let spring = |m: MeshId| ids.springs.iter().any(|&s| (s..s + SPRING_POSES).contains(&m));
+        frame.instances.retain(|i| parts.contains(&i.mesh) || ids.valves.contains(&i.mesh) || ids.cams.contains(&i.mesh) || spring(i.mesh) || ids.cups.iter().any(|c| c.0 == i.mesh) || pin(i));
     }
 
     /// Poses every object for `snap`.

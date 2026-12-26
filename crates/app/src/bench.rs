@@ -115,7 +115,7 @@ impl Bench {
         let total = rpms.len();
         let (c2, d2) = (Arc::clone(&cancel), Arc::clone(&done));
         let thread = std::thread::Builder::new()
-            .name("motorsim-bench".into())
+            .name("pistonforge-bench".into())
             .spawn(move || {
                 for rpm in rpms {
                     if c2.load(Ordering::Relaxed) {
@@ -193,7 +193,7 @@ impl ConvergenceJob {
         let cancel = Arc::new(AtomicBool::new(false));
         let c2 = Arc::clone(&cancel);
         let thread = std::thread::Builder::new()
-            .name("motorsim-convergence".into())
+            .name("pistonforge-convergence".into())
             .spawn(move || {
                 let finest = Level { rate_multiplier: PRECISION.rate_multiplier, cell_scale: PRECISION.cell_scale };
                 let _ = tx.send(study(&cfg, rpm, finest, 1e-3, 40, Some(&c2)));
@@ -386,7 +386,7 @@ mod tests {
     #[test]
     fn csv_round_trip() {
         let pts = vec![synthetic(3000.0, None), synthetic(4000.0, Some(12.5))];
-        let dir = std::env::temp_dir().join("motorsim_bench_csv_test");
+        let dir = std::env::temp_dir().join("pistonforge_bench_csv_test");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("bench.csv");
         let b = Bench::start_with_points(pts.clone());

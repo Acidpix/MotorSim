@@ -602,7 +602,7 @@ impl App {
                 });
                 row_with(ui, Some(ic::FLOPPY_DISK), t!("Image"), |ui| {
                     if ui.button(tf!("{} Save as PNG…", ic::DOWNLOAD_SIMPLE)).clicked() {
-                        save_png = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("motorsim.png").save_file();
+                        save_png = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("pistonforge.png").save_file();
                     }
                 });
             });

@@ -266,7 +266,7 @@ impl<M: SimModel> Runtime<M> {
             initial_mode,
         };
         let sim = std::thread::Builder::new()
-            .name("motorsim-sim".into())
+            .name("pistonforge-sim".into())
             .spawn(move || sim::run(sim_state))
             .map_err(|e| RuntimeError::Spawn(e.to_string()))?;
         let output = match backend.start(cb) {

@@ -1,4 +1,4 @@
-# MotorSim — Document d'architecture (révision 2, à valider avant tout code)
+# PistonForge — Document d'architecture (révision 2, à valider avant tout code)
 
 ## 0. Contexte
 
@@ -68,7 +68,7 @@ Dépendances : `serde`, `toml`, `thiserror` (sim-core) ; `cpal`, `rtrb`, `hound`
 `eframe`, `egui_plot`, `realfft`, `rfd` (app) ; `criterion`. CI GitHub Actions : build + tests sur
 **Linux et Windows** (je développe sous Windows, la CI garantit la priorité Linux). **macOS** :
 `.github/workflows/macos.yml`, à la demande ou sur une étiquette `v*` (les minutes macOS coûtent dix fois celles
-de Linux) ; mêmes contrôles, puis `tools/package_macos.sh` assemble `MotorSim.app` (Apple silicon et Intel, avec
+de Linux) ; mêmes contrôles, puis `tools/package_macos.sh` assemble `PistonForge.app` (Apple silicon et Intel, avec
 les presets dans `Resources`), et l'application est lancée depuis son paquet pour une capture d'écran.
 
 **Indépendance 2D** : `sim-core` expose un `EngineSnapshot` (angle, position piston, levée de chaque soupape,
@@ -1043,7 +1043,7 @@ L'interface du jalon 4 est fonctionnelle mais brute. Une refonte est demandée :
     légende à cases à cocher, CSE en fonction du régime, **carte de rendement** (régime × charge,
     échelle de couleurs) ;
   - **contrôle de simulation** compact : lecture/pause/arrêt, régime cible, papillon, durée.
-  Adaptations à MotorSim : les valeurs affichées sont des **résultats de simulation** (jamais des
+  Adaptations à PistonForge : les valeurs affichées sont des **résultats de simulation** (jamais des
   données constructeur), les cartes deviennent des widgets ancrables (point 1), et on ajoute ce que la
   maquette n'a pas : contrôle du temps (ralenti, pas à pas), pistes audio, spectre, ondes dans les conduits.
   Les grandeurs absentes du modèle (pression d'huile, humidité) n'apparaissent que lorsqu'elles seront
@@ -1669,9 +1669,9 @@ Source principale : G.P. Blair, *The Basic Design of Two-Stroke Engines*, SAE, 1
   | Blair, cycle 3 | 8,07 bar | 0,83 | 0,866 | 0,585 |
   | Blair, cycle 6 | 9,88 bar | 0,91 | 0,916 | 0,717 |
   | Blair, cycle 8, pot en résonance | 12,39 bar | 1,095 | 0,972 | 0,865 |
-  | MotorSim, 96 kHz, mailles 15 mm | 8,5 à 8,9 bar | 1,01 | 0,876 | 0,64 |
+  | PistonForge, 96 kHz, mailles 15 mm | 8,5 à 8,9 bar | 1,01 | 0,876 | 0,64 |
 
-  MotorSim reste au niveau des cycles de Blair d'avant la résonance du pot (« uptune »), qu'il décrit
+  PistonForge reste au niveau des cycles de Blair d'avant la résonance du pot (« uptune »), qu'il décrit
   comme fragile et liée à la montée en température des gaz du pot, peut-être à une post-combustion.
   Elle n'apparaît pas en 30 cycles. L'écart porte sur le piégeage.
 - Admission par clapets (lames carbone de Blair) : taux de livraison 0,63 à 11 500 tr/min, contre 1,0
@@ -2007,9 +2007,9 @@ Non représentés : raies de la turbine, bruit de « scie » au-delà de Mach 1 
   aux soupapes, rang). Un élément atteint par plusieurs cylindres est commun, et tout ce qui est au-delà
   aussi. « Tous les cylindres » affiche une ligne par rôle et donne la même valeur à l'élément
   correspondant de chaque cylindre (« ≠ » quand les cylindres diffèrent).
-- **Captures pour la vérification** : `MOTORSIM_SHOT=<fichier.png>` enregistre la fenêtre puis quitte
-  (`MOTORSIM_SHOT_WS`, `MOTORSIM_SHOT_GROUP`, `MOTORSIM_SHOT_VIEW=3d`, `MOTORSIM_SHOT_SET=id=valeur;…`,
-  `MOTORSIM_SHOT_FRAMES`, `MOTORSIM_SHOT_LOAD=Frein|Véhicule`). Dans ce mode, les dispositions ne sont pas enregistrées.
+- **Captures pour la vérification** : `PISTONFORGE_SHOT=<fichier.png>` enregistre la fenêtre puis quitte
+  (`PISTONFORGE_SHOT_WS`, `PISTONFORGE_SHOT_GROUP`, `PISTONFORGE_SHOT_VIEW=3d`, `PISTONFORGE_SHOT_SET=id=valeur;…`,
+  `PISTONFORGE_SHOT_FRAMES`, `PISTONFORGE_SHOT_LOAD=Frein|Véhicule`). Dans ce mode, les dispositions ne sont pas enregistrées.
 
 ### 33.1 quinquies Troisième passe (revue du 24/12/2026, remplace les points contraires ci-dessus)
 
@@ -2376,7 +2376,7 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
 - eframe 0.32 → 0.38, wgpu 25 → 30, egui_plot 0.39, egui-phosphor 0.15 ; Rust 1.95 au minimum. Raison : le ray
   tracing matériel et DLSS ne sont accessibles que par Vulkan, et DLSS demande wgpu ≥ 26.
 - `gpu::GpuSetup` crée un seul périphérique pour l'interface et la vue 3D : Vulkan avec *ray query* si la machine
-  l'offre, sinon le périphérique habituel de la plateforme. `MOTORSIM_NO_RT` désactive le ray tracing matériel,
+  l'offre, sinon le périphérique habituel de la plateforme. `PISTONFORGE_NO_RT` désactive le ray tracing matériel,
   `WGPU_BACKEND` choisit l'API.
 
 ### 34.11 RT2 — cœurs RT (réalisé)
@@ -2506,6 +2506,19 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
 - **Soudures** : cordon bas et large, à fines vagues. **Filtre** : papier plissé annulaire et embouts serrés sur les
   tubes (le papier traversait le conduit).
 - Contrôle visuel : `gallery <moteur> <préfixe> joints,jointscut`, une vignette par raccord, fermé et en coupe.
+
+### 34.17 Écran de chargement (réalisé)
+
+- Au lancement, un film sur fond noir couvre l'interface pendant que le modèle 3D du moteur chargé se construit
+  (`View3d::preload` : éclairage et scène sur des threads, puis shaders des lancers de rayons si la vue en
+  utilise). Barre en bas, fondu de 0,6 s vers l'accueil. Le film joue toujours en entier ; si le chargement
+  dure plus, la dernière image reste (abandon 20 s après la fin du film).
+- Le film (150 images JPEG 1920 × 1080, `crates/app/assets/intro/intro.bin`) est pré-calculé au path tracer par
+  `cargo run --release -p render3d --example intro` : piston, bielle, soupapes, ressorts et arbres à cames vus
+  en contre-plongée, de la fermeture de l'admission à 24° après le PMH. Le mouvement est celui de la simulation
+  (`single_cylinder_4t_si`) ; l'éclairage de la combustion est une mise en scène (lampes hors champ, flamme et
+  suie atténuées). `-- stills <préfixe>` rend quelques images fixes pour le réglage.
+- Absent des captures `PISTONFORGE_SHOT`, sauf avec `PISTONFORGE_SHOT_SPLASH`.
 
 ## 35. Passe d'optimisation de la simulation
 
@@ -3006,6 +3019,19 @@ modulo 360°, c'est le calage du maneton ; le tour choisi donne la séquence.
   reste au choix sous « réguliers » : ses deux rangées alternent, et leurs graves s'annulent à égale distance des deux
   sorties. À la place du pilote, vers 4500 tr/min pleins gaz, la bande 60-120 Hz passe de 75 dB (plan) à 107 dB (croisé).
 - Planche « Architecture » : manetons vus de face et repères d'allumage, tous à glisser.
+
+### 37.7 Nouveau moteur (bibliothèque, « Nouveau moteur… »)
+
+L'utilisateur choisit le cycle (essence 4 temps, diesel, 2 temps), le nombre de cylindres, la disposition,
+l'alésage, la course, le refroidissement et le turbo ; le moteur est enregistré dans « Mes moteurs » et démarré
+(`engine::create`). Il n'est pas calculé à partir de rien : un moteur livré de même type (de même architecture
+s'il y en a un) est mis aux cotes demandées, puis reçoit ses cylindres.
+
+Mise à l'échelle par similitude à vitesse moyenne de piston constante **[S]** : sections et soupapes suivent
+l'alésage, longueurs des conduits (bornées à ×0,6…×1,6) et régimes la course, volumes, masses et inerties la
+cylindrée. Un toit de chambre trop haut pour une course courte est aplati ; un ou deux cylindres de plus de 0,6 L
+reçoivent un décompresseur. `tests/create.rs` vérifie que des moteurs de tous types se construisent,
+s'enregistrent et démarrent ; leurs performances ne sont pas validées.
 
 ## 38. Swirl, tumble et turbulence de la charge
 

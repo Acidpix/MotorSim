@@ -134,7 +134,7 @@ fn a_picture_and_a_decor_stand_behind_the_engine() {
     use crate::raster::{Background, Fit};
     let Some(gpu) = device() else { return };
     // Four quarters, twice as wide as high.
-    let path = std::env::temp_dir().join(format!("motorsim_picture_{}.png", std::process::id()));
+    let path = std::env::temp_dir().join(format!("pistonforge_picture_{}.png", std::process::id()));
     let quarters = [[200u8, 40, 40], [40, 160, 60], [40, 70, 180], [230, 230, 230]];
     image::RgbImage::from_fn(64, 32, |x, y| image::Rgb(quarters[(x / 32 + 2 * (y / 16)) as usize])).save(&path).unwrap();
     let picture = EnvTexture::new(&gpu, &EnvMap::picture(&path).unwrap());
@@ -373,12 +373,12 @@ fn cut_faces_follow_the_solid() {
     assert!(at(1.3) > 0.0);
 }
 
-/// Writes a PNG of the raster view to `MOTORSIM_SHOT` (manual inspection).
+/// Writes a PNG of the raster view to `PISTONFORGE_SHOT` (manual inspection).
 #[test]
 #[ignore]
 fn dump_raster_png() {
     let Some(gpu) = device() else { return };
-    let path = std::env::var("MOTORSIM_SHOT").unwrap_or_else(|_| "raster.png".into());
+    let path = std::env::var("PISTONFORGE_SHOT").unwrap_or_else(|_| "raster.png".into());
     let g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35, 0.35), 4, 0.0);
     let scene = EngineScene::new(&g);
     let mut r = RasterRenderer::new(&gpu);
@@ -387,7 +387,7 @@ fn dump_raster_png() {
     let (lo, hi) = scene.bounds();
     orbit.frame(lo, hi);
     let cam = orbit.camera();
-    let ev = std::env::var("MOTORSIM_EV").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| crate::env::ev100_for_luminance(crate::env::EnvMap::preset(crate::env::EnvPreset::Studio, 256).mean_luminance()));
+    let ev = std::env::var("PISTONFORGE_EV").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| crate::env::ev100_for_luminance(crate::env::EnvMap::preset(crate::env::EnvPreset::Studio, 256).mean_luminance()));
     let settings = RenderSettings { ev100: ev, ..RenderSettings::default() };
     let frame = scene.frame(&crate::scene::tests::snapshot(&g, 30.0), &SceneOptions { section: Section::Longitudinal, camera: cam.position, ..SceneOptions::default() }, &Grey);
     let out = r.render(&gpu, [960, 600], &cam, &frame, &settings);
@@ -401,7 +401,7 @@ fn dump_raster_png() {
 fn dump_spheres_png() {
     use crate::scene::{Frame, Instance, materials::*};
     let Some(gpu) = device() else { return };
-    let path = std::env::var("MOTORSIM_SHOT").unwrap_or_else(|_| "spheres.png".into());
+    let path = std::env::var("PISTONFORGE_SHOT").unwrap_or_else(|_| "spheres.png".into());
     let meshes = vec![crate::mesh::Mesh::sphere(48, 24)];
     let mut r = RasterRenderer::new(&gpu);
     r.set_meshes(&gpu, &meshes);
@@ -516,25 +516,25 @@ fn path_tracer_renders_the_engine() {
         let corner = &px[0..4];
         let differ = px.chunks(4).filter(|p| p.iter().zip(corner).any(|(a, b)| a.abs_diff(*b) > 8)).count();
         assert!(differ > 160 * 100 / 20, "{section:?}: {differ}");
-        if let Ok(path) = std::env::var("MOTORSIM_PT_SHOT") {
+        if let Ok(path) = std::env::var("PISTONFORGE_PT_SHOT") {
             image::save_buffer(format!("{path}_{section:?}.png"), &px, 160, 100, image::ExtendedColorType::Rgba8).unwrap();
         }
     }
 }
 
-/// Path-traced still of a 4-cylinder engine (manual inspection): `MOTORSIM_SHOT` (path),
-/// `MOTORSIM_ENV` (studio, dark, sky), `MOTORSIM_SPP`.
+/// Path-traced still of a 4-cylinder engine (manual inspection): `PISTONFORGE_SHOT` (path),
+/// `PISTONFORGE_ENV` (studio, dark, sky), `PISTONFORGE_SPP`.
 #[test]
 #[ignore]
 fn dump_pathtrace_png() {
     let Some(gpu) = device() else { return };
-    let path = std::env::var("MOTORSIM_SHOT").unwrap_or_else(|_| "pathtrace.png".into());
-    let preset = match std::env::var("MOTORSIM_ENV").as_deref() {
+    let path = std::env::var("PISTONFORGE_SHOT").unwrap_or_else(|_| "pathtrace.png".into());
+    let preset = match std::env::var("PISTONFORGE_ENV").as_deref() {
         Ok("dark") => crate::env::EnvPreset::DarkCell,
         Ok("sky") => crate::env::EnvPreset::Overcast,
         _ => crate::env::EnvPreset::Studio,
     };
-    let spp: u32 = std::env::var("MOTORSIM_SPP").ok().and_then(|s| s.parse().ok()).unwrap_or(128);
+    let spp: u32 = std::env::var("PISTONFORGE_SPP").ok().and_then(|s| s.parse().ok()).unwrap_or(128);
     let g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35, 0.35), 4, 0.0);
     let scene = EngineScene::new(&g);
     let mut pt = crate::pathtrace::PathTracer::new(&gpu);

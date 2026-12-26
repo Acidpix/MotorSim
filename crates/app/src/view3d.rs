@@ -298,6 +298,13 @@ impl View3dPrefs {
     }
 }
 
+/// What the built-in or loaded environment depends on.
+type EnvKey = (EnvPreset, Option<String>, u32);
+
+fn env_key(prefs: &View3dPrefs) -> EnvKey {
+    (prefs.env, prefs.hdri.clone(), prefs.hdri_scale.to_bits())
+}
+
 /// Puts `path` first in a list of the last files.
 fn remember(list: &mut Vec<String>, path: &str) {
     list.retain(|p| p != path);
@@ -398,6 +405,9 @@ impl Follow {
     }
 }
 
+/// Environment and backdrop computed ahead on another thread.
+type Lighting = ((EnvMap, Option<String>), Result<Option<EnvMap>, String>);
+
 /// GPU state of the 3D view.
 pub struct View3d {
     gpu: Gpu,
@@ -407,11 +417,13 @@ pub struct View3d {
     scene: Option<Built>,
     /// Scene being built on another thread.
     building: Option<std::sync::mpsc::Receiver<Built>>,
+    /// Lighting being computed for [`View3d::preload`].
+    lighting: Option<std::sync::mpsc::Receiver<Lighting>>,
     scene_gen: u64,
     /// Interactive camera.
     pub orbit: Orbit,
     framed: bool,
-    env_key: Option<(EnvPreset, Option<String>, u32)>,
+    env_key: Option<EnvKey>,
     env_map: Option<EnvMap>,
     env_gen: u64,
     backdrop_gen: u64,
@@ -461,6 +473,7 @@ impl View3d {
             texture: None,
             scene: None,
             building: None,
+            lighting: None,
             scene_gen: 0,
             orbit: Orbit::default(),
             framed: false,
@@ -538,7 +551,11 @@ impl View3d {
         if self.backdrop_key == key {
             return;
         }
-        let (map, err) = match prefs.backdrop() {
+        self.apply_backdrop(key, prefs.backdrop());
+    }
+
+    fn apply_backdrop(&mut self, key: Option<String>, loaded: Result<Option<EnvMap>, String>) {
+        let (map, err) = match loaded {
             Ok(m) => (m, None),
             Err(e) => (None, Some(e)),
         };
@@ -551,11 +568,14 @@ impl View3d {
 
     fn sync_environment(&mut self, prefs: &View3dPrefs) {
         self.sync_backdrop(prefs);
-        let key = (prefs.env, prefs.hdri.clone(), prefs.hdri_scale.to_bits());
+        let key = env_key(prefs);
         if self.env_key.as_ref() == Some(&key) {
             return;
         }
-        let (map, err) = prefs.environment();
+        self.apply_environment(key, prefs.environment());
+    }
+
+    fn apply_environment(&mut self, key: EnvKey, (map, err): (EnvMap, Option<String>)) {
         self.env_error = err;
         self.env_lux = map.incident_illuminance();
         self.raster.set_environment(EnvTexture::new(&self.gpu, &map));
@@ -600,6 +620,54 @@ impl View3d {
                 self.building = Some(rx);
             }
         }
+    }
+
+    /// Makes ready, without drawing, what [`View3d::show`] needs for `geom`: lighting and scene on
+    /// other threads, then the path tracers if the view uses one. Call at each image until it
+    /// returns 1; returns the share of the work done.
+    pub fn preload(&mut self, ctx: &egui::Context, prefs: &View3dPrefs, geom: &EngineGeometry) -> f32 {
+        let hardware = self.gpu.ray_query && prefs.rt_cores;
+        self.sync_scene(ctx, geom, prefs.detail, !hardware);
+        if self.env_key.as_ref() != Some(&env_key(prefs)) {
+            match &self.lighting {
+                None => {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let (p, ctx) = (prefs.clone(), ctx.clone());
+                    let spawned = std::thread::Builder::new().name("lighting 3D".into()).spawn(move || {
+                        let _ = tx.send((p.environment(), p.backdrop()));
+                        ctx.request_repaint();
+                    });
+                    match spawned {
+                        Ok(_) => self.lighting = Some(rx),
+                        Err(_) => self.sync_environment(prefs),
+                    }
+                }
+                Some(rx) => match rx.try_recv() {
+                    Ok((env, backdrop)) => {
+                        self.apply_backdrop(prefs.backdrop_key(), backdrop);
+                        self.apply_environment(env_key(prefs), env);
+                        self.lighting = None;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => self.lighting = None,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                },
+            }
+        }
+        let lit = self.env_key.is_some();
+        let built = self.scene.as_ref().is_some_and(|s| &s.scene.geometry == geom);
+        if !(lit && built) {
+            return 0.45 * f32::from(u8::from(lit)) + 0.45 * f32::from(u8::from(built));
+        }
+        // One renderer per image: each compiles its shaders.
+        if prefs.renderer != Renderer::Fast && self.live.is_none() {
+            self.live = Some(Live { renderer: Realtime::new(&self.gpu).map(Box::new), scene_gen: 0, env_gen: 0, backdrop_gen: 0, key: 0 });
+            return 0.93;
+        }
+        if prefs.renderer == Renderer::Photo && self.traced.is_none() && let Some(b) = &self.scene {
+            self.traced = Some(Traced { tracer: PathTracer::with_backend(&self.gpu, hardware || !b.software), scene_gen: 0, env_gen: 0, backdrop_gen: 0, key: 0 });
+            return 0.96;
+        }
+        1.0
     }
 
     /// Saves the image on screen as a PNG.

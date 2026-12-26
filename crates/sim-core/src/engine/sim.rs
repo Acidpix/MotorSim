@@ -2350,6 +2350,13 @@ impl Engine {
                     None if maps => self.ecu.fuel_mass(c_index, &self.cfg, omega, self.gas.afr_st, self.gas.r(&[1.0, 0.0, 0.0])) * self.cfg.ecu.injector_error,
                     None => air * self.cfg.phi / self.gas.afr_st,
                 };
+                // After a cycle without fuel (overrun cut), the gas left in the cylinder and drawn back
+                // from the exhaust is air: fuel it too, or the charge is too lean to ever fire again.
+                let residual_air = cy.last.filter(|l| l.air_mass > 0.0 && l.fuel_mass * self.gas.afr_st < 0.5 * l.air_mass);
+                let mass = match residual_air {
+                    Some(l) if fs.quantity.is_none() => mass * (l.trapped_fresh / l.air_mass).clamp(1.0, 2.0),
+                    _ => mass,
+                };
                 let width = fs.pulse_width.filter(|_| !maps).unwrap_or_else(|| fs.injector.pulse_width(mass, dp));
                 cy.pulse_width = width;
                 cy.pulse = Pulse::start(width, fs.injector.dead_time);

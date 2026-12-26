@@ -33,7 +33,7 @@ pub struct GpuSetup {
 
 impl GpuSetup {
     /// Vulkan device with hardware ray tracing where the machine has one, otherwise the usual
-    /// device of the platform. `MOTORSIM_NO_RT` leaves ray tracing out, `WGPU_BACKEND` chooses the
+    /// device of the platform. `PISTONFORGE_NO_RT` leaves ray tracing out, `WGPU_BACKEND` chooses the
     /// backend. The handles work with any window of the process.
     pub fn new() -> Result<GpuSetup, String> {
         let forced = std::env::var_os("WGPU_BACKEND").is_some();
@@ -48,7 +48,7 @@ impl GpuSetup {
     fn with(backends: wgpu::Backends) -> Result<GpuSetup, String> {
         let desc = wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle_from_env() };
         // DLSS wants extensions of its own; whatever it lacks, the usual device serves.
-        let extended = if std::env::var_os("MOTORSIM_NO_DLSS").is_some() {
+        let extended = if std::env::var_os("PISTONFORGE_NO_DLSS").is_some() {
             Err(Missing::Disabled)
         } else if backends == wgpu::Backends::VULKAN {
             dlss::instance(&desc)
@@ -62,7 +62,7 @@ impl GpuSetup {
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })).map_err(|e| e.to_string())?;
         let info = adapter.get_info();
         let wanted = wgpu::Features::EXPERIMENTAL_RAY_QUERY;
-        let ray_query = adapter.features().contains(wanted) && std::env::var_os("MOTORSIM_NO_RT").is_none();
+        let ray_query = adapter.features().contains(wanted) && std::env::var_os("PISTONFORGE_NO_RT").is_none();
         // The path tracer binds more buffers than the portable minimum.
         let limits = adapter.limits();
         // SAFETY: the ray-query feature is only used through wgpu's validated API; "experimental"
@@ -70,7 +70,7 @@ impl GpuSetup {
         let experimental = if ray_query { unsafe { wgpu::ExperimentalFeatures::enabled() } } else { wgpu::ExperimentalFeatures::disabled() };
         let clocks = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
         let descriptor = wgpu::DeviceDescriptor {
-            label: Some("MotorSim"),
+            label: Some("PistonForge"),
             required_features: (if ray_query { wanted } else { wgpu::Features::empty() }) | (adapter.features() & clocks),
             required_limits: limits,
             experimental_features: experimental,

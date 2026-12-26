@@ -1,0 +1,113 @@
+name: Release
+
+# A `v*` tag builds the application for Windows, Linux and macOS and publishes the three archives.
+# Started by hand, it only builds them (artifacts of the run).
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Without a console window. Not through RUSTFLAGS, which would replace those of .cargo/config.toml.
+      - name: Build
+        run: cargo rustc --release --locked -p app --bin PistonForge -- -C link-args=/SUBSYSTEM:WINDOWS -C link-args=/ENTRY:mainCRTStartup
+      - name: Package
+        shell: bash
+        run: |
+          name="PistonForge-${GITHUB_REF_NAME//\//-}-windows-x86_64"
+          mkdir -p "dist/$name"
+          cp target/release/PistonForge.exe LICENSE crates/app/assets/fonts/Inter-LICENSE.txt "dist/$name/"
+          cp -r presets "dist/$name/presets"
+          cd dist && 7z a "$name.zip" "$name"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*.zip
+          if-no-files-found: error
+
+  linux:
+    # The oldest runner still offered: the program then starts on older distributions too.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: ALSA and udev headers
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev pkg-config
+      - name: Build
+        run: cargo build --release --locked -p app
+      - name: Package
+        run: |
+          name="PistonForge-${GITHUB_REF_NAME//\//-}-linux-x86_64"
+          mkdir -p "dist/$name"
+          cp target/release/PistonForge LICENSE crates/app/assets/fonts/Inter-LICENSE.txt "dist/$name/"
+          cp -r presets "dist/$name/presets"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build and package
+        run: tools/package_macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: target/macos/*.zip
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [windows, linux, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'NOTES'
+          Internal-combustion engine simulator whose sound is synthesized from the simulated physics.
+
+          | System | File | Start |
+          | --- | --- | --- |
+          | Windows 10/11 (x86-64) | `…-windows-x86_64.zip` | extract, run `PistonForge.exe` |
+          | Linux (x86-64, glibc 2.35 or newer) | `…-linux-x86_64.tar.gz` | extract, run `./PistonForge` |
+          | macOS 11 or newer (Apple silicon and Intel) | `PistonForge-…-macos.zip` | extract, open `PistonForge.app` |
+
+          An x86-64 processor needs AVX2 (Intel Haswell 2013, AMD Excavator/Zen, or newer). The 3D view needs
+          Direct3D 12, Vulkan or Metal. The programs are not signed: Windows may ask to confirm the first
+          start (More info › Run anyway), and macOS needs System Settings › Privacy & Security › Open Anyway.
+          NOTES
+          sed -i 's/^          //' notes.md
+          gh release create "$GITHUB_REF_NAME" dist/* --title "PistonForge ${GITHUB_REF_NAME#v}" --notes-file notes.md --verify-tag

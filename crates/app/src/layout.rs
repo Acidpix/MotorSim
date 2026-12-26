@@ -322,16 +322,27 @@ impl Workspace {
     }
 }
 
-/// Folder of the user settings (`%APPDATA%\MotorSim` on Windows, `~/Library/Application Support/MotorSim`
-/// on macOS, `~/.config/motorsim` elsewhere).
+/// Folder of the user settings (`%APPDATA%\PistonForge` on Windows, `~/Library/Application Support/PistonForge`
+/// on macOS, `~/.config/pistonforge` elsewhere).
 pub fn config_dir() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
-        return std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support/MotorSim"));
+        return std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support/PistonForge"));
     }
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join(if cfg!(windows) { "MotorSim" } else { "motorsim" }))
+    Some(base.join(if cfg!(windows) { "PistonForge" } else { "pistonforge" }))
+}
+
+/// Takes over the settings folder of the former name of the application, once.
+pub fn adopt_former_config() {
+    let Some(new) = config_dir().filter(|d| !d.exists()) else { return };
+    let former = new.with_file_name(if cfg!(any(windows, target_os = "macos")) { "MotorSim" } else { "motorsim" });
+    if former.is_dir()
+        && let Err(e) = std::fs::rename(&former, &new)
+    {
+        eprintln!("{}: {e}", former.display());
+    }
 }
 
 /// Space between two cards.

@@ -79,7 +79,7 @@ pub enum Missing {
     OldDriver,
     /// The card cannot run it, or traces no rays.
     Card,
-    /// Left out on purpose (`MOTORSIM_NO_DLSS`).
+    /// Left out on purpose (`PISTONFORGE_NO_DLSS`).
     Disabled,
 }
 
@@ -92,7 +92,7 @@ impl Missing {
             Missing::Library => t!("DLSS Ray Reconstruction not found: install NVIDIA driver 620 or newer"),
             Missing::OldDriver => t!("NVIDIA driver too old: install version 620 or newer"),
             Missing::Card => t!("DLSS Ray Reconstruction needs a GeForce RTX card"),
-            Missing::Disabled => t!("DLSS disabled by MOTORSIM_NO_DLSS"),
+            Missing::Disabled => t!("DLSS disabled by PISTONFORGE_NO_DLSS"),
         }
     }
 }

@@ -153,7 +153,7 @@ fn run(inp: Inputs, progress: &Mutex<Progress>, cancel: &AtomicBool) -> Result<S
     if shot.keys.is_empty() {
         return Err(t!("The shot has no keyframe.").into());
     }
-    let folder = if job.folder.is_empty() { std::env::temp_dir().join("motorsim_film") } else { PathBuf::from(&job.folder) };
+    let folder = if job.folder.is_empty() { std::env::temp_dir().join("pistonforge_film") } else { PathBuf::from(&job.folder) };
     std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let n = job.frames(shot.duration());
     if let Ok(mut g) = progress.lock() {
@@ -313,7 +313,7 @@ mod tests {
         };
         let cfg = host::load_config(&host::default_preset()).unwrap();
         let model = host::build_model(&cfg).unwrap();
-        let dir = std::env::temp_dir().join(format!("motorsim_film_test_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pistonforge_film_test_{}", std::process::id()));
         let cam = Camera::default();
         let shot = Shot {
             keys: vec![Key { t: 0.0, camera: cam, throttle: 0.2, cut: None }, Key { t: 0.1, camera: Camera { position: cam.position * 1.2, ..cam }, throttle: 0.2, cut: None }],

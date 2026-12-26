@@ -9,6 +9,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use eframe::egui::{self, Align2, Color32, FontId, Key, Painter, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
 use egui_phosphor::regular as ic;
+use sim_core::engine::create::{self, Cycle, NewEngine};
 use sim_core::engine::Arrangement;
 use sim_core::engine::config::{CombustionKind, EngineConfig};
 use sim_core::fuel::FuelSystemKind;
@@ -278,6 +279,8 @@ enum Tab {
 enum Dialog {
     /// Name of the engine to save, why it could not be, and whether the field still has to take the focus.
     Save { name: String, error: Option<String>, fresh: bool },
+    /// Choices and name of an engine to create from scratch.
+    New { spec: NewEngine, name: String, error: Option<String>, fresh: bool },
     /// Delete this file of the user?
     Delete(PathBuf),
 }
@@ -830,6 +833,25 @@ impl App {
         self.library.dialog = Some(Dialog::Save { name, error: None, fresh: true });
     }
 
+    /// Asks what engine to create.
+    pub(crate) fn ask_new(&mut self) {
+        let dir = self.library.user_dir.clone();
+        let taken = |n: &str| file_for(n).zip(dir.as_ref()).is_some_and(|(f, d)| d.join(f).exists());
+        let base = t!("New engine").to_string();
+        let name = std::iter::once(base.clone()).chain((2..).map(|i| format!("{base} {i}"))).find(|n| !taken(n)).unwrap_or(base);
+        self.library.dialog = Some(Dialog::New { spec: NewEngine::default(), name, error: None, fresh: true });
+    }
+
+    /// Builds the engine of `spec`, saves it at `path` and starts it.
+    fn create_engine(&mut self, spec: &NewEngine, name: &str, path: &Path, ctx: &egui::Context) -> Result<(), String> {
+        let text = spec.build(name)?.to_saved().map_err(|e| e.to_string())?;
+        write_whole(path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+        // The list takes the new file before the engine is opened from it.
+        self.library.saved(path, ctx);
+        self.open_preset_path(&path.to_string_lossy());
+        Ok(())
+    }
+
     /// Writes the running engine, as it is now, to `path`.
     fn save_engine(&mut self, name: &str, path: &Path, ctx: &egui::Context) -> Result<(), String> {
         self.sync_learned();
@@ -886,6 +908,49 @@ impl App {
                     self.library.dialog = Some(Dialog::Save { name, error, fresh });
                 }
             }
+            Dialog::New { mut spec, mut name, mut error, mut fresh } => {
+                let modal = egui::Modal::new(egui::Id::unique("library_new")).show(ctx, |ui| {
+                    ui.set_width(380.0);
+                    ui.label(RichText::new(t!("New engine")).font(strong(17.0)));
+                    ui.add_space(4.0);
+                    let before = spec;
+                    new_engine_fields(ui, &mut spec);
+                    if spec != before {
+                        error = None;
+                    }
+                    ui.add_space(6.0);
+                    let field = ui.add(egui::TextEdit::singleline(&mut name).char_limit(80).hint_text(t!("name of the engine")).desired_width(f32::INFINITY));
+                    if std::mem::take(&mut fresh) {
+                        field.request_focus();
+                    }
+                    let path = file_for(&name).and_then(|f| Some(self.library.user_dir.as_ref()?.join(f)));
+                    let taken = path.as_ref().is_some_and(|p| p.exists());
+                    if taken {
+                        ui.label(RichText::new(t!("An engine already has this name: it will be replaced.")).size(12.5).color(warn()));
+                    }
+                    if let Some(e) = &error {
+                        ui.colored_label(bad(), e);
+                    }
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        let label = if taken { t!("Replace") } else { t!("Create") };
+                        let b = egui::Button::new(RichText::new(label).font(strong(14.0)).color(bg())).fill(if taken { warn() } else { accent() });
+                        let ok = ui.add_enabled(path.is_some(), b).clicked();
+                        if ui.button(t!("Cancel")).clicked() {
+                            keep = false;
+                        }
+                        if let Some(p) = path.filter(|_| ok) {
+                            match self.create_engine(&spec, name.trim(), &p, ctx) {
+                                Ok(()) => done = true,
+                                Err(e) => error = Some(e),
+                            }
+                        }
+                    });
+                });
+                if keep && !done && !modal.should_close() {
+                    self.library.dialog = Some(Dialog::New { spec, name, error, fresh });
+                }
+            }
             Dialog::Delete(id) => {
                 let Some(e) = self.library.entries.iter().find(|e| e.id == id) else { return };
                 let (name, path) = (names(e).0, e.path.clone());
@@ -936,6 +1001,9 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button(tf!("{}  Save the running engine…", ic::FLOPPY_DISK)).clicked() {
                     self.ask_save();
+                }
+                if ui.button(tf!("{}  New engine…", ic::PLUS)).clicked() {
+                    self.ask_new();
                 }
             });
         });
@@ -1235,6 +1303,61 @@ impl App {
             self.library.dialog = id.map(Dialog::Delete);
         }
     }
+}
+
+/// Main choices of a new engine.
+fn new_engine_fields(ui: &mut egui::Ui, spec: &mut NewEngine) {
+    egui::Grid::new("new_engine").num_columns(2).spacing(vec2(14.0, 6.0)).show(ui, |ui| {
+        ui.label(t!("Engine type"));
+        ui.horizontal(|ui| {
+            for (c, name) in [(Cycle::Petrol, t!("4-stroke petrol")), (Cycle::Diesel, t!("Diesel")), (Cycle::TwoStroke, t!("2-stroke"))] {
+                ui.selectable_value(&mut spec.cycle, c, name);
+            }
+        });
+        ui.end_row();
+        ui.label(t!("Number of cylinders"));
+        ui.add(egui::DragValue::new(&mut spec.cylinders).range(1..=24).speed(0.05));
+        ui.end_row();
+        // Two banks need pairs.
+        let paired = spec.cylinders % 2 == 0;
+        if !paired {
+            spec.arrangement = Arrangement::Inline;
+        }
+        ui.label(t!("Arrangement"));
+        ui.horizontal(|ui| {
+            let v = match spec.arrangement {
+                Arrangement::V { .. } => spec.arrangement,
+                _ => Arrangement::V { bank_angle: std::f64::consts::FRAC_PI_2 },
+            };
+            for (a, name) in [(Arrangement::Inline, t!("inline")), (v, t!("V (lowercase)")), (Arrangement::Flat, t!("flat"))] {
+                if ui.add_enabled(paired || a == Arrangement::Inline, egui::Button::selectable(spec.arrangement == a, name)).clicked() {
+                    spec.arrangement = a;
+                }
+            }
+        });
+        ui.end_row();
+        for (label, value, range) in [(t!("Bore"), &mut spec.bore, create::BORE_RANGE), (t!("Stroke"), &mut spec.stroke, create::STROKE_RANGE)] {
+            ui.label(label);
+            let mut mm = *value * 1e3;
+            if ui.add(egui::DragValue::new(&mut mm).range(range.0 * 1e3..=range.1 * 1e3).speed(0.2).max_decimals(1).suffix(" mm")).changed() {
+                *value = mm / 1e3;
+            }
+            ui.end_row();
+        }
+        ui.label(t!("Cooling"));
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut spec.air_cooled, false, t!("Water-cooled"));
+            ui.selectable_value(&mut spec.air_cooled, true, t!("Air-cooled"));
+        });
+        ui.end_row();
+        let four_stroke = spec.cycle != Cycle::TwoStroke;
+        spec.turbo &= four_stroke;
+        ui.label(t!("Turbocharger"));
+        ui.add_enabled(four_stroke, egui::Checkbox::without_text(&mut spec.turbo));
+        ui.end_row();
+    });
+    ui.label(RichText::new(format!("{:.0} cm³", spec.displacement() * 1e6)).color(soft()));
+    ui.label(RichText::new(t!("Everything else comes from a reference engine of this type, resized; all of it can be changed afterwards.")).size(12.5).color(muted()));
 }
 
 /// Columns of the table inside a row; a narrow table drops the full name.
@@ -1567,7 +1690,7 @@ mod tests {
 
     #[test]
     fn an_unreadable_file_is_listed_with_its_error() {
-        let dir = std::env::temp_dir().join(format!("motorsim_library_test_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pistonforge_library_test_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("broken.toml"), "name = \"x\"\n[geometry]\nbore = 86\n").unwrap();
         let ctx = egui::Context::default();
@@ -1592,7 +1715,7 @@ mod tests {
     /// Saving a changed engine gives a file of the user, on the other page, that opens as it was; then it goes.
     #[test]
     fn an_engine_is_saved_opened_and_deleted() {
-        let dir = std::env::temp_dir().join(format!("motorsim_user_test_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pistonforge_user_test_{}", std::process::id()));
         let ctx = egui::Context::default();
         let mut app = app();
         app.library.user_dir = Some(dir.clone());
@@ -1632,6 +1755,30 @@ mod tests {
         let id = canonical(Path::new(&preset("v2_4t_si.toml")));
         app.library.delete(&id).unwrap();
         assert!(id.is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_engine_is_created_saved_and_started() {
+        let (ctx, mut app) = (egui::Context::default(), app());
+        let dir = std::env::temp_dir().join(format!("pistonforge_new_engine_{}", std::process::id()));
+        app.library.user_dir = Some(dir.clone());
+        app.ask_new();
+        // The question draws itself.
+        for t in 0..3 {
+            frame(&ctx, &mut app, 0.1 * t as f64, vec![]);
+        }
+        let Some(Dialog::New { spec, name, .. }) = app.library.dialog.take() else { panic!("no question") };
+        let spec = NewEngine { cylinders: 3, bore: 0.075, ..spec };
+        let file = dir.join(file_for(&name).unwrap());
+        app.create_engine(&spec, &name, &file, &ctx).unwrap();
+        assert!(file.is_file());
+        assert_eq!((app.cfg.name.as_str(), app.cfg.cylinders.len(), app.library.tab), (name.as_str(), 3, Tab::Mine));
+        assert!(app.settings_error.is_none());
+        // The name is taken now: the next question proposes another one.
+        app.ask_new();
+        let Some(Dialog::New { name: next, .. }) = &app.library.dialog else { panic!("no question") };
+        assert_ne!(*next, name);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

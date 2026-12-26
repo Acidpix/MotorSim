@@ -1,4 +1,4 @@
-//! MotorSim desktop application (milestone 4, interface redesign of §25.1): workspaces of cards
+//! PistonForge desktop application (milestone 4, interface redesign of §25.1): workspaces of cards
 //! (engine views, instruments, plots, settings, bench, sound), keyboard and gamepad control.
 
 use sim_core::{t, tf};
@@ -28,6 +28,7 @@ mod plots;
 mod render3d_settings;
 mod settings;
 mod spectrum;
+mod splash;
 mod tabs;
 mod theme;
 mod ui_kit;
@@ -163,7 +164,7 @@ struct App {
     view: ViewOptions,
     view_kind: ViewKind,
     workspace: Workspace,
-    /// Tab first shown by the cards (`MOTORSIM_SHOT_TAB`, screenshots).
+    /// Tab first shown by the cards (`PISTONFORGE_SHOT_TAB`, screenshots).
     shot_tab: usize,
     /// Page of the software settings.
     pref_page: settings::PrefPage,
@@ -194,6 +195,8 @@ struct App {
     frame_ms: f64,
     muted_all: bool,
     themed: bool,
+    /// Start-up screen, until it has faded away.
+    splash: Option<splash::Splash>,
     /// Series shown in the real-time plot.
     rt_series: [bool; 6],
     /// Last parameter hovered or edited in the settings, and when (blueprint highlight).
@@ -257,7 +260,7 @@ impl App {
             view: ViewOptions::default(),
             view_kind: ViewKind::Cross,
             workspace: Workspace::Home,
-            shot_tab: std::env::var("MOTORSIM_SHOT_TAB").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
+            shot_tab: std::env::var("PISTONFORGE_SHOT_TAB").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
             pref_page: settings::PrefPage::default(),
             boost: Vec::new(),
             colors_dirty: false,
@@ -278,6 +281,7 @@ impl App {
             frame_ms: 0.0,
             muted_all: std::env::args().any(|a| a == "--mute"), // `--mute`: start silent (tests, screenshots)
             themed: false,
+            splash: None,
             rt_series: [true; 6],
             param_touch: None,
             started: Instant::now(),
@@ -586,7 +590,11 @@ impl App {
         self.dev_shot(ctx);
         let frame_start = Instant::now();
         self.poll();
-        self.handle_input(ctx);
+        let loaded = self.preload(ctx);
+        // The keys do not drive an engine still hidden by the start-up screen.
+        if self.splash.as_ref().is_none_or(splash::Splash::leaving) {
+            self.handle_input(ctx);
+        }
         self.tick_auto_start();
         self.sample_history();
         egui::Panel::top("nav")
@@ -632,6 +640,9 @@ impl App {
                 self.cards(ui);
             });
         self.library_dialogs(ctx);
+        if self.splash.as_mut().is_some_and(|s| s.show(ctx, loaded)) {
+            self.splash = None;
+        }
         let ms = frame_start.elapsed().as_secs_f64() * 1e3;
         self.frame_ms += 0.1 * (ms - self.frame_ms);
         // Telemetry arrives at about 60 Hz: drawing faster (high-refresh screens) only takes CPU
@@ -640,49 +651,60 @@ impl App {
         ctx.request_repaint_after(std::time::Duration::from_millis(16));
     }
 
-    /// Development screenshots for interface checks: `MOTORSIM_SHOT=<file.png>` saves the window
-    /// after `MOTORSIM_SHOT_FRAMES` frames (default 150) and quits. `MOTORSIM_SHOT_WS` selects the
-    /// workspace by its label, `MOTORSIM_SHOT_GROUP` the settings category, `MOTORSIM_SHOT_TAB=n` the
-    /// tab shown by the cards (0 first), `MOTORSIM_SHOT_VIEW=3d`
-    /// the 3D engine view, `MOTORSIM_SHOT_SET=id=value;…` parameters (SI) applied with a rebuild,
-    /// `MOTORSIM_SHOT_LIB=n` the display of the library (0 to 3), `MOTORSIM_SHOT_HOVER=v2_4t_si.toml`
-    /// the engine under the pointer there, `MOTORSIM_SHOT_SIZE=1000x700` the window size.
+    /// Builds the 3D model behind the start-up screen. Returns the share of the work done.
+    fn preload(&mut self, ctx: &egui::Context) -> f32 {
+        if self.splash.is_none() {
+            return 1.0;
+        }
+        let (Some(rs), Some(h)) = (&self.gpu, &self.host) else { return 1.0 };
+        let view = self.view3d.get_or_insert_with(|| view3d::View3d::new(rs, self.render_gpu.clone()));
+        view.preload(ctx, &self.prefs.view3d, &h.geometry)
+    }
+
+    /// Development screenshots for interface checks: `PISTONFORGE_SHOT=<file.png>` saves the window
+    /// after `PISTONFORGE_SHOT_FRAMES` frames (default 150) and quits. `PISTONFORGE_SHOT_WS` selects the
+    /// workspace by its label, `PISTONFORGE_SHOT_GROUP` the settings category, `PISTONFORGE_SHOT_TAB=n` the
+    /// tab shown by the cards (0 first), `PISTONFORGE_SHOT_VIEW=3d`
+    /// the 3D engine view, `PISTONFORGE_SHOT_SET=id=value;…` parameters (SI) applied with a rebuild,
+    /// `PISTONFORGE_SHOT_LIB=n` the display of the library (0 to 3), `PISTONFORGE_SHOT_HOVER=v2_4t_si.toml`
+    /// the engine under the pointer there, `PISTONFORGE_SHOT_SIZE=1000x700` the window size.
+    /// `PISTONFORGE_SHOT_SPLASH` keeps the start-up screen, left out of the screenshots otherwise.
     fn dev_shot(&mut self, ctx: &egui::Context) {
-        let Ok(path) = std::env::var("MOTORSIM_SHOT") else { return };
+        let Ok(path) = std::env::var("PISTONFORGE_SHOT") else { return };
         let frame = ctx.cumulative_frame_nr();
         if frame == 2 {
-            if let Ok(ws) = std::env::var("MOTORSIM_SHOT_WS") {
+            if let Ok(ws) = std::env::var("PISTONFORGE_SHOT_WS") {
                 if let Some(w) = Workspace::ALL.iter().find(|w| w.label() == ws) {
                     self.workspace = *w;
                 }
             }
-            if let Ok(g) = std::env::var("MOTORSIM_SHOT_PAGE") {
+            if let Ok(g) = std::env::var("PISTONFORGE_SHOT_PAGE") {
                 if let Some(p) = settings::PrefPage::ALL.iter().find(|p| p.label() == g) {
                     self.pref_page = *p;
                 }
             }
-            if let Some(t) = std::env::var("MOTORSIM_SHOT_THEME").ok().and_then(|n| theme::THEMES.iter().find(|t| t.0.contains(&n.as_str()))) {
+            if let Some(t) = std::env::var("PISTONFORGE_SHOT_THEME").ok().and_then(|n| theme::THEMES.iter().find(|t| t.0.contains(&n.as_str()))) {
                 theme::set_colors(ctx, &t.1);
             }
-            if let Ok(g) = std::env::var("MOTORSIM_SHOT_GROUP") {
+            if let Ok(g) = std::env::var("PISTONFORGE_SHOT_GROUP") {
                 let groups = settings::config_groups(&sim_core::params::registry(&self.cfg));
                 self.settings_filter = groups.into_iter().find(|x| *x == g);
             }
-            if let Some(v) = std::env::var("MOTORSIM_SHOT_LIB").ok().and_then(|v| v.parse::<usize>().ok()).and_then(|i| library::View::ALL.get(i).copied()) {
+            if let Some(v) = std::env::var("PISTONFORGE_SHOT_LIB").ok().and_then(|v| v.parse::<usize>().ok()).and_then(|i| library::View::ALL.get(i).copied()) {
                 self.prefs.library.view = v;
             }
-            self.library.shot_hover = std::env::var("MOTORSIM_SHOT_HOVER").ok();
-            if let Some((w, h)) = std::env::var("MOTORSIM_SHOT_SIZE").ok().and_then(|v| v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))) {
+            self.library.shot_hover = std::env::var("PISTONFORGE_SHOT_HOVER").ok();
+            if let Some((w, h)) = std::env::var("PISTONFORGE_SHOT_SIZE").ok().and_then(|v| v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
             }
-            if std::env::var("MOTORSIM_SHOT_VIEW").is_ok_and(|v| v == "3d") {
+            if std::env::var("PISTONFORGE_SHOT_VIEW").is_ok_and(|v| v == "3d") {
                 self.view_kind = ViewKind::Scene3d;
             }
-            if std::env::var_os("MOTORSIM_SHOT_SILENCERS").is_some() {
+            if std::env::var_os("PISTONFORGE_SHOT_SILENCERS").is_some() {
                 self.duct_tab = settings::DuctTab::Silencers;
             }
             // `id=value;id=value` in SI, then a rebuild.
-            if let Ok(set) = std::env::var("MOTORSIM_SHOT_SET") {
+            if let Ok(set) = std::env::var("PISTONFORGE_SHOT_SET") {
                 for kv in set.split(';').filter(|x| !x.is_empty()) {
                     if let Some((id, v)) = kv.split_once('=') {
                         if let Ok(v) = v.trim().parse::<f64>() {
@@ -693,18 +715,18 @@ impl App {
                 self.rebuild();
             }
         }
-        // Engine running at `MOTORSIM_SHOT_RUN` rpm, wide open; bare metals with `MOTORSIM_SHOT_METAL`;
-        // a short bench with `MOTORSIM_SHOT_BENCH`.
+        // Engine running at `PISTONFORGE_SHOT_RUN` rpm, wide open; bare metals with `PISTONFORGE_SHOT_METAL`;
+        // a short bench with `PISTONFORGE_SHOT_BENCH`.
         if frame == 4 {
-            if let Some(rpm) = std::env::var("MOTORSIM_SHOT_RUN").ok().and_then(|v| v.parse::<f64>().ok()) {
+            if let Some(rpm) = std::env::var("PISTONFORGE_SHOT_RUN").ok().and_then(|v| v.parse::<f64>().ok()) {
                 use sim_audio::model::ModelCommand;
                 self.throttle = 1.0;
                 self.send(ModelCommand::Throttle(1.0));
                 self.send(ModelCommand::Ignition(true));
                 self.send(ModelCommand::HoldSpeed(Some(rpm * std::f64::consts::TAU / 60.0)));
             }
-            // `MOTORSIM_SHOT_LOAD=<Frein|Véhicule>`: that load, engine started wide open.
-            if let Ok(l) = std::env::var("MOTORSIM_SHOT_LOAD") {
+            // `PISTONFORGE_SHOT_LOAD=<Frein|Véhicule>`: that load, engine started wide open.
+            if let Ok(l) = std::env::var("PISTONFORGE_SHOT_LOAD") {
                 use sim_audio::model::ModelCommand;
                 self.load.mode = if l == "Frein" { load_pane::LoadMode::Brake } else { load_pane::LoadMode::Vehicle };
                 self.throttle = 1.0;
@@ -712,14 +734,14 @@ impl App {
                 self.send(ModelCommand::HoldSpeed(Some(300.0)));
                 self.send_load();
             }
-            if std::env::var_os("MOTORSIM_SHOT_METAL").is_some() {
+            if std::env::var_os("PISTONFORGE_SHOT_METAL").is_some() {
                 self.prefs.view3d.look = render3d::Look::Real;
             }
-            if std::env::var_os("MOTORSIM_SHOT_BENCH").is_some() {
+            if std::env::var_os("PISTONFORGE_SHOT_BENCH").is_some() {
                 self.bench = Some(Bench::start(self.cfg.clone(), vec![2000.0, 3500.0, 5000.0, 6500.0], false));
             }
         }
-        let frames = std::env::var("MOTORSIM_SHOT_FRAMES").ok().and_then(|f| f.parse().ok()).unwrap_or(150u64);
+        let frames = std::env::var("PISTONFORGE_SHOT_FRAMES").ok().and_then(|f| f.parse().ok()).unwrap_or(150u64);
         if frame == frames {
             let ctx2 = ctx.clone();
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
@@ -737,7 +759,7 @@ impl App {
         ui.horizontal_centered(|ui| {
             ui.add_space(4.0);
             ui.label(egui::RichText::new(ic::GEAR_SIX).size(24.0).color(theme::text()));
-            ui.label(egui::RichText::new("MotorSim").font(theme::strong(19.0)).color(theme::text()));
+            ui.label(egui::RichText::new("PistonForge").font(theme::strong(19.0)).color(theme::text()));
             ui.label(egui::RichText::new(concat!("v", env!("CARGO_PKG_VERSION"))).size(11.5).color(theme::muted()));
             ui.add_space(40.0);
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -878,6 +900,11 @@ impl eframe::App for App {
         self.draw(ui);
     }
 
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        // Black from the first image, before the theme is applied.
+        if self.splash.is_some() { [0.0, 0.0, 0.0, 1.0] } else { visuals.window_fill().to_normalized_gamma_f32() }
+    }
+
     fn on_exit(&mut self) {
         if let Some(h) = &mut self.host {
             h.runtime.shutdown();
@@ -886,6 +913,7 @@ impl eframe::App for App {
 }
 
 fn main() -> eframe::Result<()> {
+    layout::adopt_former_config();
     lang::set(Prefs::load().language.0);
     // Optional arguments: a preset file, and `--mute` to start silent.
     let preset = std::env::args()
@@ -919,7 +947,7 @@ fn main() -> eframe::Result<()> {
         Err(e) => eprintln!("{e}"),
     }
     eframe::run_native(
-        "MotorSim",
+        "PistonForge",
         options,
         Box::new(|cc| {
             let mut app = App::new(cfg, true);
@@ -927,6 +955,8 @@ fn main() -> eframe::Result<()> {
             theme::apply(&cc.egui_ctx, &app.prefs.colors);
             app.gpu = cc.wgpu_render_state.clone();
             app.render_gpu = render_gpu;
+            let shot = std::env::var_os("PISTONFORGE_SHOT").is_some() && std::env::var_os("PISTONFORGE_SHOT_SPLASH").is_none();
+            app.splash = (!shot).then(splash::Splash::new);
             Ok(Box::new(app))
         }),
     )

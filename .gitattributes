@@ -1,2 +1,5 @@
 * text=auto eol=lf
 *.hdr binary
+
+# Start-up film of the application (frames of `examples/intro.rs`).
+*.bin binary

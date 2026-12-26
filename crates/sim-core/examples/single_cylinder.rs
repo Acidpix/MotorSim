@@ -81,7 +81,7 @@ fn main() {
     });
     let cfg = EngineConfig::load(&path).expect("preset");
     std::fs::create_dir_all("out").ok();
-    println!("MotorSim milestone 1 — {}", cfg.name);
+    println!("PistonForge milestone 1 — {}", cfg.name);
     println!(
         "bore {:.1} mm, stroke {:.1} mm, {:.0} cc, CR {:.1}, {} intake + {} exhaust valves, {} plug(s), model {:?}, dt = {:.2} us\n",
         cfg.kin.bore.mm(),

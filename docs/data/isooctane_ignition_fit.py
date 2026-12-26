@@ -1,4 +1,4 @@
-"""Least-squares fit of an iso-octane ignition-delay correlation for duct conditions (MotorSim).
+"""Least-squares fit of an iso-octane ignition-delay correlation for duct conditions (PistonForge).
 
 Data: Stanford Fundamental Kinetics Database Utilizing Shock Tube Measurements (Davidson, Hanson et al.),
 https://stacks.stanford.edu/file/druid:kb621cw6967/FKDUSTM%20Full%20Database.pdf, iso-octane tables:

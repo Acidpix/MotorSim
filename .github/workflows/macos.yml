@@ -1,10 +1,8 @@
 name: macOS
 
-# On demand or on a version tag only: macOS minutes count ten times on a private repository.
+# On demand: tests and screenshots on macOS. The archives of a version are built by release.yml.
 on:
   workflow_dispatch:
-  push:
-    tags: ["v*"]
 
 permissions:
   contents: read
@@ -40,7 +38,7 @@ jobs:
         run: tools/package_macos.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: MotorSim-macos
+          name: PistonForge-macos
           path: target/macos/*.zip
           if-no-files-found: error
       - name: Start it from its zip, without the source presets
@@ -49,7 +47,7 @@ jobs:
           ditto -x -k target/macos/*.zip "$RUNNER_TEMP/try"
           mv presets presets.away
           for view in 2d 3d; do
-            MOTORSIM_SHOT="$RUNNER_TEMP/try/$view.png" MOTORSIM_SHOT_VIEW=$view MOTORSIM_SHOT_RUN=3000 "$RUNNER_TEMP/try/MotorSim.app/Contents/MacOS/MotorSim" --mute &
+            PISTONFORGE_SHOT="$RUNNER_TEMP/try/$view.png" PISTONFORGE_SHOT_VIEW=$view PISTONFORGE_SHOT_RUN=3000 "$RUNNER_TEMP/try/PistonForge.app/Contents/MacOS/PistonForge" --mute &
             pid=$!
             for _ in $(seq 60); do kill -0 $pid 2>/dev/null || break; sleep 1; done
             if kill $pid 2>/dev/null; then echo "$view: still running after 60 s"; fi

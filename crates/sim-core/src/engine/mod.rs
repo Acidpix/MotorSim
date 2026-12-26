@@ -3,6 +3,7 @@
 pub mod config;
 pub mod conversion;
 pub mod convergence;
+pub mod create;
 pub mod duct_runtime;
 pub mod ducts;
 pub mod firing;

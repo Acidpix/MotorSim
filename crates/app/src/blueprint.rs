@@ -653,7 +653,7 @@ pub(crate) fn background(p: &egui::Painter, r: Rect) {
 /// Draws the title block in the lower right corner and returns its width.
 fn title_block(p: &egui::Painter, r: Rect, group: &str, note: Option<String>) -> f32 {
     // Width from the title so that long category names stay inside their cell.
-    let title = format!("MOTORSIM · {}", params::group_label(group).to_uppercase());
+    let title = format!("PISTONFORGE · {}", params::group_label(group).to_uppercase());
     let tw = p.layout_no_wrap(title.clone(), FontId::monospace(12.0), ink()).size().x;
     let note = note.unwrap_or_else(|| t!("underlined values: adjustable").into());
     let nw = p.layout_no_wrap(note.clone(), FontId::monospace(10.0), ink()).size().x;

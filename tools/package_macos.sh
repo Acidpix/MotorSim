@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds target/macos/MotorSim.app (universal: Apple silicon and Intel) and a zip of it. Run on macOS.
+# Builds target/macos/PistonForge.app (universal: Apple silicon and Intel) and a zip of it. Run on macOS.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -7,18 +7,18 @@ export MACOSX_DEPLOYMENT_TARGET=11.0
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 targets=(aarch64-apple-darwin x86_64-apple-darwin)
 out=target/macos
-app=$out/MotorSim.app
+app=$out/PistonForge.app
 
 rustup target add "${targets[@]}"
 binaries=()
 for t in "${targets[@]}"; do
   cargo build --release --locked -p app --target "$t"
-  binaries+=("target/$t/release/app")
+  binaries+=("target/$t/release/PistonForge")
 done
 
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-lipo -create "${binaries[@]}" -output "$app/Contents/MacOS/MotorSim"
+lipo -create "${binaries[@]}" -output "$app/Contents/MacOS/PistonForge"
 cp -R presets "$app/Contents/Resources/presets"
 cp LICENSE crates/app/assets/fonts/Inter-LICENSE.txt "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<PLIST
@@ -26,10 +26,10 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>MotorSim</string>
-  <key>CFBundleDisplayName</key><string>MotorSim</string>
-  <key>CFBundleIdentifier</key><string>io.github.acidpix.motorsim</string>
-  <key>CFBundleExecutable</key><string>MotorSim</string>
+  <key>CFBundleName</key><string>PistonForge</string>
+  <key>CFBundleDisplayName</key><string>PistonForge</string>
+  <key>CFBundleIdentifier</key><string>io.github.acidpix.pistonforge</string>
+  <key>CFBundleExecutable</key><string>PistonForge</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
@@ -48,8 +48,8 @@ plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 
-zip=$out/MotorSim-$version-macos.zip
+zip=$out/PistonForge-$version-macos.zip
 rm -f "$zip"
 ditto -c -k --keepParent "$app" "$zip"
-lipo -archs "$app/Contents/MacOS/MotorSim"
+lipo -archs "$app/Contents/MacOS/PistonForge"
 echo "$zip"

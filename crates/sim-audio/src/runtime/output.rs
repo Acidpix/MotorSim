@@ -71,7 +71,7 @@ impl OutputBackend for NullOutput {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_t = Arc::clone(&stop);
         let join = std::thread::Builder::new()
-            .name("motorsim-null-audio".into())
+            .name("pistonforge-null-audio".into())
             .spawn(move || {
                 const CHUNK: usize = 1024;
                 let mut buf = vec![0.0f32; CHUNK * self.channels];
@@ -150,7 +150,7 @@ impl OutputBackend for CpalOutput {
         let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), RuntimeError>>();
         let join = std::thread::Builder::new()
-            .name("motorsim-cpal-owner".into())
+            .name("pistonforge-cpal-owner".into())
             .spawn(move || match build_stream(mixer) {
                 Ok(stream) => {
                     let _ = ready_tx.send(Ok(()));

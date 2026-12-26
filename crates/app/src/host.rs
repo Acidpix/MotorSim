@@ -165,14 +165,14 @@ mod tests {
 
     #[test]
     fn presets_are_found_in_a_macos_bundle_and_next_to_the_program() {
-        let root = std::env::temp_dir().join(format!("motorsim_presets_test_{}", std::process::id()));
-        let exe_dir = root.join("MotorSim.app/Contents/MacOS");
+        let root = std::env::temp_dir().join(format!("pistonforge_presets_test_{}", std::process::id()));
+        let exe_dir = root.join("PistonForge.app/Contents/MacOS");
         std::fs::create_dir_all(&exe_dir).unwrap();
         assert_eq!(shipped_presets(&exe_dir), None);
         let beside = exe_dir.join("presets");
         std::fs::create_dir_all(&beside).unwrap();
         assert_eq!(shipped_presets(&exe_dir), Some(beside));
-        let resources = root.join("MotorSim.app/Contents/Resources/presets");
+        let resources = root.join("PistonForge.app/Contents/Resources/presets");
         std::fs::create_dir_all(&resources).unwrap();
         assert_eq!(shipped_presets(&exe_dir), Some(resources));
         std::fs::remove_dir_all(&root).unwrap();

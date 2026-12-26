@@ -49,7 +49,7 @@ impl Calibration {
             let (cfg, tx, cancel, points, next) = (cfg.clone(), tx.clone(), cancel.clone(), points.clone(), next.clone());
             let token = Arc::new(());
             alive.push(token.clone());
-            let _ = std::thread::Builder::new().name("motorsim-calibration".into()).spawn(move || {
+            let _ = std::thread::Builder::new().name("pistonforge-calibration".into()).spawn(move || {
                 let _token = token;
                 // The highest speeds are the quickest: the slow ones first, so that all threads end together.
                 loop {
@@ -120,7 +120,9 @@ impl Drop for Calibration {
 }
 
 /// First line of a map file: the engine it was made for.
-const FOR: &str = "# MotorSim maps for: ";
+const FOR: &str = "# PistonForge maps for: ";
+/// The same in files written under the former name of the application.
+const FOR_FORMER: &str = "# MotorSim maps for: ";
 
 fn map_file(cfg: &EngineConfig) -> String {
     format!("{FOR}{}\n{}", cfg.name, cfg.ecu.to_toml())
@@ -134,7 +136,7 @@ fn read_maps(text: &str, cfg: &EngineConfig) -> Result<(EcuConfig, Option<String
     }
     let mut e = EcuConfig::from_table(&t, cfg).map_err(|e| e.to_string())?;
     e.enabled = cfg.ecu.enabled;
-    let other = text.lines().find_map(|l| l.strip_prefix(FOR)).map(str::trim).filter(|n| *n != cfg.name).map(str::to_string);
+    let other = text.lines().find_map(|l| l.strip_prefix(FOR).or_else(|| l.strip_prefix(FOR_FORMER))).map(str::trim).filter(|n| *n != cfg.name).map(str::to_string);
     Ok((e, other))
 }
 
@@ -264,7 +266,7 @@ impl App {
         }
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
-            let file = || rfd::FileDialog::new().add_filter(t!("MotorSim maps"), &["toml"]);
+            let file = || rfd::FileDialog::new().add_filter(t!("PistonForge maps"), &["toml"]);
             if ui.button(format!("{}  {}", ic::FLOPPY_DISK, t!("Save…"))).on_hover_text(t!("All the maps and settings of the control unit")).clicked()
                 && let Some(p) = file().set_file_name(t!("maps.toml")).save_file()
             {

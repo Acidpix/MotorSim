@@ -363,7 +363,7 @@ impl EngineConfig {
         let state = toml::Value::try_from(self).map_err(|e| invalid(e.to_string()))?;
         let file = toml::Table::from_iter([("saved_engine".to_string(), state)]);
         let text = toml::to_string(&file).map_err(|e| invalid(e.to_string()))?;
-        Ok(format!("# Engine saved by MotorSim {}. SI units.\n\n{text}", env!("CARGO_PKG_VERSION")))
+        Ok(format!("# Engine saved by PistonForge {}. SI units.\n\n{text}", env!("CARGO_PKG_VERSION")))
     }
 
     /// Builds the configuration from a preset text, or from a saved engine ([`EngineConfig::to_saved`]).

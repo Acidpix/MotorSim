@@ -457,7 +457,7 @@ impl App {
                 }
             }
             if ui.button(tf!("{} Open…", ic::FOLDER_OPEN)).clicked()
-                && let Some(f) = rfd::FileDialog::new().add_filter(t!("MotorSim shot"), &["json"]).pick_file()
+                && let Some(f) = rfd::FileDialog::new().add_filter(t!("PistonForge shot"), &["json"]).pick_file()
             {
                 match std::fs::read_to_string(&f).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string())) {
                     Ok(shot) => self.prefs.shot = shot,
@@ -465,7 +465,7 @@ impl App {
                 }
             }
             if ui.button(tf!("{} Save…", ic::FLOPPY_DISK)).clicked()
-                && let Some(f) = rfd::FileDialog::new().add_filter(t!("MotorSim shot"), &["json"]).set_file_name(t!("shot.json")).save_file()
+                && let Some(f) = rfd::FileDialog::new().add_filter(t!("PistonForge shot"), &["json"]).set_file_name(t!("shot.json")).save_file()
                 && let Err(e) = serde_json::to_string_pretty(&self.prefs.shot).map_err(|e| e.to_string()).and_then(|t| std::fs::write(&f, t).map_err(|e| e.to_string()))
             {
                 self.cinema_msg = Some(e);

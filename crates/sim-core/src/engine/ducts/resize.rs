@@ -392,7 +392,7 @@ impl DuctSystem {
             }
         }
         for f in &base.perforates {
-            for k in own.pipes[f.pipe].map_or(vec![0], &copies) {
+            for k in own.pipes[f.pipe].map_or(vec![0], copies) {
                 let missing = || unsupported(t!("a silencer is shared in an unexpected way"));
                 out.perforates.push(super::DuctPerforate {
                     pipe: *pipe_at.get(&(f.pipe, k)).ok_or_else(missing)?,

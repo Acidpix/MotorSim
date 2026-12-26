@@ -1,4 +1,4 @@
-# MotorSim
+# PistonForge
 
 2D internal-combustion engine simulator in Rust (4-stroke SI, 2-stroke, diesel; naturally aspirated or
 turbocharged) whose sound is synthesized from the simulated physics: no samples, no loops, no pitch-shifting.
@@ -6,6 +6,11 @@ turbocharged) whose sound is synthesized from the simulated physics: no samples,
 - `crates/sim-core` — physics (no UI, no audio, no 2D)
 - `crates/sim-audio` — real-time runtime, acoustic radiation, mixing, WAV export
 - `crates/app` — egui desktop application
+
+## Download
+
+[Latest release](https://github.com/Acidpix/MotorSim/releases/latest): Windows, Linux and macOS. Extract the
+archive and run `PistonForge`.
 
 ## Try it
 
@@ -25,11 +30,11 @@ cargo run --release -p sim-core --example validation
 
 On a Mac (macOS 11 or later) with [Rust](https://rustup.rs) and the Xcode command line tools
 (`xcode-select --install`), `cargo run --release -p app` starts the application and
-`tools/package_macos.sh` builds `target/macos/MotorSim.app` and a zip of it, for Apple silicon and Intel
+`tools/package_macos.sh` builds `target/macos/PistonForge.app` and a zip of it, for Apple silicon and Intel
 (2013 processors and later).
 
-Without a Mac: on GitHub, Actions › macOS › Run workflow. The zip is in the artifacts of the run; pushing
-a `v*` tag builds it too. The application is not notarized by Apple: at the first start, macOS refuses to
+Without a Mac: on GitHub, Actions › macOS › Run workflow. The zip is in the artifacts of the run. Pushing
+a `v*` tag publishes a release with the Windows, Linux and macOS archives. The application is not notarized by Apple: at the first start, macOS refuses to
 open it; allow it in System Settings › Privacy & Security › Open Anyway.
 
 ## Real-time ray tracing (NVIDIA RTX)
@@ -41,7 +46,7 @@ Windows, a GeForce RTX card and NVIDIA driver 620 or newer; there is nothing to 
 at build time. With an older driver, a copy of `nvngx_dlssd.dll` that you obtained from NVIDIA under its own
 licence can be put next to the executable; do not redistribute it with this program.
 
-Settings › 3D view › Diagnostics says whether it is available, and otherwise why. `MOTORSIM_NO_DLSS=1` leaves
+Settings › 3D view › Diagnostics says whether it is available, and otherwise why. `PISTONFORGE_NO_DLSS=1` leaves
 it out.
 
 The interface is in French, English, German, Spanish, Italian, Portuguese, Romanian, Dutch or Polish

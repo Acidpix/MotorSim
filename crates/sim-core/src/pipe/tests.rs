@@ -460,7 +460,7 @@ fn regression_scenario() -> Vec<[f64; 3]> {
 #[test]
 fn regression_matches_recorded_values() {
     let got = regression_scenario();
-    if std::env::var("MOTORSIM_DUMP_REGRESSION").is_ok() {
+    if std::env::var("PISTONFORGE_DUMP_REGRESSION").is_ok() {
         for c in &got {
             println!("    [{:e}, {:e}, {:e}],", c[0], c[1], c[2]);
         }

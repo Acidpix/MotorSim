@@ -372,7 +372,7 @@ mod tests {
 
     #[test]
     fn drawings_are_kept_until_the_preset_changes() {
-        let dir = std::env::temp_dir().join(format!("motorsim_iso_test_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pistonforge_iso_test_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (preset, cache) = (dir.join("engine.toml"), dir.join("cache"));
         std::fs::copy(crate::host::presets_dir().join("single_cylinder_2t_125_gp.toml"), &preset).unwrap();
