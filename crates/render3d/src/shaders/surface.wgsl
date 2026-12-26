@@ -1,0 +1,195 @@
+// Surface finishes: grain, machining marks, honing scratches, computed from the place on the part
+// (no image, no texture coordinates), shared by the raster view and the path tracer. The sizes are
+// those of the real finishes where a screen can show them; marks finer than that (honing, turning)
+// are drawn coarser. Everything here is for the eye only **[S]**: nothing feeds the simulation.
+//
+// `q`: place in the part's frame, m. Each layer fades away once it is smaller than a pixel.
+
+struct Detail {
+    // factor on the albedo or F0
+    tint: vec3<f32>,
+    // added to the perceptual roughness
+    rough: f32,
+    // slope of the relief, in the part's frame
+    grad: vec3<f32>,
+};
+
+fn hash3(p: vec3<i32>) -> f32 {
+    var h = bitcast<u32>(p.x) * 0x8da6b343u ^ bitcast<u32>(p.y) * 0xd8163841u ^ bitcast<u32>(p.z) * 0xcb1ab31fu;
+    h = (h ^ (h >> 16u)) * 0x7feb352du;
+    h = (h ^ (h >> 15u)) * 0x846ca68bu;
+    return f32(h >> 8u) * (1.0 / 8388608.0) - 1.0;
+}
+
+// Value noise in -1..1 (w) and its gradient (xyz), per cell of size 1.
+fn noise(x: vec3<f32>) -> vec4<f32> {
+    let i = vec3<i32>(floor(x));
+    let f = fract(x);
+    let u = f * f * (3.0 - 2.0 * f);
+    let du = 6.0 * f * (1.0 - f);
+    let a = hash3(i);
+    let b = hash3(i + vec3<i32>(1, 0, 0));
+    let c = hash3(i + vec3<i32>(0, 1, 0));
+    let d = hash3(i + vec3<i32>(1, 1, 0));
+    let e = hash3(i + vec3<i32>(0, 0, 1));
+    let g = hash3(i + vec3<i32>(1, 0, 1));
+    let h = hash3(i + vec3<i32>(0, 1, 1));
+    let k = hash3(i + vec3<i32>(1, 1, 1));
+    let k1 = b - a;
+    let k2 = c - a;
+    let k3 = e - a;
+    let k4 = a - b - c + d;
+    let k5 = a - c - e + h;
+    let k6 = a - b - e + g;
+    let k7 = -a + b + c - d + e - g - h + k;
+    let v = a + k1 * u.x + k2 * u.y + k3 * u.z + k4 * u.x * u.y + k5 * u.y * u.z + k6 * u.z * u.x + k7 * u.x * u.y * u.z;
+    let grad = du * vec3<f32>(
+        k1 + k4 * u.y + k6 * u.z + k7 * u.y * u.z,
+        k2 + k5 * u.z + k4 * u.x + k7 * u.z * u.x,
+        k3 + k6 * u.x + k5 * u.y + k7 * u.x * u.y);
+    return vec4<f32>(grad, v);
+}
+
+// Share of a detail of size `size` left in a pixel of size `px`.
+fn seen(size: f32, px: f32) -> f32 {
+    return 1.0 - smoothstep(0.25, 0.9, px / size);
+}
+
+// Noise of cells of `size`, faded with the distance.
+fn grain(q: vec3<f32>, size: f32, px: f32) -> vec4<f32> {
+    let s = seen(size, px);
+    if (s <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    return s * noise(q / size + vec3<f32>(17.3, 5.1, 9.7));
+}
+
+// One family of honing scratches, winding around the bore (axis z); `way`: ±1.
+fn hone(q: vec3<f32>, pitch: f32, way: f32, px: f32, d: ptr<function, Detail>) {
+    // 50° between the two families (usual crosshatch: 40 to 60°).
+    let ca = 0.906;
+    let sa = 0.423;
+    let s = seen(pitch, px);
+    let rad = length(q.xy);
+    if (s <= 0.0 || rad < 1e-4) {
+        return;
+    }
+    // A whole number of scratches around, so that they meet where the angle wraps.
+    let n = max(round(TAU * rad * sa / pitch), 1.0);
+    let phase = atan2(q.y, q.x) / TAU * n + way * q.z * ca / pitch;
+    let cell = floor(phase);
+    let line = i32(cell - n * floor(cell / n));
+    let depth = max(hash3(vec3<i32>(line, i32(way * 3.0), i32(n))), 0.0);
+    // Broken along their length.
+    let along = 0.6 + 0.4 * noise(vec3<f32>(q.z / (6.0 * pitch), f32(line) * 7.31, way)).w;
+    let x = (fract(phase) - 0.5) / 0.22;
+    let g = max(1.0 - x * x, 0.0) * depth * along * s;
+    (*d).tint *= 1.0 - 0.35 * g;
+    (*d).rough += 0.22 * g;
+    let dphase = vec3<f32>(-q.y * n / (TAU * rad * rad), q.x * n / (TAU * rad * rad), way * ca / pitch);
+    if (abs(x) < 1.0) {
+        (*d).grad += normalize(dphase) * (0.5 * x * depth * along * s);
+    }
+}
+
+// Kinds: `scene::finish`.
+fn surface_detail(kind: u32, q: vec3<f32>, px: f32, k: f32) -> Detail {
+    var d = Detail(vec3<f32>(1.0), 0.0, vec3<f32>(0.0));
+    switch kind {
+        case 1u: {
+            // Sand-cast aluminium: sand grain and dull patches.
+            let a = grain(q, 0.0016, px);
+            let b = grain(q, 0.0006, px);
+            let m = grain(q, 0.011, px);
+            d.grad = 0.12 * a.xyz + 0.08 * b.xyz;
+            d.tint *= 1.0 + 0.07 * m.w + 0.05 * a.w;
+            d.rough = 0.08 * m.w + 0.06 * b.w;
+        }
+        case 2u: {
+            // Cast iron: coarser, mottled.
+            let a = grain(q, 0.0022, px);
+            let b = grain(q, 0.0008, px);
+            let m = grain(q, 0.014, px);
+            d.grad = 0.15 * a.xyz + 0.09 * b.xyz;
+            d.tint *= 1.0 + 0.16 * m.w + 0.09 * a.w;
+            d.rough = 0.09 * m.w + 0.05 * b.w;
+        }
+        case 3u: {
+            // Turned or milled: fine concentric grooves about the z axis of the part.
+            let rad = length(q.xy);
+            let pitch = 0.0011;
+            let s = seen(pitch, px);
+            let phase = TAU * (rad + q.z) / pitch + 2.0 * noise(vec3<f32>((rad + q.z) / 0.004, 0.0, 0.0)).w;
+            let radial = select(vec2<f32>(0.0), q.xy / rad, rad > 1e-5);
+            d.grad = 0.09 * s * cos(phase) * vec3<f32>(radial, 1.0);
+            d.rough = 0.05 * s * sin(phase) + 0.04 * grain(q, 0.009, px).w;
+            d.tint *= 1.0 + 0.03 * s * sin(phase);
+        }
+        case 4u: {
+            // Honed liner: two families of crossed scratches over smooth plateaus.
+            d.rough = -0.08 + 0.04 * grain(q, 0.008, px).w;
+            hone(q, 0.0032, 1.0, px, &d);
+            hone(q, 0.0032, -1.0, px, &d);
+            hone(q, 0.0014, 1.0, px, &d);
+            hone(q, 0.0014, -1.0, px, &d);
+        }
+        case 5u: {
+            // Moulded plastic: the spark-eroded grain of the mould.
+            let a = grain(q, 0.0011, px);
+            let b = grain(q, 0.0005, px);
+            d.grad = 0.13 * a.xyz + 0.08 * b.xyz;
+            d.rough = 0.07 * a.w;
+            d.tint *= 1.0 + 0.08 * a.w;
+        }
+        case 6u: {
+            // Rubber and silicone.
+            let a = grain(q, 0.001, px);
+            d.grad = 0.09 * a.xyz;
+            d.rough = 0.08 * grain(q, 0.007, px).w + 0.04 * a.w;
+        }
+        case 7u: {
+            // Wrinkle paint: a network of creases.
+            let a = grain(q, 0.0028, px);
+            let b = grain(q, 0.0012, px);
+            d.grad = -0.15 * sign(a.w) * a.xyz - 0.06 * sign(b.w) * b.xyz;
+            d.rough = 0.06 * b.w;
+            d.tint *= 1.0 - 0.1 * abs(a.w);
+        }
+        case 8u: {
+            // Forged and shot-peened: shallow dimples.
+            let a = grain(q, 0.0018, px);
+            let m = grain(q, 0.012, px);
+            d.grad = 0.07 * a.xyz;
+            d.rough = 0.08 * m.w + 0.05 * a.w;
+            d.tint *= 1.0 + 0.06 * m.w;
+        }
+        case 9u: {
+            // Drawn and formed tube: handling stains, uneven oxide, faint grain.
+            let m = grain(q, 0.028, px);
+            let n = grain(q, 0.008, px);
+            let a = grain(q, 0.0012, px);
+            d.grad = 0.025 * a.xyz;
+            d.rough = 0.1 * m.w + 0.05 * n.w;
+            d.tint *= vec3<f32>(1.0) + (0.07 * m.w + 0.04 * n.w) * vec3<f32>(0.8, 1.0, 1.3);
+        }
+        case 10u: {
+            // Zinc plating: spangles.
+            let a = grain(q, 0.0035, px);
+            let b = grain(q, 0.0015, px);
+            d.tint *= 1.0 + 0.11 * a.w + 0.07 * b.w;
+            d.rough = 0.1 * a.w;
+            d.grad = 0.03 * b.xyz;
+        }
+        case 11u: {
+            // Filter paper: fibres.
+            let a = grain(q, 0.0009, px);
+            d.grad = 0.22 * a.xyz;
+            d.tint *= 1.0 + 0.14 * a.w;
+        }
+        default: {}
+    }
+    d.tint = vec3<f32>(1.0) + k * (d.tint - vec3<f32>(1.0));
+    d.rough *= k;
+    d.grad *= k;
+    return d;
+}

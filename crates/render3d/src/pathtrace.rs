@@ -142,6 +142,9 @@ fn pt_instance(i: &Instance, root: u32, cell_offset: u32, tint: [f32; 3]) -> Opt
         }
         f |= F_PASS;
     }
+    if f & F_GLASS == 0 {
+        f |= m.flags & flags::FINISH;
+    }
     let inv = i.transform.inverse();
     let c = inv.to_cols_array_2d();
     let row = |k: usize| [c[0][k], c[1][k], c[2][k], c[3][k]];
@@ -246,7 +249,7 @@ impl PathTracer {
     pub fn with_backend(gpu: &Gpu, hardware: bool) -> PathTracer {
         let hw = hardware && gpu.ray_query;
         let d = &gpu.device;
-        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("pathtrace"), source: wgpu::ShaderSource::Wgsl(if hw { concat!("enable wgpu_ray_query;\n", include_str!("shaders/gas.wgsl"), include_str!("shaders/backdrop.wgsl"), include_str!("shaders/pathtrace.wgsl"), include_str!("shaders/trace_hw.wgsl")) } else { concat!(include_str!("shaders/gas.wgsl"), include_str!("shaders/backdrop.wgsl"), include_str!("shaders/pathtrace.wgsl"), include_str!("shaders/trace_sw.wgsl")) }.into()) });
+        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("pathtrace"), source: wgpu::ShaderSource::Wgsl(if hw { concat!("enable wgpu_ray_query;\n", include_str!("shaders/gas.wgsl"), include_str!("shaders/surface.wgsl"), include_str!("shaders/backdrop.wgsl"), include_str!("shaders/pathtrace.wgsl"), include_str!("shaders/trace_hw.wgsl")) } else { concat!(include_str!("shaders/gas.wgsl"), include_str!("shaders/surface.wgsl"), include_str!("shaders/backdrop.wgsl"), include_str!("shaders/pathtrace.wgsl"), include_str!("shaders/trace_sw.wgsl")) }.into()) });
         let storage = |binding: u32, read_only: bool| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -547,7 +550,7 @@ impl PathTracer {
     /// Pipeline of the real-time entry and the layout of its second group (hardware rays only).
     pub(crate) fn realtime_pipeline(&self, gpu: &Gpu) -> (wgpu::ComputePipeline, wgpu::BindGroupLayout) {
         let d = &gpu.device;
-        let src = concat!("enable wgpu_ray_query;\n", include_str!("shaders/gas.wgsl"), include_str!("shaders/backdrop.wgsl"), include_str!("shaders/pathtrace.wgsl"), include_str!("shaders/trace_hw.wgsl"), include_str!("shaders/realtime.wgsl"));
+        let src = concat!("enable wgpu_ray_query;\n", include_str!("shaders/gas.wgsl"), include_str!("shaders/surface.wgsl"), include_str!("shaders/backdrop.wgsl"), include_str!("shaders/pathtrace.wgsl"), include_str!("shaders/trace_hw.wgsl"), include_str!("shaders/realtime.wgsl"));
         let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("realtime"), source: wgpu::ShaderSource::Wgsl(src.into()) });
         let buffer = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None }, count: None };
         let mut entries = vec![buffer(0, wgpu::BufferBindingType::Uniform), buffer(1, wgpu::BufferBindingType::Storage { read_only: true })];

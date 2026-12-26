@@ -2453,6 +2453,12 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
   indice et teinte du verre ; hachures ; opacité des couleurs de données dans les conduits transparents et les
   cylindres (en rayons tracés, film traversé au hasard à cette proportion). Les cousines d'une matière suivent en
   proportion ; les valeurs par défaut redonnent les matériaux de référence.
+- **États de surface** (`surface.wgsl`) : textures calculées dans le shader à partir de la position sur la pièce, sans
+  image ni UV, en vue rapide comme en rayons tracés : grain de fonderie (alu, fonte), tournage (pistons, volant),
+  rodage croisé à 50° dans les chemises, grain des plastiques et caoutchoucs, peinture givrée, grenaillage, taches
+  des tubes, zinc, papier du filtre. Le fini est porté par `Material::flags` (`scene::finish`). Chaque détail
+  s'efface sous la taille d'un pixel. Tailles et contrastes à l'œil [S], rayures plus grosses que les vraies ;
+  réglage d'intensité, absent en vue « données ».
 
 ### 34.14 F5 — culasse refaite, arêtes vives (réalisé)
 

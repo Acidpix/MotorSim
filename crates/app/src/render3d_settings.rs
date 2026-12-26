@@ -432,6 +432,9 @@ impl App {
                     }
                 });
             }
+            setting(ui, ic::GRAINS, t!("Surface finish"), &mut p.surfaces.grain, &def.surfaces.grain, |ui, v| {
+                ui.add(egui::Slider::new(v, 0.0..=2.0).prefix("× ")).on_hover_text(t!("Grain, honing scratches and machining marks (real look)"));
+            });
             let (g, d) = (&mut p.surfaces.glass, &def.surfaces.glass);
             setting(ui, ic::DROP_HALF, t!("Glass opacity"), &mut g.opacity, &d.opacity, |ui, v| {
                 ui.add(egui::Slider::new(v, 0.0..=0.8)).on_hover_text(t!("Transparent ducts and X-ray housings, fast view"));

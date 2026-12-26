@@ -82,6 +82,8 @@ pub struct Surfaces {
     pub hatch: f32,
     /// Spacing of the hatching (1 normal).
     pub hatch_size: f32,
+    /// Strength of the grain, scratches and machining marks (0 smooth, 1 normal).
+    pub grain: f32,
 }
 
 /// Aluminium ducts.
@@ -104,6 +106,7 @@ impl Default for Surfaces {
             glass: Glass::default(),
             hatch: 0.55,
             hatch_size: 1.0,
+            grain: 1.0,
         }
     }
 }

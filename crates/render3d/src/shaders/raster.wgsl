@@ -63,6 +63,11 @@ struct VOut {
     @location(6) @interpolate(flat) clip_b: vec4<f32>,
     @location(7) @interpolate(flat) clip_c: vec4<f32>,
     @location(8) coord: f32,
+    // place in the part's frame, m, and the axes of that frame in the world
+    @location(9) local: vec3<f32>,
+    @location(10) @interpolate(flat) ax: vec3<f32>,
+    @location(11) @interpolate(flat) ay: vec3<f32>,
+    @location(12) @interpolate(flat) az: vec3<f32>,
 };
 
 @vertex
@@ -81,6 +86,11 @@ fn vs_main(v: VIn) -> VOut {
     o.clip_b = v.clip_b;
     o.clip_c = v.clip_c;
     o.coord = v.coord;
+    let size = max(vec3<f32>(length(v.m0.xyz), length(v.m1.xyz), length(v.m2.xyz)), vec3<f32>(1e-9));
+    o.local = v.pos * size;
+    o.ax = v.m0.xyz / size.x;
+    o.ay = v.m1.xyz / size.y;
+    o.az = v.m2.xyz / size.z;
     return o;
 }
 
@@ -128,6 +138,9 @@ fn env_brdf(rough: f32, nv: f32) -> vec2<f32> {
 @fragment
 fn fs_main(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let flags = u32(i.mat.z + 0.5);
+    // Size of the pixel on the surface (before any discard).
+    // One sample per pixel here: finer details would sparkle.
+    let px = length(fwidth(i.world));
     if (i.clip_c.y > 0.5) {
         let rel = i.world - i.clip_a.xyz;
         let z = dot(rel, i.clip_b.xyz);
@@ -174,6 +187,16 @@ fn fs_main(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32
             n = -n;
         }
     }
+    let finish = (flags >> 8u) & 15u;
+    // Neither clear parts nor cut faces.
+    if (finish != 0u && GAS.d.w > 0.0 && (flags & 4u) == 0u && (front || !cut)) {
+        let d = surface_detail(finish, i.local, px, GAS.d.w);
+        base = clamp(base * d.tint, vec3<f32>(0.0), vec3<f32>(1.0));
+        rough = clamp(rough + d.rough, 0.04, 1.0);
+        var bump = i.ax * d.grad.x + i.ay * d.grad.y + i.az * d.grad.z;
+        bump -= n * dot(n, bump);
+        n = normalize(n - bump);
+    }
     let nv = max(dot(n, v), 1e-4);
     let f0 = mix(vec3<f32>(0.04), base, metallic);
     let r = reflect(-v, n);
@@ -187,10 +210,10 @@ fn fs_main(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32
     if ((flags & 8u) != 0u && front) {
         // Inside of a duct, through its gas. Axis of the tube: the direction along the surface in
         // which the cell coordinate grows.
-        let px = dpdx(i.world);
-        let py = dpdy(i.world);
-        let gn = cross(px, py);
-        let grad = cross(py, gn) * dpdx(i.coord) + cross(gn, px) * dpdy(i.coord);
+        let dx = dpdx(i.world);
+        let dy = dpdy(i.world);
+        let gn = cross(dx, dy);
+        let grad = cross(dy, gn) * dpdx(i.coord) + cross(gn, dx) * dpdy(i.coord);
         let ax = select(vec3<f32>(0.0), normalize(grad), dot(grad, grad) > 1e-20);
         let r = mix(i.clip_a.x, i.clip_a.y, clamp(i.coord / max(i.clip_a.z, 1.0), 0.0, 1.0));
         var reach = length(g.camera.xyz - i.world);

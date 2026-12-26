@@ -201,7 +201,7 @@ impl RasterRenderer {
     /// Builds the pipelines.
     pub fn new(gpu: &Gpu) -> RasterRenderer {
         let d = &gpu.device;
-        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("raster"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shaders/gas.wgsl"), include_str!("shaders/backdrop.wgsl"), include_str!("shaders/raster.wgsl")).into()) });
+        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("raster"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shaders/gas.wgsl"), include_str!("shaders/surface.wgsl"), include_str!("shaders/backdrop.wgsl"), include_str!("shaders/raster.wgsl")).into()) });
         let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("raster globals"),
             entries: &[

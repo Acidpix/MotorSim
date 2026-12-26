@@ -238,7 +238,7 @@ fn particles_follow_the_simulated_flow() {
     let snap = crate::scene::tests::snapshot(&g, 30.0);
     let frame = scene.frame(&snap, &SceneOptions { look: crate::scene::Look::Real, ..SceneOptions::default() }, &Grey);
     let mut gas: GasFrame = frame.gas;
-    gas.set_options(&GasOptions::default(), true, 100.0, 0.0, false, [0.0, 1.0]);
+    gas.set_options(&GasOptions::default(), true, 100.0, 0.0, false, [0.0, 1.0, 0.0]);
     let o = ParticleOptions { count: 4096, turbulence: 0.0, life: 1e6, ..Default::default() };
     let mut flow = FlowFrame::new(&g, &snap);
     let mut go = |time: f64, u: f32| {

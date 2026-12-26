@@ -37,6 +37,34 @@ pub mod flags {
     pub const LIQUID: u32 = 16;
     /// Coloured film: opaque to its `alpha` only.
     pub const FILM: u32 = 32;
+    /// Bits of the surface finish ([`super::finish`]).
+    pub const FINISH: u32 = 0xf00;
+}
+
+/// Surface finishes drawn by `surface.wgsl`, held in [`flags::FINISH`].
+pub mod finish {
+    /// Sand-cast aluminium.
+    pub const CAST: u32 = 1 << 8;
+    /// Cast iron.
+    pub const IRON: u32 = 2 << 8;
+    /// Turned or milled, about the z axis of the part.
+    pub const TURNED: u32 = 3 << 8;
+    /// Honed cylinder, about the z axis of the part.
+    pub const HONED: u32 = 4 << 8;
+    /// Moulded plastic.
+    pub const PLASTIC: u32 = 5 << 8;
+    /// Rubber.
+    pub const RUBBER: u32 = 6 << 8;
+    /// Wrinkle paint.
+    pub const WRINKLE: u32 = 7 << 8;
+    /// Forged, shot-peened.
+    pub const PEENED: u32 = 8 << 8;
+    /// Drawn or formed tube.
+    pub const DRAWN: u32 = 9 << 8;
+    /// Zinc plating.
+    pub const ZINC: u32 = 10 << 8;
+    /// Filter paper.
+    pub const PAPER: u32 = 11 << 8;
 }
 
 /// Surface description shared by the raster view and the path tracer (metallic-roughness model;
@@ -68,6 +96,11 @@ impl Material {
     pub const fn dielectric(a: [f32; 3], r: f32) -> Self {
         Material { base: a, alpha: 1.0, metallic: 0.0, roughness: r, emission: [0.0; 3], ior: 0.0, flags: 0 }
     }
+    /// The same with the surface finish `f` of [`finish`].
+    pub const fn finished(mut self, f: u32) -> Self {
+        self.flags = self.flags & !flags::FINISH | f;
+        self
+    }
     fn glowing(mut self, t_k: f64, emissivity: f64, on: bool) -> Self {
         if on {
             self.emission = emission_rgb(t_k, emissivity);
@@ -80,11 +113,11 @@ impl Material {
 /// physics and math of shading", SIGGRAPH 2013 course, table of F0 in linear RGB); dielectric
 /// albedos and roughnesses are typical surface states **[S]**.
 pub mod materials {
-    use super::Material;
+    use super::{Material, finish};
     /// Cast aluminium alloy (block, head, piston): aluminium F0 (0.913, 0.922, 0.924), as-cast roughness.
-    pub const CAST_ALUMINIUM: Material = Material::metal([0.913, 0.922, 0.924], 0.55);
+    pub const CAST_ALUMINIUM: Material = Material::metal([0.913, 0.922, 0.924], 0.55).finished(finish::CAST);
     /// Machined aluminium (piston).
-    pub const ALUMINIUM: Material = Material::metal([0.913, 0.922, 0.924], 0.32);
+    pub const ALUMINIUM: Material = Material::metal([0.913, 0.922, 0.924], 0.32).finished(finish::TURNED);
     /// Forged / machined steel (crankshaft, rods, valves): iron F0 (0.562, 0.565, 0.578).
     pub const STEEL: Material = Material::metal([0.562, 0.565, 0.578], 0.28);
     /// Ground steel (journals, pins).
@@ -92,13 +125,13 @@ pub mod materials {
     /// Oxidised exhaust steel.
     pub const EXHAUST_STEEL: Material = Material::metal([0.30, 0.26, 0.23], 0.55);
     /// Black paint / plastic (sump, intake parts).
-    pub const BLACK: Material = Material::dielectric([0.03, 0.03, 0.035], 0.55);
+    pub const BLACK: Material = Material::dielectric([0.03, 0.03, 0.035], 0.55).finished(finish::PLASTIC);
     /// Shot-peened forging (rods).
-    pub const FORGED: Material = Material::metal([0.50, 0.50, 0.51], 0.42);
+    pub const FORGED: Material = Material::metal([0.50, 0.50, 0.51], 0.42).finished(finish::PEENED);
     /// Zinc-plated fasteners.
-    pub const ZINC: Material = Material::metal([0.66, 0.66, 0.64], 0.26);
+    pub const ZINC: Material = Material::metal([0.66, 0.66, 0.64], 0.26).finished(finish::ZINC);
     /// Wrinkle-finish red paint (camshaft covers).
-    pub const COVER: Material = Material::dielectric([0.33, 0.012, 0.010], 0.48);
+    pub const COVER: Material = Material::dielectric([0.33, 0.012, 0.010], 0.48).finished(finish::WRINKLE);
     /// Alumina insulator of the spark plug.
     pub const CERAMIC: Material = Material::dielectric([0.80, 0.80, 0.78], 0.25);
     /// Sintered steel of the valve seats.
@@ -107,13 +140,13 @@ pub mod materials {
     pub const BRONZE: Material = Material::metal([0.80, 0.58, 0.36], 0.32);
     /// Chrome-silicon spring wire, shot-peened and oiled: darker and more satin than machined steel
     /// **[S]**.
-    pub const SPRING_WIRE: Material = Material::metal([0.33, 0.34, 0.37], 0.36);
+    pub const SPRING_WIRE: Material = Material::metal([0.33, 0.34, 0.37], 0.36).finished(finish::PEENED);
     /// Fluorocarbon rubber of the valve stem seals **[S]**.
-    pub const SEAL: Material = Material::dielectric([0.030, 0.060, 0.045], 0.45);
+    pub const SEAL: Material = Material::dielectric([0.030, 0.060, 0.045], 0.45).finished(finish::RUBBER);
     /// Engine oil in the sump.
     pub const OIL: Material = Material::dielectric([0.30, 0.13, 0.015], 0.04);
     /// Cast iron (flywheel).
-    pub const CAST_IRON: Material = Material::metal([0.45, 0.45, 0.46], 0.5);
+    pub const CAST_IRON: Material = Material::metal([0.45, 0.45, 0.46], 0.5).finished(finish::IRON);
 }
 
 /// Keeps only the part of a surface inside a cylinder (flames inside the bore).
@@ -1146,7 +1179,7 @@ impl EngineScene {
             if c == 0 {
                 psi0 = psi;
             }
-            push(ids.throw, Mat4::from_translation(Vec3::new(cyl.axial as f32, 0.0, 0.0)) * Mat4::from_rotation_x(psi), mt.steel);
+            push(ids.throw, Mat4::from_translation(Vec3::new(cyl.axial as f32, 0.0, 0.0)) * Mat4::from_rotation_x(psi), mt.steel.finished(finish::PEENED));
 
             // Exact slider-crank in the cylinder frame (the simulation's kinematics, §4.1).
             let crankpin = Vec3::new(d.r * phi.sin(), 0.0, d.r * phi.cos());
@@ -1166,7 +1199,7 @@ impl EngineScene {
             // Liner.
             let bore_axis = frame * Mat4::from_translation(Vec3::new(d.e, 0.0, d.deck));
             if housings {
-                push(ids.bore, bore_axis, ghost(wall_mat(Material::metal([0.45, 0.45, 0.46], 0.35), liner_t, WallMaterial::CastIron.emissivity())));
+                push(ids.bore, bore_axis, ghost(wall_mat(Material::metal([0.45, 0.45, 0.46], 0.35).finished(finish::HONED), liner_t, WallMaterial::CastIron.emissivity())));
             }
 
             // Valves with their seats and guides, springs.
@@ -1227,7 +1260,7 @@ impl EngineScene {
         }
 
         let ax0 = self.crank_x[0];
-        push(ids.flywheel, Mat4::from_translation(Vec3::new(ax0 - 0.0015, 0.0, 0.0)) * Mat4::from_rotation_x(psi0) * Mat4::from_rotation_y(-FRAC_PI_2), mt.cast_iron);
+        push(ids.flywheel, Mat4::from_translation(Vec3::new(ax0 - 0.0015, 0.0, 0.0)) * Mat4::from_rotation_x(psi0) * Mat4::from_rotation_y(-FRAC_PI_2), mt.cast_iron.finished(finish::TURNED));
         let front = self.crank_x[1] + ep::front_depth(d);
         // Ends of the crankshaft, beyond the first and last throws.
         let throws = self.geometry.cylinders.iter().fold((f32::MAX, f32::MIN), |(l, h), c| (l.min(c.axial as f32), h.max(c.axial as f32)));
@@ -1236,7 +1269,7 @@ impl EngineScene {
             push(ids.cylinder_lo, Mat4::from_rotation_x(psi0) * segment(Vec3::X * (throws.1 + 0.98 * web), Vec3::X * (front + 0.1 * b), 0.23 * b.min(d.rj / 0.24)), mt.steel);
             push(ids.cylinder_lo, segment(Vec3::X * (ax0 - 0.0015), Vec3::X * (throws.0 - 0.98 * web), 0.99 * d.rj), mt.steel);
         }
-        push(ids.pulley, Mat4::from_translation(Vec3::X * (front + 0.05 * b)) * Mat4::from_rotation_x(psi0) * Mat4::from_rotation_y(FRAC_PI_2), Material::dielectric([0.025, 0.025, 0.027], 0.35));
+        push(ids.pulley, Mat4::from_translation(Vec3::X * (front + 0.05 * b)) * Mat4::from_rotation_x(psi0) * Mat4::from_rotation_y(FRAC_PI_2), Material::dielectric([0.025, 0.025, 0.027], 0.35).finished(finish::PLASTIC));
 
         // Families of moving parts: hidden, or cut with the rest on demand (they keep whole by
         // default: they are what a section is for).
@@ -1433,7 +1466,7 @@ impl EngineScene {
             }
         }
         // Turbulence turns over with the crankshaft, so it freezes with the simulation.
-        gases.set_options(&opt.medium, !data, opt.reference_luminance, (snap.theta.rem_euclid(1000.0 * std::f64::consts::TAU) / std::f64::consts::TAU) as f32 * 4.0, is_cut && opt.cut.housings && opt.medium.cut, [if opt.cut.hatch { su.hatch.clamp(0.0, 1.0) } else { 0.0 }, su.hatch_size.max(0.1)]);
+        gases.set_options(&opt.medium, !data, opt.reference_luminance, (snap.theta.rem_euclid(1000.0 * std::f64::consts::TAU) / std::f64::consts::TAU) as f32 * 4.0, is_cut && opt.cut.housings && opt.medium.cut, [if opt.cut.hatch { su.hatch.clamp(0.0, 1.0) } else { 0.0 }, su.hatch_size.max(0.1), if data { 0.0 } else { su.grain.clamp(0.0, 3.0) }]);
         out.extend(transparent);
 
         let plane = is_cut.then(|| self.section_plane(opt, snap.focus));
@@ -1475,19 +1508,21 @@ pub fn bank_frame(tau: f32, axial: f32) -> Mat4 {
 /// Clean surface of a finish. Metals: measured F0 (see [`materials`]); the rest is typical **[S]**.
 fn finish_material(f: Finish, su: &Surfaces, mt: &Palette3) -> Material {
     use materials::*;
-    match f {
-        Finish::Wall(WallMaterial::CastIron) | Finish::CastIron => su.iron.apply(Material::metal([0.34, 0.32, 0.31], 0.58), CAST_IRON),
-        Finish::Wall(WallMaterial::AluminiumAlloy) => su.intake.apply(INTAKE, INTAKE),
-        Finish::Wall(WallMaterial::CarbonSteel) => su.exhaust.apply(Material::metal([0.50, 0.50, 0.51], 0.36), EXHAUST),
-        Finish::Wall(WallMaterial::StainlessSteel) => su.exhaust.apply(EXHAUST, EXHAUST),
-        Finish::Plastic => su.plastic.apply(Material::dielectric([0.022, 0.022, 0.024], 0.42), BLACK),
-        Finish::Rubber => Material::dielectric([0.012, 0.020, 0.055], 0.38),
-        Finish::CastAluminium => mt.cast_aluminium,
-        Finish::Machined => mt.aluminium,
-        Finish::Bolt => mt.zinc,
-        Finish::Weld => su.exhaust.apply(Material::metal([0.46, 0.45, 0.44], 0.32), EXHAUST),
-        Finish::Paper => Material::dielectric([0.42, 0.10, 0.06], 0.85),
-    }
+    let (m, grain) = match f {
+        Finish::Wall(WallMaterial::CastIron) | Finish::CastIron => (su.iron.apply(Material::metal([0.34, 0.32, 0.31], 0.58), CAST_IRON), finish::IRON),
+        Finish::Wall(WallMaterial::AluminiumAlloy) => (su.intake.apply(INTAKE, INTAKE), finish::DRAWN),
+        Finish::Wall(WallMaterial::CarbonSteel) => (su.exhaust.apply(Material::metal([0.50, 0.50, 0.51], 0.36), EXHAUST), finish::DRAWN),
+        Finish::Wall(WallMaterial::StainlessSteel) => (su.exhaust.apply(EXHAUST, EXHAUST), finish::DRAWN),
+        Finish::Plastic => (su.plastic.apply(Material::dielectric([0.022, 0.022, 0.024], 0.42), BLACK), finish::PLASTIC),
+        Finish::Rubber => (Material::dielectric([0.012, 0.020, 0.055], 0.38), finish::RUBBER),
+        Finish::CastAluminium => (mt.cast_aluminium, finish::CAST),
+        // The duct meshes are in world coordinates: no turning marks about an axis of theirs.
+        Finish::Machined => (mt.aluminium, finish::DRAWN),
+        Finish::Bolt => (mt.zinc, finish::ZINC),
+        Finish::Weld => (su.exhaust.apply(Material::metal([0.46, 0.45, 0.44], 0.32), EXHAUST), finish::IRON),
+        Finish::Paper => (Material::dielectric([0.42, 0.10, 0.06], 0.85), finish::PAPER),
+    };
+    m.finished(grain)
 }
 
 /// Reflectance of steel with the oxide film of its temperature: the tempering colours (straw at

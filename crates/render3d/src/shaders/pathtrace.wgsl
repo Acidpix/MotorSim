@@ -22,6 +22,7 @@ const F_PASS: u32 = 8u;
 const F_GAS: u32 = 16u;
 const F_FILM: u32 = 32u;
 const F_LIQUID: u32 = 64u;
+// Bits 8 to 11: surface finish (`surface.wgsl`).
 
 struct Node {
     bmin: vec3<f32>,
@@ -416,6 +417,22 @@ fn path(ro0: vec3<f32>, rd0: vec3<f32>, ndc: vec2<f32>, slice: u32) -> vec3<f32>
         }
         if (!h.cap) {
             radiance += thr * emission;
+        }
+        let finish = (I.flags >> 8u) & 15u;
+        if (!h.cap && finish != 0u && GAS.d.w > 0.0) {
+            // Place in the part's frame, in metres (the rows are those of the inverse transform).
+            let size = 1.0 / max(vec3<f32>(length(I.w0.xyz), length(I.w1.xyz), length(I.w2.xyz)), vec3<f32>(1e-9));
+            let q = (p0 * w0 + geo[2u * tv.y].xyz * h.u + geo[2u * tv.z].xyz * h.v) * size;
+            let px = length(p - P.cam_pos.xyz) * 2.0 * P.lens.z / f32(P.info.y);
+            let d = surface_detail(finish, q, px, GAS.d.w);
+            s.base = clamp(s.base * d.tint, vec3<f32>(0.0), vec3<f32>(1.0));
+            s.rough = clamp(s.rough + d.rough, 0.04, 1.0);
+            var bump = I.w0.xyz * (size.x * d.grad.x) + I.w1.xyz * (size.y * d.grad.y) + I.w2.xyz * (size.z * d.grad.z);
+            bump -= ns * dot(ns, bump);
+            ns = normalize(ns - bump);
+            if (dot(ns, -rd) < 0.0) {
+                ns = ng;
+            }
         }
         if (guide_on && direct && !guide.found && (I.flags & F_GLASS) == 0u) {
             guide.found = true;
