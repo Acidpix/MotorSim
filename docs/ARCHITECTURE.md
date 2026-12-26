@@ -1911,7 +1911,7 @@ Non représentés : raies de la turbine, bruit de « scie » au-delà de Mach 1 
 
 ### 33.1 Structure
 
-- **Espaces de travail** (barre supérieure) : Accueil, Configuration, Simulation, Analyse, Son, Cinéma, Bibliothèque, Paramètres.
+- **Espaces de travail** (barre supérieure) : Accueil, Configuration, Simulation, Analyse, Son, Rendu, Bibliothèque, Paramètres.
   Chacun est une disposition `egui_dock` (0.17, compatible egui 0.32) de **panneaux ancrables** :
   redimensionnables, empilables en onglets, déplaçables, fermables ; le bouton « + » d'un groupe ajoute
   n'importe quel panneau. La disposition de chaque espace est sauvegardée à la fermeture (ou par le menu)
@@ -2178,7 +2178,10 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
   L_max = 1,2·2^EV100 (Lagarde et de Rousiers, SIGGRAPH 2014).
 - Courbe : ACES RRT+ODT, fit de S. Hill (BakingLab, 2016).
 - Conséquence voulue : un collecteur à 900 K se voit à peine en studio et rougeoie dans la cellule
-  sombre, comme en vrai.
+  sombre, comme en vrai. Le bouton « Pénombre » de la vue moteur divise la lumière d'ambiance par 100 et
+  l'exposition automatique suit. Températures simulées à pleine charge et à chaud : pistons 450 à 475 K,
+  soupapes d'admission 580 à 620 K, d'échappement 770 à 875 K, tubes d'échappement jusqu'à 1070 K. Les pistons
+  ne rougissent donc jamais ; pour eux, la couleur « Température des pièces » (20 à 900 °C, avec échelle).
 
 ### 34.3 Environnements
 
@@ -2244,8 +2247,8 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
     microfacettes est perdue [S].
 - **Performance** : 960 × 600 à 256 éch./pixel en 1,6 s sur RTX 3080.
 - **Dans l'interface** :
-  - bouton « rendu photoréaliste » et bouton « figer l'instant » : la pose est gardée et l'image s'affine
-    pendant que la simulation continue ;
+  - rendu photoréaliste (espace « Rendu » seulement) et bouton « figer l'instant » : la pose est gardée et
+    l'image s'affine pendant que la simulation continue ;
   - plafond d'échantillons, rebonds, profondeur de champ ;
   - export PNG de l'image affichée.
 
@@ -2256,7 +2259,7 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
   - Positions et cibles sur des splines de Catmull-Rom centripètes (Barry et Goldman 1988 ; Yuksel et al.
     2011 : ni rebroussement ni boucle dans un segment).
   - Focale interpolée géométriquement, papillon linéairement.
-- **Volet « Cinématique »** et espace **Cinéma** :
+- **Volet « Cinématique »** et espace **Rendu** :
   - ajout de la vue courante comme image clé ;
   - tableau éditable (temps, focale, ouverture, papillon), voir ou remplacer une clé ;
   - aperçu (la caméra de la vue 3D suit le plan) et curseur du temps du film ;
@@ -2331,19 +2334,22 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
 
 ### 34.9 F3 — coupe libre, apparence, gaz et particules (réalisé)
 
-- **Apparence** (`scene::Look`), une seule parmi trois :
-  - *Corps noir seul* : métaux nus. Seule lumière émise : Planck à la température simulée (parois, et gaz brûlé à
-    travers une petite émissivité). Un test vérifie qu'un moteur froid n'émet rien et ne prend aucune couleur de
-    la palette.
-  - *Réaliste* : gaz, flammes et particules d'aspect naturel.
-  - *Données* : palette des vues 2D. L'ancien réglage « Métal » est converti en *Corps noir seul*.
+- **Apparence** (`scene::Look`), une seule parmi deux :
+  - *Réel* : ce qu'une caméra verrait. Matériaux nus, lumière de Planck des corps chauds à la température
+    simulée (parois, et gaz brûlé à travers une petite émissivité), front de flamme bleu, gouttelettes de
+    carburant blanches. L'air et les gaz brûlés n'ont pas de couleur. Un test vérifie qu'un moteur froid n'émet
+    rien et ne prend aucune couleur de la palette.
+  - *Données* : palette des vues 2D, avec son échelle ; les particules prennent la couleur du gaz qui les porte.
+  - Les anciens réglages « Réaliste » et « Corps noir » se lisent comme *Réel*.
+- **Barre d'outils de la vue moteur** (`app/src/view_toolbar.rs`) : une seule, en bas, en groupes titrés (vue,
+  coupe, affichage, couleurs, moteur de rendu, cylindre).
 - **Coupe** (`scene::SectionCut`) : longitudinale, transversale par un cylindre choisi, horizontale ou libre (deux
   angles) ; décalage, côté retiré, pièces coupées, hachures. Une poignée orange la déplace dans la vue. Les images
   clés de la cinématique enregistrent le plan, qui est interpolé pendant le film.
 - **Conduits transparents** : verre clair, pour voir le gaz circuler.
 - **Gaz** (`shaders/gas.wgsl`, commun aux deux moteurs de rendu) :
   - Cylindres : marche de rayon entre couronne et toit. Masse volumique, richesse, fraction brûlée, températures
-    et rayon de flamme sont simulés. Plissement du front, lueur bleue, voiles et opacités sont illustratifs [S].
+    et rayon de flamme sont simulés. Plissement du front et lueur bleue sont illustratifs [S].
   - Diesel : panaches depuis l'injecteur, élargis selon la fraction brûlée [S].
   - Conduits : corde d'un tube droit devant la paroi intérieure, état de la maille.
 - **Particules** (`particles.rs`) : jusqu'à 500 000, déplacées par un compute shader.
@@ -2382,7 +2388,8 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
 ### 34.12 RT3 — path tracing temps réel, DLSS Ray Reconstruction (réalisé)
 
 - **Trois rendus** au choix : *Rapide* (pixellisation), *RTX temps réel*, *Photoréaliste* (accumulation, sans IA :
-  la référence). « Figer l'instant » passe du temps réel à l'accumulation.
+  la référence), ce dernier dans l'espace « Rendu » seulement, où « Figer l'instant » passe du temps réel à
+  l'accumulation.
 - **`realtime.rs`** : un échantillon par pixel à résolution réduite, avec décalage sous-pixel. Guides lus sur la
   première surface opaque : albédos diffus et spéculaire, normale et rugosité, profondeur, vecteurs de mouvement,
   distance vue dans le miroir. DLSS débruite et agrandit, puis vient le tone mapping habituel.

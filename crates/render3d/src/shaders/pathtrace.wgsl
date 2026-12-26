@@ -81,7 +81,6 @@ struct Params {
 struct Cell {
     base: vec4<f32>,
     emission: vec4<f32>,
-    gas: vec4<f32>,
     glow: vec4<f32>,
 };
 @group(0) @binding(10) var<storage, read> cells: array<Cell>;
@@ -393,9 +392,7 @@ fn path(ro0: vec3<f32>, rd0: vec3<f32>, ndc: vec2<f32>, slice: u32) -> vec3<f32>
                         reach = min(reach, -(dot(P.plane.xyz, p) + P.plane.w) / vn);
                     }
                 }
-                let m = duct_film(mix(cells[a].gas, cells[b].gas, fract(x)), mix(cells[a].glow.rgb, cells[b].glow.rgb, fract(x)), ns, -rd, ax, r, reach, p);
-                radiance += thr * m.e;
-                thr *= m.t;
+                radiance += thr * duct_film(mix(cells[a].glow.rgb, cells[b].glow.rgb, fract(x)), ns, -rd, ax, r, reach, p);
             }
         }
         if (h.cap) {

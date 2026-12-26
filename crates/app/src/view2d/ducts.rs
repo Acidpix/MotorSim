@@ -527,7 +527,7 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
     if geom.pipes.is_empty() {
         painter.text(pos2(cx, rect.max.y - 40.0), Align2::CENTER_CENTER, t!("Engine without ducts: valves connected to reservoirs."), FontId::proportional(12.0), NAME);
     }
-    legend(&painter, rect, opts.color_by);
+    colour_legend(&painter, pos2(rect.min.x + 10.0, rect.max.y - 13.0), opts.color_by);
     clicked
 }
 
@@ -602,28 +602,40 @@ fn waves(painter: &egui::Painter, pos: Pos2, dir: f32, size: f32) {
     }
 }
 
-fn legend(painter: &egui::Painter, rect: Rect, color_by: ColorBy) {
+/// Scale of the gas colours, its left end at `at` (vertical centre).
+pub fn colour_legend(painter: &egui::Painter, at: Pos2, color_by: ColorBy) {
     let (lo, hi, unit, lo_s, hi_s) = match color_by {
         ColorBy::Temperature => (250.0, 2800.0, t!("gas temperature (K)"), "250".to_string(), "2800".to_string()),
         ColorBy::Pressure => (-HALF_RANGE_PA, HALF_RANGE_PA, t!("difference from 1 atm (kPa)"), format!("{:.0}", -HALF_RANGE_PA / 1e3), format!("+{:.0}", HALF_RANGE_PA / 1e3)),
         ColorBy::Composition => (0.0, 1.0, "composition", t!("fresh").to_string(), t!("burned").to_string()),
     };
-    let y = rect.max.y - 13.0;
+    scale(painter, at, (&lo_s, &hi_s), unit, |t| {
+        let v = lo + (hi - lo) * t;
+        match color_by {
+            ColorBy::Temperature => temperature_color(v),
+            ColorBy::Pressure => pressure_diverging(101_325.0 + v, HALF_RANGE_PA),
+            ColorBy::Composition => lerp_color(composition_color(0.0, 0.0), composition_color(1.0, 0.0), t),
+        }
+    });
+}
+
+/// Scale of the colours of the part temperatures, its left end at `at`.
+pub fn wall_legend(painter: &egui::Painter, at: Pos2) {
+    let (lo, hi) = super::colors::WALL_RANGE_K;
+    let c = |k: f64| format!("{:.0}", k - 273.15);
+    scale(painter, at, (&c(lo), &c(hi)), t!("temperature of the parts (°C)"), |t| wall_color(lo + (hi - lo) * t));
+}
+
+/// A bar of colours from `colour(0)` to `colour(1)` between its two values, then its unit.
+fn scale(painter: &egui::Painter, at: Pos2, (lo_s, hi_s): (&str, &str), unit: &str, colour: impl Fn(f64) -> Color32) {
+    let y = at.y;
     let txt = Color32::from_rgb(200, 200, 210);
-    let r = painter.text(pos2(rect.min.x + 10.0, y), Align2::LEFT_CENTER, lo_s, FontId::proportional(10.0), txt);
+    let r = painter.text(at, Align2::LEFT_CENTER, lo_s, FontId::proportional(10.0), txt);
     let bar = Rect::from_min_size(pos2(r.max.x + 6.0, y - 4.0), vec2(130.0, 8.0));
     let steps = 40;
     let mut m = Mesh::default();
     for i in 0..steps {
-        let col = |k: usize| {
-            let t = k as f64 / steps as f64;
-            let v = lo + (hi - lo) * t;
-            match color_by {
-                ColorBy::Temperature => temperature_color(v),
-                ColorBy::Pressure => pressure_diverging(101_325.0 + v, HALF_RANGE_PA),
-                ColorBy::Composition => lerp_color(composition_color(0.0, 0.0), composition_color(1.0, 0.0), t),
-            }
-        };
+        let col = |k: usize| colour(k as f64 / steps as f64);
         let x = |k: usize| bar.min.x + bar.width() * k as f32 / steps as f32;
         quad(&mut m, [pos2(x(i), bar.min.y), pos2(x(i + 1), bar.min.y), pos2(x(i + 1), bar.max.y), pos2(x(i), bar.max.y)], col(i), col(i + 1));
     }

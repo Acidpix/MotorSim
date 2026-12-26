@@ -159,8 +159,6 @@ pub struct CellSurface {
     pub base: [f32; 4],
     /// Emitted radiance.
     pub emission: [f32; 4],
-    /// Tint of the gas and its extinction, 1/m.
-    pub gas: [f32; 4],
     /// Black-body radiance of the gas, cd/m².
     pub glow: [f32; 4],
 }
@@ -241,12 +239,11 @@ impl Default for SectionCut {
 /// How gases and colours are shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum Look {
-    /// Bare materials; the only light emitted is that of black bodies at the simulated
-    /// temperatures.
-    BlackBody,
-    /// Natural materials, gases and flames.
+    /// What a camera would see: bare materials, the light of hot bodies at their simulated
+    /// temperatures, the blue flame front and the fuel droplets. Air and burned gas are invisible.
     #[default]
-    Realistic,
+    #[serde(alias = "Realistic", alias = "BlackBody")]
+    Real,
     /// Data palette of the 2D views.
     Data,
 }
@@ -286,9 +283,9 @@ pub struct SceneOptions {
     pub cut: SectionCut,
     /// Colours.
     pub look: Look,
-    /// Gases (not in the [`Look::Data`] colours).
+    /// Flame and glow of the gases (not in the [`Look::Data`] colours).
     pub medium: GasOptions,
-    /// Particles (not in the [`Look::Data`] colours).
+    /// Particles; in the [`Look::Data`] colours they take those of the gas around them.
     pub particles: ParticleOptions,
     /// Camera position (the section removes the half facing it).
     pub camera: Vec3,
@@ -1308,10 +1305,10 @@ impl EngineScene {
                             let g = g[(k * g.len() / n).min(g.len() - 1)];
                             c.base = pal.gas(g.p, g.t, g.y_burned, g.y_fuel);
                         }
-                        let mut s = CellSurface { base: [c.base[0], c.base[1], c.base[2], 1.0], emission: [c.emission[0], c.emission[1], c.emission[2], 0.0], gas: [0.0; 4], glow: [0.0; 4] };
+                        let mut s = CellSurface { base: [c.base[0], c.base[1], c.base[2], 1.0], emission: [c.emission[0], c.emission[1], c.emission[2], 0.0], glow: [0.0; 4] };
                         if veiled && let Some(g) = snap.pipes.get(pi).filter(|g| !g.is_empty()) {
                             let g = g[(k * g.len() / n).min(g.len() - 1)];
-                            gas::cell_veil(&mut s, g.p, g.t, g.y_burned, g.y_fuel, &opt.medium);
+                            gas::cell_glow(&mut s, g.t, g.y_burned, &opt.medium);
                         }
                         cells.push(s);
                     }
@@ -1333,11 +1330,11 @@ impl EngineScene {
             }
             if let Some(v) = p.volume
                 && veiled
-                && let Some(&(pr, t)) = snap.volumes.get(v)
+                && let Some(&(_, t)) = snap.volumes.get(v)
             {
                 let ex = matches!(p.source, Source::PipeEnd(q, _) if self.geometry.pipes[q].exhaust);
-                let mut s = CellSurface { base: [mat.base[0], mat.base[1], mat.base[2], 1.0], emission: [mat.emission[0], mat.emission[1], mat.emission[2], 0.0], gas: [0.0; 4], glow: [0.0; 4] };
-                gas::cell_veil(&mut s, pr, t, if ex { 1.0 } else { 0.0 }, 0.0, &opt.medium);
+                let mut s = CellSurface { base: [mat.base[0], mat.base[1], mat.base[2], 1.0], emission: [mat.emission[0], mat.emission[1], mat.emission[2], 0.0], glow: [0.0; 4] };
+                gas::cell_glow(&mut s, t, if ex { 1.0 } else { 0.0 }, &opt.medium);
                 let half = self.layout.elements.iter().find(|e| matches!(e.kind, ElementKind::Vessel { volume: Some(w), .. } | ElementKind::Silencer { volume: w } if w == v)).map_or(0.05, |e| e.half.min_element());
                 range = Some((cells.len() as u32, 1));
                 cells.push(s);
@@ -1435,11 +1432,8 @@ impl EngineScene {
                 }
             }
         }
-        if data {
-            gases = GasFrame::default();
-        }
         // Turbulence turns over with the crankshaft, so it freezes with the simulation.
-        gases.set_options(&opt.medium, opt.look == Look::Realistic, opt.reference_luminance, (snap.theta.rem_euclid(1000.0 * std::f64::consts::TAU) / std::f64::consts::TAU) as f32 * 4.0, is_cut && opt.cut.housings && opt.medium.cut, [if opt.cut.hatch { su.hatch.clamp(0.0, 1.0) } else { 0.0 }, su.hatch_size.max(0.1)]);
+        gases.set_options(&opt.medium, !data, opt.reference_luminance, (snap.theta.rem_euclid(1000.0 * std::f64::consts::TAU) / std::f64::consts::TAU) as f32 * 4.0, is_cut && opt.cut.housings && opt.medium.cut, [if opt.cut.hatch { su.hatch.clamp(0.0, 1.0) } else { 0.0 }, su.hatch_size.max(0.1)]);
         out.extend(transparent);
 
         let plane = is_cut.then(|| self.section_plane(opt, snap.focus));
@@ -1461,9 +1455,11 @@ impl EngineScene {
             });
         }
         let mut particles = opt.particles;
-        particles.on &= !data;
         particles.ducts &= opt.visible.ducts;
-        let flow = if particles.on { FlowFrame::new(&self.geometry, snap) } else { FlowFrame::default() };
+        let mut flow = if particles.on { FlowFrame::new(&self.geometry, snap) } else { FlowFrame::default() };
+        if particles.on && data {
+            flow.colour(&self.geometry, snap, pal);
+        }
         Frame { instances: out, cells, gas: gases, flow, particles, plane, rim: su.glass.rim, glass: su.glass.tint, pose_sets: self.ids.springs.iter().map(|&s| s..s + SPRING_POSES).chain(self.ids.oil.map(|s| s..s + ep::OIL_POSES)).collect() }
     }
 }
@@ -1922,7 +1918,7 @@ pub(crate) mod tests {
             while k > 0 && e.theta() < end {
                 e.step().unwrap();
             }
-            let f = s.frame(&e.snapshot(), &SceneOptions { section: Section::Closed, look: Look::Realistic, ..SceneOptions::default() }, &Grey);
+            let f = s.frame(&e.snapshot(), &SceneOptions { section: Section::Closed, look: Look::Real, ..SceneOptions::default() }, &Grey);
             let objs: Vec<Posed> = f.instances.iter().map(|i| {
                 // The chamber and the ports are parts of the surface of the head.
                 let head = s.ids.head.iter().position(|&h| h == i.mesh).map(|k| &s.solid_heads[k]);
@@ -2024,7 +2020,7 @@ pub(crate) mod tests {
     fn a_section_leaves_nothing_in_the_air_and_keeps_the_particles() {
         let g = geometry(RoofGeom::PentRoof(0.35, 0.35), 4, 0.0);
         let s = EngineScene::new(&g);
-        let opt = SceneOptions { section: Section::Transverse, look: Look::Realistic, cut: SectionCut { cylinder: Some(1), ..SectionCut::default() }, ..SceneOptions::default() };
+        let opt = SceneOptions { section: Section::Transverse, look: Look::Real, cut: SectionCut { cylinder: Some(1), ..SectionCut::default() }, ..SceneOptions::default() };
         let f = s.frame(&snapshot(&g, 40.0), &opt, &Grey);
         let pistons = |f: &Frame| f.instances.iter().filter(|i| i.mesh == s.ids.piston).count();
         // Cylinders 3 and 4 stand wholly on the removed side.

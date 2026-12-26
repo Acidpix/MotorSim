@@ -257,7 +257,7 @@ impl Posed {
         }
         let options = SceneOptions {
             section: Section::XRay,
-            look: Look::Realistic,
+            look: Look::Real,
             gas: false,
             flame: false,
             glow: false,

@@ -27,7 +27,6 @@ struct Globals {
 struct Cell {
     base: vec4<f32>,
     emission: vec4<f32>,
-    gas: vec4<f32>,
     glow: vec4<f32>,
 };
 @group(0) @binding(3) var<storage, read> cells: array<Cell>;
@@ -94,6 +93,28 @@ fn env(d: vec3<f32>, lod: f32) -> vec3<f32> {
     return textureSampleLevel(env_tex, env_samp, env_uv(d), lod).rgb * g.params.y;
 }
 
+// Environment seen in a surface of perceptual roughness `rough`, along the mirror direction `r`.
+// The GGX lobe (α = rough²) spreads the reflection over about α radians on each side: seven taps
+// of the mip level of that size cover it, which also hides the blocks of the box-filtered mips.
+fn env_glossy(r: vec3<f32>, rough: f32) -> vec3<f32> {
+    let top = g.params.w;
+    let alpha = rough * rough;
+    // Level 0 has 2^(top - 1) rows over half a turn.
+    let lod = clamp(log2(alpha * exp2(top - 1.0) / PI), 0.0, max(top - 3.0, 0.0));
+    if (lod <= 0.0) {
+        return env(r, 0.0);
+    }
+    let up = select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(r.z) > 0.9);
+    let t = normalize(cross(up, r));
+    let b = cross(r, t);
+    var sum = 0.25 * env(r, lod);
+    for (var k = 0; k < 6; k++) {
+        let a = f32(k) * TAU / 6.0;
+        sum += 0.125 * env(normalize(r + alpha * (cos(a) * t + sin(a) * b)), lod);
+    }
+    return sum;
+}
+
 // Split-sum environment BRDF, analytic fit of B. Karis, "Physically based shading on mobile"
 // (Unreal Engine blog, 2014).
 fn env_brdf(rough: f32, nv: f32) -> vec2<f32> {
@@ -123,7 +144,6 @@ fn fs_main(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32
     let v = normalize(g.camera.xyz - i.world);
     var base = i.base.rgb;
     var emission = i.emission.rgb;
-    var gas = vec4<f32>(0.0);
     var glow = vec3<f32>(0.0);
     if (i.clip_c.w > 0.5) {
         let x = clamp(i.coord - 0.5, 0.0, i.clip_c.w - 1.0);
@@ -131,7 +151,6 @@ fn fs_main(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32
         let b = min(a + 1u, u32(i.clip_c.z + i.clip_c.w - 0.5));
         base = mix(cells[a].base.rgb, cells[b].base.rgb, fract(x));
         emission = mix(cells[a].emission.rgb, cells[b].emission.rgb, fract(x));
-        gas = mix(cells[a].gas, cells[b].gas, fract(x));
         glow = mix(cells[a].glow.rgb, cells[b].glow.rgb, fract(x));
     }
     var metallic = i.mat.x;
@@ -160,12 +179,11 @@ fn fs_main(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32
     let r = reflect(-v, n);
     let top = g.params.w;
     let ab = env_brdf(rough, nv);
-    let spec = env(r, rough * max(top - 2.0, 0.0)) * (f0 * ab.x + ab.y);
+    let spec = env_glossy(r, rough) * (f0 * ab.x + ab.y);
     // Diffuse light: the environment blurred to about 64 × 32 texels keeps the direction of the
     // main lights (an approximation of the cosine-weighted irradiance).
     let diff = base * (1.0 - metallic) * env(n, max(top - 4.0, 0.0));
     var color = diff + spec + emission;
-    var veil = 0.0;
     if ((flags & 8u) != 0u && front) {
         // Inside of a duct, through its gas. Axis of the tube: the direction along the surface in
         // which the cell coordinate grows.
@@ -183,15 +201,12 @@ fn fs_main(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32
                 reach = min(reach, -(dot(g.plane.xyz, i.world) + g.plane.w) / vn);
             }
         }
-        let m = duct_film(gas, glow, n, v, ax, r, reach, i.world);
-        color = color * m.t + m.e;
-        // Thick gas hides what is behind a clear wall.
-        veil = 1.0 - m.t;
+        color += duct_film(glow, n, v, ax, r, reach, i.world);
     }
     var alpha = i.base.a;
     if ((flags & 4u) != 0u) {
         // Ghost housing: rim-lit, nearly clear face-on.
-        alpha = max(clamp(i.base.a + g.viewport.z * pow(1.0 - nv, 3.0), 0.0, 0.95), veil);
+        alpha = clamp(i.base.a + g.viewport.z * pow(1.0 - nv, 3.0), 0.0, 0.95);
     }
     return vec4<f32>(color, alpha);
 }

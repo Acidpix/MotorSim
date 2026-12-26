@@ -194,7 +194,7 @@ fn hardware_and_software_rays_agree() {
         orbit.frame(lo, hi);
         let cam = orbit.camera();
         let snap = crate::scene::tests::snapshot(&g, 30.0);
-        for (section, look) in [(Section::Closed, crate::scene::Look::Realistic), (Section::Longitudinal, crate::scene::Look::Realistic), (Section::Transverse, crate::scene::Look::Data), (Section::XRay, crate::scene::Look::Data)] {
+        for (section, look) in [(Section::Closed, crate::scene::Look::Real), (Section::Longitudinal, crate::scene::Look::Real), (Section::Transverse, crate::scene::Look::Data), (Section::XRay, crate::scene::Look::Data)] {
             let frame = scene.frame(&snap, &SceneOptions { section, look, camera: cam.position, ..SceneOptions::default() }, &Grey);
             let shoot = |hw: bool| {
                 let mut pt = PathTracer::with_backend(&gpu, hw);
@@ -236,7 +236,7 @@ fn particles_follow_the_simulated_flow() {
     let mut p = Particles::new(&gpu, crate::gpu::HDR_FORMAT, None, 1);
     p.set_paths(&gpu, &scene.flow_paths());
     let snap = crate::scene::tests::snapshot(&g, 30.0);
-    let frame = scene.frame(&snap, &SceneOptions { look: crate::scene::Look::Realistic, ..SceneOptions::default() }, &Grey);
+    let frame = scene.frame(&snap, &SceneOptions { look: crate::scene::Look::Real, ..SceneOptions::default() }, &Grey);
     let mut gas: GasFrame = frame.gas;
     gas.set_options(&GasOptions::default(), true, 100.0, 0.0, false, [0.0, 1.0]);
     let o = ParticleOptions { count: 4096, turbulence: 0.0, life: 1e6, ..Default::default() };
@@ -289,7 +289,7 @@ fn particles_follow_the_simulated_flow() {
 
 /// Without data colours a cold engine emits nothing and takes no colour from the palette.
 #[test]
-fn black_body_look_has_no_colour_of_its_own() {
+fn real_look_has_no_colour_of_its_own() {
     use crate::scene::{Look, flags};
     struct Loud;
     impl Palette for Loud {
@@ -310,10 +310,10 @@ fn black_body_look_has_no_colour_of_its_own() {
     snap.pipes.iter_mut().flatten().for_each(|c| c.t = 300.0);
     snap.pipe_walls.iter_mut().flatten().for_each(|t| *t = 300.0);
     for section in [Section::Closed, Section::Transverse, Section::Free, Section::XRay] {
-        let f = scene.frame(&snap, &SceneOptions { section, look: Look::BlackBody, wall_colors: true, ..SceneOptions::default() }, &Loud);
+        let f = scene.frame(&snap, &SceneOptions { section, look: Look::Real, wall_colors: true, ..SceneOptions::default() }, &Loud);
         assert!(f.instances.iter().all(|i| i.material.emission == [0.0; 3] && i.material.base[0] <= 1.0), "{section:?}");
         assert!(f.cells.iter().all(|c| c.emission[0] == 0.0 && c.base[0] <= 1.0 && c.glow[0] == 0.0));
-        assert_eq!(f.gas.c[2], 0.0, "veils in the black-body look");
+        assert_eq!(f.gas.c[2], 1.0, "the gas is drawn by its own light");
         assert_eq!(f.plane.is_some(), section.is_cut());
         assert!(f.instances.iter().any(|i| i.material.flags & flags::CUT != 0) == section.is_cut());
     }
@@ -579,7 +579,7 @@ fn realtime_follows_the_scene_and_converges() {
     let mut orbit = Orbit::default();
     let (lo, hi) = scene.core_bounds();
     orbit.frame(lo, hi);
-    let opt = |cam: &crate::camera::Camera| { let mut o = SceneOptions { section: Section::Longitudinal, look: crate::scene::Look::Realistic, camera: cam.position, ..SceneOptions::default() }; o.particles.on = false; o };
+    let opt = |cam: &crate::camera::Camera| { let mut o = SceneOptions { section: Section::Longitudinal, look: crate::scene::Look::Real, camera: cam.position, ..SceneOptions::default() }; o.particles.on = false; o };
     let size = [480, 300];
     let snap = |a: f64| crate::scene::tests::snapshot(&g, a);
 
@@ -649,4 +649,38 @@ fn realtime_follows_the_scene_and_converges() {
     }
     println!("still image: rms error {:.2} of 255", sq.sqrt());
     assert!(sq.sqrt() < 9.0, "{}", sq.sqrt());
+}
+
+/// In the data colours the particles take the colour of the gas that carries them.
+#[test]
+fn particles_take_the_data_colours() {
+    use crate::particles::{ParticleOptions, Particles};
+    use crate::scene::Look;
+    let Some(gpu) = device() else { return };
+    struct Green;
+    impl Palette for Green {
+        fn gas(&self, _: f64, _: f64, _: f64, _: f64) -> [f32; 3] {
+            [0.0, 1.0, 0.0]
+        }
+        fn wall(&self, _: f64) -> [f32; 3] {
+            [0.0; 3]
+        }
+    }
+    let g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35, 0.35), 2, 0.0);
+    let scene = EngineScene::new(&g);
+    let mut p = Particles::new(&gpu, crate::gpu::HDR_FORMAT, None, 1);
+    p.set_paths(&gpu, &scene.flow_paths());
+    let o = ParticleOptions { count: 4096, ..Default::default() };
+    let snap = crate::scene::tests::snapshot(&g, 30.0);
+    let frame = scene.frame(&snap, &SceneOptions { look: Look::Data, particles: o, reference_luminance: 100.0, ..SceneOptions::default() }, &Green);
+    assert!(frame.particles.on);
+    let mut enc = gpu.device.create_command_encoder(&Default::default());
+    p.advance(&gpu, &mut enc, &frame.flow, &frame.gas, &frame.particles);
+    gpu.queue.submit([enc.finish()]);
+    let all = p.read(&gpu);
+    assert!(all.iter().any(|q| q[0][3] > -0.5) && all.iter().any(|q| q[0][3] < -0.5), "ducts and cylinders");
+    for q in &all {
+        let c = q[3];
+        assert!(c[0] == 0.0 && c[2] == 0.0 && (c[1] - 100.0).abs() < 0.1, "{c:?}");
+    }
 }

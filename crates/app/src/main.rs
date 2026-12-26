@@ -33,6 +33,7 @@ mod theme;
 mod ui_kit;
 mod view2d;
 mod view3d;
+mod view_toolbar;
 
 use bench::{Bench, BenchPoint, ConvergenceJob};
 use host::Host;
@@ -712,7 +713,7 @@ impl App {
                 self.send_load();
             }
             if std::env::var_os("MOTORSIM_SHOT_METAL").is_some() {
-                self.prefs.view3d.look = render3d::Look::BlackBody;
+                self.prefs.view3d.look = render3d::Look::Real;
             }
             if std::env::var_os("MOTORSIM_SHOT_BENCH").is_some() {
                 self.bench = Some(Bench::start(self.cfg.clone(), vec![2000.0, 3500.0, 5000.0, 6500.0], false));

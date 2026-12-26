@@ -35,9 +35,9 @@ struct Flow {
     a: vec4<f32>,
     // share in the cylinders, turbulence, life (s of simulated time), size (m)
     b: vec4<f32>,
-    // fresh, combustion, exhaust shown; emissivity of the hot particles
+    // unused, combustion shown, unused; emissivity of the hot particles
     c: vec4<f32>,
-    // trail (simulated s), longest trail (m), ambient luminance, natural colours
+    // trail (simulated s), longest trail (m), ambient luminance, real look (0: data colours)
     d: vec4<f32>,
     // mean place of the intake and exhaust valves in the head plane
     valves: vec4<f32>,
@@ -45,6 +45,8 @@ struct Flow {
     cyl: array<vec4<f32>, 32>,
     // black-body radiance every 50 K from 500 K
     body: array<vec4<f32>, 72>,
+    // data colours of each cylinder: unburned zone, burned zone
+    tone: array<vec4<f32>, 64>,
 };
 
 const NODES: u32 = 32u;

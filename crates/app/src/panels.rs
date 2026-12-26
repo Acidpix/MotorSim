@@ -229,7 +229,12 @@ impl App {
                 None => temp(ui, t!("Cylinder head (air-cooled)"), Some(s.head - K_ABS)),
             }
             temp(ui, t!("Oil"), Some(s.oil - K_ABS));
-            temp(ui, t!("Exhaust valve"), wall("valve"));
+            // The wall nodes of the valves are in the order of the valves of the head.
+            let exhaust = self.host.as_ref().and_then(|h| {
+                let t = s.walls.iter().filter(|(n, _)| *n == "valve").zip(&h.geometry.valves).filter(|(_, v)| v.exhaust).map(|((_, t), _)| *t);
+                t.reduce(f64::max)
+            });
+            temp(ui, t!("Exhaust valve"), exhaust.map(|t| t - K_ABS));
             temp(ui, t!("Piston"), wall("piston"));
             temp(ui, t!("Cylinder head"), wall("head"));
             temp(ui, t!("Liner"), wall("liner"));

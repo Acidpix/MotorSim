@@ -53,9 +53,12 @@ pub fn pressure_diverging(p_pa: f64, half_range_pa: f64) -> Color32 {
     gradient(&[(-1.0, [20, 50, 220]), (-0.4, [90, 150, 240]), (0.0, [225, 225, 225]), (0.4, [245, 140, 90]), (1.0, [200, 20, 20])], x)
 }
 
-/// Wall temperature map, 300 K to 900 K.
+/// Ends of the wall temperature map: 20 to 900 °C, from a cold engine to the exhaust at full load.
+pub const WALL_RANGE_K: (f64, f64) = (293.15, 1173.15);
+
+/// Wall temperature map over [`WALL_RANGE_K`].
 pub fn wall_color(t_k: f64) -> Color32 {
-    gradient(&[(300.0, [50, 80, 200]), (450.0, [60, 170, 170]), (600.0, [100, 200, 90]), (750.0, [240, 200, 50]), (900.0, [230, 50, 40])], t_k)
+    gradient(&[(WALL_RANGE_K.0, [50, 80, 200]), (450.0, [60, 170, 170]), (600.0, [100, 200, 90]), (850.0, [240, 200, 50]), (WALL_RANGE_K.1, [230, 50, 40])], t_k)
 }
 
 /// Gas composition: fresh air blue, fuel vapour tints it orange, burned gas red-brown.
@@ -116,7 +119,7 @@ mod tests {
 
     #[test]
     fn wall_and_composition() {
-        assert_eq!(wall_color(300.0), Color32::from_rgb(50, 80, 200));
+        assert_eq!(wall_color(WALL_RANGE_K.0), Color32::from_rgb(50, 80, 200));
         assert_eq!(wall_color(2000.0), Color32::from_rgb(230, 50, 40));
         assert_eq!(composition_color(1.0, 0.0), Color32::from_rgb(200, 60, 45));
         assert_eq!(composition_color(0.0, 0.0), Color32::from_rgb(140, 195, 235));

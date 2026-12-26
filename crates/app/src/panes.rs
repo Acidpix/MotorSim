@@ -15,10 +15,9 @@ use crate::input::Action;
 use egui_phosphor::regular as ic;
 
 use crate::theme::{accent, accent2, bg, good, line, muted, soft, strong, text, warn};
-use crate::ui_kit::{dial, fig, icon_button, instrument, legend_chip, row, row_with, section, text_button};
-use crate::view2d::{self, ColorBy};
-use crate::view3d::Renderer;
-use render3d::scene::{CutSide, Look, Section};
+use crate::ui_kit::{dial, fig, icon_button, instrument, legend_chip, row, row_with, section};
+use crate::view2d;
+use render3d::scene::Look;
 use crate::{App, plots};
 
 const RPM: f64 = 60.0 / TAU;
@@ -335,14 +334,11 @@ impl App {
     }
 
     fn pane_view(&mut self, ui: &mut egui::Ui) {
-        let full = ui.available_rect_before_wrap();
-        // Toolbar at the bottom centre, information block at the top left (reference mock-up).
-        // Ten icons, plus the looks in 3D; two rows when the card is too narrow.
-        let bar_w = 10.0 * 40.0 + if self.view_kind == ViewKind::Scene3d { 210.0 } else { 30.0 };
-        let narrow = full.width() < bar_w;
-        let bar_h = if narrow { 80.0 } else { 44.0 };
-        let view_rect = egui::Rect::from_min_max(full.min, egui::pos2(full.max.x, full.max.y - bar_h));
-        let bar_rect = egui::Rect::from_min_max(egui::pos2(full.min.x, full.max.y - bar_h), full.max);
+        // Every tool in one bar at the bottom; the drawing takes the rest.
+        egui::Panel::bottom("view toolbar").frame(egui::Frame::NONE).show_separator_line(false).resizable(false).show(ui, |ui| self.view_toolbar(ui));
+        let view_rect = ui.available_rect_before_wrap();
+        // Photorealistic images are made in the rendering workspace only.
+        let studio = self.workspace == crate::layout::Workspace::Cinema;
         let mut focus = None;
         ui.scope_builder(egui::UiBuilder::new().max_rect(view_rect), |ui| {
             if self.view_kind == ViewKind::All {
@@ -368,7 +364,7 @@ impl App {
                             }
                             ui.ctx().request_repaint();
                         }
-                        v.show(ui, &self.prefs.view3d, geom, snap, opts.color_by, opts.wall_temperatures);
+                        v.show(ui, &self.prefs.view3d, geom, snap, opts.color_by, opts.wall_temperatures, studio);
                         if let Some(x) = v.dragged_cut.take() {
                             self.prefs.view3d.cut.offset = x;
                             if !ui.input(|i| i.pointer.primary_down()) {
@@ -378,7 +374,7 @@ impl App {
                     }
                     (None, Some(rs)) => {
                         let mut v = crate::view3d::View3d::new(rs, self.render_gpu.clone());
-                        v.show(ui, &self.prefs.view3d, geom, snap, opts.color_by, opts.wall_temperatures);
+                        v.show(ui, &self.prefs.view3d, geom, snap, opts.color_by, opts.wall_temperatures, studio);
                         self.view3d = Some(v);
                     }
                     (None, None) => {
@@ -396,8 +392,7 @@ impl App {
         if self.view_kind == ViewKind::Scene3d {
             crate::layout::round_corners(ui.painter(), view_rect, 8.0);
         }
-        // Not where the 3D tool row needs the place.
-        let room = view_rect.width() > if self.view_kind == ViewKind::Scene3d { 720.0 } else { 440.0 };
+        let room = view_rect.width() > 440.0;
         if room && !matches!(self.view_kind, ViewKind::All | ViewKind::Ducts) {
             let c = &self.cfg;
             let n = c.cylinders.len();
@@ -407,136 +402,26 @@ impl App {
             );
             ui.painter().text(egui::pos2(view_rect.max.x - 120.0, view_rect.min.y + 10.0), egui::Align2::LEFT_TOP, info, egui::FontId::proportional(12.5), Color32::from_rgb(165, 172, 188));
         }
-        if self.view_kind == ViewKind::Scene3d {
-            // 3D options: a compact tool row in the top-left corner of the view.
-            let row_rect = egui::Rect::from_min_size(view_rect.min + egui::vec2(8.0, 8.0), egui::vec2(14.0 * 40.0 + 40.0, 40.0));
-            let two_rows = view_rect.width() < row_rect.width() + 16.0;
-            ui.scope_builder(egui::UiBuilder::new().max_rect(row_rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-                egui::Frame::new().fill(crate::theme::raised().gamma_multiply(0.7)).corner_radius(crate::theme::CARD_RADIUS).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
-                    let p = &mut self.prefs.view3d;
-                    let before = p.clone();
-                    for (sec, icon, tip) in [
-                        (Section::Closed, ic::CUBE, t!("Closed engine")),
-                        (Section::Longitudinal, ic::SCISSORS, t!("Longitudinal section (removes the side facing the camera when clicked)")),
-                        (Section::Transverse, ic::SQUARE_HALF, t!("Transverse section through the followed cylinder")),
-                        (Section::Horizontal, ic::SQUARE_HALF_BOTTOM, t!("Horizontal section below the head joint")),
-                        (Section::Free, ic::ANGLE, t!("Free section (angles in Settings, 3D rendering; drag the orange handle to move it)")),
-                        (Section::XRay, ic::CUBE_TRANSPARENT, t!("Transparent housings (X-ray; glass in photorealistic rendering)")),
-                    ] {
-                        if icon_button(ui, icon, tip, p.section == sec).clicked() {
-                            p.section = sec;
-                            if let (Some(v), true) = (&self.view3d, sec.is_cut() && p.cut.removed != CutSide::Camera) {
-                                p.cut.removed = v.facing_side(sec, &p.cut);
-                            }
-                        }
-                    }
-                    if p.section.is_cut() && icon_button(ui, ic::SWAP, t!("Remove the other side of the section plane"), false).clicked()
-                        && let Some(v) = &self.view3d
-                    {
-                        p.cut.removed = v.opposite_side(&p.cut);
-                    }
-                    if two_rows {
-                        ui.end_row();
-                    } else {
-                        ui.separator();
-                    }
-                    if icon_button(ui, ic::SUN, t!("Incandescence of hot walls (black body at the simulated temperature)"), p.glow).clicked() {
-                        p.glow = !p.glow;
-                    }
-                    if icon_button(ui, ic::DOTS_NINE, t!("Particles carried by the simulated flow"), p.particles.on).clicked() {
-                        p.particles.on = !p.particles.on;
-                    }
-                    if icon_button(ui, ic::PIPE, t!("Transparent ducts: the gas shows inside"), p.cut.clear_ducts).clicked() {
-                        p.cut.clear_ducts = !p.cut.clear_ducts;
-                    }
-                    ui.separator();
-                    for (r, icon, tip) in [
-                        (Renderer::Fast, ic::LIGHTNING, t!("Fast view")),
-                        (Renderer::Realtime, ic::FILM_STRIP, t!("RTX real time: rays traced at every image, reconstructed by DLSS")),
-                        (Renderer::Photo, ic::SPARKLE, t!("Photorealistic: the image refines as long as nothing moves (freeze the moment)")),
-                    ] {
-                        if icon_button(ui, icon, tip, p.renderer == r).clicked() {
-                            p.renderer = r;
-                        }
-                    }
-                    if icon_button(ui, ic::SNOWFLAKE, t!("Freeze the moment: the pose stops and the photorealistic image refines while the engine runs"), p.freeze).clicked() {
-                        p.freeze = !p.freeze;
-                    }
-                    if *p != before {
-                        let _ = self.prefs.save();
-                    }
-                }));
-            });
-        }
-        ui.scope_builder(egui::UiBuilder::new().max_rect(bar_rect), |ui| {
-            let align = if narrow { egui::Align::Min } else { egui::Align::Center };
-            ui.with_layout(egui::Layout::left_to_right(align), |ui| {
-                let tools = [
-                    (ViewKind::Cross, "2D", t!("2D view: section of the cylinder")),
-                    (ViewKind::Scene3d, "3D", t!("3D view (drag: orbit, right click: pan, wheel: zoom, double click: frame)")),
-                    (ViewKind::Head, ic::CIRCLES_FOUR, t!("Cylinder head from above (valves, plugs, flame fronts)")),
-                    (ViewKind::Wheel, ic::CLOCK_CLOCKWISE, t!("Valve timing diagram")),
-                    (ViewKind::Ducts, ic::PIPE, t!("Ducts and pressure waves")),
-                    (ViewKind::All, ic::SQUARES_FOUR, t!("All views")),
-                ];
-                let in_3d = self.view_kind == ViewKind::Scene3d;
-                // In 3D the data colours are one of three looks.
-                let metal = in_3d && self.prefs.view3d.look != Look::Data;
-                let mut leave_metal = false;
-                // Widest row.
-                let w = if !narrow { bar_w } else if in_3d { 4.0 * 40.0 + 210.0 } else { 6.0 * 40.0 + 8.0 };
-                ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
-                egui::Frame::new().fill(crate::theme::raised().gamma_multiply(0.6)).corner_radius(crate::theme::CARD_RADIUS).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
-                    for (k, icon, tip) in tools {
-                        if icon_button(ui, icon, tip, self.view_kind == k).clicked() {
-                            self.view_kind = k;
-                        }
-                    }
-                    if narrow {
-                        ui.end_row();
-                    } else {
-                        ui.separator();
-                    }
-                    for (cb, icon, tip) in [
-                        (ColorBy::Temperature, ic::THERMOMETER, t!("Gas coloured by temperature")),
-                        (ColorBy::Pressure, ic::GAUGE, t!("Gas coloured by pressure")),
-                        (ColorBy::Composition, ic::FLASK, t!("Gas coloured by composition")),
-                    ] {
-                        if icon_button(ui, icon, tip, !metal && self.view.color_by == cb).clicked() {
-                            self.view.color_by = cb;
-                            leave_metal = true;
-                            if in_3d && !self.prefs.view3d.gas {
-                                // A colour asked for in 3D shows, even if the gas was switched off.
-                                self.prefs.view3d.gas = true;
-                                let _ = self.prefs.save();
-                            }
-                        }
-                    }
-                    if icon_button(ui, ic::FIRE, t!("Walls coloured by their temperature"), !metal && self.view.wall_temperatures).clicked() {
-                        self.view.wall_temperatures = metal || !self.view.wall_temperatures;
-                        leave_metal = true;
-                    }
-                    if in_3d {
-                        ui.separator();
-                        for (look, label, tip) in [
-                            (Look::Realistic, t!("Realistic"), t!("Natural materials, gases, flames and particles")),
-                            (Look::BlackBody, t!("Black body"), t!("No data colour and no veil: bare metals. Only what is hot glows, at its simulated temperature.")),
-                        ] {
-                            if text_button(ui, label, tip, self.prefs.view3d.look == look).clicked() {
-                                self.prefs.view3d.look = look;
-                                let _ = self.prefs.save();
-                            }
-                        }
-                    }
-                }));
-                if leave_metal && metal {
-                    self.prefs.view3d.look = Look::Data;
-                    let _ = self.prefs.save();
+        self.view_legends(ui, view_rect);
+    }
+
+    /// Scales of the false colours shown on the engine view.
+    fn view_legends(&self, ui: &egui::Ui, rect: egui::Rect) {
+        let painter = ui.painter().with_clip_rect(rect);
+        let walls = self.view.wall_temperatures;
+        match self.view_kind {
+            // Top left: the status texts of the renderers are at the bottom.
+            ViewKind::Scene3d if self.prefs.view3d.look == Look::Data => {
+                let at = rect.left_top() + egui::vec2(10.0, 14.0);
+                view2d::colour_legend(&painter, at, self.view.color_by);
+                if walls {
+                    view2d::wall_legend(&painter, at + egui::vec2(0.0, 18.0));
                 }
-            });
-        });
+            }
+            // The duct view draws the scale of the gas itself.
+            ViewKind::Cross | ViewKind::Ducts if walls => view2d::wall_legend(&painter, egui::pos2(rect.max.x - 330.0, rect.min.y + 14.0)),
+            _ => {}
+        }
     }
 
     /// Camera shots (keyframes), preview and offline rendering.

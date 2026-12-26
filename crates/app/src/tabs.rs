@@ -4,37 +4,17 @@ use sim_core::{t, tf};
 use eframe::egui;
 
 use crate::bench::{self, Bench, ConvergenceJob};
-use crate::view2d::{self, ColorBy};
+use crate::view2d;
 use crate::{App, plots};
 
 impl App {
     pub(crate) fn tab_engine(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(t!("Gas colour:"));
-            ui.selectable_value(&mut self.view.color_by, ColorBy::Temperature, t!("temperature"));
-            ui.selectable_value(&mut self.view.color_by, ColorBy::Pressure, t!("pressure"));
-            ui.selectable_value(&mut self.view.color_by, ColorBy::Composition, "composition");
-            ui.checkbox(&mut self.view.wall_temperatures, t!("walls by temperature"));
-        });
         let (Some(h), Some(t)) = (&self.host, &self.telemetry) else {
             ui.label(t!("Waiting for the simulation…"));
             return;
         };
         let (geom, snap, opts) = (&h.geometry, &t.snapshot, &self.view);
-        let mut focus = None;
         if snap.cylinders.len() > 1 {
-            ui.horizontal(|ui| {
-                ui.label(t!("Displayed cylinder:"));
-                for c in 0..snap.cylinders.len() {
-                    if ui
-                        .selectable_label(snap.focus == c, format!("{}", c + 1))
-                        .on_hover_text(t!("Section, head and cycle curves of this cylinder"))
-                        .clicked()
-                    {
-                        focus = Some(c);
-                    }
-                }
-            });
             cylinder_strip(ui, snap);
         }
         ui.columns(3, |cols| {
@@ -43,7 +23,11 @@ impl App {
             view2d::timing_wheel(&mut cols[2], geom, snap);
         });
         ui.separator();
-        focus = view2d::ducts(ui, geom, snap, opts).or(focus);
+        let focus = view2d::ducts(ui, geom, snap, opts);
+        if opts.wall_temperatures {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 18.0), egui::Sense::hover());
+            view2d::wall_legend(ui.painter(), r.left_center() + egui::vec2(10.0, 0.0));
+        }
         self.set_focus(focus);
     }
 

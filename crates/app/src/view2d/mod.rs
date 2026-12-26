@@ -9,6 +9,8 @@ mod geom2d;
 mod head;
 mod wheel;
 
+pub use ducts::{colour_legend, wall_legend};
+
 use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot};
 
 /// What the gas colour represents.

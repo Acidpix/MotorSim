@@ -253,7 +253,7 @@ impl Workspace {
             Workspace::Analysis => t!("Analysis"),
             Workspace::Sound => t!("Sound"),
             Workspace::Library => t!("Library"),
-            Workspace::Cinema => t!("Cinema"),
+            Workspace::Cinema => t!("Rendering"),
             Workspace::Preferences => t!("Settings"),
         }
     }

@@ -6,6 +6,7 @@ use crate::blackbody::emission_rgb;
 use crate::gas::{GasFrame, MAX_CYLINDERS};
 use crate::gpu::Gpu;
 use crate::route::{Layout, arc_fractions};
+use crate::scene::Palette;
 use glam::{Mat4, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot, LinkGeom};
@@ -101,6 +102,8 @@ impl FlowPaths {
         }
         for p in &mut f.pipes {
             p.info[3] /= acc.max(1e-9);
+            // The data colours follow the cells in the same buffer.
+            p.size[1] = cell as f32;
         }
         f
     }
@@ -117,6 +120,10 @@ pub struct FlowFrame {
     pub cells: Vec<[f32; 4]>,
     /// Per cylinder: speed in through the intake, out through the exhaust (m/s), crank speed.
     pub cylinders: Vec<[f32; 4]>,
+    /// Data colour of every pipe cell, in the order of `cells`; empty in the real look.
+    pub colours: Vec<[f32; 4]>,
+    /// Data colours of the unburned and burned zones of every cylinder.
+    pub zones: Vec<[[f32; 4]; 2]>,
 }
 
 impl FlowFrame {
@@ -145,7 +152,31 @@ impl FlowFrame {
                 }
             }
         }
-        FlowFrame { time: s.time, omega: s.omega as f32, cells, cylinders }
+        FlowFrame { time: s.time, omega: s.omega as f32, cells, cylinders, colours: Vec::new(), zones: Vec::new() }
+    }
+
+    /// Gives the particles the data colours of the gas that carries them.
+    pub fn colour(&mut self, g: &EngineGeometry, s: &EngineSnapshot, pal: &dyn Palette) {
+        let rgba = |c: [f32; 3]| [c[0], c[1], c[2], 1.0];
+        self.colours.clear();
+        for (k, p) in g.pipes.iter().enumerate() {
+            let n = p.n_cells.max(1);
+            let src = s.pipes.get(k).map(|v| v.as_slice()).unwrap_or(&[]);
+            for i in 0..n {
+                self.colours.push(src.get((i * src.len() / n).min(src.len().saturating_sub(1))).map_or([0.0; 4], |c| rgba(pal.gas(c.p, c.t, c.y_burned, c.y_fuel))));
+            }
+        }
+        self.zones = s
+            .cylinders
+            .iter()
+            .map(|c| {
+                if c.burning {
+                    [rgba(pal.gas(c.p, c.t_unburned, 0.0, c.y_fuel)), rgba(pal.gas(c.p, c.t_burned, 1.0, 0.0))]
+                } else {
+                    [rgba(pal.gas(c.p, c.t_unburned, c.y_burned, c.y_fuel)); 2]
+                }
+            })
+            .collect();
     }
 }
 
@@ -159,6 +190,7 @@ struct FlowUniform {
     valves: [f32; 4],
     cyl: [[f32; 4]; MAX_CYLINDERS],
     body: [[f32; 4]; 72],
+    tone: [[[f32; 4]; 2]; MAX_CYLINDERS],
 }
 
 #[repr(C)]
@@ -289,7 +321,11 @@ impl Particles {
         self.steps = if dt.is_some() { self.steps.wrapping_add(1).clamp(1, 1 << 22) } else { 0 };
         let dt = dt.unwrap_or(0.0) as f32;
         self.time = Some(flow.time);
-        let bytes: &[u8] = if flow.cells.is_empty() { &[0; 16] } else { bytemuck::cast_slice(&flow.cells) };
+        // The flow of every cell, then its data colour.
+        let mut data = flow.cells.clone();
+        data.extend_from_slice(&flow.colours);
+        data.resize(2 * flow.cells.len().max(1), [0.0; 4]);
+        let bytes: &[u8] = bytemuck::cast_slice(&data);
         if self.cells.as_ref().is_none_or(|c| c.1 < bytes.len()) {
             let cap = bytes.len().next_power_of_two();
             self.cells = Some((gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("particle cells"), size: cap as u64, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }), cap));
@@ -308,6 +344,10 @@ impl Particles {
         for (a, b) in cyl.iter_mut().zip(&flow.cylinders) {
             *a = *b;
         }
+        let mut tone = [[[0.0; 4]; 2]; MAX_CYLINDERS];
+        for (a, b) in tone.iter_mut().zip(&flow.zones) {
+            *a = *b;
+        }
         let u = FlowUniform {
             a: [dt, self.steps as f32, self.count as f32, if o.ducts { self.paths.pipes.len() as f32 } else { 0.0 }],
             b: [share, o.turbulence.max(0.0), o.life.max(0.1) * rev, o.size_mm.clamp(0.05, 5.0) * 1e-3],
@@ -316,6 +356,7 @@ impl Particles {
             valves: self.paths.valves,
             cyl,
             body: self.body,
+            tone,
         };
         gpu.queue.write_buffer(&self.flow, 0, bytemuck::bytes_of(&u));
         let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {

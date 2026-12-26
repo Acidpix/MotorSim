@@ -301,13 +301,18 @@ impl App {
 
         group(ui, t!("Colours"), |ui| {
             setting(ui, ic::PAINT_BRUSH, t!("Look"), &mut p.look, &def.look, |ui, v| {
-                ui.selectable_value(v, Look::BlackBody, t!("Black body only")).on_hover_text(t!("Bare metals. The only light emitted is Planck's at the simulated temperature."));
-                ui.selectable_value(v, Look::Realistic, t!("Realistic")).on_hover_text(t!("Natural materials, gases, flames and particles"));
-                ui.selectable_value(v, Look::Data, t!("Data")).on_hover_text(t!("Palette of the 2D views (temperature, pressure, composition)"));
+                ui.selectable_value(v, Look::Real, t!("Real")).on_hover_text(t!("What a camera would see: bare materials, hot parts glowing, blue flame and fuel droplets. Air and burned gas are invisible."));
+                ui.selectable_value(v, Look::Data, t!("Data")).on_hover_text(t!("False colours of the simulated values, with their scale"));
             });
             setting(ui, ic::FIRE, t!("Incandescence"), &mut p.glow, &def.glow, |ui, v| {
                 ui.checkbox(v, t!("hot walls, black body at the simulated temperature"));
             });
+            let dim_before = p.dim;
+            setting(ui, ic::MOON, t!("Low light"), &mut p.dim, &def.dim, |ui, v| {
+                ui.checkbox(v, t!("a dim room, where the glow of hot parts shows"));
+            });
+            // The dim room is there to see the glow.
+            p.glow |= p.dim && !dim_before;
             if p.look == Look::Data {
                 setting(ui, ic::THERMOMETER, t!("Coloured gas"), &mut p.gas, &def.gas, |ui, v| {
                     ui.checkbox(v, t!("cylinders and inside of the open ducts"));
@@ -448,12 +453,8 @@ impl App {
                 ui.label(RichText::new(t!("No effect with the “Data” look.")).color(muted()));
             }
             row_with(ui, Some(ic::WIND), t!("Shown"), |ui| {
-                ui.checkbox(&mut m.fresh, t!("fresh gas"));
                 ui.checkbox(&mut m.combustion, "combustion");
                 ui.checkbox(&mut m.exhaust, t!("exhaust"));
-            });
-            setting(ui, ic::DROP_HALF, t!("Opacity"), &mut m.opacity, &d.opacity, |ui, v| {
-                ui.add(egui::Slider::new(v, 0.0..=4.0)).on_hover_text(t!("Illustrative: air and burned gas are almost invisible in reality"));
             });
             setting(ui, ic::FLAME, t!("Flame brightness"), &mut m.flame, &d.flame, |ui, v| {
                 ui.add(egui::Slider::new(v, 0.0..=5.0)).on_hover_text(t!("Blue glow of the flame front (illustrative)"));
@@ -543,13 +544,17 @@ impl App {
             });
         });
 
+        // Photorealistic images are made in the rendering workspace only.
+        let studio = self.workspace == crate::layout::Workspace::Cinema;
         group(ui, t!("Renderer"), |ui| {
             setting(ui, ic::SPARKLE, t!("Rendering"), &mut p.renderer, &def.renderer, |ui, v| {
                 ui.selectable_value(v, Renderer::Fast, t!("Fast")).on_hover_text(t!("Rasterisation, about 1 ms per image"));
                 let ok = live_missing.is_none();
                 let r = ui.add_enabled_ui(ok, |ui| ui.selectable_value(v, Renderer::Realtime, t!("RTX real time"))).inner;
                 r.on_hover_text(t!("Rays traced at every image, denoised and upscaled by NVIDIA DLSS Ray Reconstruction")).on_disabled_hover_text(live_missing.clone().unwrap_or_default());
-                ui.selectable_value(v, Renderer::Photo, t!("Photorealistic")).on_hover_text(t!("Reference, without AI: the image refines as long as nothing moves"));
+                if studio {
+                    ui.selectable_value(v, Renderer::Photo, t!("Photorealistic")).on_hover_text(t!("Reference, without AI: the image refines as long as nothing moves"));
+                }
             });
             if let Some(e) = &live_missing {
                 ui.small(RichText::new(tf!("RTX real time: {e}.")).color(muted()));
@@ -581,22 +586,24 @@ impl App {
             });
         }
 
-        group(ui, t!("Photorealistic rendering"), |ui| {
-            row_with(ui, Some(ic::SNOWFLAKE), t!("Moment"), |ui| {
-                ui.checkbox(&mut p.freeze, t!("freeze: the pose stops and the image refines"));
+        if studio {
+            group(ui, t!("Photorealistic rendering"), |ui| {
+                row_with(ui, Some(ic::SNOWFLAKE), t!("Moment"), |ui| {
+                    ui.checkbox(&mut p.freeze, t!("freeze: the pose stops and the image refines"));
+                });
+                setting(ui, ic::IMAGES, t!("Samples"), &mut p.max_spp, &def.max_spp, |ui, v| {
+                    ui.add(egui::Slider::new(v, 16..=16384).logarithmic(true).suffix(" /pixel"));
+                });
+                setting(ui, ic::ARROWS_OUT, t!("Bounces"), &mut p.bounces, &def.bounces, |ui, v| {
+                    ui.add(egui::Slider::new(v, 1..=16));
+                });
+                row_with(ui, Some(ic::FLOPPY_DISK), t!("Image"), |ui| {
+                    if ui.button(tf!("{} Save as PNG…", ic::DOWNLOAD_SIMPLE)).clicked() {
+                        save_png = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("motorsim.png").save_file();
+                    }
+                });
             });
-            setting(ui, ic::IMAGES, t!("Samples"), &mut p.max_spp, &def.max_spp, |ui, v| {
-                ui.add(egui::Slider::new(v, 16..=16384).logarithmic(true).suffix(" /pixel"));
-            });
-            setting(ui, ic::ARROWS_OUT, t!("Bounces"), &mut p.bounces, &def.bounces, |ui, v| {
-                ui.add(egui::Slider::new(v, 1..=16));
-            });
-            row_with(ui, Some(ic::FLOPPY_DISK), t!("Image"), |ui| {
-                if ui.button(tf!("{} Save as PNG…", ic::DOWNLOAD_SIMPLE)).clicked() {
-                    save_png = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("motorsim.png").save_file();
-                }
-            });
-        });
+        }
         group(ui, t!("Diagnostics"), |ui| match &card {
             Some((name, rt)) => {
                 row(ui, Some(ic::GRAPHICS_CARD), t!("Graphics card"), name, None);

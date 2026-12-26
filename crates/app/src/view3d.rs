@@ -56,7 +56,7 @@ pub struct View3dPrefs {
     /// Former switch of the bare-metal look, read from older files (see [`View3dPrefs::migrate`]).
     #[serde(skip_serializing)]
     pub metal: bool,
-    /// Colours: black bodies only, natural, or data.
+    /// Colours: what a camera would see, or data.
     pub look: Look,
     /// Section plane.
     pub cut: SectionCut,
@@ -111,6 +111,8 @@ pub struct View3dPrefs {
     pub recent_pictures: Vec<String>,
     /// Multiplier of the environment light.
     pub env_intensity: f32,
+    /// A dim room: the environment light divided by [`DIM`], the automatic exposure follows.
+    pub dim: bool,
     /// Fineness of the duct meshes (1: normal).
     pub detail: f32,
     /// Opacity of the data colours in clear ducts and cylinders.
@@ -140,7 +142,7 @@ impl Default for View3dPrefs {
             gas: true,
             flame: true,
             metal: false,
-            look: Look::Realistic,
+            look: Look::Real,
             cut: SectionCut::default(),
             cut_handle: true,
             medium: GasOptions::default(),
@@ -167,6 +169,7 @@ impl Default for View3dPrefs {
             backdrop_gain: 1.0,
             recent_pictures: Vec::new(),
             env_intensity: 1.0,
+            dim: false,
             detail: 1.0,
             colour_opacity: 0.35,
             surfaces: Default::default(),
@@ -177,20 +180,29 @@ impl Default for View3dPrefs {
     }
 }
 
+/// Environment light left in the dim room: a few lux instead of a few hundred, so that metal
+/// from about 800 K shows its glow.
+const DIM: f32 = 0.01;
+
 impl View3dPrefs {
+    /// Multiplier of the environment light, dim room included.
+    fn light(&self) -> f32 {
+        if self.dim { self.env_intensity * DIM } else { self.env_intensity }
+    }
+
     /// EV100 for an environment of incident illuminance `env_lux`.
     pub fn ev100(&self, env_lux: f32) -> f32 {
         if !self.auto_exposure {
             return self.ev_manual;
         }
         let preset = if self.hdri.is_none() { self.env.exposure_bias() } else { 0.0 };
-        ev100_for_illuminance(env_lux * self.env_intensity) - preset - self.ev_bias
+        ev100_for_illuminance(env_lux * self.light()) - preset - self.ev_bias
     }
 
     /// Converts the settings of older files.
     pub fn migrate(&mut self) {
         if std::mem::take(&mut self.metal) {
-            self.look = Look::BlackBody;
+            self.look = Look::Real;
         }
         if std::mem::take(&mut self.path_traced) {
             self.renderer = Renderer::Photo;
@@ -251,7 +263,7 @@ impl View3dPrefs {
 
     /// Lighting settings of the renderers.
     pub fn render_settings(&self, env_lux: f32) -> RenderSettings {
-        RenderSettings { ev100: self.ev100(env_lux), env_intensity: self.env_intensity, env_yaw: self.env_yaw_deg.to_radians(), background: self.background, background_blur: match self.background { Background::Picture => self.picture_blur, Background::Decor => self.decor_blur, _ => self.background_blur }, decor_yaw: self.decor_yaw_deg.to_radians(), backdrop_gain: self.backdrop_gain, fit: self.picture_fit }
+        RenderSettings { ev100: self.ev100(env_lux), env_intensity: self.light(), env_yaw: self.env_yaw_deg.to_radians(), background: self.background, background_blur: match self.background { Background::Picture => self.picture_blur, Background::Decor => self.decor_blur, _ => self.background_blur }, decor_yaw: self.decor_yaw_deg.to_radians(), backdrop_gain: self.backdrop_gain, fit: self.picture_fit }
     }
 
     /// Scene options for a camera at `camera`.
@@ -307,6 +319,16 @@ impl Palette for AppPalette {
     }
     fn wall(&self, t: f64) -> [f32; 3] {
         linear(colors::wall_color(t))
+    }
+}
+
+/// What draws the view. Photorealistic images are made in the rendering workspace only (`photo`):
+/// there a frozen real-time view is refined by accumulation, elsewhere the choice shows as real time.
+pub fn effective_renderer(chosen: Renderer, freeze: bool, photo: bool) -> Renderer {
+    match chosen {
+        Renderer::Photo if !photo => Renderer::Realtime,
+        Renderer::Realtime if freeze && photo => Renderer::Photo,
+        r => r,
     }
 }
 
@@ -596,7 +618,8 @@ impl View3d {
 
     /// Draws the view in the whole available rectangle and handles the mouse (drag: orbit, right or
     /// middle drag: pan, wheel: zoom, double click: frame the engine).
-    pub fn show(&mut self, ui: &mut egui::Ui, prefs: &View3dPrefs, geom: &EngineGeometry, snap: &EngineSnapshot, color_by: ColorBy, wall_colors: bool) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn show(&mut self, ui: &mut egui::Ui, prefs: &View3dPrefs, geom: &EngineGeometry, snap: &EngineSnapshot, color_by: ColorBy, wall_colors: bool, photo: bool) {
         let rect = ui.available_rect_before_wrap();
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
         let hardware = self.gpu.ray_query && prefs.rt_cores;
@@ -675,9 +698,9 @@ impl View3d {
         }
         let snap = self.frozen.as_ref().unwrap_or(snap);
 
-        // A frozen instant is refined by accumulation; without DLSS the real-time renderer gives way
-        // to the fast one.
-        let mut renderer = if prefs.renderer == Renderer::Realtime && prefs.freeze { Renderer::Photo } else { prefs.renderer };
+        // Without DLSS the real-time renderer gives way to the fast one.
+        let chosen = effective_renderer(prefs.renderer, prefs.freeze, photo);
+        let mut renderer = chosen;
         if renderer == Renderer::Realtime {
             let l = self.live.get_or_insert_with(|| Live { renderer: Realtime::new(&self.gpu).map(Box::new), scene_gen: 0, env_gen: 0, backdrop_gen: 0, key: 0 });
             match &mut l.renderer {
@@ -796,7 +819,7 @@ impl View3d {
             painter.arrow(p, p - q, egui::Stroke::new(2.0_f32, c));
             painter.circle(p, 7.0, c, egui::Stroke::new(1.5_f32, Color32::from_black_alpha(160)));
         }
-        if let (Renderer::Realtime, Some(Err(e))) = (prefs.renderer, &self.live_info) {
+        if let (Renderer::Realtime, Some(Err(e))) = (chosen, &self.live_info) {
             ui.painter().text(rect.left_bottom() + egui::vec2(10.0, -8.0), egui::Align2::LEFT_BOTTOM, tf!("RTX real time unavailable: {e}. Fast view shown."), egui::FontId::proportional(12.0), Color32::from_gray(225));
         }
         if let Some((n, target)) = self.progress {
@@ -915,12 +938,37 @@ mod tests {
         let old: View3dPrefs = serde_json::from_str(r#"{"section":"XRay","env":"DarkCell","ev_comp":2.0,"focal_mm":85.0,"gas":false}"#).unwrap();
         assert_eq!((old.section, old.env, old.focal_mm, old.gas), (Section::XRay, EnvPreset::DarkCell, 85.0, false));
         assert_eq!((old.ev_bias, old.detail, old.visible), (0.0, 1.0, Visible::default()));
-        // The former bare-metal switch becomes the black-body look.
+        // The former bare-metal switch becomes the real look.
         let mut metal: View3dPrefs = serde_json::from_str(r#"{"metal":true}"#).unwrap();
         metal.migrate();
-        assert_eq!((metal.look, metal.metal), (Look::BlackBody, false));
+        assert_eq!((metal.look, metal.metal), (Look::Real, false));
         let mut traced: View3dPrefs = serde_json::from_str(r#"{"path_traced":true}"#).unwrap();
         traced.migrate();
         assert_eq!((traced.renderer, traced.path_traced), (Renderer::Photo, false));
+        // The former names of the looks.
+        for (name, look) in [("Realistic", Look::Real), ("BlackBody", Look::Real), ("Data", Look::Data)] {
+            let p: View3dPrefs = serde_json::from_str(&format!(r#"{{"look":"{name}"}}"#)).unwrap();
+            assert_eq!(p.look, look, "{name}");
+        }
+    }
+
+    #[test]
+    fn photorealistic_images_only_in_the_rendering_workspace() {
+        for chosen in [Renderer::Fast, Renderer::Realtime, Renderer::Photo] {
+            for freeze in [false, true] {
+                assert_ne!(effective_renderer(chosen, freeze, false), Renderer::Photo, "{chosen:?} {freeze}");
+            }
+        }
+        assert_eq!(effective_renderer(Renderer::Realtime, true, true), Renderer::Photo);
+        assert_eq!(effective_renderer(Renderer::Photo, false, true), Renderer::Photo);
+    }
+
+    #[test]
+    fn a_dim_room_lets_the_exposure_follow() {
+        let day = View3dPrefs::default();
+        let dim = View3dPrefs { dim: true, ..day.clone() };
+        // A hundred times less light: 6.64 stops.
+        assert!((day.ev100(500.0) - dim.ev100(500.0) - 100f32.log2()).abs() < 1e-3);
+        assert!((dim.render_settings(500.0).env_intensity - day.env_intensity * DIM).abs() < 1e-6);
     }
 }

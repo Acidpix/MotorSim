@@ -65,7 +65,7 @@ fn joints(gpu: &Gpu, raster: &mut RasterRenderer, scene: &EngineScene, geom: &si
         let dir = (side + *axis * 0.25 + Vec3::Z * 0.15).normalize();
         let orbit = Orbit { target: *at, yaw: dir.y.atan2(dir.x), pitch: dir.z.asin(), distance: if only.is_some() { 8.0 } else { 13.0 } * d.max(0.03), ..Orbit::default() };
         let cam = orbit.camera();
-        let mut frame = scene.frame(snap, &SceneOptions { section: if cut { Section::Free } else { Section::Closed }, camera: cam.position, look: Look::Realistic, reference_luminance: 0.72 * 2f32.powf(settings.ev100), ..SceneOptions::default() }, &Heat);
+        let mut frame = scene.frame(snap, &SceneOptions { section: if cut { Section::Free } else { Section::Closed }, camera: cam.position, look: Look::Real, reference_luminance: 0.72 * 2f32.powf(settings.ev100), ..SceneOptions::default() }, &Heat);
         if cut {
             let n = (side - *axis * side.dot(*axis)).normalize();
             frame.plane = Some(n.extend(-n.dot(*at)));
@@ -176,7 +176,7 @@ fn main() {
         orbit.yaw = var("GALLERY_YAW").unwrap_or(orbit.yaw);
         orbit.pitch = var("GALLERY_PITCH").unwrap_or(orbit.pitch);
         let cam = orbit.camera();
-        let opt = SceneOptions { section, camera: cam.position, look: if std::env::var_os("GALLERY_DATA").is_some() { Look::Data } else { Look::Realistic }, cut: render3d::scene::SectionCut { clear_ducts: std::env::var_os("GALLERY_CLEAR").is_some(), offset: std::env::var("GALLERY_OFFSET").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0), ..Default::default() }, visible: Visible { ducts: !bare, turbo: !bare, ..Default::default() }, reference_luminance: 0.72 * 2f32.powf(settings.ev100), ..SceneOptions::default() };
+        let opt = SceneOptions { section, camera: cam.position, look: if std::env::var_os("GALLERY_DATA").is_some() { Look::Data } else { Look::Real }, cut: render3d::scene::SectionCut { clear_ducts: std::env::var_os("GALLERY_CLEAR").is_some(), offset: std::env::var("GALLERY_OFFSET").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0), ..Default::default() }, visible: Visible { ducts: !bare, turbo: !bare, ..Default::default() }, reference_luminance: 0.72 * 2f32.powf(settings.ev100), ..SceneOptions::default() };
         let frame = scene.frame(&snap, &opt, &Heat);
         let path = std::path::PathBuf::from(format!("{prefix}_{name}.png"));
         if v.starts_with("rt") {

@@ -1,7 +1,8 @@
 // Gases in the cylinders and ducts, shared by the raster view and the path tracer.
 //
 // Positions, densities, compositions, temperatures and the flame radius are the simulated ones.
-// The simulation is 0D in the cylinders: wrinkling, jets, tints and opacities are illustrative [S].
+// The simulation is 0D in the cylinders: wrinkling and jets are illustrative [S]. Only light that a
+// camera would see is drawn: air and burned gas have no colour of their own.
 // Hot gas glows like a black body at its temperature through a small emissivity (soot).
 
 struct Cyl {
@@ -27,7 +28,7 @@ struct GasParams {
     a: vec4<f32>,
     // flame brightness, wrinkling, emissivity of the burned gas per metre, ambient luminance
     b: vec4<f32>,
-    // march steps, number of cylinders (0: no gas), natural look (0: black body only), time phase
+    // march steps, number of cylinders (0: no gas), real look (0: data colours, no light), time phase
     c: vec4<f32>,
     // the section plane applies to the gas (0/1), darkness and spacing of the hatching
     d: vec4<f32>,
@@ -75,8 +76,6 @@ fn roof_z(c: Cyl, p: vec2<f32>) -> f32 {
 
 // Emission (cd/m² per metre) and extinction (1/m) of the gas of a cylinder at the local point `p`.
 fn cyl_gas(c: Cyl, p: vec3<f32>) -> vec4<f32> {
-    let natural = GAS.c.z;
-    let rho = c.comp.x;
     let amb = GAS.b.w;
     let swirl = fbm(p * 55.0 + vec3<f32>(0.0, 0.0, GAS.c.w * 1.7));
     // Share of burned gas here: 1 behind the flame front.
@@ -105,27 +104,14 @@ fn cyl_gas(c: Cyl, p: vec3<f32>) -> vec4<f32> {
             front = exp(-(sd * sd) / (w * w)) / (w * 1.7725);
         }
     }
-    let fresh = 1.0 - burned;
     var emission = vec3<f32>(0.0);
     var ext = 0.0;
     if (GAS.a.y > 0.5) {
         let k = GAS.b.z * (1.0 + 40.0 * c.state.z * c.state.x);
         emission += c.glow_b.rgb * (k * burned * (0.6 + 0.8 * swirl));
         // Blue-green chemiluminescence of the thin reaction zone.
-        emission += natural * GAS.b.x * 5.0 * amb * front * vec3<f32>(0.16, 0.42, 1.0);
+        emission += GAS.b.x * 5.0 * amb * front * vec3<f32>(0.16, 0.42, 1.0);
         ext += k * burned;
-    }
-    if (natural > 0.5) {
-        if (GAS.a.x > 0.5) {
-            let s = GAS.a.w * rho * fresh * (1.0 - c.comp.z) * (0.30 + 14.0 * c.comp.y) * (0.55 + 0.9 * swirl);
-            emission += s * amb * vec3<f32>(0.42, 0.66, 1.0);
-            ext += s;
-        }
-        if (GAS.a.z > 0.5) {
-            let s = GAS.a.w * 0.7 * rho * c.comp.z * (1.0 - c.state.x) * (0.4 + 1.2 * swirl);
-            emission += s * amb * vec3<f32>(0.60, 0.52, 0.45);
-            ext += s;
-        }
     }
     return vec4<f32>(emission, ext);
 }
@@ -177,7 +163,7 @@ fn cyl_march(k: u32, ro: vec3<f32>, rd: vec3<f32>, span: vec2<f32>, jitter: f32)
     let c = GAS.cyl[k];
     let n = max(GAS.c.x, 4.0);
     let dt = (span.y - span.x) / n;
-    if (dt <= 0.0) {
+    if (dt <= 0.0 || GAS.c.z < 0.5) {
         return m;
     }
     let lo = cyl_local(c, ro, 1.0);
@@ -194,17 +180,12 @@ fn cyl_march(k: u32, ro: vec3<f32>, rd: vec3<f32>, span: vec2<f32>, jitter: f32)
     return m;
 }
 
-// Gas in front of the inside wall of a duct of radius `r`: a chord of a straight tube of axis `ax`,
-// no longer than `reach`. `gas`: tint and extinction, `glow`: emission per metre.
-fn duct_film(gas: vec4<f32>, glow: vec3<f32>, n: vec3<f32>, v: vec3<f32>, ax: vec3<f32>, r: f32, reach: f32, p: vec3<f32>) -> Medium {
-    var m: Medium;
+// Light of the gas in front of the inside wall of a duct of radius `r`: a chord of a straight tube
+// of axis `ax`, no longer than `reach`. `glow`: emission per metre.
+fn duct_film(glow: vec3<f32>, n: vec3<f32>, v: vec3<f32>, ax: vec3<f32>, r: f32, reach: f32, p: vec3<f32>) -> vec3<f32> {
     let va = dot(v, ax);
     let chord = min(2.0 * max(dot(n, v), 0.0) * r / max(1.0 - va * va, 0.06), reach);
     let q = p + v * (0.5 * chord);
     let puff = 0.45 + 1.1 * fbm(q * 45.0 + vec3<f32>(GAS.c.w * 2.3, 0.0, 0.0));
-    let ext = gas.a * GAS.a.w * puff * GAS.c.z;
-    let t = exp(-ext * chord);
-    m.t = t;
-    m.e = gas.rgb * GAS.b.w * (1.0 - t) + glow * GAS.b.z * chord * puff;
-    return m;
+    return glow * GAS.b.z * chord * puff;
 }

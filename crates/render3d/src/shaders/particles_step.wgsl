@@ -56,27 +56,34 @@ fn spawn_cyl(k: u32) -> Particle {
     return p;
 }
 
-// Colour of a particle in gas of temperature `t`, fuel and burned fractions `yf`, `yb`; `u` its
-// own random number, `hot` inside a flame.
-fn tint(t: f32, yf: f32, yb: f32, u: f32) -> vec4<f32> {
+// Data colour of the duct gas at `s`: the colours follow the flow of the cells.
+fn colour_at(pi: u32, s: f32) -> vec3<f32> {
+    let i = pipes[pi].info;
+    let x = clamp(s * i.z - 0.5, 0.0, i.z - 1.0);
+    let a = u32(pipes[pi].size.y) + u32(i.y) + u32(x);
+    let b = min(a + 1u, u32(pipes[pi].size.y + i.y + i.z) - 1u);
+    return mix(flow[a].rgb, flow[b].rgb, fract(x));
+}
+
+// Colour of a particle in gas of temperature `t`, fuel and burned fractions `yf`, `yb`, of data
+// colour `data`; `u` its own random number.
+fn tint(t: f32, yf: f32, yb: f32, u: f32, data: vec3<f32>) -> vec4<f32> {
     let amb = F.d.z;
+    if (F.d.w < 0.5) {
+        return vec4<f32>(data * amb, 0.7);
+    }
     var c = vec3<f32>(0.0);
     var a = 0.0;
     if (u < yb) {
-        if (F.c.z > 0.5) {
-            c = amb * vec3<f32>(0.80, 0.66, 0.54) * F.d.w;
-            a = 0.55 * F.d.w;
-        }
-        // Soot and scale: a few particles in ten glow.
+        // Burned gas is invisible; soot and scale: a few particles in ten glow.
         if (u < 0.4 * yb && F.c.y > 0.5) {
-            c += body_glow(t) * F.c.w;
-            a = max(a, 0.35);
+            c = body_glow(t) * F.c.w;
+            a = 0.35;
         }
-    } else if (F.c.x > 0.5) {
-        // Fuel droplets among the air.
-        let fuel = f32(fract(u * 57.31) < clamp(yf * 6.0, 0.0, 0.8));
-        c = amb * mix(vec3<f32>(0.50, 0.78, 1.25), vec3<f32>(1.5, 1.35, 0.75), fuel) * F.d.w;
-        a = (0.5 + 0.25 * fuel) * F.d.w;
+    } else if (fract(u * 57.31) < clamp(yf * 6.0, 0.0, 0.8)) {
+        // Fuel droplets, white in the ambient light. The air itself is invisible.
+        c = amb * vec3<f32>(1.1);
+        a = 0.45;
     }
     return vec4<f32>(c, a);
 }
@@ -147,7 +154,7 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
         let h = cell_at(pj, p.q.x);
         p.pos = vec4<f32>(c.xyz + (n * p.q.y + b * p.q.z) * c.w, h.y);
         p.vel = vec4<f32>(ax * h.x, p.vel.w);
-        p.color = tint(h.y, h.z, h.w, own);
+        p.color = tint(h.y, h.z, h.w, own, colour_at(pj, p.q.x));
     } else {
         let k = k0;
         let c = GAS.cyl[k];
@@ -199,7 +206,7 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
         p.pos = vec4<f32>(world, hot);
         let v = select((world - old) / max(dt, 1e-9), vec3<f32>(0.0), dt <= 0.0 || length(world - old) > 0.5 * rb);
         p.vel = vec4<f32>(select(v, p.vel.xyz, dt <= 0.0), p.vel.w);
-        p.color = tint(hot, c.comp.y, yb, own);
+        p.color = tint(hot, c.comp.y, yb, own, F.tone[2u * k + u32(yb > 0.5)].rgb);
     }
     parts[i] = p;
 }
