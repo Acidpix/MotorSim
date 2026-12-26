@@ -561,7 +561,7 @@ impl App {
                 shot.keys.push(Key { t, camera: cam, throttle: self.throttle as f32, cut });
             }
             let playing = self.cinema_play.is_some();
-            let label = if playing { format!("{} Pause", ic::PAUSE) } else { tf!("{} Preview", ic::PLAY) };
+            let label = if playing { tf!("{} Pause", ic::PAUSE) } else { tf!("{} Preview", ic::PLAY) };
             if ui.add_enabled(self.prefs.shot.keys.len() >= 2, egui::Button::new(label)).on_hover_text(t!("The camera of the 3D view follows the shot (switch to the 3D view)")).clicked() {
                 if playing {
                     self.cinema_play = None;

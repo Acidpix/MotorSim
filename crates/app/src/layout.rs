@@ -171,12 +171,12 @@ impl Pane {
     pub fn title(self) -> &'static str {
         match self {
             Pane::EngineSheet => t!("Engine"),
-            Pane::ConfigMenu => "Configuration",
+            Pane::ConfigMenu => t!("Configuration"),
             Pane::View => t!("Engine view"),
-            Pane::Instruments => "Instruments",
+            Pane::Instruments => t!("Instruments"),
             Pane::Dials => t!("Dials"),
             Pane::Load => t!("Engine load"),
-            Pane::Conditions => "Conditions",
+            Pane::Conditions => t!("Conditions"),
             Pane::BenchSummary => t!("Dyno"),
             Pane::RealTime => t!("Real-time data"),
             Pane::Cylinders => t!("Cylinders"),
@@ -247,9 +247,9 @@ impl Workspace {
     pub fn label(self) -> &'static str {
         match self {
             Workspace::Home => t!("Home"),
-            Workspace::Config => "Configuration",
+            Workspace::Config => t!("Configuration"),
             Workspace::Ecu => t!("Control unit"),
-            Workspace::Simulation => "Simulation",
+            Workspace::Simulation => t!("Simulation"),
             Workspace::Analysis => t!("Analysis"),
             Workspace::Sound => t!("Sound"),
             Workspace::Library => t!("Library"),

@@ -38,7 +38,7 @@ impl PrefPage {
     /// Menu label.
     pub fn label(self) -> &'static str {
         match self {
-            PrefPage::Simulation => "Simulation",
+            PrefPage::Simulation => t!("Simulation"),
             PrefPage::Render3d => t!("3D rendering"),
             PrefPage::General => t!("General"),
             PrefPage::Controls => t!("Controls"),

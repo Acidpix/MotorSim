@@ -456,7 +456,7 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
                             let a = a0 + i as f32 * std::f32::consts::TAU / 6.0;
                             painter.line_segment([c, c + vec2(a.cos(), a.sin()) * rad * 0.8], Stroke::new(1.5_f32, if *turbine { EXHAUST } else { INTAKE }));
                         }
-                        tip = Some(tf!("{}: {:.0} rpm", if *turbine { "Turbine" } else { t!("Compressor") }, speed * 60.0 / std::f64::consts::TAU));
+                        tip = Some(tf!("{}: {:.0} rpm", if *turbine { t!("Turbine") } else { t!("Compressor") }, speed * 60.0 / std::f64::consts::TAU));
                     }
                     _ => {
                         for s in [-1.0f32, 1.0] {

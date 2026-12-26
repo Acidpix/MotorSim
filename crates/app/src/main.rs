@@ -776,7 +776,7 @@ impl App {
             }
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.menu_button(egui::RichText::new(format!("{}  Menu", ic::LIST)).size(14.0), |ui| {
+                ui.menu_button(egui::RichText::new(tf!("{}  Menu", ic::LIST)).size(14.0), |ui| {
                     if ui.button(tf!("{}  Open a preset…", ic::FOLDER_OPEN)).clicked() {
                         ui.close();
                         self.open_preset();

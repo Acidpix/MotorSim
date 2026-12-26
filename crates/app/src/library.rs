@@ -591,8 +591,8 @@ pub fn title(c: &EngineConfig) -> String {
         (Arrangement::Inline, _) => tf!("Inline-{n}"),
         (Arrangement::V { bank_angle }, 2) => tf!("V-twin {:.0}°", bank_angle.to_degrees()),
         (Arrangement::V { bank_angle }, _) => format!("V{n} {:.0}°", bank_angle.to_degrees()),
-        (Arrangement::Flat, 2) => "Flat-twin".into(),
-        (Arrangement::Flat, _) => format!("Flat-{n}"),
+        (Arrangement::Flat, 2) => t!("Flat-twin").into(),
+        (Arrangement::Flat, _) => tf!("Flat-{n}"),
     }
 }
 

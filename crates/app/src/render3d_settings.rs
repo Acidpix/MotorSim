@@ -591,7 +591,7 @@ impl App {
             setting(ui, ic::ARROWS_OUT, t!("Bounces"), &mut p.bounces, &def.bounces, |ui, v| {
                 ui.add(egui::Slider::new(v, 1..=16));
             });
-            row_with(ui, Some(ic::FLOPPY_DISK), "Image", |ui| {
+            row_with(ui, Some(ic::FLOPPY_DISK), t!("Image"), |ui| {
                 if ui.button(tf!("{} Save as PNG…", ic::DOWNLOAD_SIMPLE)).clicked() {
                     save_png = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("motorsim.png").save_file();
                 }
