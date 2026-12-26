@@ -283,7 +283,7 @@ impl App {
             LoadMode::Vehicle => {
                 let v = vehicle.map_or(0.0, |v| v.0);
                 let gear = if l.gear == 0 { "N".to_string() } else { l.gear.to_string() };
-                two(ui, (ic::SPEEDOMETER, t!("Road speed"), fig(v * 3.6, 3, 0), "km/h"), (ic::GEAR, t!("Gear"), gear, if l.auto { "auto" } else { t!("manual") }));
+                two(ui, (ic::SPEEDOMETER, t!("Road speed"), fig(v * 3.6, 3, 0), "km/h"), (ic::GEAR, t!("Gear"), gear, if l.auto { t!("auto") } else { t!("manual") }));
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 3.0;
                     ui.spacing_mut().button_padding.x = 7.0;

@@ -171,7 +171,7 @@ impl App {
                 (t!("1 step"), t!("Advances by one computation step"), StepAmount::Steps(1)),
                 ("1°", t!("Advances by one crank degree"), StepAmount::CrankDegrees(1.0)),
                 ("10°", t!("Advances by ten crank degrees"), StepAmount::CrankDegrees(10.0)),
-                ("1 cycle", t!("Advances by a full cycle"), StepAmount::Cycles(1)),
+                (t!("1 cycle"), t!("Advances by a full cycle"), StepAmount::Cycles(1)),
             ] {
                 if ui.small_button(label).on_hover_text(tip).clicked() {
                     step = Some(amount);

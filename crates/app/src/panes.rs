@@ -100,7 +100,7 @@ pub(crate) fn engine_sheet(ui: &mut egui::Ui, c: &sim_core::engine::EngineConfig
     let turbos = c.ducts.as_ref().map(|d| d.turbos.len()).unwrap_or(0);
     row(ui, None, t!("Aspiration"), &if turbos > 0 { format!("{turbos} turbo(s)") } else { t!("natural").into() }, None);
     let air = matches!(c.cooling.cooling, sim_core::thermal::engine_walls::Cooling::Air(_));
-    row(ui, None, t!("Cooling"), if air { "air" } else { t!("liquid") }, None);
+    row(ui, None, t!("Cooling"), if air { t!("air") } else { t!("liquid") }, None);
     if c.rev_limit.is_finite() {
         row(ui, None, t!("Max speed"), &tf!("{:.0} rpm", c.rev_limit * RPM), None);
     }
@@ -662,7 +662,7 @@ impl App {
             });
             row_with(ui, Some(ic::APERTURE), t!("Shutter"), |ui| {
                 ui.add(egui::Slider::new(&mut job.shutter_deg, 0.0..=360.0).suffix("°")).on_hover_text(t!("180°: exposure of half an image period"));
-                ui.add(egui::DragValue::new(&mut job.motion_samples).range(1..=16).suffix(" poses")).on_hover_text(t!("Poses of the simulation inside the shutter interval (motion blur)"));
+                ui.add(egui::DragValue::new(&mut job.motion_samples).range(1..=16).suffix(t!(" poses"))).on_hover_text(t!("Poses of the simulation inside the shutter interval (motion blur)"));
             });
             row_with(ui, Some(ic::SPARKLE), t!("Quality"), |ui| {
                 ui.add(egui::Slider::new(&mut job.spp, 0..=4096).logarithmic(true).custom_formatter(|v, _| if v < 0.5 { t!("real time (fast)").into() } else { tf!("{v:.0} samples/pixel") }));
