@@ -685,22 +685,21 @@ fn halo(p: &Painter, texture: egui::TextureId, r: Rect, glow: f32) {
     }
 }
 
-/// Isometric drawing of an engine on blueprint paper, squared for a large one.
-fn picture(p: &Painter, r: Rect, e: &Entry, art: &mut Art, squared: bool) {
+/// Isometric drawing of an engine on blueprint paper, framed for a large one.
+fn picture(p: &Painter, r: Rect, e: &Entry, art: &mut Art, large: bool) {
     let Ok(cfg) = &e.cfg else {
         p.rect_filled(r, 4.0, raised());
         p.text(r.center(), Align2::CENTER_CENTER, ic::WARNING, FontId::proportional((0.4 * r.height()).min(34.0)), bad());
         return;
     };
     let p = &p.with_clip_rect(r.intersect(p.clip_rect()));
-    if squared {
-        blueprint::background(p, r);
-    } else {
-        p.rect_filled(r, 4.0, blueprint::paper());
+    p.rect_filled(r, 4.0, blueprint::paper());
+    if large {
+        p.rect_stroke(r.shrink(6.0), 2.0, Stroke::new(1.0_f32, blueprint::ink().gamma_multiply(0.45)), egui::StrokeKind::Inside);
     }
     match art.drawings.get(&e.id) {
         Some(Some(sizes)) => {
-            let room = r.shrink(if squared { 11.0 } else { 3.0 });
+            let room = r.shrink(if large { 11.0 } else { 3.0 });
             let [w, h] = iso::SIZES[0].0.map(|v| v as f32);
             let size = vec2(w, h) * (room.width() / w).min(room.height() / h);
             // The smallest size with a texel per pixel.
@@ -725,7 +724,7 @@ fn picture(p: &Painter, r: Rect, e: &Entry, art: &mut Art, squared: bool) {
         }
     }
     if turbo(cfg) {
-        volute(p, r.right_bottom() - if squared { vec2(24.0, 23.0) } else { vec2(12.0, 10.0) }, if squared { 11.0 } else { 6.0 });
+        volute(p, r.right_bottom() - if large { vec2(24.0, 23.0) } else { vec2(12.0, 10.0) }, if large { 11.0 } else { 6.0 });
     }
 }
 

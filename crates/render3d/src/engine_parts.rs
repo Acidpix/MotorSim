@@ -895,9 +895,34 @@ fn sump(d: &Dims, crank_x: [f32; 2]) -> Solid {
     s
 }
 
+/// Heights of the waves on the oil, as a fraction of the bore, from idle to high speed **[S]**.
+const OIL_WAVES: [f32; 3] = [0.03, 0.06, 0.1];
+/// Crankshaft speeds from which each height of [`OIL_WAVES`] is drawn, rad/s **[S]**.
+const OIL_SPEEDS: [f64; 3] = [5.0, 250.0, 500.0];
+/// Shapes of the oil over one period of the waves.
+const OIL_PHASES: u32 = 24;
+/// Period after which the waves repeat, s.
+const OIL_PERIOD: f64 = 2.0;
+/// Shapes of the oil: at rest, then [`OIL_PHASES`] for every height of [`OIL_WAVES`].
+pub const OIL_POSES: u32 = 1 + OIL_WAVES.len() as u32 * OIL_PHASES;
+
+/// Shape of the oil at crankshaft speed `omega` (rad/s) and simulated time `time` (s).
+pub fn oil_pose(omega: f64, time: f64) -> u32 {
+    let level = OIL_SPEEDS.iter().filter(|&&s| omega.abs() >= s).count() as u32;
+    if level == 0 || !time.is_finite() {
+        return 0;
+    }
+    let phase = ((time / OIL_PERIOD).rem_euclid(1.0) * OIL_PHASES as f64) as u32;
+    1 + (level - 1) * OIL_PHASES + phase.min(OIL_PHASES - 1)
+}
+
 /// Oil in the pan: what the cavity of [`sump`] holds up to the level `fill` (0 empty, 1 up to just
-/// below the counterweights) **[S]**.
-pub fn oil(d: &Dims, crank_x: [f32; 2], fill: f32) -> Mesh {
+/// below the counterweights), in its [`OIL_POSES`] successive shapes.
+///
+/// The motion is illustrative **[S]**, not a fluid simulation: standing waves of a rectangular tank
+/// with the frequencies of linear wave theory, ω² = g·k·tanh(k·h), rounded so that they repeat after
+/// [`OIL_PERIOD`], on a surface that the air dragged by the crankshaft piles up on one side.
+pub fn oil_poses(d: &Dims, crank_x: [f32; 2], fill: f32) -> Vec<Mesh> {
     let b = d.b;
     let id = Mat4::IDENTITY;
     let (x0, x1) = case_x(crank_x);
@@ -914,7 +939,49 @@ pub fn oil(d: &Dims, crank_x: [f32; 2], fill: f32) -> Mesh {
         s.add.push(slab(id, Vec3::new(x, -w + t + g, z - h1 + t + g), Vec3::new(x1 - 0.03 * b - t - g, w - t - g, z + 0.2 * b), 0.05 * b));
     }
     s.cut.push(slab(id, Vec3::new(x0 - b, -w - b, top), Vec3::new(x1 + b, w + b, z + b), 0.0));
-    s.mesh((0.034 * b).clamp(0.0016, 0.0050), &[])
+    let rest = s.mesh((0.06 * b).clamp(0.003, 0.008), &[]);
+
+    // Only what is above the floor of the shallow part moves; a trough never reaches it.
+    let base = if top > z - h1 + t + 0.003 { z - h1 + t + g } else { z - h2 + t + g };
+    let trough = 0.75 * (top - base);
+    let (len, width) = (x1 - 0.03 * b - t - g - x, 2.0 * (w - t - g));
+    let depth = top - (z - h2 + t);
+    // Waves: half waves along and across the pan, share of the height, phase.
+    let modes: [(f32, f32, f32, f32); 5] = [(1.0, 0.0, 0.34, 0.0), (3.0, 0.0, 0.2, 2.1), (0.0, 1.0, 0.24, 1.3), (4.0, 1.0, 0.13, 4.0), (6.0, 2.0, 0.09, 5.2)];
+    let modes = modes.map(|(n, m, a, phase)| {
+        let k = PI * (n / len).hypot(m / width);
+        let turns = ((9.81 * k * (k * depth).tanh()).sqrt() * OIL_PERIOD as f32 / TAU).round().max(1.0);
+        (PI * n / len, PI * m / width, a, phase, turns)
+    });
+    let height = |px: f32, py: f32, amp: f32, at: f32| -> f32 {
+        let (u, v) = (px - x, py + 0.5 * width);
+        let waves: f32 = modes.iter().map(|&(kx, ky, a, phase, turns)| a * (kx * u).cos() * (ky * v).cos() * (TAU * turns * at + phase).cos()).sum();
+        // Turning forwards, the bottom of the crankshaft moves towards −y.
+        let eta = amp * (1.6 * waves - 0.8 * py / width);
+        if eta < 0.0 { -trough * (-eta / trough).tanh() } else { eta }
+    };
+
+    let mut out = vec![rest.clone()];
+    for amp in OIL_WAVES {
+        for k in 0..OIL_PHASES {
+            let at = k as f32 / OIL_PHASES as f32;
+            let mut m = rest.clone();
+            for (p, n) in m.positions.iter_mut().zip(&mut m.normals) {
+                let share = ((p.z - base) / (top - base)).clamp(0.0, 1.0);
+                if share <= 0.0 {
+                    continue;
+                }
+                if n.z > 0.9 && p.z > top - 0.01 * b {
+                    let e = 0.01 * b;
+                    let slope = |dx: f32, dy: f32| (height(p.x + dx, p.y + dy, amp * b, at) - height(p.x - dx, p.y - dy, amp * b, at)) / (2.0 * e);
+                    *n = Vec3::new(-slope(e, 0.0), -slope(0.0, e), 1.0).normalize();
+                }
+                p.z += share * height(p.x, p.y, amp * b, at);
+            }
+            out.push(m);
+        }
+    }
+    out
 }
 
 fn screws(d: &Dims, crank_x: [f32; 2]) -> Mesh {

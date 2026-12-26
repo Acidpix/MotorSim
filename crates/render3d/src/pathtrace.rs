@@ -470,7 +470,7 @@ impl PathTracer {
                         hw.push(wgpu::TlasInstance::new(blas, std::array::from_fn(|k| t[k]), (all_insts.len() + items.len()) as u32, mask));
                     }
                     if k == 0 {
-                        // The poses of a spring are one object that moves.
+                        // The poses of a spring or of the oil are one object that moves.
                         placed.push((f.pose_sets.iter().find(|s| s.contains(&i.mesh)).map_or(i.mesh, |s| s.start), i.transform));
                     }
                     items.push((p, world_box(&m.bounds, i.transform)));

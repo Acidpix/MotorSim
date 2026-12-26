@@ -529,7 +529,7 @@ struct Ids {
     seats: Vec<(MeshId, MeshId)>,
     /// Shaft between the lobes (unit cylinder).
     cam_shaft: MeshId,
-    /// Oil in the sump (world frame), at the level it was built for.
+    /// First of the [`ep::OIL_POSES`] shapes of the oil in the sump (world frame).
     oil: Option<MeshId>,
     /// Compressor and turbine wheels of every placed turbocharger, with its element index.
     wheels: Vec<(usize, MeshId, MeshId)>,
@@ -924,7 +924,7 @@ impl EngineScene {
             ids.sump = add(e.sump);
             ids.front = add(e.front);
             // A two-stroke has its oil in the fuel.
-            ids.oil = (!scene.geometry.valves.is_empty()).then(|| add(ep::oil(&scene.dims, scene.crank_x, 0.72)));
+            ids.oil = (!scene.geometry.valves.is_empty()).then(|| ep::oil_poses(&scene.dims, scene.crank_x, 0.72).into_iter().map(&mut add).min().unwrap_or(0));
             ids.screws = add(e.screws);
             ids.fins = (!e.fins.positions.is_empty()).then(|| add(e.fins));
             surfaces = e.ports;
@@ -1129,7 +1129,7 @@ impl EngineScene {
             if let Some(m) = ids.oil.filter(|_| opt.visible.oil) {
                 let mut oil = mt.oil;
                 oil.flags |= flags::LIQUID | housing_flags & flags::CUT;
-                push(m, Mat4::IDENTITY, oil);
+                push(m + ep::oil_pose(snap.omega, snap.time), Mat4::IDENTITY, oil);
             }
             push(ids.front, Mat4::IDENTITY, ghost(mt.cast_aluminium));
             push(ids.screws, Mat4::IDENTITY, ghost(mt.zinc));
@@ -1464,7 +1464,7 @@ impl EngineScene {
         particles.on &= !data;
         particles.ducts &= opt.visible.ducts;
         let flow = if particles.on { FlowFrame::new(&self.geometry, snap) } else { FlowFrame::default() };
-        Frame { instances: out, cells, gas: gases, flow, particles, plane, rim: su.glass.rim, glass: su.glass.tint, pose_sets: self.ids.springs.iter().map(|&s| s..s + SPRING_POSES).collect() }
+        Frame { instances: out, cells, gas: gases, flow, particles, plane, rim: su.glass.rim, glass: su.glass.tint, pose_sets: self.ids.springs.iter().map(|&s| s..s + SPRING_POSES).chain(self.ids.oil.map(|s| s..s + ep::OIL_POSES)).collect() }
     }
 }
 
@@ -1836,6 +1836,30 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn oil_rests_flat_and_waves_inside_the_pan() {
+        let e = sim_core::engine::Engine::new(sim_core::engine::EngineConfig::load(format!("{}/../../presets/inline4_4t_si.toml", env!("CARGO_MANIFEST_DIR"))).unwrap(), 300.0).unwrap();
+        let s = EngineScene::new(&e.geometry());
+        let first = s.ids.oil.unwrap() as usize;
+        let poses = &s.meshes[first..first + ep::OIL_POSES as usize];
+        let (lo, hi) = poses[0].bounds();
+        assert_eq!(ep::oil_pose(0.0, 1.3), 0);
+        assert_ne!(ep::oil_pose(100.0, 0.0), ep::oil_pose(100.0, 0.5));
+        assert_eq!(ep::oil_pose(600.0, 0.1), ep::oil_pose(600.0, 2.1));
+        assert!(ep::oil_pose(600.0, 1.99) < ep::OIL_POSES);
+        let flange = ep::flange_z(&s.dims);
+        for m in &poses[1..] {
+            assert_eq!(m.positions.len(), poses[0].positions.len());
+            let (a, b) = m.bounds();
+            assert!(a.abs_diff_eq(lo, 1e-6) && b.truncate().abs_diff_eq(hi.truncate(), 1e-6));
+            assert!(b.z > hi.z && b.z < flange, "{} {} {flange}", hi.z, b.z);
+        }
+        // At rest the surface is flat; the waves move it.
+        let top = |m: &Mesh| m.positions.iter().zip(&m.normals).filter(|(p, n)| n.z > 0.9 && p.z > hi.z - 1e-3).count();
+        assert!(top(&poses[0]) > 100);
+        assert_ne!(poses[1].positions, poses[2].positions);
+    }
+
     /// Distance to a triangle (C. Ericson, "Real-Time Collision Detection", §5.1.5).
     fn to_triangle(p: Vec3, [a, b, c]: [Vec3; 3]) -> f32 {
         let edge = |a: Vec3, b: Vec3| { let e = b - a; (a + e * ((p - a).dot(e) / e.length_squared().max(1e-20)).clamp(0.0, 1.0)).distance(p) };
@@ -1859,7 +1883,7 @@ pub(crate) mod tests {
             if i.springs.iter().any(|&s| (s..s + SPRING_POSES).contains(&m)) || i.cups.iter().any(|c| c.0 == m || c.1 == m) {
                 return "spring".into();
             }
-            if i.oil == Some(m) {
+            if i.oil.is_some_and(|s| (s..s + ep::OIL_POSES).contains(&m)) {
                 return "oil".into();
             }
             if i.seats.iter().any(|s| s.0 == m) {
