@@ -3,7 +3,7 @@
 use crate::{t, tf};
 use super::ducts::DuctSystem;
 use crate::cylinder::charge_motion::ChargeMotionConfig;
-use crate::combustion::entrainment::{TurbulenceModel, ZIMONT_CONSTANT};
+use crate::combustion::entrainment::{TurbulenceModel, TURBULENT_PRANDTL, ZIMONT_CONSTANT};
 use crate::crank::CrankTrain;
 use crate::flow::valve::{FlowTable, LiftLaw};
 use crate::friction::chen_flynn::ChenFlynn;
@@ -11,6 +11,7 @@ use crate::fuel::FuelSystem;
 use crate::twostroke::TwoStroke;
 use crate::head::chamber::{Chamber, PistonCrown, RoofShape};
 use crate::head::layout::{default_layout, HeadLayout, LayoutSpec};
+use crate::heat::bargende::WallHeatLaw;
 use crate::heat::woschni::Woschni;
 use crate::kinematics::SliderCrank;
 use crate::preset::{PresetError, Table};
@@ -231,11 +232,21 @@ pub struct EngineConfig {
     pub turbulence: TurbulenceModel,
     /// Leading constant of the turbulent flame speed ([`crate::combustion::entrainment::turbulent_flame_speed`]).
     pub flame_constant: f64,
+    /// Turbulent Prandtl number of the time a flame takes to develop after the spark
+    /// ([`crate::combustion::entrainment::development_time`]).
+    #[serde(default = "default_prandtl")]
+    pub flame_prandtl: f64,
+    /// Slowing down of the flame by the burned gas left in the charge or recirculated.
+    #[serde(default)]
+    pub dilution: crate::combustion::laminar_speed::DilutionLaw,
     /// Share of the fuel that escapes the flame (crevices, oil film, quenching) and leaves unburned.
     pub unburned_fuel: f64,
     /// Swirl, tumble and turbulence of the charge (architecture §38).
     pub charge_motion: ChargeMotionConfig,
-    /// In-cylinder heat transfer.
+    /// Law of the in-cylinder heat transfer while the valves are closed.
+    #[serde(default)]
+    pub wall_heat: WallHeatLaw,
+    /// Woschni coefficients; `scale` applies to both laws.
     pub woschni: Woschni,
     /// Target cycle-mean split of the gas-side wall heat over head (with valves), piston and liner, or
     /// `None` for plain Woschni (one coefficient on every surface). See [`SURFACE_SPLIT_LITERATURE`].
@@ -304,6 +315,11 @@ pub struct EngineConfig {
 pub const DEFAULT_UNBURNED_FUEL: f64 = 0.0175;
 /// Tumble coefficient of the intake ports of a spark-ignition engine **[S]**.
 pub const DEFAULT_TUMBLE: f64 = 0.15;
+/// Value for the engines saved before this field.
+fn default_prandtl() -> f64 {
+    TURBULENT_PRANDTL
+}
+
 /// Swirl coefficient of the intake port of a diesel **[S]**.
 pub const DEFAULT_SWIRL: f64 = 0.12;
 
@@ -358,7 +374,15 @@ impl EngineConfig {
             struct Saved {
                 saved_engine: EngineConfig,
             }
-            return Ok(toml::from_str::<Saved>(text)?.saved_engine);
+            let mut c = toml::from_str::<Saved>(text)?.saved_engine;
+            // Saved before the laws of architecture §39.3 and §39.7: they come with their own defaults.
+            if !t.has("saved_engine.wall_heat") {
+                c.wall_heat = WallHeatLaw::of(c.combustion);
+                if (c.flame_constant - 0.70).abs() < 1e-9 {
+                    c.flame_constant = ZIMONT_CONSTANT;
+                }
+            }
+            return Ok(c);
         }
         let deg = |v: f64| Angle::new(v);
         let kin = SliderCrank::new(
@@ -522,7 +546,7 @@ impl EngineConfig {
             // Ignition systems retard the spark at cranking so that early combustion does not kick
             // the engine backwards (typical 5–10° BTDC; manufacturer advance curves, to verify).
             rev_limit: t.quantity_or("ignition.rev_limit", Dim::AngularVelocity, f64::INFINITY)?,
-            cranking_advance: t.quantity_or("ignition.cranking_advance", Dim::Angle, 8f64.to_radians())?,
+            cranking_advance: t.quantity_or("ignition.cranking_advance", Dim::Angle, 10f64.to_radians())?,
             advance_start_speed: t.quantity_or("ignition.advance_start_speed", Dim::AngularVelocity, 800.0 * std::f64::consts::TAU / 60.0)?,
             advance_full_speed: t.quantity_or("ignition.advance_full_speed", Dim::AngularVelocity, 1800.0 * std::f64::consts::TAU / 60.0)?,
             wiebe_duration: t.quantity_or("ignition.wiebe_duration", Dim::Angle, 60f64.to_radians())?,
@@ -535,7 +559,7 @@ impl EngineConfig {
                 crate::combustion::diesel::DieselModel {
                     cetane: t.number_or("diesel.cetane", d.cetane)?,
                     premixed_duration: t.quantity_or("diesel.premixed_duration", Dim::Angle, d.premixed_duration)?,
-                    ebu_constant: t.number_or("diesel.mixing_constant", d.ebu_constant)?,
+                    mixing: t.number_or("diesel.mixing_constant", d.mixing)?,
                 }
             },
             // Built from the finished configuration, below.
@@ -546,6 +570,13 @@ impl EngineConfig {
             fuel,
             turbulence: TurbulenceModel::default(),
             flame_constant: t.number_or("ignition.flame_speed_constant", ZIMONT_CONSTANT)?,
+            flame_prandtl: TURBULENT_PRANDTL,
+            dilution: {
+                use crate::combustion::laminar_speed::DilutionLaw;
+                let name = t.choice_or("ignition.dilution_law", &DilutionLaw::ALL.map(|(_, n)| n), "bhattacharya")?;
+                let known = DilutionLaw::ALL.iter().find(|(_, n)| *n == name);
+                known.map(|(l, _)| *l).ok_or_else(|| PresetError::Invalid { key: "ignition.dilution_law".into(), msg: format!("unknown law '{name}'") })?
+            },
             unburned_fuel: t.number_or("ignition.unburned_fuel", DEFAULT_UNBURNED_FUEL)?.clamp(0.0, 0.2),
             charge_motion: {
                 // Port coefficients **[S]**, to be measured on a flow bench: tumble ports for spark ignition,
@@ -556,6 +587,12 @@ impl EngineConfig {
                     tumble: t.number_or("charge_motion.tumble_coefficient", if diesel { 0.0 } else { DEFAULT_TUMBLE })?,
                     swirl: t.number_or("charge_motion.swirl_coefficient", if diesel { DEFAULT_SWIRL } else { 0.0 })?,
                 }
+            },
+            wall_heat: {
+                let default = WallHeatLaw::of(combustion);
+                let name = |law: WallHeatLaw| WallHeatLaw::ALL.iter().find(|l| l.0 == law).map_or("", |l| l.1);
+                let key = t.choice_or("heat.law", &WallHeatLaw::ALL.map(|l| l.1), name(default))?;
+                WallHeatLaw::ALL.iter().find(|l| l.1 == key).map_or(default, |l| l.0)
             },
             woschni: Woschni::default(),
             surface_split: if bool_or(&t, "heat.surface_split", true) { Some(SURFACE_SPLIT_LITERATURE) } else { None },

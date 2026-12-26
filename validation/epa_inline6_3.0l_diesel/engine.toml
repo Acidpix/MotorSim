@@ -1,0 +1,657 @@
+# Validation engine: 2015 BMW 3.0 L turbocharged diesel (N57TU) as tested on a dynamometer by FEV for the US EPA (see
+# ../README.md for the sources). Every value is marked with its origin:
+#   [M] maker's data or measurement   [F] trade press   [D] deduced   [E] estimated
+# The turbocharger is not simulated: the pressures measured in the manifold and behind the turbine are imposed, and the
+# turbine is a restriction set, at each point, on the pressure measured at its inlet.
+# Crank angles: 0 deg = firing TDC of cylinder 1.
+
+name = "Validation: 3.0 L 16.5:1 turbocharged diesel inline-6 (EPA/FEV 2015)"
+
+[engine]
+cylinders = 6
+arrangement = "inline"
+firing_order = [1, 5, 3, 6, 2, 4]   # [M]
+cylinder_pitch = "91 mm"        # [E]
+
+[geometry]
+bore = "84 mm"                  # [M]
+stroke = "90 mm"                # [M]
+rod_length = "138 mm"           # [M]
+pin_offset = "0 mm"             # [E]
+compression_ratio = 16.5        # [M]
+
+[chamber]
+roof = "flat"                   # [M]
+crown = "bowl"
+bowl_diameter = "50 mm"         # [E]
+bowl_depth = "13 mm"            # [E]
+
+[valves]
+n_intake = 2                    # [M]
+n_exhaust = 2
+intake_diameter = "27.2 mm"     # [M]
+exhaust_diameter = "24.6 mm"    # [M]
+intake_valve_mass = "38 g"      # [E]
+exhaust_valve_mass = "36 g"     # [E]
+min_bridge = "2 mm"             # [E]
+timing_lift = "0.5 mm"        # [E] the document does not give the lift of its events
+intake_opening = "352.4 deg"    # [M]
+intake_duration = "214.7 deg"   # [M]
+intake_max_lift = "8.5 mm"      # [M]
+exhaust_opening = "140.7 deg"   # [M]
+exhaust_duration = "223.1 deg"  # [M]
+exhaust_max_lift = "8.5 mm"     # [M]
+lash = "0 mm"                   # [M] hydraulic
+ramp_height = "0.15 mm"         # [E]
+ramp_duration = "15 deg"        # [E]
+
+[ignition]
+model = "diesel"
+n_plugs = 0
+knock = false
+cyclic_variability = 0.0        # mean cycle
+
+[mixture]
+fuel = "ndodecane"              # chemistry of the model; heating value and composition of the test fuel below
+lower_heating_value = "42.874 MJ/kg"   # [M]
+hydrogen_to_carbon = 1.845      # [M] from 86.59 % carbon and 13.41 % hydrogen by mass
+octane = 95                     # unused
+misfire = true
+duct_combustion = false
+
+[diesel]
+cetane = 43.4                   # [M]
+
+[friction]                      # Chen-Flynn formula
+constant = "25 kPa"           # [D] with the speed term, from the fuel flow measured against the load at each speed (Willans
+peak_pressure = 0.005           #     lines), less the difference of pressure between exhaust and intake
+speed = 0.0
+speed_squared = 0.0083
+
+[fuel_system]
+type = "direct_injection"
+injector_flow = "780 cc/min"    # [E]
+injector_rated_pressure = "100 bar"
+rail_pressure = "1000 bar"      # replaced by the measured rail pressure at each point
+dead_time = "0.3 ms"            # [E]
+start_of_injection = "712 deg"  # replaced by the measured start of the main injection at each point
+control = "quantity"
+full_load_quantity = "0.07 g"   # replaced by the measured fuel flow at each point
+smoke_lambda = 0.5
+idle_speed = "700 rpm"
+rated_speed = "5000 rpm"
+high_idle_speed = "5400 rpm"
+
+[inertia]
+flywheel = "0.25 kg*m2"
+reciprocating_mass = "900 g"
+
+[boundaries]
+ambient_pressure = "98.6 kPa"
+
+[controls]
+throttle = 1.0
+idle_throttle = 0.0
+
+[starter]
+free_speed = "300 rpm"
+stall_torque = "500 N*m"
+nominal_voltage = "12.7 V"
+battery_voltage = "12.7 V"
+decompressor = false
+
+# ---------------------------------------------------------------- intake [E] ----------
+
+[[pipe]]
+name = "inlet"
+length = "300 mm"
+diameter = "60 mm"
+dx = "30 mm"
+heat = "adiabatic"
+
+[[volume]]
+name = "plenum"
+volume = "3.0 L"
+
+[[link]]
+type = "open"
+port = "inlet:left"
+track = "intake"
+x = "0.35 m"
+y = "0.40 m"
+z = "0.45 m"
+
+[[link]]
+type = "volume"
+volume = "plenum"
+port = "inlet:right"
+
+[[pipe]]
+name = "runner1"
+length = "120 mm"
+diameter_left = "36 mm"
+diameter_right = "35 mm"
+dx = "30 mm"
+heat = "adiabatic"
+
+[[pipe]]
+name = "intake_port1"
+length = "90 mm"
+diameter_left = "35 mm"
+diameter_right = "34 mm"
+dx = "30 mm"
+heat = "engine"
+head_port = "intake"
+cylinder = 1
+
+[[link]]
+type = "volume"
+volume = "plenum"
+port = "runner1:left"
+loss = 0.05
+
+[[link]]
+type = "junction"
+ports = ["runner1:right", "intake_port1:left"]
+
+[[link]]
+type = "valves"
+kind = "intake"
+cylinder = 1
+port = "intake_port1:right"
+
+[[pipe]]
+name = "runner2"
+length = "120 mm"
+diameter_left = "36 mm"
+diameter_right = "35 mm"
+dx = "30 mm"
+heat = "adiabatic"
+
+[[pipe]]
+name = "intake_port2"
+length = "90 mm"
+diameter_left = "35 mm"
+diameter_right = "34 mm"
+dx = "30 mm"
+heat = "engine"
+head_port = "intake"
+cylinder = 2
+
+[[link]]
+type = "volume"
+volume = "plenum"
+port = "runner2:left"
+loss = 0.05
+
+[[link]]
+type = "junction"
+ports = ["runner2:right", "intake_port2:left"]
+
+[[link]]
+type = "valves"
+kind = "intake"
+cylinder = 2
+port = "intake_port2:right"
+
+[[pipe]]
+name = "runner3"
+length = "120 mm"
+diameter_left = "36 mm"
+diameter_right = "35 mm"
+dx = "30 mm"
+heat = "adiabatic"
+
+[[pipe]]
+name = "intake_port3"
+length = "90 mm"
+diameter_left = "35 mm"
+diameter_right = "34 mm"
+dx = "30 mm"
+heat = "engine"
+head_port = "intake"
+cylinder = 3
+
+[[link]]
+type = "volume"
+volume = "plenum"
+port = "runner3:left"
+loss = 0.05
+
+[[link]]
+type = "junction"
+ports = ["runner3:right", "intake_port3:left"]
+
+[[link]]
+type = "valves"
+kind = "intake"
+cylinder = 3
+port = "intake_port3:right"
+
+[[pipe]]
+name = "runner4"
+length = "120 mm"
+diameter_left = "36 mm"
+diameter_right = "35 mm"
+dx = "30 mm"
+heat = "adiabatic"
+
+[[pipe]]
+name = "intake_port4"
+length = "90 mm"
+diameter_left = "35 mm"
+diameter_right = "34 mm"
+dx = "30 mm"
+heat = "engine"
+head_port = "intake"
+cylinder = 4
+
+[[link]]
+type = "volume"
+volume = "plenum"
+port = "runner4:left"
+loss = 0.05
+
+[[link]]
+type = "junction"
+ports = ["runner4:right", "intake_port4:left"]
+
+[[link]]
+type = "valves"
+kind = "intake"
+cylinder = 4
+port = "intake_port4:right"
+
+[[pipe]]
+name = "runner5"
+length = "120 mm"
+diameter_left = "36 mm"
+diameter_right = "35 mm"
+dx = "30 mm"
+heat = "adiabatic"
+
+[[pipe]]
+name = "intake_port5"
+length = "90 mm"
+diameter_left = "35 mm"
+diameter_right = "34 mm"
+dx = "30 mm"
+heat = "engine"
+head_port = "intake"
+cylinder = 5
+
+[[link]]
+type = "volume"
+volume = "plenum"
+port = "runner5:left"
+loss = 0.05
+
+[[link]]
+type = "junction"
+ports = ["runner5:right", "intake_port5:left"]
+
+[[link]]
+type = "valves"
+kind = "intake"
+cylinder = 5
+port = "intake_port5:right"
+
+[[pipe]]
+name = "runner6"
+length = "120 mm"
+diameter_left = "36 mm"
+diameter_right = "35 mm"
+dx = "30 mm"
+heat = "adiabatic"
+
+[[pipe]]
+name = "intake_port6"
+length = "90 mm"
+diameter_left = "35 mm"
+diameter_right = "34 mm"
+dx = "30 mm"
+heat = "engine"
+head_port = "intake"
+cylinder = 6
+
+[[link]]
+type = "volume"
+volume = "plenum"
+port = "runner6:left"
+loss = 0.05
+
+[[link]]
+type = "junction"
+ports = ["runner6:right", "intake_port6:left"]
+
+[[link]]
+type = "valves"
+kind = "intake"
+cylinder = 6
+port = "intake_port6:right"
+
+# ---------------------------------------------------------------- exhaust [E] ---------
+# Cast manifold; variable turbine as a restriction.
+
+[[volume]]
+name = "scroll"
+volume = "0.25 L"
+initial_temperature = "800 K"
+
+[[volume]]
+name = "merge_a"
+volume = "0.1 L"
+initial_temperature = "800 K"
+
+[[pipe]]
+name = "exhaust_port1"
+length = "70 mm"
+diameter_left = "32 mm"
+diameter_right = "32 mm"
+dx = "35 mm"
+heat = "engine"
+head_port = "exhaust"
+cylinder = 1
+initial_temperature = "800 K"
+
+[[pipe]]
+name = "runner_ex1"
+length = "80 mm"
+diameter_left = "32 mm"
+diameter_right = "32 mm"
+dx = "35 mm"
+heat = "engine"
+wall = "cast_iron"
+wall_thickness = "4 mm"
+initial_temperature = "800 K"
+
+[[link]]
+type = "valves"
+kind = "exhaust"
+cylinder = 1
+port = "exhaust_port1:left"
+
+[[link]]
+type = "junction"
+ports = ["exhaust_port1:right", "runner_ex1:left"]
+
+[[link]]
+type = "volume"
+volume = "merge_a"
+port = "runner_ex1:right"
+
+[[pipe]]
+name = "exhaust_port2"
+length = "70 mm"
+diameter_left = "32 mm"
+diameter_right = "32 mm"
+dx = "35 mm"
+heat = "engine"
+head_port = "exhaust"
+cylinder = 2
+initial_temperature = "800 K"
+
+[[pipe]]
+name = "runner_ex2"
+length = "80 mm"
+diameter_left = "32 mm"
+diameter_right = "32 mm"
+dx = "35 mm"
+heat = "engine"
+wall = "cast_iron"
+wall_thickness = "4 mm"
+initial_temperature = "800 K"
+
+[[link]]
+type = "valves"
+kind = "exhaust"
+cylinder = 2
+port = "exhaust_port2:left"
+
+[[link]]
+type = "junction"
+ports = ["exhaust_port2:right", "runner_ex2:left"]
+
+[[link]]
+type = "volume"
+volume = "merge_a"
+port = "runner_ex2:right"
+
+[[pipe]]
+name = "exhaust_port3"
+length = "70 mm"
+diameter_left = "32 mm"
+diameter_right = "32 mm"
+dx = "35 mm"
+heat = "engine"
+head_port = "exhaust"
+cylinder = 3
+initial_temperature = "800 K"
+
+[[pipe]]
+name = "runner_ex3"
+length = "80 mm"
+diameter_left = "32 mm"
+diameter_right = "32 mm"
+dx = "35 mm"
+heat = "engine"
+wall = "cast_iron"
+wall_thickness = "4 mm"
+initial_temperature = "800 K"
+
+[[link]]
+type = "valves"
+kind = "exhaust"
+cylinder = 3
+port = "exhaust_port3:left"
+
+[[link]]
+type = "junction"
+ports = ["exhaust_port3:right", "runner_ex3:left"]
+
+[[link]]
+type = "volume"
+volume = "merge_a"
+port = "runner_ex3:right"
+
+[[pipe]]
+name = "branch_a"
+length = "120 mm"
+diameter = "38 mm"
+dx = "35 mm"
+heat = "engine"
+wall = "cast_iron"
+wall_thickness = "4 mm"
+initial_temperature = "800 K"
+
+[[link]]
+type = "volume"
+volume = "merge_a"
+port = "branch_a:left"
+
+[[link]]
+type = "volume"
+volume = "scroll"
+port = "branch_a:right"
+
+[[volume]]
+name = "merge_b"
+volume = "0.1 L"
+initial_temperature = "800 K"
+
+[[pipe]]
+name = "exhaust_port4"
+length = "70 mm"
+diameter_left = "32 mm"
+diameter_right = "32 mm"
+dx = "35 mm"
+heat = "engine"
+head_port = "exhaust"
+cylinder = 4
+initial_temperature = "800 K"
+
+[[pipe]]
+name = "runner_ex4"
+length = "80 mm"
+diameter_left = "32 mm"
+diameter_right = "32 mm"
+dx = "35 mm"
+heat = "engine"
+wall = "cast_iron"
+wall_thickness = "4 mm"
+initial_temperature = "800 K"
+
+[[link]]
+type = "valves"
+kind = "exhaust"
+cylinder = 4
+port = "exhaust_port4:left"
+
+[[link]]
+type = "junction"
+ports = ["exhaust_port4:right", "runner_ex4:left"]
+
+[[link]]
+type = "volume"
+volume = "merge_b"
+port = "runner_ex4:right"
+
+[[pipe]]
+name = "exhaust_port5"
+length = "70 mm"
+diameter_left = "32 mm"
+diameter_right = "32 mm"
+dx = "35 mm"
+heat = "engine"
+head_port = "exhaust"
+cylinder = 5
+initial_temperature = "800 K"
+
+[[pipe]]
+name = "runner_ex5"
+length = "80 mm"
+diameter_left = "32 mm"
+diameter_right = "32 mm"
+dx = "35 mm"
+heat = "engine"
+wall = "cast_iron"
+wall_thickness = "4 mm"
+initial_temperature = "800 K"
+
+[[link]]
+type = "valves"
+kind = "exhaust"
+cylinder = 5
+port = "exhaust_port5:left"
+
+[[link]]
+type = "junction"
+ports = ["exhaust_port5:right", "runner_ex5:left"]
+
+[[link]]
+type = "volume"
+volume = "merge_b"
+port = "runner_ex5:right"
+
+[[pipe]]
+name = "exhaust_port6"
+length = "70 mm"
+diameter_left = "32 mm"
+diameter_right = "32 mm"
+dx = "35 mm"
+heat = "engine"
+head_port = "exhaust"
+cylinder = 6
+initial_temperature = "800 K"
+
+[[pipe]]
+name = "runner_ex6"
+length = "80 mm"
+diameter_left = "32 mm"
+diameter_right = "32 mm"
+dx = "35 mm"
+heat = "engine"
+wall = "cast_iron"
+wall_thickness = "4 mm"
+initial_temperature = "800 K"
+
+[[link]]
+type = "valves"
+kind = "exhaust"
+cylinder = 6
+port = "exhaust_port6:left"
+
+[[link]]
+type = "junction"
+ports = ["exhaust_port6:right", "runner_ex6:left"]
+
+[[link]]
+type = "volume"
+volume = "merge_b"
+port = "runner_ex6:right"
+
+[[pipe]]
+name = "branch_b"
+length = "120 mm"
+diameter = "38 mm"
+dx = "35 mm"
+heat = "engine"
+wall = "cast_iron"
+wall_thickness = "4 mm"
+initial_temperature = "800 K"
+
+[[link]]
+type = "volume"
+volume = "merge_b"
+port = "branch_b:left"
+
+[[link]]
+type = "volume"
+volume = "scroll"
+port = "branch_b:right"
+
+[[pipe]]
+name = "turbine_inlet"
+length = "70 mm"
+diameter = "45 mm"
+dx = "35 mm"
+wall = "cast_iron"
+wall_thickness = "4 mm"
+initial_temperature = "800 K"
+
+[[link]]
+type = "volume"
+volume = "scroll"
+port = "turbine_inlet:left"
+
+[[pipe]]
+name = "turbine_outlet"
+length = "100 mm"
+diameter = "60 mm"
+dx = "35 mm"
+wall = "cast_iron"
+wall_thickness = "4 mm"
+initial_temperature = "700 K"
+
+[[link]]
+type = "filter"
+upstream = "turbine_inlet:right"
+downstream = "turbine_outlet:left"
+area = "8 cm2"
+rated_flow = "0.12 kg/s"
+rated_dp = "80 kPa"
+linear_share = 0.0
+
+[[link]]
+type = "open"
+port = "turbine_outlet:right"
+track = "exhaust"
+x = "-1.0 m"
+y = "-0.30 m"
+z = "0.20 m"
+
+[cooling]
+type = "liquid"
+fan = true
+fan_on = "98 degC"
+fan_off = "93 degC"

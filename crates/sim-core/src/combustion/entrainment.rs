@@ -54,9 +54,9 @@ pub fn integral_scale(height: f64, bore: f64) -> f64 {
 
 /// Leading constant of the turbulent flame speed. Published values: 0.52 (best fit of stirred-bomb measurements of many
 /// fuels, Zimont and Lipatnikov 1995), 0.6 to 0.7 (direct injection engine) and 0.84 (port injection engine), all in
-/// R. Schulz, Diss. ETH 17477, 2007, §4.3.1 and §7.3.1. 0.70 gives the smallest error on the 1750 rpm points of the
-/// engine measured by the EPA (architecture §39) **[identified]**.
-pub const ZIMONT_CONSTANT: f64 = 0.70;
+/// R. Schulz, Diss. ETH 17477, 2007, §4.3.1 and §7.3.1. 0.84 gives the smallest error on the 1750 rpm points of the
+/// engine measured by the EPA (architecture §39) **[identified]**, together with [`TURBULENT_PRANDTL`].
+pub const ZIMONT_CONSTANT: f64 = 0.84;
 
 /// Turbulent flame speed (m/s) of Zimont and Lipatnikov **[SE]**: `U_t = A u′^¾ S_L^½ a^−¼ l_t^¼`, with the thermal
 /// diffusivity of the unburned gas `a = ν/Pr`, `Pr = 0.7`, and `l_t = k^{3/2}/ε = 1.5^{3/2} l_T` (same source, eqs. 4.17
@@ -68,6 +68,27 @@ pub fn turbulent_flame_speed(constant: f64, u_prime: f64, laminar_speed: f64, l_
     // A √(S_L) (u′³ l/a)^¼, without the three calls to powf.
     let scale = 1.5f64.powf(1.5) * l_t;
     constant * laminar_speed.max(0.0).sqrt() * (u_prime.max(0.0).powi(3) * scale / diffusivity).sqrt().sqrt()
+}
+
+/// Turbulent Prandtl number of [`development_time`]. Published: 1.0, then 0.3 to 0.9, in the engine simulations of C. Huang; 0.3
+/// in the validation of the same model by E. Yasari (Chalmers, licentiate thesis, 2013). 0.3 is the value that agrees best
+/// with the measured consumption at part load, where the spark comes early **[identified]**.
+pub const TURBULENT_PRANDTL: f64 = 0.3;
+
+/// Time scale of the development of a turbulent flame after the spark (s): Lagrangian time scale of the turbulence
+/// `τ_L = D_t/u′²`, with `D_t = C_μ k²/(Pr_t ε)`, `C_μ = 0.09` (flame speed closure of Lipatnikov and Chomiak 1997, SAE
+/// 972993, as given by C. Huang, Chalmers thesis 2014, eqs. 4.22 to 4.24); here `k = 3/2 u′²` and `ε = u′³/l_T`.
+pub fn development_time(prandtl: f64, u_prime: f64, l_t: f64) -> f64 {
+    0.09 * 2.25 / prandtl * l_t / u_prime.max(1e-3)
+}
+
+/// Share of the fully developed turbulent flame speed reached at the age `s = ∫dt/τ_L` after the spark (same source,
+/// eq. 4.23): `[1 − (1 − e^−s)/s]^½`. The spark leaves a smooth kernel, wrinkled little by little by the turbulence.
+pub fn development_factor(s: f64) -> f64 {
+    if s < 1e-3 {
+        return (0.5 * s.max(0.0)).sqrt();
+    }
+    (1.0 + (-s).exp_m1() / s).sqrt()
 }
 
 /// Inputs of the entrainment and burning rates for one time step.
@@ -138,15 +159,16 @@ mod tests {
         assert!((dm_b - 1e-4 / 4e-4).abs() < 1e-12);
     }
 
-    /// Full load near TDC (u′ = 2.8 m/s, S_L = 1 m/s, l_T = 1.5 mm, ν = 2.8e-6 m²/s): 7.8 m/s, close to the 6.9 m/s of the
-    /// correlation of Bradley et al. 1992 (same source, eq. 4.25: `1.5336 u′^0.55 S_L^0.6 (l_T/ν)^0.15`, Le = 1).
+    /// Full load near TDC (u′ = 2.8 m/s, S_L = 1 m/s, l_T = 1.5 mm, ν = 2.8e-6 m²/s): 9.3 m/s for a fully developed
+    /// flame, a third more than the 6.9 m/s of the correlation of Bradley et al. 1992 (same source, eq. 4.25:
+    /// `1.5336 u′^0.55 S_L^0.6 (l_T/ν)^0.15`, Le = 1); a flame that still develops is slower ([`development_factor`]).
     #[test]
     fn turbulent_speed_agrees_with_another_correlation() {
         let (u, s, l, nu) = (2.8, 1.0, 1.5e-3, 2.8e-6);
         let z = turbulent_flame_speed(ZIMONT_CONSTANT, u, s, l, nu);
-        assert!((z - 7.77).abs() < 0.05, "{z}");
+        assert!((z - 9.32).abs() < 0.05, "{z}");
         let b = 1.5336 * f64::powf(u, 0.55) * f64::powf(s, 0.6) * (l / nu).powf(0.15);
-        assert!((z / b - 1.0).abs() < 0.25, "{z} vs {b}");
+        assert!((z / b - 1.0).abs() < 0.4, "{z} vs {b}");
         // Slower mixture: proportional to the root of its laminar speed.
         assert!((turbulent_flame_speed(ZIMONT_CONSTANT, u, 0.25, l, nu) / z - 0.5).abs() < 1e-12);
         assert_eq!(turbulent_flame_speed(ZIMONT_CONSTANT, 0.0, s, l, nu), 0.0);
@@ -161,6 +183,17 @@ mod tests {
         let lambda = TurbulenceModel::taylor_microscale(l_t, u, nu);
         assert!((lambda - l_t * (15.0 / re).sqrt()).abs() < 1e-15);
         assert_eq!(TurbulenceModel::taylor_microscale(l_t, 0.0, nu), 0.0);
+    }
+
+    #[test]
+    fn flame_develops_after_the_spark() {
+        assert_eq!(development_factor(0.0), 0.0);
+        // Continuous across the series used near zero.
+        assert!((development_factor(0.999e-3) / development_factor(1.001e-3) - 1.0).abs() < 2e-3);
+        assert!((development_factor(1.0) - (-1.0f64).exp().sqrt()).abs() < 1e-12);
+        assert!((1.0 - development_factor(100.0) - 0.005).abs() < 1e-4);
+        // 3 m/s and 3 mm, turbulent Prandtl number of 1: 0.2 ms.
+        assert!((development_time(1.0, 3.0, 3e-3) - 2.025e-4).abs() < 1e-12);
     }
 
     #[test]

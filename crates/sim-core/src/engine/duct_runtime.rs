@@ -343,10 +343,18 @@ impl Clone for PoolSlot {
 }
 
 impl DuctRuntime {
+    /// Changes the gas outside the open end `link` of the graph.
+    pub fn set_outside_gas(&mut self, link: usize, y: Composition) {
+        if let Some(Some(open)) = self.open.get_mut(link) {
+            open.y_amb = y;
+        }
+    }
+
     /// Builds the ducts at rest at ambient pressure; intake-side gas is the fresh mixture
     /// `y_fresh`, exhaust-side gas the burned mixture `y_burned`.
     pub fn new(sys: DuctSystem, gas: &GasModel, p_amb: f64, t_amb: f64, y_fresh: Composition, y_burned: Composition, y_air: Composition) -> Self {
         let side = Self::sides(&sys);
+        let from_valves = Self::exhaust_valve_distance(&sys);
         let n_cyl = sys.links.iter().filter_map(|l| if let DuctLink::Valves { cylinder, .. } = l { Some(cylinder + 1) } else { None }).max().unwrap_or(0);
         let n_pipes = sys.pipes.len();
         let mut valve_port = vec![[PortRef { pipe: 0, end: End::Left }; 2]; n_cyl];
@@ -373,7 +381,8 @@ impl DuctRuntime {
             .zip(&lengths)
             .map(|(d, &length)| (d, length))
             .zip(&side)
-            .map(|((d, length), s)| {
+            .zip(&from_valves)
+            .map(|(((d, length), s), &distance)| {
                 let spec = PipeSpec {
                     name: d.name.clone(),
                     length,
@@ -389,7 +398,11 @@ impl DuctRuntime {
                         DuctHeat::Adiabatic => WallHeatModel::Adiabatic,
                         DuctHeat::Constant(h) => WallHeatModel::Constant { h },
                         DuctHeat::Colburn => WallHeatModel::Colburn,
-                        DuctHeat::CatonHeywood => WallHeatModel::CatonHeywood,
+                        DuctHeat::Engine => match (s, d.head_port) {
+                            (DuctSide::Intake, _) => WallHeatModel::IntakeFlow,
+                            (_, Some(ValveKind::Exhaust)) => WallHeatModel::ExhaustPort,
+                            _ => WallHeatModel::ExhaustPipe { distance },
+                        },
                     },
                     wall: PipeWallSpec {
                         material: d.wall,
@@ -424,10 +437,11 @@ impl DuctRuntime {
         let mut throttles = Vec::new();
         for l in &sys.links {
             open.push(match l {
-                DuctLink::Open { port, end_correction, track, position } => {
+                DuctLink::Open { port, end_correction, track, position, outside } => {
                     mouths.push(Mouth { pipe: sys.pipes[port.pipe].name.clone(), track: track.clone(), position: *position, port: *port });
-                    let y_amb = if side[port.pipe] == DuctSide::Intake { y_fresh } else { y_air };
-                    Some(OpenEnd { p_amb, t_amb, y_amb, end_correction: *end_correction })
+                    let clean = if side[port.pipe] == DuctSide::Intake { y_fresh } else { y_air };
+                    let y_amb = std::array::from_fn(|i| clean[i] + outside.burned * (y_burned[i] - clean[i]));
+                    Some(OpenEnd { p_amb: outside.pressure.unwrap_or(p_amb), t_amb: outside.temperature.unwrap_or(t_amb), y_amb, end_correction: *end_correction })
                 }
                 _ => None,
             });
@@ -618,6 +632,32 @@ impl DuctRuntime {
     /// Whether each pipe is advanced every second step only.
     pub fn slow_pipes(&self) -> &[bool] {
         &self.slow
+    }
+
+    /// Shortest way along the pipes from the exhaust valves to the two ends of every pipe, m (infinite when there is none).
+    /// Links have no length.
+    fn exhaust_valve_distance(sys: &DuctSystem) -> Vec<[f64; 2]> {
+        let mut d = vec![[f64::INFINITY; 2]; sys.pipes.len()];
+        for l in &sys.links {
+            if let DuctLink::Valves { kind: ValveKind::Exhaust, port, .. } = l {
+                d[port.pipe][idx(port.end)] = 0.0;
+            }
+        }
+        // Ends that touch: the ports of a link, all the pipes of a volume.
+        let mut groups: Vec<Vec<PortRef>> = sys.links.iter().map(DuctSystem::link_ports).collect();
+        groups.extend((0..sys.volumes.len()).map(|v| sys.links.iter().filter_map(|l| if let DuctLink::Volume { volume, port, .. } = l { (*volume == v).then_some(*port) } else { None }).collect()));
+        for _ in 0..2 * sys.pipes.len() {
+            for (e, p) in d.iter_mut().zip(&sys.pipes) {
+                *e = [e[0].min(e[1] + p.length), e[1].min(e[0] + p.length)];
+            }
+            for g in &groups {
+                let near = g.iter().map(|p| d[p.pipe][idx(p.end)]).fold(f64::INFINITY, f64::min);
+                for p in g {
+                    d[p.pipe][idx(p.end)] = near;
+                }
+            }
+        }
+        d
     }
 
     /// Side of every pipe, by flood fill from the valve ports through junctions, volumes and
@@ -1512,7 +1552,7 @@ mod tests {
         let sys = DuctSystem {
             pipes: vec![pipe("a"), pipe("b"), pipe("c")],
             links: vec![
-                DuctLink::Open { port: port(0, End::Left), end_correction: false, track: "t".into(), position: [0.0; 3] },
+                DuctLink::Open { port: port(0, End::Left), end_correction: false, track: "t".into(), position: [0.0; 3], outside: Default::default() },
                 DuctLink::Junction { ports: vec![port(0, End::Right), port(1, End::Left)] },
                 DuctLink::Junction { ports: vec![port(1, End::Right), port(2, End::Left)] },
                 DuctLink::Closed { port: port(2, End::Right) },

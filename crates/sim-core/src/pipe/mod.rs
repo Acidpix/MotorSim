@@ -95,10 +95,22 @@ pub enum WallHeatModel {
     },
     /// Colburn analogy `h = (f/2) ρ|u| c_p Pr^−2/3` **[SE]**.
     Colburn,
-    /// Caton and Heywood (1981) port correlation **[SE]**. Currently a Dittus-Boelter stand-in
-    /// (constants not verified against the primary source, see `closure.rs`).
-    CatonHeywood,
+    /// Intake ports and runners: Depcik and Assanis (2002, SAE 2002-01-0372), fitted on measurements of running engines
+    /// **[SE]**: `Nu = 0.0694 Re^¾`, twice a smooth pipe.
+    IntakeFlow,
+    /// Exhaust port: Caton and Heywood (1981) with the open-valve fit of Reyes (1994) **[SE]**:
+    /// `Nu = 0.1 Re^0.8 Pr (μ/μ_wall)^0.14`, three to four times a smooth pipe.
+    ExhaustPort,
+    /// Exhaust manifold and pipes: Reyes (1994) **[SE]**, `Nu = 1.6 Re^0.4 (1 + 3 e^(−x/4D))`, `Re` with the speed
+    /// averaged over some 6 ms and `x` the distance from the nearest exhaust valve.
+    ExhaustPipe {
+        /// Distance of the left and right ends from the nearest exhaust valve, m.
+        distance: [f64; 2],
+    },
 }
+
+/// Averaging time of the speed in [`WallHeatModel::ExhaustPipe`], s.
+const SPEED_AVERAGING: f64 = 6.5e-3;
 
 /// Outside convection of the pipe wall (architecture §6.4).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -346,6 +358,10 @@ pub struct Pipe {
     /// Lateral sources of the next step (dense, one per cell) and whether any was requested.
     lateral: Vec<CellSource>,
     lateral_active: bool,
+    /// [`WallHeatModel::ExhaustPipe`]: factor of the distance from the valves and averaged speed (m/s) of every cell
+    /// (empty for the other models).
+    heat_gain: Vec<f64>,
+    speed_mean: Vec<f64>,
 }
 
 /// Boundary rule of one pipe end for [`Pipe::step_with`].
@@ -427,6 +443,13 @@ impl Pipe {
             ExternalConvection::Natural => 0.0,
         };
         let rl = gas.lump_r();
+        let (heat_gain, speed_mean) = match spec.heat {
+            WallHeatModel::ExhaustPipe { distance: [a, b] } => {
+                let gain = x.iter().zip(&d).map(|(x, d)| 1.0 + 3.0 * (-(a + x).min(b + length - x) / (4.0 * d)).exp()).collect();
+                (pad(gain), vec![0.0; len])
+            }
+            _ => (Vec::new(), Vec::new()),
+        };
         Pipe {
             r_lin: [rl[0], rl[1] - rl[0], rl[2] - rl[0]],
             gas: gas.clone(),
@@ -461,6 +484,8 @@ impl Pipe {
             smax: 0.0,
             lateral: vec![CellSource::default(); len],
             lateral_active: false,
+            heat_gain,
+            speed_mean,
         }
     }
 
@@ -895,8 +920,9 @@ impl Pipe {
         let cell_node = &self.walls.cell_node[..cells];
         let wall_t = &self.walls.temp;
         let (friction, heat) = (self.friction, self.heat);
+        let (heat_gain, speed_mean) = (&self.heat_gain[..], &self.speed_mean[..]);
         let inviscid = matches!(friction, FrictionModel::Inviscid);
-        let transport = !inviscid || matches!(heat, WallHeatModel::Colburn | WallHeatModel::CatonHeywood);
+        let transport = !inviscid || !matches!(heat, WallHeatModel::Adiabatic | WallHeatModel::Constant { .. });
         for i in (0..n).step_by(4) {
             let t = load(temp, i);
             let (rho, speed) = (load(rho_s, i), load(u_s, i).abs());
@@ -931,9 +957,14 @@ impl Pipe {
                     let cp = load(cp_s, i);
                     (x4::colburn_h(rho, speed, cp, x4::prandtl(cp, t), f_heat), tw() - t)
                 }
-                WallHeatModel::CatonHeywood => {
+                WallHeatModel::IntakeFlow => (x4::intake_h(num / den, t, load(inv_d, i)), tw() - t),
+                WallHeatModel::ExhaustPort => {
                     let tw = tw();
-                    (x4::port_h(num / den, x4::prandtl(load(cp_s, i), t), t, tw, load(inv_d, i)), tw - t)
+                    (x4::exhaust_port_h(num / den, x4::prandtl(load(cp_s, i), t), t, tw, load(inv_d, i)), tw - t)
+                }
+                WallHeatModel::ExhaustPipe { .. } => {
+                    let (num, den) = x4::reynolds_parts(rho * load(speed_mean, i) * load(dia, i), t);
+                    (x4::exhaust_pipe_h(num / den, t, load(inv_d, i)) * load(heat_gain, i), tw() - t)
                 }
             };
             store(hh, i, h);
@@ -971,6 +1002,13 @@ impl Pipe {
         let k = f64x4::splat;
         let rl = gas.lump_r().map(k);
         let dt4 = k(dt);
+        if !self.speed_mean.is_empty() {
+            let share = k((dt / SPEED_AVERAGING).min(1.0));
+            for i in (0..n).step_by(4) {
+                let m = load(&self.speed_mean, i);
+                store(&mut self.speed_mean, i, m + share * (load(w1, i).abs() - m));
+            }
+        }
         for i in (0..n).step_by(4) {
             let ld = |c: &[f64]| load(c, i);
             let ld1 = |c: &[f64]| load(c, i + 1);

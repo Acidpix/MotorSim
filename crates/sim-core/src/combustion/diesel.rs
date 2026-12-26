@@ -13,11 +13,12 @@
 //!   not be checked) and burns along a Wiebe law (`a = 5`, `m = 2`, Heywood 1988 §9.2.4) of duration
 //!   `premixed_duration` from the start of combustion; that duration has no checked source
 //!   (illustrative default 10° crank) **[SE]**.
-//! * **Mixing-controlled burning** — the rest of the fuel burns at the eddy-dissipation rate of
-//!   Magnussen & Hjertager (1977, 16th Symp. (Int.) on Combustion, 719–729):
-//!   `ṁ_f = A (ε/k) min(m_fuel, m_air / AFR_st)` with `A = 4` and the turbulent frequency
-//!   `ε/k ≈ u′/l_T` of the in-cylinder turbulence model **[SE]** (the spray momentum, the main source of
-//!   turbulence in a diesel, is not modelled **[S]**).
+//! * **Mixing-controlled burning** — the rest of the fuel burns at the rate of mixing over the chamber of Chmela and
+//!   Orthaber (SAE 1999-01-0186): `ṁ_f = C (√k / ∛V) min(m_fuel, m_air / AFR_st)`, the form given by C. Li et al.,
+//!   "A Zero-Dimensional Mixing Controlled Combustion Model…", Energies 12 (2019) 2000, eq. 25. The kinetic energy `k` is
+//!   the sum of two parts, as in the VCATO model of Volvo (thesis, diva2:1026315, eqs. 3.14 to 3.17): the turbulence of the
+//!   in-cylinder model, fed for the most part by the sprays, and the motion of the air, here that of the swirl
+//!   (architecture §38). `C` has no universal value: see [`MIXING_CONSTANT`].
 //!
 //! The cylinder stays single-zone **[S]** (single-zone heat-release analysis, Heywood 1988 §14.4):
 //! fuel burns with its stoichiometric air, as a conversion of lumps at constant total energy.
@@ -37,6 +38,15 @@ pub fn hardenberg_hase_delay(p: f64, t: f64, sp: f64, rpm: f64, cetane: f64) -> 
     (0.36 + 0.22 * sp) / (6.0 * rpm) * expo.exp()
 }
 
+/// Constant of the mixing-controlled burning **[identified]** on the angle of half the heat release of a measured engine
+/// (architecture §39): the ten points used, from 1250 to 4400 rpm, then stay within 1.5 deg of the measurement.
+pub const MIXING_CONSTANT: f64 = 2.5;
+
+/// Value for the engines saved before this law.
+fn default_mixing() -> f64 {
+    MIXING_CONSTANT
+}
+
 /// Parameters of the compression-ignition combustion model.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DieselModel {
@@ -44,14 +54,15 @@ pub struct DieselModel {
     pub cetane: f64,
     /// Wiebe duration of the premixed burn, rad crank.
     pub premixed_duration: f64,
-    /// Eddy-dissipation constant A (Magnussen & Hjertager 1977: 4).
-    pub ebu_constant: f64,
+    /// Constant `C` of the mixing-controlled burning.
+    #[serde(default = "default_mixing")]
+    pub mixing: f64,
 }
 
 impl Default for DieselModel {
     fn default() -> Self {
         // Cetane number 51: minimum of the EN 590 diesel fuel specification.
-        DieselModel { cetane: 51.0, premixed_duration: 10f64.to_radians(), ebu_constant: 4.0 }
+        DieselModel { cetane: 51.0, premixed_duration: 10f64.to_radians(), mixing: MIXING_CONSTANT }
     }
 }
 
@@ -68,6 +79,8 @@ pub struct DieselState {
     pub soc: f64,
     /// Premixed charge (fuel injected before ignition), kg.
     pub premixed: f64,
+    /// Fuel commanded this cycle, kg.
+    pub commanded: f64,
     /// Fuel injected this cycle, kg.
     pub injected: f64,
     /// Fuel burned this cycle, kg.

@@ -50,7 +50,7 @@ duct_combustion = true
 [diesel]
 cetane = 51                     # EN 590 minimum
 premixed_duration = "10 deg"    # illustrative (no checked source) [SE]
-mixing_constant = 4.0           # Magnussen & Hjertager 1977
+mixing_constant = 2.5           # measured diesel of the validation (architecture §39) [identified]
 
 [fuel_system]
 type = "direct_injection"
@@ -58,7 +58,7 @@ injector_flow = "600 cc/min"    # static flow at the rated pressure difference (
 injector_rated_pressure = "100 bar"
 rail_pressure = "800 bar"       # common rail (illustrative)
 dead_time = "0.3 ms"            # illustrative
-start_of_injection = "717 deg"  # 3° BTDC: highest IMEP at 2000 rpm full load (MBT) [calibrated]
+start_of_injection = "714 deg"  # 6° BTDC: highest IMEP at 2000 rpm full load (MBT) [calibrated]
 control = "quantity"
 full_load_quantity = "0.026 g"  # per cycle: just above the smoke limit (air 0.56 g at 2000 rpm)
 smoke_lambda = 1.45             # illustrative [SE]
@@ -121,7 +121,7 @@ length = "90 mm"
 diameter_left = "40 mm"
 diameter_right = "38 mm"
 dx = "16 mm"
-heat = "caton_heywood"
+heat = "engine"
 head_port = "intake"            # wall = head intake-port node of the engine thermal model
 
 [[link]]
@@ -165,7 +165,7 @@ length = "80 mm"
 diameter_left = "34 mm"
 diameter_right = "36 mm"
 dx = "30 mm"
-heat = "caton_heywood"
+heat = "engine"
 head_port = "exhaust"
 initial_temperature = "700 K"
 

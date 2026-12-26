@@ -1,0 +1,7 @@
+# How the comparison program reads this engine (crates/sim-core/examples/validation.rs).
+plenum = "plenum"               # volume of the measured manifold pressure
+back_pressure = ["scroll"]      # volume of the measured turbine inlet pressure
+probes = ["turbine_inlet"]      # exhaust thermocouple at the far end
+overlap_deg = -43.9             # both cam phases at 0, at 1 mm of lift
+turbine = "turbine_inlet"       # pipe ahead of the restriction that stands for the turbine: the measured pressures of the
+                                # manifold and of the turbine outlet are imposed

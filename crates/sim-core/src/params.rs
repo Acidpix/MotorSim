@@ -204,6 +204,7 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
         p("friction.speed", "Inertie", t!("Friction: speed term"), "bar·s/m", 1e-5, 0.0, 3e4, Hot, t!("Friction proportional to the mean piston speed: 0.08 to 0.1 bar·s/m in the literature.")),
         p("friction.speed_squared", "Inertie", t!("Friction: speed² term"), "mbar·s²/m²", 1e-2, 0.0, 2e3, Hot, t!("Friction proportional to the square of the mean piston speed (accessories, oil churning): 0.6 to 1.2 mbar·s²/m² in the literature.")),
         ParamSpec { display_offset: -273.15, ..p("thermal.ambient_temperature", "Thermique", t!("Ambient temperature"), "°C", 1.0, 233.15, 323.15, Rebuild, t!("Temperature of the air (intake, cooling).")) },
+        choice("heat.law", "Thermique", t!("Law of the wall losses"), &crate::heat::bargende::WallHeatLaw::ALL.map(|l| l.2), t!("Heat transfer from the gas to the walls, valves closed. Bargende: spark ignition (default). Woschni: diesel (default). Hohenberg: both. Valves open: always Woschni.")),
         count("heat.surface_split", "Thermique", t!("Published head/piston/liner split (0/1)"), 0.0, 1.0, t!("Adjusts one Woschni multiplier per wall at every cycle so that the gas heat splits as in the literature (head 38.7 %, piston 34.1 %, liner 27.2 %; Broatch et al., SAE 2019-24-0091, used by Mills et al., SAE 2021-01-1142), with the same total. 0: original Woschni, same coefficient on all walls.")),
         p("thermal.acceleration", "Thermique", t!("Thermal acceleration"), "×", 1.0, 1.0, 1000.0, Hot, t!("Divides the heat capacities to warm up faster (not a physical transient if > 1).")),
         count("simulation.precision", "Simulation", t!("Precision mode (0 = real time, 1 = precision)"), 0.0, 1.0, t!("Numerical profile for physical accuracy at the expense of real time (scientific use): 192 kHz, cells × 0.5 (no substep in the ducts, every face solved at every step), walls every 0.1 ms, flame tables twice as fine. About 16 times more expensive. The choice sets the parameters below, which stay adjustable. The remaining discretisation error is measured by the convergence study of the Dyno tab.")),
@@ -265,7 +266,8 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
         r.push(count("mixture.dissociation", "Carburant", t!("Dissociation of the burned gas (0/1)"), 0.0, 1.0, t!("1: the burned gas is in chemical equilibrium (CO, H₂, OH, O, H and NO besides CO₂ and H₂O) until it freezes near 1740 K. The flame is cooler and the peak pressure about 10 % lower. 0: complete combustion.")));
     }
     if cfg.combustion == Flame {
-        r.push(p("ignition.flame_speed_constant", "Allumage", t!("Flame speed constant"), "", 1.0, 0.1, 2.0, Hot, t!("Constant A of the turbulent flame speed (Zimont). Published values: 0.52 in a bomb, 0.6 to 0.7 with direct injection, 0.84 with port injection. 0.70 gives the smallest error on the engine measured by the EPA.")));
+        r.push(p("ignition.flame_speed_constant", "Allumage", t!("Flame speed constant"), "", 1.0, 0.1, 2.0, Hot, t!("Constant A of the turbulent flame speed (Zimont). Published values: 0.52 in a bomb, 0.6 to 0.7 with direct injection, 0.84 with port injection. 0.84 gives the smallest error on the engines measured by the EPA.")));
+        r.push(choice("ignition.dilution_law", "Allumage", t!("Effect of burned gas on the flame"), &["Smith 2019", "Bhattacharya 2015", "Metghalchi-Keck 1982", "Rhodes-Keck 1985"], t!("Slowing down of the flame by the burned gas left in the cylinder or recirculated. Speed left with 25 % of burned gas: 48 % after Bhattacharya (gasoline, default) and Metghalchi-Keck, 68 % after Smith (deduced from an engine), 29 % after Rhodes-Keck.")));
         r.push(p("ignition.unburned_fuel", "Allumage", t!("Unburned fuel"), "%", 100.0, 0.0, 0.2, Hot, t!("Share of the fuel that the flame does not reach (crevices, oil film, walls): 1.5 to 2 % on a warm engine.")));
     }
     let mut motion = vec![choice("charge_motion.model", "Géométrie", t!("Turbulence"), &[t!("correlation"), t!("swirl and tumble")], t!("Swirl and tumble: motion made by the intake and direct-injection jets, which breaks down into turbulence. Correlation: turbulence proportional to the piston speed, blind to the ports."))];
@@ -289,7 +291,7 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
         r.retain(|p| !matches!(p.id.as_str(), "ignition.advance" | "ignition.cranking_advance" | "ignition.rev_limit" | "ignition.n_plugs" | "mixture.octane"));
         r.push(p("diesel.cetane", "Diesel", t!("Cetane number"), "", 1.0, 30.0, 80.0, Hot, t!("Hardenberg and Hase auto-ignition delay: a higher number shortens the delay (EN 590: at least 51).")));
         r.push(p("diesel.premixed_duration", "Diesel", t!("Premixed combustion duration"), "°", DEG, 2f64.to_radians(), 40f64.to_radians(), Hot, t!("Duration of the Wiebe law of the fuel injected during the delay [SE] (illustrative value, no verified source).")));
-        r.push(p("diesel.mixing_constant", "Diesel", t!("Mixing constant"), "", 1.0, 0.5, 20.0, Hot, t!("Constant A of the eddy dissipation model (Magnussen and Hjertager 1977: 4) [SE].")));
+        r.push(p("diesel.mixing_constant", "Diesel", t!("Mixing constant"), "", 1.0, 0.5, 20.0, Hot, t!("Rate of mixing of the fuel with the air, C √k/∛V (Chmela and Orthaber 1999). Higher: faster combustion and higher peak pressure.")));
         if cfg.fuel_system.quantity.is_some() {
             r.push(p("fuel_system.full_load_quantity", "Diesel", t!("Full-load quantity"), "mg/cycle", 1e6, 1e-6, 200e-6, Hot, t!("Quantity injected per cylinder and per cycle at full pedal, before the smoke limit.")));
             r.push(p("fuel_system.smoke_lambda", "Diesel", t!("Smoke limit (λ)"), "", 1.0, 1.0, 3.0, Hot, t!("Minimum excess air, on the air of the previous cycle [SE].")));
@@ -393,6 +395,7 @@ pub fn get(cfg: &EngineConfig, id: &str) -> Option<f64> {
         "charge_motion.model" => f64::from(cfg.charge_motion.enabled),
         "mixture.dissociation" => f64::from(cfg.dissociation),
         "ignition.flame_speed_constant" => cfg.flame_constant,
+        "ignition.dilution_law" => crate::combustion::laminar_speed::DilutionLaw::ALL.iter().position(|(l, _)| *l == cfg.dilution).unwrap_or(0) as f64,
         "ignition.unburned_fuel" => cfg.unburned_fuel,
         "friction.constant" => cfg.friction.a,
         "friction.peak_pressure" => cfg.friction.b,
@@ -451,6 +454,7 @@ pub fn get(cfg: &EngineConfig, id: &str) -> Option<f64> {
         "simulation.rate_multiplier" => cfg.rate_multiplier,
         "simulation.cell_scale" => cfg.cell_scale,
         "simulation.precision" => f64::from(u8::from(cfg.precision)),
+        "heat.law" => crate::heat::bargende::WallHeatLaw::ALL.iter().position(|l| l.0 == cfg.wall_heat).unwrap_or(0) as f64,
         "heat.surface_split" => f64::from(u8::from(cfg.surface_split.is_some())),
         "simulation.double_precision" => f64::from(u8::from(cfg.double_precision)),
         "simulation.multirate" => f64::from(u8::from(cfg.multirate)),
@@ -460,7 +464,7 @@ pub fn get(cfg: &EngineConfig, id: &str) -> Option<f64> {
         "mixture.misfire" => f64::from(u8::from(cfg.misfire)),
         "diesel.cetane" => cfg.diesel.cetane,
         "diesel.premixed_duration" => cfg.diesel.premixed_duration,
-        "diesel.mixing_constant" => cfg.diesel.ebu_constant,
+        "diesel.mixing_constant" => cfg.diesel.mixing,
         "mixture.duct_combustion" => f64::from(u8::from(cfg.duct_combustion)),
         id if id.starts_with("fuel_system.") => fuel_get(cfg, id)?,
         "two_stroke.crankcase_compression_ratio" => {
@@ -660,7 +664,7 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
         }
         "diesel.cetane" => cfg.diesel.cetane = v,
         "diesel.premixed_duration" => cfg.diesel.premixed_duration = v.max(1e-3),
-        "diesel.mixing_constant" => cfg.diesel.ebu_constant = v.max(0.0),
+        "diesel.mixing_constant" => cfg.diesel.mixing = v.max(0.0),
         "mixture.duct_combustion" => cfg.duct_combustion = v >= 0.5,
         id if id.starts_with("fuel_system.") => fuel_set(cfg, id, v)?,
         "two_stroke.crankcase_compression_ratio" => {
@@ -684,6 +688,7 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
         "charge_motion.model" => cfg.charge_motion.enabled = v > 0.5,
         "mixture.dissociation" => cfg.dissociation = v > 0.5,
         "ignition.flame_speed_constant" => cfg.flame_constant = v,
+        "ignition.dilution_law" => cfg.dilution = crate::combustion::laminar_speed::DilutionLaw::ALL[(v.max(0.0) as usize).min(3)].0,
         "ignition.unburned_fuel" => cfg.unburned_fuel = v,
         "friction.constant" => cfg.friction.a = v,
         "friction.peak_pressure" => cfg.friction.b = v,
@@ -823,6 +828,7 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
         "simulation.rate_multiplier" => cfg.rate_multiplier = crate::engine::config::snap_rate(v),
         "simulation.cell_scale" => cfg.cell_scale = v.clamp(crate::engine::config::MIN_CELL_SCALE, crate::engine::config::MAX_CELL_SCALE),
         "simulation.precision" => cfg.apply_precision(v >= 0.5),
+        "heat.law" => cfg.wall_heat = crate::heat::bargende::WallHeatLaw::ALL[(v.max(0.0) as usize).min(2)].0,
         "heat.surface_split" => cfg.surface_split = (v >= 0.5).then_some(crate::engine::config::SURFACE_SPLIT_LITERATURE),
         "simulation.double_precision" => cfg.double_precision = v >= 0.5,
         "simulation.multirate" => cfg.multirate = v >= 0.5,

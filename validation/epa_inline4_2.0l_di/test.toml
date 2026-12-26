@@ -1,0 +1,5 @@
+# How the comparison program reads this engine (crates/sim-core/examples/validation.rs).
+plenum = "plenum"                 # volume of the measured manifold pressure
+back_pressure = ["collector"]       # volume of the measured exhaust pressure (inlet of the catalyst)
+probes = ["exhaust_port1", "exhaust_port2", "exhaust_port3", "exhaust_port4"]   # exhaust thermocouples at the far end
+overlap_deg = -25.0               # of the maker's valve events with both cam phases at 0

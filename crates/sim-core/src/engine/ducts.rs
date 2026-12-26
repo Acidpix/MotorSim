@@ -12,7 +12,7 @@
 //! dx = "12 mm"              # target cell length
 //! wall = "aluminium"        # cast_iron | aluminium | steel | stainless
 //! wall_thickness = "3 mm"
-//! heat = "colburn"          # colburn | caton_heywood | adiabatic | "<h> W/m2K"
+//! heat = "colburn"          # colburn | engine (laws measured on running engines) | adiabatic | "<h> W/m2K"
 //! friction = "blasius"      # blasius | haaland | inviscid
 //! head_port = "intake"      # optional: wall owned by the engine head (intake | exhaust)
 //! cylinder = 1              # cylinder of that head port (1-based, default 1)
@@ -24,6 +24,9 @@
 //! [[link]]
 //! type = "open"             # open | closed | valves | junction | volume | throttle | orifice | filter
 //! port = "snorkel:left"
+//! # pressure = "1.6 bar"      # gas outside when it is not the ambient air (test bench): pressure, temperature,
+//! # temperature = "45 degC"   # and mass fraction of burned gas
+//! # burned_fraction = 0.1
 //!
 //! [[link]]
 //! type = "valves"
@@ -81,8 +84,9 @@ pub enum DuctHeat {
     Constant(f64),
     /// Colburn analogy.
     Colburn,
-    /// Caton & Heywood 1981 port correlation.
-    CatonHeywood,
+    /// Laws measured on running engines, chosen by the place of the pipe: intake, exhaust port, exhaust pipe.
+    #[serde(alias = "CatonHeywood")]
+    Engine,
 }
 
 /// One pipe of the duct system.
@@ -140,6 +144,17 @@ pub struct PortRef {
     pub end: End,
 }
 
+/// Gas outside an open end. By default the ambient air (the fresh mixture on the intake side of a premixed engine).
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub struct Outside {
+    /// Imposed pressure, Pa.
+    pub pressure: Option<f64>,
+    /// Imposed temperature, K.
+    pub temperature: Option<f64>,
+    /// Mass fraction of burned gas mixed with it (recirculated exhaust gas).
+    pub burned: f64,
+}
+
 /// A link of the duct graph.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum DuctLink {
@@ -162,6 +177,10 @@ pub enum DuctLink {
         track: String,
         /// Mouth position relative to the crankshaft centre, m.
         position: [f64; 3],
+        /// Gas outside this end when it is not the ambient air: a bench that imposes a boost or a back pressure, or recirculated
+        /// exhaust gas.
+        #[serde(default)]
+        outside: Outside,
     },
     /// Closed (reflecting) end.
     Closed {
@@ -419,7 +438,8 @@ impl DuctSystem {
             };
             let heat = match p.string("heat").unwrap_or_else(|_| "colburn".into()).as_str() {
                 "colburn" => DuctHeat::Colburn,
-                "caton_heywood" => DuctHeat::CatonHeywood,
+                // `caton_heywood`: former name, for the ports only.
+                "engine" | "caton_heywood" => DuctHeat::Engine,
                 "adiabatic" => DuctHeat::Adiabatic,
                 other => DuctHeat::Constant(
                     crate::units::parse_quantity(other, Dim::HeatTransferCoeff)
@@ -515,6 +535,11 @@ impl DuctSystem {
                         l.quantity_or("y", Dim::Length, 0.0)?,
                         l.quantity_or("z", Dim::Length, 0.0)?,
                     ],
+                    outside: Outside {
+                        pressure: l.has("pressure").then(|| l.quantity("pressure", Dim::Pressure)).transpose()?,
+                        temperature: l.has("temperature").then(|| l.quantity("temperature", Dim::Temperature)).transpose()?,
+                        burned: l.number_or("burned_fraction", 0.0)?,
+                    },
                 },
                 "closed" => DuctLink::Closed { port: port("port")? },
                 "valves" | "ports" => DuctLink::Valves {

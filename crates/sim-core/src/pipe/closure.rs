@@ -118,16 +118,30 @@ pub(super) mod x4 {
         rho * speed * cp * (k(0.5) * f * pr_pow_m23(pr))
     }
 
-    /// Port coefficient, W/(m²·K).
-    ///
-    /// STAND-IN **[SE]**, to verify: the Caton and Heywood (1981, Int. J. Heat Mass Transfer 24) port
-    /// correlation could not be checked against the primary source; Dittus-Boelter (Incropera 2011, eq.
-    /// 8.60, `Nu = 0.023 Re^0.8 Pr^n`, n = 0.4 heating / 0.3 cooling the fluid) is used instead, with
-    /// `h = Nu k/D`. The two powers are merged into one exponential.
+    // Coefficients of the three laws below: source code of OpenWAM (CMT, Universitat Politècnica de València),
+    // `TTubo::CalculaCoeficientePeliculaInterior`, https://github.com/CMT-UPV/OpenWAM.
+
+    /// `h` of [`super::super::WallHeatModel::IntakeFlow`], W/(m²·K).
     #[inline(always)]
-    pub(in crate::pipe) fn port_h(re: f64x4, pr: f64x4, t: f64x4, t_wall: f64x4, inv_d: f64x4) -> f64x4 {
-        let n = t_wall.cmp_gt(t).blend(k(0.4), k(0.3));
-        let nu = k(0.023) * (k(0.8) * re.max(k(1e-300)).ln() + n * pr.ln()).exp();
+    pub(in crate::pipe) fn intake_h(re: f64x4, t: f64x4, inv_d: f64x4) -> f64x4 {
+        let root = re.sqrt();
+        k(0.0694) * root * root.sqrt() * conductivity(t) * inv_d
+    }
+
+    /// `h` of [`super::super::WallHeatModel::ExhaustPort`], W/(m²·K). The two powers are merged into one exponential.
+    #[inline(always)]
+    pub(in crate::pipe) fn exhaust_port_h(re: f64x4, pr: f64x4, t: f64x4, t_wall: f64x4, inv_d: f64x4) -> f64x4 {
+        // μ/μ_wall with Sutherland's law, μ ∝ T√T/(T + S).
+        let r = t / t_wall;
+        let visc = r * r.sqrt() * (t_wall + k(S_MU)) / (t + k(S_MU));
+        let nu = k(0.1) * pr * (k(0.8) * re.max(k(1e-300)).ln() + k(0.14) * visc.ln()).exp();
+        re.cmp_gt(k(0.0)).blend(nu, k(0.0)) * conductivity(t) * inv_d
+    }
+
+    /// `h` of [`super::super::WallHeatModel::ExhaustPipe`] far from the valves, W/(m²·K).
+    #[inline(always)]
+    pub(in crate::pipe) fn exhaust_pipe_h(re: f64x4, t: f64x4, inv_d: f64x4) -> f64x4 {
+        let nu = k(1.6) * (k(0.4) * re.max(k(1e-300)).ln()).exp();
         re.cmp_gt(k(0.0)).blend(nu, k(0.0)) * conductivity(t) * inv_d
     }
 }
@@ -148,17 +162,27 @@ mod tests {
     }
 
     #[test]
-    fn port_coefficient_matches_dittus_boelter() {
+    fn engine_laws_match_their_formulas() {
         use crate::thermal::convection::{dittus_boelter, nusselt_to_h};
         use wide::f64x4;
-        for (re, pr, tw, tg) in [(1e3, 0.7, 300.0, 600.0), (5e4, 0.75, 800.0, 600.0), (3e6, 0.68, 500.0, 1200.0)] {
-            let k = f64x4::splat;
-            let h = x4::port_h(k(re), k(pr), k(tg), k(tw), k(1.0 / 0.04)).to_array()[2];
-            let exact = nusselt_to_h(dittus_boelter(re, pr, tw > tg), transport::air_conductivity(tg), 0.04);
+        let k = f64x4::splat;
+        for (re, pr, tw, tg) in [(1e3_f64, 0.7, 300.0, 600.0), (5e4, 0.75, 800.0, 600.0), (3e6, 0.68, 500.0, 1200.0)] {
+            let h = |nu: f64| nusselt_to_h(nu, transport::air_conductivity(tg), 0.04);
+            let one = |v: f64x4| v.to_array()[2];
+            let inv_d = k(1.0 / 0.04);
+            let port = h(0.1 * re.powf(0.8) * pr * (viscosity(tg) / viscosity(tw)).powf(0.14));
             // The logarithm of `wide` is good to 5e-14 per power of two of its argument.
-            assert!(rel(h, exact) < 1e-12, "{h} {exact}");
+            assert!(rel(one(x4::exhaust_port_h(k(re), k(pr), k(tg), k(tw), inv_d)), port) < 1e-12);
+            assert!(rel(one(x4::intake_h(k(re), k(tg), inv_d)), h(0.0694 * re.powf(0.75))) < 1e-12);
+            assert!(rel(one(x4::exhaust_pipe_h(k(re), k(tg), inv_d)), h(1.6 * re.powf(0.4))) < 1e-12);
         }
-        assert_eq!(all(|re| x4::port_h(re, wide::f64x4::splat(0.7), wide::f64x4::splat(300.0), wide::f64x4::splat(400.0), wide::f64x4::splat(25.0)), 0.0), 0.0);
+        // Against a smooth pipe (Dittus-Boelter): the exhaust port exchanges about 3.5 times more.
+        let smooth = nusselt_to_h(dittus_boelter(3e4, 0.7, false), transport::air_conductivity(900.0), 0.04);
+        let ratio = x4::exhaust_port_h(k(3e4), k(0.7), k(900.0), k(500.0), k(25.0)).to_array()[0] / smooth;
+        assert!((3.0..4.0).contains(&ratio), "{ratio}");
+        for zero in [x4::exhaust_port_h(k(0.0), k(0.7), k(300.0), k(400.0), k(25.0)), x4::intake_h(k(0.0), k(300.0), k(25.0)), x4::exhaust_pipe_h(k(0.0), k(300.0), k(25.0))] {
+            assert_eq!(zero.to_array(), [0.0; 4]);
+        }
     }
 
     #[test]

@@ -43,6 +43,10 @@ struct Point {
 /// How much lighter the turbocharger shafts are during a calibration.
 const SHAFT_LIGHTER: f64 = 15.0;
 
+/// How much faster the duct walls follow the gas during a calibration (minutes otherwise): they reach the temperatures of
+/// each point, which set the density of the air drawn.
+const PIPE_WALLS_FASTER: f64 = 3000.0;
+
 /// Relative change between cycles below which a point is settled.
 const TOL: f64 = 0.004;
 
@@ -96,7 +100,14 @@ pub fn column(cfg: &EngineConfig, speed: usize, opt: &Options, cancel: &AtomicBo
     cfg.throttle = 1.0;
     let idle = cfg.idle_throttle;
     let mut e = Engine::new(cfg, w)?;
-    e.warm_up(2)?;
+    let warm = |e: &mut Engine, n: usize| -> Result<(), SimError> {
+        e.warm_up(n)?;
+        if let Some(d) = &mut e.ducts {
+            d.set_capacity_scale(PIPE_WALLS_FASTER);
+        }
+        Ok(())
+    };
+    warm(&mut e, 1)?;
     let displacement = e.cfg.kin.displacement() * e.n_cylinders() as f64;
     let r_air = e.gas.r(&[1.0, 0.0, 0.0]);
     let measure = |e: &Engine, r: &CycleResult| r.air_mass * r_air * e.ecu.temperature / (e.ecu.pressure * displacement);
@@ -107,6 +118,8 @@ pub fn column(cfg: &EngineConfig, speed: usize, opt: &Options, cancel: &AtomicBo
         if let Some(d) = &mut e.ducts {
             d.throttle = throttle;
         }
+        // The walls take the temperatures of this load, not those of the one before.
+        warm(e, 1)?;
         let mut r = settle(e, MOVE)?;
         if has_injection(&e.cfg) {
             let ve = measure(e, &r).clamp(0.05, 3.0);

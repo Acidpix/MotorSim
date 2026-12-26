@@ -24,7 +24,7 @@ crown = "flat"
 [ignition]
 model = "flame"
 n_plugs = 1
-advance = "24 deg"              # highest IMEP from 10 000 to 11 500 rpm, CA50 near 11° ATDC [calibrated]
+advance = "30 deg"              # near the highest torque at 8000 and 11 500 rpm, no knock [calibrated]
 cranking_advance = "8 deg"
 rev_limit = "13000 rpm"
 knock = true

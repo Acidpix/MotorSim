@@ -104,14 +104,14 @@ def generate(path, n, bank_angle, name, title, flywheel, starter_torque, order=N
         b = (c - 1) % banks
         L.append(pipe(f"runner{c}", "300 mm", dl="42 mm", dr="38 mm", extra='wall = "aluminium"\nwall_thickness = "3 mm"\n'))
         L.append(pipe(f"intake_port{c}", "90 mm", dl="38 mm", dr="36 mm",
-                      extra=f'heat = "caton_heywood"\nhead_port = "intake"\ncylinder = {c}\n'))
+                      extra=f'heat = "engine"\nhead_port = "intake"\ncylinder = {c}\n'))
         L.append(link(type="volume", volume=f"plenum{b}", port=f"runner{c}:left", loss=0.05))
         L.append(link(type="junction", ports=[f"runner{c}:right", f"intake_port{c}:left"]))
         L.append(link(type="valves", kind="intake", cylinder=c, port=f"intake_port{c}:right"))
     L.append("# ---------------------------------------------------------------- exhaust -------------")
     for c in range(1, n + 1):
         L.append(pipe(f"exhaust_port{c}", "80 mm", dl="32 mm", dr="34 mm", dx="40 mm",
-                      extra=f'heat = "caton_heywood"\nhead_port = "exhaust"\ncylinder = {c}\ninitial_temperature = "700 K"\n'))
+                      extra=f'heat = "engine"\nhead_port = "exhaust"\ncylinder = {c}\ninitial_temperature = "700 K"\n'))
         L.append(pipe(f"primary{c}", "450 mm", d="38 mm", dx="40 mm",
                       extra='wall = "steel"\nwall_thickness = "1.5 mm"\ninitial_temperature = "650 K"\n'))
         L.append(link(type="valves", kind="exhaust", cylinder=c, port=f"exhaust_port{c}:left"))

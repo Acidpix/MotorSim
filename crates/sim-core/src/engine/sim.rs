@@ -23,11 +23,11 @@ use std::f64::consts::{PI, TAU};
 use super::config::{CombustionKind, EngineConfig, Reservoir, ThermalStart};
 use super::duct_runtime::{DuctRuntime, Mouth, ValveCoupling};
 use super::starter::Starter;
-use crate::combustion::entrainment::{entrainment_rates, integral_scale, turbulent_flame_speed, EntrainmentInputs, TurbulenceModel};
+use crate::combustion::entrainment::{development_factor, development_time, entrainment_rates, integral_scale, turbulent_flame_speed, EntrainmentInputs, TurbulenceModel};
 use crate::combustion::flammability::{is_flammable, phi_limits};
 use crate::combustion::flame_geometry::FlameTables;
 use crate::combustion::knock::KnockIntegrator;
-use crate::combustion::laminar_speed::{laminar_flame_speed, laminar_flame_speed_raw};
+use crate::combustion::laminar_speed::{laminar_flame_speed, laminar_flame_speed_raw, DilutionLaw};
 use crate::combustion::wiebe::Wiebe;
 use crate::cylinder::charge_motion::{ChamberShape, ChargeMotion, Inflow, REFERENCE_LIFT};
 use crate::cylinder::{CylinderState, Thermo, ZoneError, ZoneMode};
@@ -38,6 +38,7 @@ use crate::flow::valve::{LiftLaw, ValveKind};
 use crate::friction::chen_flynn::ChenFlynn;
 use crate::fuel::{jet_flow_step, orifice_area, FuelSystemKind, Pulse};
 use crate::head::chamber::{PistonCrown, SurfaceAreas};
+use crate::heat::bargende::{self, WallHeatLaw};
 use crate::heat::woschni::{WoschniPhase, WoschniReference};
 use crate::load::Load;
 use crate::network;
@@ -551,6 +552,8 @@ struct Combustion {
     wiebe: Wiebe,
     /// Cycle-to-cycle multiplier of the turbulence intensity u′ (1 without variability).
     u_factor: f64,
+    /// Age of the flame over the time scale of its development, `∫dt/τ_L` since the spark.
+    age: f64,
 }
 
 /// State of one cylinder.
@@ -1581,12 +1584,12 @@ impl Engine {
                     let fl = self.flame.as_ref().expect("flame tables exist with plugs");
                     r_f = self.flame_radius(cy.mode, &x.st, &th, x.m_e, gap);
                     let rho_u = x.st.unburned_density(gas, &th);
-                    let s_l = laminar_flame_speed(&gas.fuel.flame, gas.phi(&yu), th.t_u, th.p, yu[BURNED]);
+                    let s_l = laminar_flame_speed(&gas.fuel.flame, gas.phi(&yu), th.t_u, th.p, yu[BURNED], self.cfg.dilution);
                     let u_p = self.turbulence(cy, sp, rho_u, v);
-                    let l_t = integral_scale(v / kin.piston_area(), kin.bore.si());
+                    let l_t = self.integral_scale(cy, v);
                     let nu = air_viscosity(th.t_u) / rho_u;
                     let lambda = TurbulenceModel::taylor_microscale(l_t, u_p, nu);
-                    let turbulent_speed = turbulent_flame_speed(self.cfg.flame_constant, u_p, s_l, l_t, nu);
+                    let turbulent_speed = turbulent_flame_speed(self.cfg.flame_constant, u_p, s_l, l_t, nu) * development_factor(cy.comb.age);
                     let inp = EntrainmentInputs { rho_u, flame_area: fl.area(r_f, gap), turbulent_speed, laminar_speed: s_l, taylor_microscale: lambda };
                     let (a, b) = entrainment_rates(x.m_e, mb, &inp);
                     dme = if x.m_e >= x.st.mass() { 0.0 } else { a };
@@ -1633,12 +1636,11 @@ impl Engine {
             if pre_left <= 0.0 {
                 r_pre = 0.0;
             }
-            // Mixing-controlled: eddy dissipation of the fuel outside the premixed pool.
-            let rho = x.st.mass() / v;
-            let u_p = self.turbulence(cy, sp, rho, v);
-            let l_t = integral_scale(v / kin.piston_area(), kin.bore.si());
+            // Mixing-controlled: fuel outside the premixed pool.
+            let u_p = self.turbulence(cy, sp, x.st.mass() / v, v);
+            let vortices = if self.cfg.charge_motion.enabled { cy.motion.ordered(&self.shape, v) } else { 0.0 };
             let avail = (mu[FUEL] - pre_left).max(0.0).min(mu[AIR] / afr);
-            let r_mix = dm.ebu_constant * u_p / l_t.max(1e-6) * avail;
+            let r_mix = dm.mixing * (1.5 * u_p * u_p + vortices).sqrt() / v.cbrt() * avail;
             let mut r = r_pre + r_mix;
             // Never more than the burnable fuel, and at most half of it per step (as the SI limiter).
             let burnable = mu[FUEL].min(mu[AIR] / afr).max(0.0);
@@ -1655,7 +1657,7 @@ impl Engine {
 
         mark.lap(Slot::CylCombustion);
 
-        // --- Wall heat (Woschni) ---
+        // --- Wall heat ---
         let phase = if cy.mode == ZoneMode::Single && any_open {
             WoschniPhase::GasExchange
         } else if cy.after_spark {
@@ -1665,7 +1667,25 @@ impl Engine {
         };
         let bore = kin.bore.si();
         let swirl = if self.cfg.charge_motion.enabled { 0.5 * bore * cy.motion.swirl_speed(&self.shape, v).abs() } else { 0.0 };
-        let h = self.cfg.woschni.h_swirl(bore, th.p, th.t_mean, sp, swirl, phase, kin.displacement(), v, cy.ivc_ref.as_ref());
+        // Both laws are written for the mean gas temperature; the heat is shared between the two zones below.
+        let t_wall = if cy.mode == ZoneMode::Two || phase != WoschniPhase::GasExchange {
+            cy.surfaces.iter().map(|s| self.walls.net.temperature(s.1)).sum::<f64>() / cy.surfaces.len().max(1) as f64
+        } else {
+            0.0
+        };
+        let zones = if cy.mode == ZoneMode::Two {
+            bargende::zone_factor((x.st.burned_volume(gas, &th) / v).clamp(0.0, 1.0), th.t_b, th.t_u, th.t_mean, t_wall)
+        } else {
+            1.0
+        };
+        let h = if self.cfg.wall_heat == WallHeatLaw::Woschni || phase == WoschniPhase::GasExchange {
+            self.cfg.woschni.h_swirl(bore, th.p, th.t_mean, sp, swirl, phase, kin.displacement(), v, cy.ivc_ref.as_ref()) / zones
+        } else if self.cfg.wall_heat == WallHeatLaw::Hohenberg {
+            self.cfg.woschni.scale * bargende::hohenberg(v, th.p, th.t_mean, sp) / zones
+        } else {
+            let k = 1.5 * self.turbulence(cy, sp, x.st.mass() / v, v).powi(2);
+            self.cfg.woschni.scale * bargende::h(v, th.p, th.t_mean, t_wall, k, motion.ds * omega) * zones
+        };
         let sa = SurfaceAreas { liner: self.areas_at_deck.liner + PI * bore * gap, ..self.areas_at_deck };
         let wet = match (cy.mode, &self.flame) {
             (ZoneMode::Two, Some(f)) => {
@@ -2295,12 +2315,12 @@ impl Engine {
         }
         // Intake valve opening with a flame still alive in a flammable charge: intake backfire. The
         // cylinder gas is then the mean of burned and unburned gas: it must also be able to propagate
-        // a flame despite its dilution (diluted laminar speed of Metghalchi & Keck / Rhodes & Keck
-        // above zero, i.e. burned fraction below 0.39; extrapolated **[SE]**).
+        // a flame despite its dilution (law of Rhodes & Keck, measured near atmospheric pressure, above
+        // zero, i.e. burned fraction below 0.39; extrapolated **[SE]**).
         if cy.flame_alive && self.crossed(t0, t1, self.intake_timing.opening) {
             cy.flame_alive = false;
             let y = fractions(&cy.x.st.mu);
-            if is_flammable(&self.gas, &y, self.fuel.limits) && laminar_flame_speed_raw(&self.gas.fuel.flame, self.gas.phi(&y), cy.th.t_u, cy.th.p, y[BURNED]) > 0.0 {
+            if is_flammable(&self.gas, &y, self.fuel.limits) && laminar_flame_speed_raw(&self.gas.fuel.flame, self.gas.phi(&y), cy.th.t_u, cy.th.p, y[BURNED], DilutionLaw::RhodesKeck) > 0.0 {
                 cy.escape = Some(0);
             }
         }
@@ -2333,8 +2353,9 @@ impl Engine {
                 let width = fs.pulse_width.filter(|_| !maps).unwrap_or_else(|| fs.injector.pulse_width(mass, dp));
                 cy.pulse_width = width;
                 cy.pulse = Pulse::start(width, fs.injector.dead_time);
-                if width > 0.0 && !cy.dsl.delay_active {
+                if width > 0.0 {
                     cy.dsl.delay_active = true;
+                    cy.dsl.commanded += mass;
                 }
             }
         }
@@ -2343,6 +2364,7 @@ impl Engine {
             if self.crossed(t0, t1, fs.start_of_injection - sep) && m_pilot > 0.0 {
                 let width = fs.injector.pulse_width(m_pilot, fs.rail_pressure - cy.th.p);
                 cy.pulse2 = Pulse::start(width, fs.injector.dead_time);
+                cy.dsl.commanded += m_pilot;
                 cy.dsl.delay_active = true;
             }
         }
@@ -2417,6 +2439,12 @@ impl Engine {
             }
         }
 
+        if cy.comb.active && self.cfg.combustion == CombustionKind::Flame {
+            let rho_u = cy.x.st.unburned_density(&self.gas, &cy.th);
+            let u_p = self.turbulence(cy, self.cfg.kin.mean_piston_speed(omega.abs()), rho_u, v);
+            cy.comb.age += self.dt / development_time(self.cfg.flame_prandtl, u_p, self.integral_scale(cy, v));
+        }
+
         // Knock integral during the closed part of the cycle.
         if self.cfg.knock {
             let (dt, octane) = (self.dt, self.cfg.octane);
@@ -2450,7 +2478,7 @@ impl Engine {
         // Cylinder cycle boundary at its gas-exchange TDC (360° after its firing TDC); the trace of
         // the step crossing it starts the new cycle trace (see `trace_point`).
         if self.cfg.combustion == CombustionKind::Diesel && cy.dsl.ignited && cy.dsl.injected > 0.0 && t1 - cy.dsl.soc < PI {
-            let xb = cy.dsl.burned / cy.dsl.injected;
+            let xb = cy.dsl.burned / cy.dsl.commanded.max(cy.dsl.injected);
             for (i, lim) in [0.1, 0.5, 0.9].iter().enumerate() {
                 if cy.acc.burn_angles[i].is_none() && xb >= *lim {
                     cy.acc.burn_angles[i] = Some(self.angle_deg(t1));
@@ -2513,6 +2541,15 @@ impl Engine {
         u * cy.comb.u_factor
     }
 
+    /// Integral length scale of the turbulence at volume `v`, m.
+    fn integral_scale(&self, cy: &Cyl, v: f64) -> f64 {
+        if self.cfg.charge_motion.enabled {
+            cy.motion.integral_scale()
+        } else {
+            integral_scale(v / self.cfg.kin.piston_area(), self.cfg.kin.bore.si())
+        }
+    }
+
     /// Advances swirl, tumble and turbulence over the step `dt` that ends at `local`, with its mean flows.
     fn charge_motion(&self, cy: &mut Cyl, a: &Aux, local: f64, omega: f64, dt: f64) {
         let cfg = &self.cfg.charge_motion;
@@ -2534,7 +2571,7 @@ impl Engine {
             if a.transfer_in > 0.0 {
                 let area = ts.port_area(crate::twostroke::PortKind::Transfer, self.cfg.kin.motion(local).distance, omega);
                 let speed = jet(a.transfer_in, area, &fractions(&cy.x.cc), cy.cc_t);
-                inflows[0] = Inflow { mass: a.transfer_in * dt, speed, tumble_arm: cfg.tumble * half, swirl_arm: cfg.swirl * half };
+                inflows[0] = Inflow { mass: a.transfer_in * dt, speed, tumble_arm: cfg.tumble * half, swirl_arm: cfg.swirl * half, scale: 0.0 };
             }
         } else {
             for (s, kind) in [ValveKind::Intake, ValveKind::Exhaust].into_iter().enumerate() {
@@ -2566,12 +2603,12 @@ impl Engine {
                     None => (self.y_exhaust, self.cfg.exhaust.t),
                 };
                 let (mass, speed) = (mdot[s] * dt, jet(mdot[s], area, &y, t));
-                inflows[s] = Inflow { mass, speed, tumble_arm: tumble / area, swirl_arm: swirl / area };
+                inflows[s] = Inflow { mass, speed, tumble_arm: tumble / area, swirl_arm: swirl / area, scale: 0.0 };
             }
         }
         if a.fuel_in > 0.0 {
             let dp = (self.cfg.fuel_system.rail_pressure - cy.th.p).max(0.0);
-            inflows[2] = Inflow { mass: a.fuel_in * dt, speed: (2.0 * dp / self.gas.fuel.rho_liquid).sqrt(), ..Inflow::default() };
+            inflows[2] = Inflow { mass: a.fuel_in * dt, speed: (2.0 * dp / self.gas.fuel.rho_liquid).sqrt(), scale: crate::cylinder::charge_motion::C_LEN * v.cbrt(), ..Inflow::default() };
         }
         let nu = air_viscosity(cy.th.t_mean) * v / m;
         cy.motion.step(&self.shape, m, v, nu, self.cfg.kin.mean_piston_speed(omega.abs()), &inflows, dt);
@@ -2603,6 +2640,7 @@ impl Engine {
         cy.comb.burnable0 = mu[FUEL].min(mu[AIR] / gas.afr_st);
         cy.comb.active = true;
         cy.comb.u_factor = u_factor;
+        cy.comb.age = 0.0;
         cy.comb.knocking = false;
         if wiebe {
             cy.comb.wiebe.start = Angle::new(local);

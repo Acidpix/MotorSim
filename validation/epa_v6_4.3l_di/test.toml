@@ -1,0 +1,5 @@
+# How the comparison program reads this engine (crates/sim-core/examples/validation.rs).
+plenum = "plenum"                               # volume of the measured manifold pressure
+back_pressure = ["manifold_l", "manifold_r"]    # volumes of the measured exhaust pressure (mean of the banks)
+probes = ["outlet_l", "outlet_r"]               # exhaust thermocouples at the far end
+overlap_deg = -30.0                             # both cams move together: constant, at 2.3 mm of lift
