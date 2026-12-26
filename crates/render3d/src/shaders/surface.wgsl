@@ -103,22 +103,16 @@ fn surface_detail(kind: u32, place: vec3<f32>, pixel: f32, k: f32) -> Detail {
     var d = Detail(vec3<f32>(1.0), 0.0, vec3<f32>(0.0));
     switch kind {
         case 1u: {
-            // Sand-cast aluminium: sand grain and dull patches.
+            // Sand-cast aluminium, bead-blasted clean: an even, faint sand grain.
             let a = grain(q, 0.0016, px);
-            let b = grain(q, 0.0006, px);
-            let m = grain(q, 0.011, px);
-            d.grad = 0.12 * a.xyz + 0.08 * b.xyz;
-            d.tint *= 1.0 + 0.07 * m.w + 0.05 * a.w;
-            d.rough = 0.08 * m.w + 0.06 * b.w;
+            d.grad = 0.035 * a.xyz;
+            d.rough = 0.015 * a.w;
         }
         case 2u: {
-            // Cast iron: coarser, mottled.
+            // Cast iron: the same, a little coarser.
             let a = grain(q, 0.0022, px);
-            let b = grain(q, 0.0008, px);
-            let m = grain(q, 0.014, px);
-            d.grad = 0.15 * a.xyz + 0.09 * b.xyz;
-            d.tint *= 1.0 + 0.16 * m.w + 0.09 * a.w;
-            d.rough = 0.09 * m.w + 0.05 * b.w;
+            d.grad = 0.05 * a.xyz;
+            d.rough = 0.02 * a.w;
         }
         case 3u: {
             // Turned or milled: fine concentric grooves about the z axis of the part.
@@ -142,16 +136,14 @@ fn surface_detail(kind: u32, place: vec3<f32>, pixel: f32, k: f32) -> Detail {
         case 5u: {
             // Moulded plastic: the spark-eroded grain of the mould.
             let a = grain(q, 0.0011, px);
-            let b = grain(q, 0.0005, px);
-            d.grad = 0.13 * a.xyz + 0.08 * b.xyz;
-            d.rough = 0.07 * a.w;
-            d.tint *= 1.0 + 0.08 * a.w;
+            d.grad = 0.04 * a.xyz;
+            d.rough = 0.02 * a.w;
         }
         case 6u: {
             // Rubber and silicone.
             let a = grain(q, 0.001, px);
-            d.grad = 0.09 * a.xyz;
-            d.rough = 0.08 * grain(q, 0.007, px).w + 0.04 * a.w;
+            d.grad = 0.03 * a.xyz;
+            d.rough = 0.02 * a.w;
         }
         case 7u: {
             // Wrinkle paint: a network of creases.
@@ -170,21 +162,16 @@ fn surface_detail(kind: u32, place: vec3<f32>, pixel: f32, k: f32) -> Detail {
             d.tint *= 1.0 + 0.06 * m.w;
         }
         case 9u: {
-            // Drawn and formed tube: handling stains, uneven oxide, faint grain.
-            let m = grain(q, 0.028, px);
-            let n = grain(q, 0.008, px);
+            // Drawn and formed tube: clean, only a faint grain.
             let a = grain(q, 0.0012, px);
-            d.grad = 0.025 * a.xyz;
-            d.rough = 0.1 * m.w + 0.05 * n.w;
-            d.tint *= vec3<f32>(1.0) + (0.07 * m.w + 0.04 * n.w) * vec3<f32>(0.8, 1.0, 1.3);
+            d.grad = 0.008 * a.xyz;
+            d.rough = 0.01 * a.w;
         }
         case 10u: {
-            // Zinc plating: spangles.
-            let a = grain(q, 0.0035, px);
-            let b = grain(q, 0.0015, px);
-            d.tint *= 1.0 + 0.11 * a.w + 0.07 * b.w;
-            d.rough = 0.1 * a.w;
-            d.grad = 0.03 * b.xyz;
+            // Zinc plating: smooth and even.
+            let a = grain(q, 0.0015, px);
+            d.grad = 0.01 * a.xyz;
+            d.rough = 0.015 * a.w;
         }
         case 11u: {
             // Filter paper: fibres.
