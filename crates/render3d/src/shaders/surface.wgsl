@@ -186,6 +186,18 @@ fn surface_detail(kind: u32, q: vec3<f32>, px: f32, k: f32) -> Detail {
             d.grad = 0.22 * a.xyz;
             d.tint *= 1.0 + 0.14 * a.w;
         }
+        case 12u: {
+            // Face milling: arcs of the cutter (radius `tool`), one feed apart along z.
+            let tool = 0.04;
+            let feed = 0.0016;
+            let s = seen(feed, px);
+            let x = clamp(q.x, -0.9 * tool, 0.9 * tool);
+            let reach = sqrt(tool * tool - x * x);
+            let phase = TAU * (q.z - reach) / feed;
+            d.grad = 0.05 * s * cos(phase) * vec3<f32>(x / reach, 0.0, 1.0);
+            d.rough = 0.05 * s * sin(phase) + 0.03 * grain(q, 0.012, px).w;
+            d.tint *= 1.0 + 0.025 * s * sin(phase);
+        }
         default: {}
     }
     d.tint = vec3<f32>(1.0) + k * (d.tint - vec3<f32>(1.0));

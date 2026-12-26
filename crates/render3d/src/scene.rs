@@ -65,6 +65,8 @@ pub mod finish {
     pub const ZINC: u32 = 10 << 8;
     /// Filter paper.
     pub const PAPER: u32 = 11 << 8;
+    /// Face-milled, the cutter fed along the z axis of the part.
+    pub const MILLED: u32 = 12 << 8;
 }
 
 /// Surface description shared by the raster view and the path tracer (metallic-roughness model;
@@ -126,8 +128,8 @@ pub mod materials {
     pub const EXHAUST_STEEL: Material = Material::metal([0.30, 0.26, 0.23], 0.55);
     /// Black paint / plastic (sump, intake parts).
     pub const BLACK: Material = Material::dielectric([0.03, 0.03, 0.035], 0.55).finished(finish::PLASTIC);
-    /// Shot-peened forging (rods).
-    pub const FORGED: Material = Material::metal([0.50, 0.50, 0.51], 0.42).finished(finish::PEENED);
+    /// Rods machined from the solid: satin steel with its milling marks.
+    pub const ROD: Material = Material::metal([0.562, 0.565, 0.578], 0.3).finished(finish::MILLED);
     /// Zinc-plated fasteners.
     pub const ZINC: Material = Material::metal([0.66, 0.66, 0.64], 0.26).finished(finish::ZINC);
     /// Wrinkle-finish red paint (camshaft covers).
@@ -1187,7 +1189,7 @@ impl EngineScene {
             let pin = Vec3::new(d.e, 0.0, crankpin.z + (d.l * d.l - lat * lat).max(0.0).sqrt());
             let v = crankpin - pin;
             let beta = (-v.x).atan2(-v.z);
-            push(ids.rod, frame * Mat4::from_translation(pin) * Mat4::from_rotation_y(beta), mt.forged);
+            push(ids.rod, frame * Mat4::from_translation(pin) * Mat4::from_rotation_y(beta), mt.rod);
             push(ids.rod_bolts, frame * Mat4::from_translation(pin) * Mat4::from_rotation_y(beta), mt.zinc);
             let piston_t = Self::wall(snap, "piston");
             // The dome faces its roof: half a turn where the head is mirrored.
