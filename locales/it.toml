@@ -1047,7 +1047,6 @@
 "curve (exponent)" = "curva (esponente)"
 "custom" = "personalizzato"
 "cyl. {} = {:.1} {}  " = "cil. {} = {:.1} {}  "
-"cylinder gas" = "gas dei cilindri"
 "cylinder head from above" = "testata vista dall'alto"
 "cylinder {c} out of 1..{cylinders}" = "cilindro {c} fuori da 1..{cylinders}"
 "cylinder {}" = "cilindro {}"

@@ -20,7 +20,7 @@ struct Cyl {
     glow_b: vec4<f32>,
     glow_u: vec4<f32>,
     // tips of the plugs; plugs[0].w: x of the ridge of a pent roof; plugs[1].w, plugs[2].w: radius and depth of the
-    // bowl in the piston (0: none)
+    // bowl in the piston (0: none); plugs[3].w: 1 when the piston went with the removed side, and its gas too
     plugs: array<vec4<f32>, 4>,
 };
 
@@ -31,7 +31,7 @@ struct GasParams {
     b: vec4<f32>,
     // march steps, number of cylinders (0: no gas), real look (0: data colours, no light), time phase
     c: vec4<f32>,
-    // the section plane applies to the gas (0 no, 1 yes, 2 yes but it leaves half of each cylinder), darkness and spacing of the hatching,
+    // the section plane applies to the gas, as to the moving parts (0/1), darkness and spacing of the hatching,
     // strength of the surface finishes
     d: vec4<f32>,
     cyl: array<Cyl, 32>,
@@ -151,17 +151,6 @@ fn cyl_local(c: Cyl, p: vec3<f32>, w: f32) -> vec3<f32> {
     return vec3<f32>(dot(c.w0.xyz, p) + c.w0.w * w, dot(c.w1.xyz, p) + c.w1.w * w, dot(c.w2.xyz, p) + c.w2.w * w);
 }
 
-// Section plane as it cuts the gas of a cylinder. Where the moving parts of the removed side stay, it goes no further
-// than the axis of the bore: a piston left in place keeps its flame.
-fn gas_plane(c: Cyl, plane: vec4<f32>) -> vec4<f32> {
-    if (GAS.d.x < 1.5) {
-        return plane;
-    }
-    // Centre of the bore at the deck, in the world.
-    let o = -(c.w0.xyz * c.w0.w + c.w1.xyz * c.w1.w + c.w2.xyz * c.w2.w);
-    return vec4<f32>(plane.xyz, min(plane.w, -dot(plane.xyz, o)));
-}
-
 // Part of [t0, t1] on the kept side of the section plane.
 fn clip_plane(ro: vec3<f32>, rd: vec3<f32>, plane: vec4<f32>, span: vec2<f32>) -> vec2<f32> {
     let dn = dot(plane.xyz, rd);
@@ -181,7 +170,7 @@ fn cyl_march(k: u32, ro: vec3<f32>, rd: vec3<f32>, span: vec2<f32>, jitter: f32)
     let c = GAS.cyl[k];
     let n = max(GAS.c.x, 4.0);
     let dt = (span.y - span.x) / n;
-    if (dt <= 0.0 || GAS.c.z < 0.5) {
+    if (dt <= 0.0 || GAS.c.z < 0.5 || c.plugs[3].w > 0.5) {
         return m;
     }
     let lo = cyl_local(c, ro, 1.0);

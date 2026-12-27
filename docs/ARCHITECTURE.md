@@ -2358,6 +2358,7 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
     et rayon de flamme sont simulés. Plissement du front et lueur bleue sont illustratifs [S].
   - Diesel : panaches depuis l'injecteur, élargis selon la fraction brûlée [S].
   - Conduits : corde d'un tube droit devant la paroi intérieure, état de la maille.
+  - Coupe : le gaz d'un cylindre suit son piston, entier, coupé (« pièces mobiles ») ou absent avec lui (test).
 - **Particules** (`particles.rs`) : jusqu'à 500 000, déplacées par un compute shader.
   - Conduits : vitesse 1D simulée, profil turbulent en puissance 1/7, position le long de l'axe.
   - Cylindres : mouvement simulé, voir §34.18.

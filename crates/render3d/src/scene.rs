@@ -1371,6 +1371,7 @@ impl EngineScene {
         let crank = [ids.throw, ids.rod, ids.rod_bolts, ids.piston, ids.rings, ids.cylinder_lo, ids.flywheel, ids.pulley];
         let spring = |m: MeshId| ids.springs.iter().any(|&s| (s..s + SPRING_POSES).contains(&m));
         let gear = |m: MeshId| ids.valves.contains(&m) || ids.cams.contains(&m) || spring(m) || ids.cups.iter().any(|c| c.0 == m || c.1 == m) || m == ids.cam_shaft;
+        let pistons: Vec<Mat4> = out.iter().filter(|i| i.mesh == ids.piston).map(|i| i.transform).collect();
         out.retain(|i| (opt.visible.crank || !crank.contains(&i.mesh)) && (opt.visible.valve_gear || !gear(i.mesh)));
         if is_cut && opt.cut.housings && opt.section != Section::Longitudinal && !opt.cut.keep_loose {
             // The camshafts run along the whole bank.
@@ -1513,7 +1514,20 @@ impl EngineScene {
             }
         }
 
-        // Gas in the cylinders and flame fronts (translucent, raster only).
+        let plane = is_cut.then(|| self.section_plane(opt, snap.focus));
+        // Part of an object is on the kept side of the plane.
+        let reaches = |p: Vec4, mesh: MeshId, t: &Mat4| {
+            let (a, b) = self.boxes[mesh as usize];
+            let half = (b - a) * 0.5;
+            let n = p.truncate();
+            let reach = (0..3).map(|k| (t.col(k).truncate() * half[k]).dot(n).abs()).sum::<f32>();
+            n.dot(t.transform_point3((a + b) * 0.5)) + p.w < reach
+        };
+        // The moving parts that stand wholly in the removed part go with it.
+        let engine = opt.cut.housings && opt.section != Section::Longitudinal && !opt.cut.keep_loose;
+
+        // Gas in the cylinders and flame fronts (translucent, raster only). It goes with the pistons: whole,
+        // cut or absent as they are.
         let mut transparent: Vec<Instance> = Vec::new();
         let mut gases = GasFrame::default();
         for (c, s) in snap.cylinders.iter().enumerate() {
@@ -1524,7 +1538,11 @@ impl EngineScene {
             // Crown = pin height at TDC − distance from TDC + pin-to-crown height.
             let crown = ((d.r + d.l).powi(2) - d.e * d.e).max(0.0).sqrt() - (s.piston_from_tdc as f32).max(0.0) + d.pin_to_crown;
             let crown = if crown.is_finite() { crown } else { d.deck - 0.01 };
-            gases.push(&self.geometry, d, s, frame, side, crown);
+            let hidden = engine && !opt.cut.moving && plane.is_some_and(|p| pistons.get(c).is_some_and(|t| !reaches(p, ids.piston, t)));
+            gases.push(&self.geometry, d, s, frame, side, crown, hidden);
+            if hidden {
+                continue;
+            }
             if opt.gas && data {
                 let t = if s.burning { s.t_burned * s.burned_fraction + s.t_unburned * (1.0 - s.burned_fraction) } else { s.t_unburned };
                 let mut m = Material::dielectric(pal.gas(s.p, t, s.burned_fraction, 0.0), 0.8);
@@ -1571,31 +1589,21 @@ impl EngineScene {
                 }
             }
         }
-        // Pistons left whole on the removed side keep their flame.
-        let whole = !opt.cut.moving && (opt.section == Section::Longitudinal || opt.cut.keep_loose);
-        let gas_cut = if is_cut && opt.cut.housings && opt.medium.cut { 1 + u8::from(whole) } else { 0 };
         // Turbulence turns over with the crankshaft, so it freezes with the simulation.
-        gases.set_options(&opt.medium, !data, opt.reference_luminance, (snap.theta.rem_euclid(1000.0 * std::f64::consts::TAU) / std::f64::consts::TAU) as f32 * 4.0, gas_cut, [if opt.cut.hatch { su.hatch.clamp(0.0, 1.0) } else { 0.0 }, su.hatch_size.max(0.1), if data { 0.0 } else { su.grain.clamp(0.0, 3.0) }]);
-        out.extend(transparent);
+        gases.set_options(&opt.medium, !data, opt.reference_luminance, (snap.theta.rem_euclid(1000.0 * std::f64::consts::TAU) / std::f64::consts::TAU) as f32 * 4.0, is_cut && opt.cut.moving, [if opt.cut.hatch { su.hatch.clamp(0.0, 1.0) } else { 0.0 }, su.hatch_size.max(0.1), if data { 0.0 } else { su.grain.clamp(0.0, 3.0) }]);
 
-        let plane = is_cut.then(|| self.section_plane(opt, snap.focus));
         // What stands whole in the removed part would float in the air: throttle plates and wheels
         // of open ducts, and the moving parts unless they are asked for.
         if let Some(p) = plane {
             let loose = |m: MeshId| crank.contains(&m) || gear(m);
-            let engine = opt.cut.housings && opt.section != Section::Longitudinal && !opt.cut.keep_loose;
             out.retain(|i| {
                 if i.material.flags & flags::CUT != 0 || !(if loose(i.mesh) && !on_ducts.contains(&(i.mesh, i.transform)) { engine } else { ducts_cut }) {
                     return true;
                 }
-                let (a, b) = self.boxes[i.mesh as usize];
-                let centre = i.transform.transform_point3((a + b) * 0.5);
-                let half = (b - a) * 0.5;
-                let n = p.truncate();
-                let reach = (0..3).map(|k| (i.transform.col(k).truncate() * half[k]).dot(n).abs()).sum::<f32>();
-                n.dot(centre) + p.w < reach
+                reaches(p, i.mesh, &i.transform)
             });
         }
+        out.extend(transparent);
         let mut particles = opt.particles;
         particles.ducts &= opt.visible.ducts;
         let mut flow = if particles.on { FlowFrame::new(&self.geometry, snap) } else { FlowFrame::default() };

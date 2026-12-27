@@ -319,7 +319,7 @@ fn fs_gas(i: GasOut) -> GasPixel {
     var span = cyl_span(c, cyl_local(c, g.camera.xyz, 1.0), cyl_local(c, rd, 0.0));
     span.x = max(span.x, 0.0);
     if (GAS.d.x > 0.5 && g.params.x > 0.5) {
-        span = clip_plane(g.camera.xyz, rd, gas_plane(c, g.plane), span);
+        span = clip_plane(g.camera.xyz, rd, g.plane, span);
     }
     if (span.y <= span.x) {
         discard;

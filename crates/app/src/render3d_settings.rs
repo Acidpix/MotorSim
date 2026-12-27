@@ -382,7 +382,6 @@ impl App {
                     ui.checkbox(&mut c.moving, t!("moving parts"));
                 });
                 row_with(ui, Some(ic::DOTS_NINE), t!("Gas cut"), |ui| {
-                    ui.checkbox(&mut p.medium.cut, t!("cylinder gas"));
                     ui.checkbox(&mut p.particles.cut, t!("particles"));
                 });
                 if p.section != Section::Longitudinal {

@@ -25,13 +25,11 @@ pub struct GasOptions {
     pub soot: f32,
     /// Steps of the march through a cylinder.
     pub steps: u32,
-    /// The section plane cuts the gas of the cylinders too.
-    pub cut: bool,
 }
 
 impl Default for GasOptions {
     fn default() -> Self {
-        GasOptions { combustion: true, exhaust: true, flame: 1.0, wrinkle: 1.0, soot: 0.004, steps: 28, cut: true }
+        GasOptions { combustion: true, exhaust: true, flame: 1.0, wrinkle: 1.0, soot: 0.004, steps: 28 }
     }
 }
 
@@ -70,20 +68,21 @@ impl GasFrame {
         self.c[1] as u32
     }
 
-    /// Sets the options. `cut`: the section plane cuts the gas (1), but leaves half of each cylinder (2). `drawn`: darkness and spacing of the section hatching, strength of the surface finishes (0 smooth). `real`: flame and
+    /// Sets the options. `cut`: the section plane cuts the gas. `drawn`: darkness and spacing of the section hatching, strength of the surface finishes (0 smooth). `real`: flame and
     /// black-body light (otherwise the gas emits nothing: data colours are drawn instead);
     /// `phase`: turbulence time, a small multiple of the crank revolutions.
-    pub(crate) fn set_options(&mut self, o: &GasOptions, real: bool, ambient: f32, phase: f32, cut: u8, drawn: [f32; 3]) {
+    pub(crate) fn set_options(&mut self, o: &GasOptions, real: bool, ambient: f32, phase: f32, cut: bool, drawn: [f32; 3]) {
         let f = |b: bool| f32::from(b);
         self.a = [0.0, f(o.combustion), 0.0, 0.0];
         self.b = [o.flame.max(0.0), o.wrinkle.max(0.0), if real { o.soot.max(0.0) } else { 0.0 }, ambient];
         self.c = [o.steps.clamp(4, 128) as f32, self.c[1], f(real), phase];
-        self.d = [f32::from(cut), drawn[0], drawn[1], drawn[2]];
+        self.d = [f(cut), drawn[0], drawn[1], drawn[2]];
     }
 
     /// Adds a cylinder. `frame`: its frame (lateral, −crank axis, bore axis; origin on the
-    /// crankshaft), `side`: sign of its head layout, `crown`: crown height in that frame.
-    pub(crate) fn push(&mut self, g: &EngineGeometry, d: &Dims, s: &CylinderSample, frame: Mat4, side: f32, crown: f32) {
+    /// crankshaft), `side`: sign of its head layout, `crown`: crown height in that frame,
+    /// `hidden`: the piston is not drawn, on the removed side of a section.
+    pub(crate) fn push(&mut self, g: &EngineGeometry, d: &Dims, s: &CylinderSample, frame: Mat4, side: f32, crown: f32, hidden: bool) {
         let k = self.c[1] as usize;
         if k >= MAX_CYLINDERS {
             return;
@@ -107,6 +106,7 @@ impl GasFrame {
         if let Some((r, depth)) = g.bowl {
             (plugs[1][3], plugs[2][3]) = (r as f32, depth as f32);
         }
+        plugs[3][3] = f32::from(hidden);
         let fin = |x: f64| if x.is_finite() { x as f32 } else { 0.0 };
         self.cyl[k] = CylGas {
             w: [row(0), row(1), row(2)],

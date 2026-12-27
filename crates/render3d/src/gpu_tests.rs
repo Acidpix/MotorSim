@@ -125,13 +125,24 @@ fn background_is_independent_of_the_lighting() {
     }
 }
 
-/// A section that leaves the pistons whole leaves their flame too, however far it goes and in both banks of a V.
+/// A section that leaves the pistons leaves their flame too, whole, whatever its direction and place, in both banks of
+/// a V; a piston taken away with the removed side takes its flame.
 #[test]
-fn the_flame_stays_with_the_pistons_of_the_removed_side() {
+fn the_flame_is_seen_where_the_pistons_are() {
     use crate::raster::Background;
     use crate::scene::{Look, SectionCut};
     let Some(gpu) = device() else { return };
-    for (bank, offset) in [(0.0, -0.17), (0.0, 0.0), (0.8, 0.0), (-0.8, 0.0)] {
+    use Section::{Free, Horizontal, Longitudinal, Transverse};
+    for (section, bank, offset, keep_loose, seen) in [
+        (Longitudinal, 0.0, -0.17, false, true),
+        (Longitudinal, 0.8, 0.0, false, true),
+        (Longitudinal, -0.8, 0.0, false, true),
+        (Transverse, 0.0, -0.02, false, true),
+        (Transverse, 0.0, -0.2, true, true),
+        (Transverse, 0.0, -0.2, false, false),
+        (Horizontal, 0.0, 0.0, false, true),
+        (Free, 0.0, -0.17, true, true),
+    ] {
         let mut g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35, 0.35), 1, bank);
         g.pipes.clear();
         g.links.clear();
@@ -147,7 +158,7 @@ fn the_flame_stays_with_the_pistons_of_the_removed_side() {
         let mut pt = crate::pathtrace::PathTracer::new(&gpu);
         pt.set_meshes(&gpu, &scene.meshes);
         let mut shoot = |lit: bool, traced: bool| -> Vec<u8> {
-            let mut opt = SceneOptions { section: Section::Longitudinal, look: Look::Real, cut: SectionCut { offset, ..Default::default() }, camera: cam.position, reference_luminance: 0.72 * 256.0, ..SceneOptions::default() };
+            let mut opt = SceneOptions { section, look: Look::Real, cut: SectionCut { offset, keep_loose, ..Default::default() }, camera: cam.position, reference_luminance: 0.72 * 256.0, ..SceneOptions::default() };
             opt.particles.on = false;
             opt.medium.combustion = lit;
             let frame = scene.frame(&crate::scene::tests::snapshot(&g, 10.0), &opt, &Grey);
@@ -161,7 +172,7 @@ fn the_flame_stays_with_the_pistons_of_the_removed_side() {
         for traced in [false, true] {
             let (lit, out) = (shoot(true, traced), shoot(false, traced));
             let n = lit.chunks(4).zip(out.chunks(4)).filter(|(a, b)| a[2] as i32 - b[2] as i32 > 40).count();
-            assert!(n > 20, "bank {bank}, offset {offset}, traced {traced}: {n} pixels of flame");
+            assert!(if seen { n > 20 } else { n == 0 }, "{section:?}, bank {bank}, offset {offset}, traced {traced}: {n} pixels of flame");
         }
     }
 }
@@ -322,7 +333,7 @@ fn particles_follow_the_simulated_flow() {
     let snap = crate::scene::tests::snapshot(&g, 30.0);
     let frame = scene.frame(&snap, &SceneOptions { look: crate::scene::Look::Real, ..SceneOptions::default() }, &Grey);
     let mut gas: GasFrame = frame.gas;
-    gas.set_options(&GasOptions::default(), true, 100.0, 0.0, 0, [0.0, 1.0, 0.0]);
+    gas.set_options(&GasOptions::default(), true, 100.0, 0.0, false, [0.0, 1.0, 0.0]);
     let o = ParticleOptions { count: 4096, turbulence: 0.0, life: 1e6, ..Default::default() };
     let mut flow = FlowFrame::new(&g, &snap);
     let mut go = |time: f64, u: f32| {

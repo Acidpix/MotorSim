@@ -1047,7 +1047,6 @@
 "curve (exponent)" = "krzywa (wykładnik)"
 "custom" = "własne"
 "cyl. {} = {:.1} {}  " = "cyl. {} = {:.1} {}  "
-"cylinder gas" = "gaz w cylindrach"
 "cylinder head from above" = "głowica widziana z góry"
 "cylinder {c} out of 1..{cylinders}" = "cylinder {c} poza 1..{cylinders}"
 "cylinder {}" = "cylinder {}"
