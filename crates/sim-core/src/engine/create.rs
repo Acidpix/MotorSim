@@ -169,6 +169,10 @@ fn resize(cfg: &mut EngineConfig, bore: f64, stroke: f64) -> Result<(), String> 
         p.y = scale(p.y, kb);
         p.protrusion = scale(p.protrusion, kb.min(1.0));
     }
+    if let Some(inj) = &mut cfg.layout.injector {
+        inj.x = scale(inj.x, kb);
+        inj.y = scale(inj.y, kb);
+    }
     for law in [&mut cfg.intake_law, &mut cfg.exhaust_law] {
         law.max_lift = scale(law.max_lift, kb);
         law.ramp_height = scale(law.ramp_height, kb);
@@ -177,6 +181,8 @@ fn resize(cfg: &mut EngineConfig, bore: f64, stroke: f64) -> Result<(), String> 
     if !cfg.layout.valves.is_empty() {
         cfg.layout.validate(cfg.min_bridge).map_err(|e| e.to_string())?;
     }
+    // The scaled injector stays if it still validates, otherwise it is placed again.
+    cfg.fit_injector();
 
     // Speeds at the same mean piston speed.
     let speed = |w: f64| w / ks;

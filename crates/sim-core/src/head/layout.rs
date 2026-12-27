@@ -53,7 +53,16 @@ pub struct SparkPlug {
     pub advance_offset: Angle,
 }
 
-/// Valves and spark plugs of one cylinder head.
+/// Direct injector in the head: nozzle position in the head plane (same convention as the plugs).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct HeadInjector {
+    /// Position of the nozzle axis in the head plane (x), origin on the bore axis.
+    pub x: Length,
+    /// Position of the nozzle axis in the head plane (y).
+    pub y: Length,
+}
+
+/// Valves, spark plugs and direct injector of one cylinder head.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HeadLayout {
     /// Bore diameter.
@@ -64,7 +73,15 @@ pub struct HeadLayout {
     pub plugs: Vec<SparkPlug>,
     /// Diameter of each plug hole.
     pub plug_hole_diameter: Length,
+    /// Direct injector; `None` unless the fuel is injected into the cylinder. Older saved engines
+    /// have none.
+    #[serde(default)]
+    pub injector: Option<HeadInjector>,
 }
+
+/// Diameter of the nozzle hole of a direct injector, m **[S]** (typical nozzle body of 6 to 8 mm;
+/// value to verify against an injector data sheet).
+pub const INJECTOR_NOSE: f64 = 8e-3;
 
 /// Requirements for a default layout.
 #[derive(Debug, Clone, PartialEq)]
@@ -159,6 +176,7 @@ enum Role {
     Intake,
     Exhaust,
     Plug,
+    Injector,
 }
 
 impl Role {
@@ -167,6 +185,7 @@ impl Role {
             Role::Intake => t!("intake valve"),
             Role::Exhaust => t!("exhaust valve"),
             Role::Plug => t!("spark plug hole"),
+            Role::Injector => t!("injector hole"),
         }
     }
 }
@@ -230,9 +249,10 @@ fn worst(items: &[Item], bore_r: f64) -> Option<Worst> {
     best
 }
 
-/// Items of a layout: valves (intake then exhaust, in list order) followed by plug holes.
+/// Items of a layout: valves (intake then exhaust, in list order), plug holes, then the injector
+/// nozzle when there is one.
 fn items_of(layout: &HeadLayout) -> Vec<Item> {
-    let mut items = Vec::with_capacity(layout.valves.len() + layout.plugs.len());
+    let mut items = Vec::with_capacity(layout.valves.len() + layout.plugs.len() + 1);
     let (mut ni, mut ne) = (0usize, 0usize);
     for v in &layout.valves {
         let (role, ordinal) = match v.kind {
@@ -262,38 +282,120 @@ fn items_of(layout: &HeadLayout) -> Vec<Item> {
             radius: 0.5 * layout.plug_hole_diameter.si(),
         });
     }
+    if let Some(inj) = layout.injector {
+        items.push(Item { role: Role::Injector, ordinal: 0, x: inj.x.si(), y: inj.y.si(), radius: 0.5 * INJECTOR_NOSE });
+    }
     items
+}
+
+/// Reports the worst item (or pair) of `w` when it lacks `min_bridge` (metres).
+fn violation(w: Option<Worst>, min_bridge: f64) -> Result<(), LayoutError> {
+    let Some(w) = w else { return Ok(()) };
+    if w.clearance >= min_bridge {
+        return Ok(());
+    }
+    let missing_mm = (min_bridge - w.clearance) / MM;
+    let min_bridge_mm = min_bridge / MM;
+    Err(match w.b {
+        None => LayoutError::OutsideBore { item: w.a, missing_mm, min_bridge_mm },
+        Some(b) => LayoutError::Overlap { a: w.a, b, missing_mm, min_bridge_mm },
+    })
+}
+
+/// Candidate position of the injector in [`HeadLayout::place_injector`].
+#[derive(Clone, Copy)]
+struct Candidate {
+    feasible: bool,
+    clearance: f64,
+    /// Distance to the target point (the axis for diesel, the intake edge for petrol), m.
+    distance: f64,
+    y: f64,
+}
+
+impl Candidate {
+    /// Sort key, smaller is better. Feasible: closest to the target. Otherwise: greatest
+    /// clearance, then closest to the target. Ties: smallest |y|, then y >= 0.
+    fn key(&self) -> [f64; 5] {
+        let sign = if self.y < 0.0 { 1.0 } else { 0.0 };
+        if self.feasible {
+            [0.0, self.distance, 0.0, self.y.abs(), sign]
+        } else {
+            [1.0, -self.clearance, self.distance, self.y.abs(), sign]
+        }
+    }
+
+    fn beats(&self, other: &Candidate) -> bool {
+        let (a, b) = (self.key(), other.key());
+        for k in 0..a.len() {
+            if a[k] < b[k] {
+                return true;
+            }
+            if a[k] > b[k] {
+                return false;
+            }
+        }
+        false
+    }
 }
 
 impl HeadLayout {
     /// Checks that every valve head and plug hole lies inside the bore with at least `min_bridge`
     /// to the bore edge, and that every pair keeps at least `min_bridge` between outlines.
     /// Returns the first violation found in the worst-clearance order.
+    /// The injector is left out here (see [`HeadLayout::validate_injector`]): an injector placed
+    /// loosely must not stop a layout from loading or from taking unrelated edits.
     pub fn validate(&self, min_bridge: Length) -> Result<(), LayoutError> {
-        let items = items_of(self);
+        let items: Vec<Item> = items_of(self).into_iter().filter(|it| it.role != Role::Injector).collect();
+        violation(worst(&items, 0.5 * self.bore.si()), min_bridge.si())
+    }
+
+    /// Checks the injector alone against the bore edge, the valves and the plugs. Passes when
+    /// there is no injector.
+    pub fn validate_injector(&self, min_bridge: Length) -> Result<(), LayoutError> {
+        let Some(inj) = self.injector else { return Ok(()) };
+        let bore_r = 0.5 * self.bore.si();
+        let me = Item { role: Role::Injector, ordinal: 0, x: inj.x.si(), y: inj.y.si(), radius: 0.5 * INJECTOR_NOSE };
+        let mut w = Worst { a: me.name(), b: None, clearance: bore_clearance(bore_r, &me) };
+        for o in items_of(self).iter().filter(|it| it.role != Role::Injector) {
+            let c = pair_clearance(&me, o);
+            if c < w.clearance {
+                w = Worst { a: me.name(), b: Some(o.name()), clearance: c };
+            }
+        }
+        violation(Some(w), min_bridge.si())
+    }
+
+    /// Places the injector at the best point of a 0.5 mm grid over the bore, valves and plugs
+    /// fixed. Diesel (`central`): the feasible point closest to the axis. Petrol: the feasible
+    /// point closest to the intake edge `(-R, 0)`. Feasible: clearance of at least `min_bridge`
+    /// to the bore edge, the valves and the plugs. When no point is feasible, the point of
+    /// greatest clearance. Never fails; deterministic.
+    pub fn place_injector(&mut self, central: bool, min_bridge: Length) {
         let bore_r = 0.5 * self.bore.si();
         let mb = min_bridge.si();
-        let Some(w) = worst(&items, bore_r) else {
-            return Ok(());
-        };
-        if w.clearance >= mb {
-            return Ok(());
+        let others: Vec<Item> = items_of(self).into_iter().filter(|it| it.role != Role::Injector).collect();
+        let radius = 0.5 * INJECTOR_NOSE;
+        let (tx, ty) = if central { (0.0, 0.0) } else { (-bore_r, 0.0) };
+        let step = 0.5 * MM;
+        let n = (bore_r / step).ceil() as i64;
+        let mut best: Option<(Candidate, f64, f64)> = None;
+        for i in -n..=n {
+            for j in -n..=n {
+                let (x, y) = (i as f64 * step, j as f64 * step);
+                if x.hypot(y) > bore_r {
+                    continue;
+                }
+                let p = Item { role: Role::Injector, ordinal: 0, x, y, radius };
+                let clearance = others.iter().fold(bore_clearance(bore_r, &p), |c, o| c.min(pair_clearance(&p, o)));
+                let cand = Candidate { feasible: clearance >= mb, clearance, distance: (x - tx).hypot(y - ty), y };
+                if best.as_ref().is_none_or(|b| cand.beats(&b.0)) {
+                    best = Some((cand, x, y));
+                }
+            }
         }
-        let missing_mm = (mb - w.clearance) / MM;
-        let min_bridge_mm = mb / MM;
-        Err(match w.b {
-            None => LayoutError::OutsideBore {
-                item: w.a,
-                missing_mm,
-                min_bridge_mm,
-            },
-            Some(b) => LayoutError::Overlap {
-                a: w.a,
-                b,
-                missing_mm,
-                min_bridge_mm,
-            },
-        })
+        // The grid always holds the axis point, so a best point exists; the fallback is never used.
+        let (x, y) = best.map_or((0.0, 0.0), |b| (b.1, b.2));
+        self.injector = Some(HeadInjector { x: Length::new(x), y: Length::new(y) });
     }
 
     /// Intake valves, in list order.
@@ -326,7 +428,7 @@ fn side_violation(it: &Item) -> f64 {
     match it.role {
         Role::Intake => it.x.max(0.0),
         Role::Exhaust => (-it.x).max(0.0),
-        Role::Plug => 0.0,
+        Role::Plug | Role::Injector => 0.0,
     }
 }
 
@@ -519,6 +621,8 @@ pub fn default_layout(spec: &LayoutSpec) -> Result<HeadLayout, LayoutError> {
                 protrusion: Length::from_mm(PLUG_PROTRUSION_MM),
                 advance_offset: Angle::ZERO,
             }),
+            // Never searched here: the injector is placed by `place_injector`.
+            Role::Injector => {}
         }
     }
     let layout = HeadLayout {
@@ -526,6 +630,7 @@ pub fn default_layout(spec: &LayoutSpec) -> Result<HeadLayout, LayoutError> {
         valves,
         plugs,
         plug_hole_diameter: spec.plug_hole_diameter,
+        injector: None,
     };
     layout.validate(spec.min_bridge)?;
     Ok(layout)
@@ -653,6 +758,40 @@ mod tests {
         ));
         // Zero plugs (compression ignition) is allowed.
         assert_passes(&spec(86.0, 2, 2, 0, 33.0, 28.0, 12.0));
+    }
+
+    #[test]
+    fn injector_placement_follows_its_rule() {
+        let s = spec(86.0, 2, 2, 1, 33.0, 28.0, 12.0);
+        let base = assert_passes(&s);
+        let mb = s.min_bridge;
+        // Diesel: the feasible point closest to the axis, and it validates.
+        let mut diesel = base.clone();
+        diesel.place_injector(true, mb);
+        diesel.validate_injector(mb).unwrap();
+        // The same layout gives the same place.
+        let mut again = base.clone();
+        again.place_injector(true, mb);
+        assert_eq!(diesel.injector, again.injector, "deterministic");
+        // Petrol: close to the intake edge, and it validates.
+        let mut petrol = base.clone();
+        petrol.place_injector(false, mb);
+        petrol.validate_injector(mb).unwrap();
+        // Closest to the intake edge (-R, 0) among the feasible points: the axis point is not, at
+        // any rate, a closer candidate than the one chosen.
+        let r = 0.5 * s.bore.si();
+        let dist_edge = |l: &HeadLayout| {
+            let i = l.injector.unwrap();
+            (i.x.si() + r).hypot(i.y.si())
+        };
+        assert!(dist_edge(&petrol) <= dist_edge(&diesel) + 1e-12, "the petrol place is nearer the intake edge");
+        // Validation refuses an injector on a valve centre, and the plain validation ignores it.
+        let mut bad = base.clone();
+        bad.injector = Some(HeadInjector { x: base.valves[0].x, y: base.valves[0].y });
+        assert!(bad.validate_injector(mb).is_err());
+        bad.validate(mb).unwrap();
+        // No injector: nothing to check.
+        assert!(base.validate_injector(mb).is_ok());
     }
 
     #[test]

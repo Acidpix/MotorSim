@@ -382,6 +382,8 @@ impl EngineConfig {
                     c.flame_constant = ZIMONT_CONSTANT;
                 }
             }
+            // Saved before the injector was positionable: a direct-injection engine gets one now.
+            c.fit_injector();
             return Ok(c);
         }
         let deg = |v: f64| Angle::new(v);
@@ -459,7 +461,7 @@ impl EngineConfig {
                     }
                 })
                 .collect();
-            let layout = HeadLayout { bore: kin.bore, valves: Vec::new(), plugs, plug_hole_diameter: plug_hole };
+            let layout = HeadLayout { bore: kin.bore, valves: Vec::new(), plugs, plug_hole_diameter: plug_hole, injector: None };
             // Cam laws are unused without valves.
             let none = LiftLaw {
                 opening: deg(0.0),
@@ -664,7 +666,41 @@ impl EngineConfig {
             flame_table_size: if precision { PRECISION.flame_table_size } else { REAL_TIME.flame_table_size },
         };
         cfg.ecu = crate::ecu::EcuConfig::from_table(&t, &cfg)?;
+        // Direct injection: the nozzle at the preset place when both keys are given, else where the
+        // layout leaves room (see `fit_injector`).
+        match (t.has("fuel_system.injector_x"), t.has("fuel_system.injector_y")) {
+            (true, true) => {
+                let x = Length::new(t.quantity("fuel_system.injector_x", Dim::Length)?);
+                let y = Length::new(t.quantity("fuel_system.injector_y", Dim::Length)?);
+                if matches!(cfg.fuel_system.kind, crate::fuel::FuelSystemKind::DirectInjection) {
+                    cfg.layout.injector = Some(crate::head::layout::HeadInjector { x, y });
+                    cfg.layout.validate_injector(cfg.min_bridge).map_err(|e| PresetError::Invalid {
+                        key: "fuel_system.injector_x".into(),
+                        msg: e.to_string(),
+                    })?;
+                }
+            }
+            (false, false) => {}
+            _ => return Err(PresetError::Invalid { key: "fuel_system.injector_x".into(), msg: t!("the injector needs both injector_x and injector_y").into() }),
+        }
+        cfg.fit_injector();
         Ok(cfg)
+    }
+
+    /// Keeps the direct injector consistent with the fuel system. Direct injection: the injector
+    /// stays where it is while it validates, otherwise (or when there is none) it is placed by
+    /// [`HeadLayout::place_injector`] (diesel: near the axis, petrol: near the intake edge). Any
+    /// other fuel system: no injector.
+    pub fn fit_injector(&mut self) {
+        if !matches!(self.fuel_system.kind, crate::fuel::FuelSystemKind::DirectInjection) {
+            self.layout.injector = None;
+            return;
+        }
+        let kept = self.layout.injector.is_some() && self.layout.validate_injector(self.min_bridge).is_ok();
+        if !kept {
+            let central = self.combustion == CombustionKind::Diesel;
+            self.layout.place_injector(central, self.min_bridge);
+        }
     }
 
     /// Length of one engine cycle, rad: 4π (four-stroke) or 2π (two-stroke).
@@ -734,8 +770,12 @@ impl EngineConfig {
             min_bridge: self.min_bridge,
         };
         let mut c = self.clone();
+        // The injector is kept where it is while it still validates (see `fit_injector`).
+        let injector = self.layout.injector;
         c.layout = default_layout(&spec).map_err(|e| PresetError::Invalid { key: "valves".into(), msg: e.to_string() })?;
+        c.layout.injector = injector;
         check_ridge(&c.chamber, &c.layout)?;
+        c.fit_injector();
         Ok(c)
     }
 }

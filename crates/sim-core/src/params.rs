@@ -312,6 +312,15 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
         r.push(p("fuel_system.rail_pressure", "Carburant", t!("Injection pressure"), "bar", 1e-5, if direct { 20e5 } else { 1e5 }, if cfg.combustion == crate::engine::config::CombustionKind::Diesel { 2500e5 } else if direct { 350e5 } else { 10e5 }, Hot, if direct { t!("Rail pressure; the difference with the cylinder pressure sets the flow (orifice law).") } else { t!("Pressure difference across the injector (regulator referenced to the manifold).") }));
         r.push(p("fuel_system.injector_flow", "Carburant", t!("Injector flow"), "cm³/min", 6e7, 30.0 / 6e7, if direct { 10_000.0 } else { 3000.0 } / 6e7, Hot, t!("Flow of an injector held open, at its rated pressure. Too small: it stays open all the cycle and the mixture goes lean at high speed.")));
         r.push(p("fuel_system.dead_time", "Carburant", t!("Injector dead time"), "ms", 1e3, 0.0, 3e-3, Hot, t!("Opening delay of the injector, compensated by the control unit.")));
+        if direct {
+            // Nozzle position in the head plane, as the plugs; also set by dragging it on the sheet.
+            let rb = 0.5 * cfg.kin.bore.si();
+            let tip = t!("Position of the injector nozzle in the head plane, towards the exhaust (0 = cylinder axis). Also set by dragging the injector on the sheet. The valves, the plugs and the edge of the bore keep their minimum bridge. The cylinder is simulated with zero dimensions: this position changes only the 3D view, not the results.");
+            r.push(p("injector.x", "Carburant", t!("Injector: x position"), "mm", 1e3, -rb, rb, Rebuild, tip));
+            r.push(p("injector.y", "Carburant", t!("Injector: y position"), "mm", 1e3, -rb, rb, Rebuild, t!("Position of the injector nozzle in the head plane, along the crankshaft axis (0 = cylinder axis). The cylinder is simulated with zero dimensions: this position changes only the 3D view, not the results.")));
+        } else {
+            r.push(p("fuel_system.injector_distance", "Carburant", t!("Injector distance from the intake valves"), "mm", 1e3, 10e-3, 300e-3, Rebuild, t!("Distance from the intake valves to the place where the port injector sprays. It chooses the place of the duct that receives the fuel.")));
+        }
     }
     if matches!(fs.kind, K::PortInjection | K::Carburettor(_)) {
         r.push(p("fuel_system.film_fraction", "Carburant", t!("Wall film: deposited fraction"), "", 1.0, 0.0, 0.95, Hot, t!("Aquino X-τ model (SAE 810494) [SE]: fraction of the fuel that wets the walls. 0 = no film (no verified published value).")));
@@ -386,6 +395,8 @@ pub fn get(cfg: &EngineConfig, id: &str) -> Option<f64> {
         "ignition.cranking_advance" => cfg.cranking_advance,
         "ignition.rev_limit" => cfg.rev_limit.min(20_000.0 / RPM),
         "ignition.n_plugs" => cfg.layout.plugs.len() as f64,
+        "injector.x" => cfg.layout.injector?.x.si(),
+        "injector.y" => cfg.layout.injector?.y.si(),
         id if id.starts_with("plug.") => {
             let (k, axis) = plug_id(id)?;
             let pl = cfg.layout.plugs.get(k)?;
@@ -571,6 +582,7 @@ fn fuel_get(cfg: &EngineConfig, id: &str) -> Option<f64> {
         "fuel_system.rail_pressure" => fs.rail_pressure,
         "fuel_system.dead_time" => fs.injector.dead_time,
         "fuel_system.injector_flow" => fs.injector.static_flow / cfg.fuel.rho_liquid,
+        "fuel_system.injector_distance" => fs.injector_distance,
         "fuel_system.film_fraction" => fs.film.x,
         "fuel_system.film_time_constant" => fs.film.tau,
         "fuel_system.fuel_cut" => f64::from(u8::from(fs.fuel_cut)),
@@ -603,6 +615,7 @@ fn fuel_set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
         "fuel_system.rail_pressure" => fs.rail_pressure = v.max(0.0),
         "fuel_system.dead_time" => fs.injector.dead_time = v.max(0.0),
         "fuel_system.injector_flow" => fs.injector.static_flow = v.max(0.0) * rho,
+        "fuel_system.injector_distance" => fs.injector_distance = v.max(0.0),
         "fuel_system.film_fraction" => fs.film.x = v.clamp(0.0, 0.95),
         "fuel_system.film_time_constant" => fs.film.tau = v.max(1e-4),
         "fuel_system.fuel_cut" => fs.fuel_cut = v >= 0.5,
@@ -653,12 +666,27 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
         "mixture.fuel" => conversion::set_fuel(cfg, v.round().max(0.0) as usize)?,
         "fuel_system.type" => conversion::set_fuel_system(cfg, v.round().max(0.0) as usize)?,
         "mixture.misfire" => cfg.misfire = v >= 0.5,
+        id if id.starts_with("injector.") => {
+            // Refused, with the reason, when the nozzle would not keep its bridges.
+            let mut c = cfg.clone();
+            let mut inj = c.layout.injector.ok_or(t!("no direct injector"))?;
+            match id {
+                "injector.x" => inj.x = Length::new(v),
+                "injector.y" => inj.y = Length::new(v),
+                _ => return Err(tf!("unknown parameter '{id}'")),
+            }
+            c.layout.injector = Some(inj);
+            c.layout.validate_injector(c.min_bridge).map_err(|e| e.to_string())?;
+            *cfg = c;
+        }
         id if id.starts_with("plug.") => {
             let (k, axis) = plug_id(id).ok_or_else(|| tf!("unknown parameter '{id}'"))?;
             let mut c = cfg.clone();
             let pl = c.layout.plugs.get_mut(k).ok_or(t!("no such spark plug"))?;
             if axis { pl.y = Length::new(v) } else { pl.x = Length::new(v) }
             c.layout.validate(c.min_bridge).map_err(|e| e.to_string())?;
+            // The injector stays if it still validates, otherwise it is placed again.
+            c.fit_injector();
             check_chamber(&c)?;
             *cfg = c;
         }
@@ -782,6 +810,7 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
                 let (ni, ne, np) = (c.layout.intake_valves().count(), c.layout.exhaust_valves().count(), c.layout.plugs.len());
                 c = c.with_counts(ni, ne, np).map_err(|e| e.to_string())?;
             }
+            c.fit_injector();
             check_chamber(&c)?;
             *cfg = c;
         }
@@ -1060,6 +1089,90 @@ mod tests {
         assert_eq!(c.layout, before.layout);
         assert!(registry(&c).iter().any(|p| p.id == "plug.1.x"));
         assert!(get(&c, &format!("plug.{}.y", n + 1)).is_none());
+    }
+
+    #[test]
+    fn injector_moves_are_validated() {
+        let mut c = EngineConfig::from_toml(include_str!("../../../presets/single_cylinder_4t_diesel.toml")).unwrap();
+        assert!(c.layout.injector.is_some(), "a diesel gets an injector");
+        c.layout.validate_injector(c.min_bridge).unwrap();
+        assert!(registry(&c).iter().any(|p| p.id == "injector.x" && p.group == "Carburant"));
+        assert!(!registry(&c).iter().any(|p| p.id == "fuel_system.injector_distance"));
+        // A half-millimetre step from the placed point: accepted in at least one direction.
+        let (x0, y0) = (get(&c, "injector.x").unwrap(), get(&c, "injector.y").unwrap());
+        let legal = [(0.5e-3, 0.0), (-0.5e-3, 0.0), (0.0, 0.5e-3), (0.0, -0.5e-3)].into_iter().find(|&(dx, dy)| {
+            let mut trial = c.clone();
+            set(&mut trial, "injector.x", x0 + dx).is_ok() && set(&mut trial, "injector.y", y0 + dy).is_ok()
+        });
+        let (dx, dy) = legal.expect("a step from the placed injector is legal");
+        set(&mut c, "injector.x", x0 + dx).unwrap();
+        set(&mut c, "injector.y", y0 + dy).unwrap();
+        assert!((get(&c, "injector.x").unwrap() - (x0 + dx)).abs() < 1e-15);
+        // Onto a valve centre: refused (one of the two coordinates), configuration unchanged.
+        let v = c.layout.valves[0];
+        let mut trial = c.clone();
+        let rx = set(&mut trial, "injector.x", v.x.si());
+        let ry = set(&mut trial, "injector.y", v.y.si());
+        assert!(rx.is_err() || ry.is_err(), "an injector on a valve centre must be rejected");
+        // Outside the bore: refused, configuration untouched.
+        let before = c.clone();
+        let outside = 0.6 * c.kin.bore.si();
+        let err = set(&mut c, "injector.x", outside).unwrap_err();
+        assert!(err.contains("not inside the bore"), "{err}");
+        assert_eq!(c.layout, before.layout);
+        // Spark plugs and valves stay as they were: the diesel layout is the search result.
+        assert!(c.layout.plugs.is_empty());
+    }
+
+    #[test]
+    fn injector_is_on_every_direct_injection_engine() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets");
+        let mut presets: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+        presets.sort();
+        let mut direct = 0;
+        for path in presets.iter().filter(|p| p.extension().is_some_and(|e| e == "toml")) {
+            let c = EngineConfig::load(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            if c.two_stroke.is_some() {
+                // No valves: the layout search does not apply.
+                continue;
+            }
+            // Valves and plugs are those of the layout search: the injector changes nothing else.
+            let r = c.with_counts(c.layout.intake_valves().count(), c.layout.exhaust_valves().count(), c.layout.plugs.len()).unwrap();
+            assert_eq!(r.layout.valves, c.layout.valves, "{}", path.display());
+            assert_eq!(r.layout.plugs, c.layout.plugs, "{}", path.display());
+            let is_direct = matches!(c.fuel_system.kind, crate::fuel::FuelSystemKind::DirectInjection);
+            assert_eq!(c.layout.injector.is_some(), is_direct, "{}", path.display());
+            if is_direct {
+                direct += 1;
+                c.layout.validate_injector(c.min_bridge).unwrap();
+            }
+        }
+        assert!(direct >= 1);
+        // The EPA two-litre direct-injection engine (validation data) gets one too.
+        let epa = EngineConfig::from_toml(include_str!("../../../validation/epa_inline4_2.0l_di/engine.toml")).unwrap();
+        assert!(epa.layout.injector.is_some());
+        epa.layout.validate_injector(epa.min_bridge).unwrap();
+    }
+
+    #[test]
+    fn injector_follows_the_fuel_system() {
+        let mut c = EngineConfig::from_toml(include_str!("../../../presets/inline4_4t_si.toml")).unwrap();
+        assert!(c.layout.injector.is_none());
+        assert!(!registry(&c).iter().any(|p| p.id.starts_with("injector.")));
+        assert!(registry(&c).iter().any(|p| p.id == "fuel_system.injector_distance"));
+        let plugs = c.layout.plugs.clone();
+        let valves = c.layout.valves.clone();
+        set(&mut c, "fuel_system.type", 2.0).unwrap();
+        assert!(c.layout.injector.is_some(), "direct injection adds the injector");
+        c.layout.validate_injector(c.min_bridge).unwrap();
+        assert!(registry(&c).iter().any(|p| p.id == "injector.x"));
+        assert_eq!((c.layout.plugs.clone(), c.layout.valves.clone()), (plugs.clone(), valves.clone()));
+        set(&mut c, "fuel_system.type", 1.0).unwrap();
+        assert!(c.layout.injector.is_none(), "port injection removes it");
+        assert!(get(&c, "fuel_system.injector_distance").is_some());
+        set(&mut c, "fuel_system.injector_distance", 0.1).unwrap();
+        assert!((get(&c, "fuel_system.injector_distance").unwrap() - 0.1).abs() < 1e-15);
+        assert_eq!((c.layout.plugs.clone(), c.layout.valves.clone()), (plugs, valves));
     }
 
     #[test]

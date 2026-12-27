@@ -154,6 +154,9 @@ pub fn set_fuel_system(cfg: &mut EngineConfig, kind: usize) -> Result<(), String
         c.fuel_system.film = cfg.fuel_system.film;
         c.fuel_system.fuel_temperature = cfg.fuel_system.fuel_temperature;
     }
+    // Placed afresh for the new delivery (kept only when it was a direct injection already).
+    c.layout.injector = None;
+    c.fit_injector();
     *cfg = c;
     Ok(())
 }
@@ -347,6 +350,9 @@ fn to_diesel(c: &mut EngineConfig, fuel: FuelSpec) -> Result<(), String> {
         idle_gain: 3.0,
     });
     c.fuel_system = fs;
+    // The injector of the diesel sits near the axis: placed afresh.
+    c.layout.injector = None;
+    c.fit_injector();
     Ok(())
 }
 
@@ -408,5 +414,6 @@ fn to_spark_ignition(c: &mut EngineConfig, fuel: FuelSpec) -> Result<(), String>
     if c.ducts.is_some() {
         convert_to_injection(c).map_err(|_| t!("port injection cannot be fitted"))?;
     }
+    c.fit_injector();
     Ok(())
 }

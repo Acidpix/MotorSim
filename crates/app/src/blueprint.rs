@@ -849,6 +849,17 @@ fn head_section(sh: &Sheet) {
     sh.text(0.0, deck - 0.08 * b, Align2::CENTER_TOP, tf!("section of the head · included angle {included:.1}°"), both, 11.0);
 }
 
+/// Direct injector seen from above (direct injection only), dragged like the plugs: its y moves with the
+/// x handle. Drawn in the head plane of the ignition sheet, which has the bore centred at 0.
+fn injector_top(sh: &Sheet) {
+    let Some(inj) = sh.cfg.layout.injector else { return };
+    let (x, y) = (inj.x.si() as f32 * 1e3, inj.y.si() as f32 * 1e3);
+    let r = (sim_core::head::layout::INJECTOR_NOSE as f32 * 0.5e3).max(2.0);
+    sh.circle(x, y, r, &["injector.x"], 0.25);
+    let c = sh.s(x, y);
+    sh.handle_at(c, (r * sh.k).max(10.0), "injector.x", sh.world(move |x, y| vec![("injector.x".to_string(), x as f64 * 1e-3), ("injector.y".to_string(), y as f64 * 1e-3)]));
+}
+
 /// Head seen from above: bore circle, valves and plugs. `ids_of` gives the zone of each valve kind.
 fn head_top(sh: &Sheet, cx: f32, plug_ids: &[&str], valve_ids: &dyn Fn(ValveKind) -> Vec<&'static str>) {
     let b = sh.cfg.kin.bore.si() as f32 * 1e3;
@@ -1042,6 +1053,7 @@ fn ignition(sh: &Sheet) {
         let k = i + 1;
         sh.handle_at(c, (r_hole * sh.k).max(10.0), &format!("plug.{k}.x"), sh.world(move |x, y| vec![(format!("plug.{k}.x"), x as f64 * 1e-3), (format!("plug.{k}.y"), y as f64 * 1e-3)]));
     }
+    injector_top(sh);
     // Crank arm and the spark at the advance mark.
     let arm = at(theta, r * 0.82);
     sh.poly(&[[cx, cy], arm], false, &[]);
@@ -1236,6 +1248,8 @@ fn intake(sh: &Sheet) {
                 spray(sh, ntip, [iv[0] - 6.0, deck + 12.0], 0.22, 36, phi_ids);
             }
             sh.leader([14.0, 118.0], [ntip[0] - 0.42 * 22.0, ntip[1] + 0.91 * 22.0], t!("injector"), phi_ids);
+            // Distance from the intake valves: an editable value, it chooses the duct that receives the fuel.
+            sh.text(-190.0, 124.0, Align2::LEFT_TOP, tf!("injector {} from the intake valves", sh.val("fuel_system.injector_distance")), &["fuel_system.injector_distance"], 10.0);
         }
         K::DirectInjection => {
             let ntip = [bx0 + 8.0, deck - 1.0];
@@ -1244,6 +1258,8 @@ fn intake(sh: &Sheet) {
                 spray(sh, ntip, [bx0 + 40.0, deck - 30.0], 0.25, 30, phi_ids);
             }
             sh.leader([30.0, 118.0], [ntip[0] - 0.5 * 22.0, ntip[1] + 0.866 * 22.0], t!("direct injector"), phi_ids);
+            // Nozzle position in the head plane: an editable value (a diesel has no ignition sheet to drag it on).
+            sh.text(195.0, 124.0, Align2::RIGHT_TOP, tf!("injector x {} · y {}", sh.val("injector.x"), sh.val("injector.y")), &["injector.x", "injector.y"], 10.0);
         }
         K::Carburettor(_) | K::Premixed => {
             // Venturi throat upstream of the throttle with the main jet nozzle.
