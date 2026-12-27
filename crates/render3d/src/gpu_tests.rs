@@ -432,6 +432,78 @@ fn particles_go_round_the_open_valves() {
     }
 }
 
+/// Fuel comes out of the nozzle while the injector is open and only then, stays in the chamber and its bowl, or reaches
+/// the back of a closed valve in the port; every opening of the simulation counts, even between two images.
+#[test]
+fn droplets_follow_the_simulated_injection() {
+    use sim_core::engine::sim::SprayPulse;
+    use sim_core::engine::snapshot::{InjectorGeom, InjectorPlace};
+    let Some(gpu) = device() else { return };
+    for place in [InjectorPlace::Chamber([0.0, 0.0]), InjectorPlace::Port(0.06)] {
+        let direct = matches!(place, InjectorPlace::Chamber(_));
+        let mut g = crate::scene::tests::geometry(if direct { RoofGeom::Flat } else { RoofGeom::PentRoof(0.35, 0.35) }, 1, 0.0);
+        (g.injector, g.diesel) = (Some(InjectorGeom { place, flow: (5e-3, 100e5), rho_liquid: 750.0, full_mass: 30e-6 }), direct);
+        if direct {
+            (g.bowl, g.plugs) = (Some((0.022, 0.012)), Vec::new());
+        } else {
+            (g.pipes[0].head_port, g.pipes[0].length) = (true, 0.09);
+        }
+        let scene = EngineScene::new(&g);
+        let mut snap = crate::scene::tests::snapshot(&g, -3.0);
+        (snap.time, snap.omega) = (1.0, 0.0);
+        let c = &mut snap.cylinders[0];
+        (c.piston_from_tdc, c.valve_lifts, c.density, c.t_unburned, c.burning, c.swirl) = (0.001, vec![0.0; 4], 20.0, 450.0, false, 300.0);
+        let o = crate::particles::ParticleOptions { count: 20_000, turbulence: 0.0, life: 1e6, ..Default::default() };
+        let mut frame = scene.frame(&snap, &SceneOptions { particles: o, ..SceneOptions::default() }, &Grey);
+        let mut p = crate::particles::Particles::new(&gpu, crate::gpu::HDR_FORMAT, None, 1);
+        p.set_paths(&gpu, &scene.flow_paths());
+        let mut go = |time: f64, pulses: &[SprayPulse]| {
+            frame.flow.time = time;
+            frame.flow.sprays[0].0 = pulses.to_vec();
+            let mut enc = gpu.device.create_command_encoder(&Default::default());
+            p.advance(&gpu, &mut enc, &frame.flow, &frame.gas, &frame.particles);
+            gpu.queue.submit([enc.finish()]);
+            let all = p.read(&gpu);
+            assert_eq!(all.len(), 24_000);
+            all[20_000..].iter().filter(|q| q[2][3] > 0.0).copied().collect::<Vec<_>>()
+        };
+        assert!(go(1.0, &[]).is_empty() && go(1.0001, &[]).is_empty(), "no fuel, no droplet");
+        let dp = if direct { 800e5 } else { 3e5 };
+        // An opening that began and ended between two images.
+        let old = SprayPulse { start: 0.9, end: 0.901, mass: 20e-6, dp };
+        let pulse = SprayPulse { start: 1.000_15, end: 1.000_25, mass: 10e-6, dp };
+        assert!(go(1.000_14, &[old]).is_empty(), "a past opening is over");
+        let first = go(1.000_26, &[old, pulse]);
+        assert!((1000..2500).contains(&first.len()), "{} droplets", first.len());
+        let tip = scene.injector_site(0).unwrap();
+        for q in &first {
+            let w = glam::Vec3::new(q[1][0], q[1][1], q[1][2]);
+            assert!(w.distance(tip.tip) < if direct { 0.025 } else { 0.012 }, "{} m from the nozzle", w.distance(tip.tip));
+        }
+        let paused = go(1.000_26, &[old, pulse]);
+        assert_eq!(paused.len(), first.len());
+        let mut last = Vec::new();
+        for i in 1..40 {
+            last = go(1.000_26 + 1e-4 * i as f64 * if direct { 0.05 } else { 3.0 }, &[old, pulse]);
+        }
+        assert!(!last.is_empty() && last.len() <= first.len(), "none is born once it is shut");
+        let mut at_valve = 0;
+        for q in &last {
+            let w = glam::Vec3::new(q[1][0], q[1][1], q[1][2]);
+            if direct {
+                let (_, l) = in_head(&scene, q);
+                let r = l.truncate().length();
+                assert!(r < 0.04 && l.z < 1e-5, "{l}");
+                assert!(l.z > -0.0021 - if r < 0.0221 { 0.012 } else { 0.0 }, "in the piston: {l}");
+            } else {
+                assert!(w.distance(tip.tip) < 0.1);
+                at_valve += usize::from(q[0][0] == 1.0);
+            }
+        }
+        assert!(direct || at_valve > 200, "{at_valve} on the valves");
+    }
+}
+
 /// Without data colours a cold engine emits nothing and takes no colour from the palette.
 #[test]
 fn real_look_has_no_colour_of_its_own() {

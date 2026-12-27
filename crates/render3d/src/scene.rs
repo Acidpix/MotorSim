@@ -545,6 +545,9 @@ struct Ids {
     cups: Vec<(MeshId, MeshId)>,
     plug_metal: MeshId,
     plug_ceramic: MeshId,
+    /// Steel parts and moulded body of an injector, fuel rail of each bank (world frame).
+    injector: Option<(MeshId, MeshId)>,
+    rails: Vec<MeshId>,
     bore: MeshId,
     /// Chamber walls of each head, in the frame of the bank.
     chambers: Vec<MeshId>,
@@ -608,6 +611,8 @@ pub struct EngineScene {
     stem: Vec<f32>,
     /// Closed spring height and largest lift of each valve, m.
     spring_len: Vec<(f32, f32)>,
+    /// Place of the injector of each cylinder, world frame.
+    injectors: Vec<Option<ep::InjectorSite>>,
     /// Heads as closed solids.
     #[cfg(test)]
     solid_heads: Vec<Mesh>,
@@ -627,7 +632,7 @@ fn tappet(d: &Dims, roof: RoofGeom, v: &sim_core::engine::snapshot::ValveGeom, l
 }
 
 /// Width of a cam lobe, m **[S]**.
-fn lobe_width(v: &sim_core::engine::snapshot::ValveGeom) -> f32 {
+pub(crate) fn lobe_width(v: &sim_core::engine::snapshot::ValveGeom) -> f32 {
     (0.5 * v.head_diameter as f32).min(0.016)
 }
 
@@ -910,6 +915,7 @@ impl EngineScene {
             plan,
             stem,
             spring_len,
+            injectors: Vec::new(),
             #[cfg(test)]
             solid_heads: Vec::new(),
             boxes: Vec::new(),
@@ -955,6 +961,7 @@ impl EngineScene {
                 ports.push(ep::Port { bank, axial, exhaust: *exhaust, path, s, r: 0.5 * pipe.d[0].max(pipe.d[1]), n_cells: scene.geometry.pipes[*p].n_cells.max(1) });
             }
         }
+        scene.place_injectors(&layout);
         let mut surfaces: Vec<Mesh>;
         {
             let e = ep::build(&scene.geometry, &scene.dims, &scene.plan, scene.crank_x, &ports, detail);
@@ -1024,6 +1031,48 @@ impl EngineScene {
         scene
     }
 
+    /// Finds where the injectors stand and adds their meshes.
+    fn place_injectors(&mut self, layout: &Layout) {
+        use sim_core::engine::snapshot::{InjectorPlace, LinkGeom};
+        let Some(place) = self.geometry.injector.map(|i| i.place) else { return };
+        self.injectors = (0..self.geometry.cylinders.len())
+            .map(|c| {
+                let (frame, side) = self.cylinder_frame(c);
+                let site = match place {
+                    InjectorPlace::Chamber(_) => {
+                        let i = ep::chamber_injector(&self.geometry, &self.dims, &self.plan, side, 0.0)?;
+                        ep::InjectorSite { tip: frame.transform_point3(i.tip), axis: frame.transform_vector3(i.axis), ..i }
+                    }
+                    InjectorPlace::Port(at) => {
+                        let (p, right) = self.geometry.links.iter().find_map(|l| match l {
+                            LinkGeom::Valves { cylinder, exhaust: false, port } if *cylinder == c => Some(*port),
+                            _ => None,
+                        })?;
+                        let pipe = layout.pipes.get(p)?.as_ref()?;
+                        let mut path = pipe.path.clone();
+                        if right {
+                            path.reverse();
+                        }
+                        ep::port_injector(&path, 0.5 * pipe.d[0].max(pipe.d[1]), at as f32, frame.transform_vector3(Vec3::Z))?
+                    }
+                };
+                Some(site)
+            })
+            .collect();
+        let Some(first) = self.injectors.iter().flatten().next() else { return };
+        let (steel, body) = ep::injector(first);
+        let n = self.meshes.len() as MeshId;
+        self.meshes.extend([steel, body]);
+        self.ids.injector = Some((n, n + 1));
+        for bank in 0..self.dims.tilt.len() {
+            let at: Vec<_> = self.injectors.iter().zip(&self.geometry.cylinders).filter(|(_, c)| c.bank == bank).filter_map(|(i, _)| *i).collect();
+            if !at.is_empty() {
+                self.ids.rails.push(self.meshes.len() as MeshId);
+                self.meshes.push(ep::fuel_rail(&at, self.dims.pitch));
+            }
+        }
+    }
+
     /// Frame of cylinder `c` (columns: lateral, −crank axis, bore axis; origin on the crank axis
     /// at the cylinder's axial position) and the side sign of its head layout (+1: exhaust
     /// towards the frame's +x; −1 for the right bank of a V, so exhausts face outwards).
@@ -1072,9 +1121,20 @@ impl EngineScene {
         (lo, hi)
     }
 
+    /// Place of the injector of cylinder `c` in the world.
+    pub fn injector_site(&self, c: usize) -> Option<ep::InjectorSite> {
+        *self.injectors.get(c)?
+    }
+
     /// Fixed places of the gas flow, for the particles.
     pub fn flow_paths(&self) -> FlowPaths {
-        FlowPaths::new(&self.geometry, &self.dims, &self.layout)
+        let chamber = ep::chamber_injector(&self.geometry, &self.dims, &self.plan, 1.0, 0.0).map(|i| {
+            // The droplets are born in the gas, just under the roof.
+            let tip = i.tip - Vec3::new(self.dims.e, 0.0, self.dims.deck);
+            let roof = self.dims.roof_at(self.geometry.roof, tip.x, tip.y);
+            ep::InjectorSite { tip: tip.with_z(tip.z.min(roof - 0.0015)), ..i }
+        });
+        FlowPaths::new(&self.geometry, &self.dims, &self.layout).with_injectors(&self.geometry, &self.injectors, chamber)
     }
 
     /// Unit normal of the section and the place it goes through before the offset.
@@ -1269,6 +1329,15 @@ impl EngineScene {
                 push(ids.plug_metal, t, mt.steel);
                 push(ids.plug_ceramic, t, CERAMIC);
             }
+            if let (Some((steel, body)), Some(Some(i))) = (ids.injector, self.injectors.get(c)) {
+                let t = Mat4::from_translation(i.tip) * z_to(i.axis);
+                push(steel, t, mt.polished_steel);
+                push(body, t, mt.black);
+            }
+        }
+
+        for &m in ids.rails.iter().filter(|_| opt.visible.details) {
+            push(m, Mat4::IDENTITY, mt.zinc);
         }
 
         // Camshafts, from one end of the bank to the other inside the cover.
@@ -1945,7 +2014,10 @@ pub(crate) mod tests {
             if let Some((n, _)) = one.iter().find(|x| x.1 == m) {
                 return n.to_string();
             }
-            for (n, l) in [("head", &i.head), ("cover", &i.cover), ("trim", &i.trim), ("gasket", &i.gasket), ("cam", &i.cams), ("valve", &i.valves), ("ceiling", &i.chambers)] {
+            if i.injector.is_some_and(|(a, b)| a == m || b == m) {
+                return "injector".into();
+            }
+            for (n, l) in [("rail", &i.rails), ("head", &i.head), ("cover", &i.cover), ("trim", &i.trim), ("gasket", &i.gasket), ("cam", &i.cams), ("valve", &i.valves), ("ceiling", &i.chambers)] {
                 if l.contains(&m) {
                     return n.to_string();
                 }
@@ -1982,7 +2054,9 @@ pub(crate) mod tests {
     /// Parts of a preset that enter one another at `poses` instants of a cycle: names, depth (m),
     /// number of vertices, place. Pipes are not counted where they are joined to something.
     fn contacts(name: &str, poses: usize) -> Vec<((String, String), f32, usize, Vec3)> {
-        let path = format!("{}/../../presets/{name}.toml", env!("CARGO_MANIFEST_DIR"));
+        // The measured engines have their folder.
+        let file = if name.starts_with("epa") { format!("validation/{name}/engine") } else { format!("presets/{name}") };
+        let path = format!("{}/../../{file}.toml", env!("CARGO_MANIFEST_DIR"));
         let mut e = sim_core::engine::Engine::new(sim_core::engine::EngineConfig::load(&path).unwrap(), 300.0).unwrap();
         let g = e.geometry();
         let s = EngineScene::new(&g);
@@ -2065,12 +2139,15 @@ pub(crate) mod tests {
         let fixed = ["block", "head", "cover", "liner", "sump", "seat", "guide", "oil", "front", "piston", "valve", "rod", "throw", "cam", "trim", "plug"];
         // Joined on purpose: a pin in its bore, a spring under its retainer, a tappet against its cam.
         let joined = |a: &str, b: &str| a == b || a == "spring" && b == "valve" || a == "valve" && b == "spring" || a == "rings" && b == "piston";
+        let feed = |n: &str| n == "injector" || n == "rail";
         let duct = |n: &str| n.starts_with("Ducts/Wall") || n.starts_with("Ducts/Plastic") || n.starts_with("Ducts/CastAluminium end");
         let body = |n: &str| duct(n) || ["block", "head", "cover", "sump", "front", "flywheel", "pulley"].contains(&n);
         let bad: Vec<String> = contacts(name, 4)
             .into_iter()
             .filter(|((a, b), d, ..)| {
-                let limit = if moving.contains(&a.as_str()) && fixed.contains(&b.as_str()) && !joined(a, b) {
+                let limit = if feed(a) && !feed(b) || feed(b) && !feed(a) {
+                    0.002
+                } else if moving.contains(&a.as_str()) && fixed.contains(&b.as_str()) && !joined(a, b) {
                     0.0025
                 } else if duct(a) && body(b) && !(a.contains("silencer") && b.contains("silencer")) {
                     // Flanges and saddles press a little into what they are bolted to.
@@ -2083,6 +2160,15 @@ pub(crate) mod tests {
             .map(|((a, b), d, n, at)| format!("{a} in {b}: {:.1} mm, {n} points at {at:.3}", d * 1000.0))
             .collect();
         assert!(bad.is_empty(), "{name}:\n{}", bad.join("\n"));
+    }
+
+    /// Injectors under the intake ports of four valves and of two. (The measured six-cylinder diesel is left out: the
+    /// place found for its four valves leaves no way between its cams.)
+    #[test]
+    fn nothing_collides_around_direct_injectors() {
+        for name in ["epa_inline4_2.0l_di", "epa_v6_4.3l_di"] {
+            check_contacts(name);
+        }
     }
 
     macro_rules! clear_presets {

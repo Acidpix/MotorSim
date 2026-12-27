@@ -195,6 +195,38 @@ fn contain(c: Cyl, l0: vec3<f32>, v0: vec3<f32>) -> Hit {
     return h;
 }
 
+// Carries the relative place `q` in the simulated motion of the charge for `time`; local metres.
+fn stir(k: u32, c: Cyl, q0: vec3<f32>, time: f32) -> vec3<f32> {
+    let m = F.motion[k];
+    var q = q0;
+    // Tumble: circles of the simulated cell, over the chord at this place.
+    let n = clamp(ceil(abs(m.y) * time * 8.0), 1.0, 16.0);
+    let step = clamp(m.y * time / n, -0.35, 0.35);
+    let half = sqrt(max(1.0 - q.y * q.y, 1e-4));
+    var x = vec2<f32>(clamp(0.5 + 0.5 * q.x / half, 0.0, 1.0), q.z);
+    for (var j = 0.0; j < n; j += 1.0) {
+        let mid = x + 0.5 * step * cell(x);
+        x = clamp(x + step * cell(mid), vec2<f32>(0.0), vec2<f32>(1.0));
+    }
+    q.x = (2.0 * x.x - 1.0) * half;
+    q.z = x.y;
+    // Swirl: the charge turns as a whole about the cylinder axis.
+    let a = m.x * time;
+    q = vec3<f32>(q.x * cos(a) - q.y * sin(a), q.x * sin(a) + q.y * cos(a), q.z);
+    // Eddies: σ² = 2 ν_t dt, no faster than u′.
+    let sigma = F.b.y * min(m.z * time, sqrt(2.0 * m.w * time));
+    return to_local(c, q) + (vec3<f32>(rand(), rand(), rand()) - 0.5) * min(3.46 * sigma, 0.7 * c.dims.x);
+}
+
+// Velocity of the charge at the relative place `r`, local place `l`: cell, swirl and piston.
+fn stream(k: u32, c: Cyl, r: vec3<f32>, l: vec3<f32>) -> vec3<f32> {
+    let m = F.motion[k];
+    let half = sqrt(max(1.0 - r.y * r.y, 1e-4));
+    let w = cell(vec2<f32>(clamp(0.5 + 0.5 * r.x / half, 0.0, 1.0), r.z)) * m.y;
+    let height = roof_z(c, l.xy) - crown_z(c, length(l.xy));
+    return vec3<f32>(w.x * 2.0 * half * c.dims.x - m.x * l.y, m.x * l.x, w.y * height + (1.0 - r.z) * F.cyl[k].w);
+}
+
 // Way done in `dt` by a jet of speed `v`, and what is left of its speed: it mixes over the length `reach`, dv/ds = -v/reach [S].
 fn jet(v: f32, reach: f32, dt: f32) -> vec2<f32> {
     let x = 1.0 + v * dt / reach;
@@ -301,15 +333,190 @@ fn duct_place(pi: u32, s: f32, o: vec2<f32>, own: f32) -> Place {
     return r;
 }
 
+// ---- Fuel droplets ----
+
+// Way of the tip of the spray at the age `t`, and its speed: linear until the jet breaks up, then as √t
+// (form of Hiroyasu and Arai 1990; coefficients on the side of the processor).
+fn penetration(o: vec4<f32>, t: f32) -> vec2<f32> {
+    let broken = o.w * o.w / max(o.z * o.z, 1e-9);
+    if (t < broken) {
+        return vec2<f32>(o.z * t, o.z);
+    }
+    return vec2<f32>(o.w * sqrt(t), 0.5 * o.w / sqrt(max(t, 1e-9)));
+}
+
+fn turned(v: vec3<f32>, a: f32) -> vec3<f32> {
+    return vec3<f32>(v.x * cos(a) - v.y * sin(a), v.x * sin(a) + v.y * cos(a), v.z);
+}
+
+fn hidden(p0: Particle) -> Particle {
+    var p = p0;
+    p.vel = vec4<f32>(0.0);
+    p.color = vec4<f32>(0.0);
+    return p;
+}
+
+fn droplet(i: u32, p0: Particle, dt: f32) -> Particle {
+    var p = p0;
+    let ncyl = u32(GAS.c.y);
+    let kind = u32(F.nozzle[0].w);
+    let k = i % max(ncyl, 1u);
+    if (ncyl == 0u || kind == 0u || F.a.y < 0.5) {
+        return hidden(p);
+    }
+    let c = GAS.cyl[k];
+    let own = f32(pcg(i * 2654435u + 7u) >> 8u) * (1.0 / 16777216.0);
+    // The fast part of the spray is the last opening.
+    let law = F.spray[4u * k + 2u];
+    var time = dt;
+    if (p.vel.w <= 0.0) {
+        // Born at any instant of the step when the nozzle was open, as many as the fuel that came out.
+        var born = false;
+        for (var j = 0u; j < 2u; j += 1u) {
+            let o = F.spray[4u * k + 2u * j];
+            let last = max(o.y, 0.0);
+            let first = min(o.x, dt);
+            if (!born && first > last && rand() < 1.5 * (first - last) * F.spray[4u * k + 2u * j + 1u].x) {
+                born = true;
+                time = mix(last, first, rand());
+            }
+        }
+        if (!born) {
+            return hidden(p);
+        }
+        p.vel.w = F.b.z;
+        let hole = floor(rand() * F.e.y);
+        if (kind == 1u) {
+            // Holes on a cone about the direction of the nozzle, each jet a narrow cone.
+            let d = F.nozzle[1].xyz;
+            let e = normalize(cross(vec3<f32>(0.0, 1.0, 0.0), d) + vec3<f32>(1e-6, 0.0, 0.0));
+            let a = 6.2831853 * (hole + 0.5) / F.e.y;
+            let ring = e * cos(a) + cross(d, e) * sin(a);
+            let s = (disc() * 0.13);
+            let dir = d * cos(F.e.z) + ring * sin(F.e.z);
+            let side = normalize(cross(dir, d) + vec3<f32>(1e-6, 0.0, 0.0));
+            p.aux = vec4<f32>(normalize(dir + side * s.x + cross(dir, side) * s.y), 0.0);
+            p.q = vec4<f32>(F.nozzle[0].xyz, -1.0 - f32(k));
+        } else {
+            let at = F.port[k];
+            p.aux = vec4<f32>(disc() * 0.55, 0.0, 0.0);
+            p.q = vec4<f32>(at.y, at.zw, at.x);
+        }
+    }
+    let size = 0.5 + own;
+    let speed = penetration(law, max(p.aux.w, 0.0)).y;
+    // Share of the motion of the gas in that of the droplet.
+    let carried = clamp(1.0 - speed / max(law.z, 1.0), 0.0, 1.0);
+    var world = vec3<f32>(0.0);
+    var v = vec3<f32>(0.0);
+    var rate = F.spray[4u * k + 3u].y / (size * size);
+    if (p.q.w > -0.5) {
+        // In the port, towards the valves.
+        let pi = min(u32(p.q.w), max(u32(F.a.w), 1u) - 1u);
+        let len = pipes[pi].size.x;
+        let way_in = select(-1.0, 1.0, pipes[pi].size.z >= 0.0);
+        let g = cell_at(pi, p.q.x);
+        rate = 0.0;
+        if (time > 0.0) {
+            let done = penetration(law, p.aux.w + time).x - penetration(law, p.aux.w).x;
+            p.q.x += (way_in * done + g.x * carried * time) / len;
+            p.aux.w += time;
+        }
+        let end = select(0.0, 1.0, way_in > 0.0);
+        let from_end = abs(end - p.q.x);
+        if (way_in * (p.q.x - end) >= 0.0) {
+            // At the valves: through one that takes gas in, or waiting on their backs.
+            p.q.x = end;
+            var into = 0u;
+            var most = 0.0;
+            for (var j = 0u; j < u32(F.c.x); j += 1u) {
+                let f = valve_flow(k, j) * (0.5 + rand());
+                if (side_of(j) == 0u && f > most) {
+                    most = f;
+                    into = j + 1u;
+                }
+            }
+            if (into > 0u && time > 0.0) {
+                p.q.w = -1.0 - f32(k);
+                p.aux = vec4<f32>(0.0, 6.2831853 * rand(), rand(), -f32(into));
+                time *= rand();
+            }
+        }
+        if (p.q.w > -0.5) {
+            // The spray goes from the wall under the nozzle to the valves, opening as it goes.
+            let at = F.port[k];
+            let f = clamp(1.0 - from_end / max(abs(end - at.y), 1e-4), 0.0, 1.0);
+            let o = at.zw * (1.0 - f) + p.aux.xy * min(1.5 * f, 1.0);
+            let here = duct_place(pi, p.q.x, o * min(1.0, 0.95 / max(length(o), 1e-6)), own);
+            world = here.p;
+            v = here.ax * (way_in * speed + g.x * carried) * select(1.0, 0.0, p.q.x == end);
+        }
+    }
+    if (p.q.w < -0.5) {
+        var l = p.q.xyz;
+        var vl = vec3<f32>(0.0);
+        if (p.aux.w < 0.0) {
+            let j = u32(-p.aux.w) - 1u;
+            let g = F.valve[2u * j];
+            let ax = F.valve[2u * j + 1u].xyz;
+            let u = max(F.cyl[k][side_of(j)], 0.0);
+            let s = p.aux.x + u * time / (WAY * g.w);
+            if (s > 1.0) {
+                l = contain(c, way_point(k, j, vec3<f32>(1.0, p.aux.yz)), vec3<f32>(0.0)).l;
+                time = max(time - (1.0 - p.aux.x) * WAY * g.w / max(u, 1.0), 0.0);
+                // From here on it goes with the gas.
+                p.aux = vec4<f32>((across(ax) * vec2<f32>(cos(p.aux.y), sin(p.aux.y)) - ax) * 0.70710678, 0.02);
+            } else if (time > 0.0 && lift_of(k, j) <= 1e-4) {
+                return hidden(p);
+            } else {
+                p.aux.x = s;
+                l = way_point(k, j, p.aux.xyz);
+                vl = (way_point(k, j, p.aux.xyz + vec3<f32>(0.01, 0.0, 0.0)) - l) * (u / (0.01 * WAY * g.w));
+            }
+        }
+        if (p.aux.w >= 0.0) {
+            if (time > 0.0) {
+                let done = penetration(law, p.aux.w + time).x - penetration(law, p.aux.w).x;
+                let steps = clamp(ceil(done / 0.004), 1.0, 16.0);
+                for (var j = 0.0; j < steps; j += 1.0) {
+                    let to = l + p.aux.xyz * (done / steps);
+                    l = contain(c, to, vec3<f32>(0.0)).l;
+                    if (distance(l, to) > 1e-5) {
+                        // On a wall: a film, that the gas drags along.
+                        p.aux = vec4<f32>(p.aux.xyz * 0.1, p.aux.w);
+                        break;
+                    }
+                }
+                l = contain(c, stir(k, c, to_rel(c, l), time * carried), vec3<f32>(0.0)).l;
+                p.aux = vec4<f32>(turned(p.aux.xyz, F.motion[k].x * time * carried), p.aux.w + time);
+            }
+            l = contain(c, l, vec3<f32>(0.0)).l;
+            vl = p.aux.xyz * speed + stream(k, c, to_rel(c, l), l) * carried;
+        }
+        p.q = vec4<f32>(l, p.q.w);
+        world = to_world(c, l);
+        v = dir_world(c, vl);
+    }
+    // Four revolutions at most on a cold wall.
+    p.vel = vec4<f32>(v, p.vel.w - dt * max(F.b.z * rate, F.b.z * 1.5 / F.e.w));
+    p.pos = vec4<f32>(world, 0.0);
+    p.color = select(vec4<f32>(F.d.z * vec3<f32>(1.0, 0.50, 0.06), 0.95), vec4<f32>(F.d.z * vec3<f32>(1.3), 0.8), F.d.w > 0.5);
+    return p;
+}
+
 @compute @workgroup_size(64)
 fn step(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
-    if (i >= u32(F.a.z)) {
+    if (i >= u32(F.e.x)) {
         return;
     }
     rng = pcg(i ^ pcg(u32(F.a.y) * 0x9E3779B9u + 17u));
     var p = parts[i];
     let dt = F.a.x;
+    if (i >= u32(F.a.z)) {
+        parts[i] = droplet(i - u32(F.a.z), p, dt);
+        return;
+    }
     let ncyl = u32(GAS.c.y);
     let share = f32(i) / max(F.a.z, 1.0);
     let in_cyl = ncyl > 0u && (share < F.b.x || F.a.w < 0.5);
@@ -367,7 +574,6 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
         let k = k0;
         let c = GAS.cyl[k];
         let fl = F.cyl[k];
-        let m = F.motion[k];
         let rb = c.dims.x;
         let nv = u32(F.c.x);
         var time = dt;
@@ -430,24 +636,7 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
         if (p.aux.w == 0.0) {
             var q = p.q.xyz;
             if (time > 0.0) {
-                // Tumble: circles of the simulated cell, over the chord at this place.
-                let n = clamp(ceil(abs(m.y) * time * 8.0), 1.0, 16.0);
-                let step = clamp(m.y * time / n, -0.35, 0.35);
-                let half = sqrt(max(1.0 - q.y * q.y, 1e-4));
-                var x = vec2<f32>(clamp(0.5 + 0.5 * q.x / half, 0.0, 1.0), q.z);
-                for (var j = 0.0; j < n; j += 1.0) {
-                    let mid = x + 0.5 * step * cell(x);
-                    x = clamp(x + step * cell(mid), vec2<f32>(0.0), vec2<f32>(1.0));
-                }
-                q.x = (2.0 * x.x - 1.0) * half;
-                q.z = x.y;
-                // Swirl: the charge turns as a whole about the cylinder axis.
-                let a = m.x * time;
-                q = vec3<f32>(q.x * cos(a) - q.y * sin(a), q.x * sin(a) + q.y * cos(a), q.z);
-                l = to_local(c, q);
-                // Eddies: σ² = 2 ν_t dt, no faster than u′.
-                let sigma = F.b.y * min(m.z * time, sqrt(2.0 * m.w * time));
-                l += (vec3<f32>(rand(), rand(), rand()) - 0.5) * min(3.46 * sigma, 0.7 * rb);
+                l = stir(k, c, q, time);
                 var h = contain(c, l, p.aux.xyz);
                 // Jet of the valve it came through, in short steps along the walls.
                 let speed = length(h.v);
@@ -511,11 +700,7 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
             }
             if (p.aux.w == 0.0) {
                 // Velocity for the trail: jet, cell, swirl and piston.
-                let r = p.q.xyz;
-                let half = sqrt(max(1.0 - r.y * r.y, 1e-4));
-                let w = cell(vec2<f32>(clamp(0.5 + 0.5 * r.x / half, 0.0, 1.0), r.z)) * m.y;
-                let height = roof_z(c, l.xy) - crown_z(c, length(l.xy));
-                vl += p.aux.xyz + vec3<f32>(w.x * 2.0 * half * rb - m.x * l.y, m.x * l.x, w.y * height + (1.0 - r.z) * fl.w);
+                vl += p.aux.xyz + stream(k, c, p.q.xyz, l);
             }
         }
         let world = to_world(c, l);

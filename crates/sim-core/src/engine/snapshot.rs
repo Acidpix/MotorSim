@@ -459,6 +459,14 @@ pub struct EngineSnapshot {
     pub last_cycle: Option<CycleResult>,
 }
 
+impl EngineSnapshot {
+    /// The injector of cylinder `c` is open.
+    pub fn injecting(&self, c: usize) -> bool {
+        // An open injector was last booked at the start of the step that ends now.
+        self.cylinders.get(c).is_some_and(|s| s.sprays.iter().any(|p| p.mass > 0.0 && p.end >= self.time - 1e-9))
+    }
+}
+
 fn port(p: &super::ducts::PortRef) -> (usize, bool) {
     (p.pipe, p.end == End::Right)
 }
@@ -599,7 +607,7 @@ impl Engine {
     fn injector_geometry(&self) -> Option<InjectorGeom> {
         let fs = &self.cfg.fuel_system;
         let place = match fs.kind {
-            FuelSystemKind::DirectInjection => InjectorPlace::Chamber([0.0, 0.0]),
+            FuelSystemKind::DirectInjection => InjectorPlace::Chamber(self.cfg.layout.injector.map_or([0.0; 2], |i| [i.x.si(), i.y.si()])),
             FuelSystemKind::PortInjection => InjectorPlace::Port(fs.injector_distance),
             _ => return None,
         };

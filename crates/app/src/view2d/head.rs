@@ -46,6 +46,14 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot) {
         painter.line_segment([ctr - Vec2::new(r * 0.6, 0.0), ctr + Vec2::new(r * 0.6, 0.0)], Stroke::new(1.0_f32, Color32::from_rgb(220, 220, 210)));
     }
 
+    if let Some(sim_core::engine::snapshot::InjectorPlace::Chamber(at)) = geom.injector.map(|i| i.place) {
+        let ctr = p(finite(at[0], 0.0), finite(at[1], 0.0));
+        let r = px(0.045 * b).max(3.0);
+        let fuel = Color32::from_rgb(255, 190, 60);
+        painter.circle_filled(ctr, r, if snap.injecting(snap.focus) { fuel } else { Color32::from_rgb(20, 20, 22) });
+        painter.circle_stroke(ctr, r, Stroke::new(1.5_f32, fuel));
+    }
+
     let fr = finite(snap.flame_radius, 0.0);
     if snap.burning && fr > 0.0 {
         let col = gas_color(ColorBy::Temperature, finite(snap.p, 1e5), finite(snap.t_burned, 2000.0), 1.0, 0.0, None).gamma_multiply(0.75);

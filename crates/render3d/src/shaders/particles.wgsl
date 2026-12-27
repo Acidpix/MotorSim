@@ -20,6 +20,8 @@ struct Particle {
     color: vec4<f32>,
     // cylinder: speed of the jet that carries it (local, m/s), or its way round a valve: fraction of the way in,
     // azimuth, place across the gap; w: 0 in the charge, k + 1 passing valve k, -1 out of the engine, unseen
+    // Fuel droplets, in a duct or a cylinder: direction of their hole (local) or scatter in the section, and age (s);
+    // a droplet passing valve k has -k - 1 there, and its way round it as above. In a cylinder their `q` is in metres.
     aux: vec4<f32>,
 };
 
@@ -58,6 +60,15 @@ struct Flow {
     valve: array<vec4<f32>, 24>,
     // lifts, three vectors of four valves per cylinder (m)
     lift: array<vec4<f32>, 96>,
+    // all the particles, droplets last; holes of the nozzle, half angle of the ring they make (rad)
+    e: vec4<f32>,
+    // nozzle in a cylinder (local): tip and kind (0 none, 1 in the chamber, 2 in the port), direction of the spray
+    nozzle: array<vec4<f32>, 2>,
+    // nozzle in the port of each cylinder: pipe, fraction of its length, place in the section
+    port: array<vec4<f32>, 32>,
+    // two openings of the injector per cylinder: time since it opened and closed (s), speed before the break-up (m/s),
+    // penetration over √t after it; then fuel flow over the most of one opening (1/s), evaporation rate (1/s)
+    spray: array<vec4<f32>, 128>,
 };
 
 const NODES: u32 = 32u;

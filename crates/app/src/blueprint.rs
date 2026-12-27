@@ -849,15 +849,33 @@ fn head_section(sh: &Sheet) {
     sh.text(0.0, deck - 0.08 * b, Align2::CENTER_TOP, tf!("section of the head · included angle {included:.1}°"), both, 11.0);
 }
 
-/// Direct injector seen from above (direct injection only), dragged like the plugs: its y moves with the
-/// x handle. Drawn in the head plane of the ignition sheet, which has the bore centred at 0.
-fn injector_top(sh: &Sheet) {
+/// Direct injector seen from above, dragged like the plugs: its y moves with the x handle. The bore is centred at
+/// (`cx`, `cy`) and drawn at the scale `k`.
+fn injector_top(sh: &Sheet, cx: f32, cy: f32, k: f32) {
     let Some(inj) = sh.cfg.layout.injector else { return };
-    let (x, y) = (inj.x.si() as f32 * 1e3, inj.y.si() as f32 * 1e3);
-    let r = (sim_core::head::layout::INJECTOR_NOSE as f32 * 0.5e3).max(2.0);
-    sh.circle(x, y, r, &["injector.x"], 0.25);
-    let c = sh.s(x, y);
-    sh.handle_at(c, (r * sh.k).max(10.0), "injector.x", sh.world(move |x, y| vec![("injector.x".to_string(), x as f64 * 1e-3), ("injector.y".to_string(), y as f64 * 1e-3)]));
+    let (x, y) = (cx + inj.x.si() as f32 * 1e3 * k, cy + inj.y.si() as f32 * 1e3 * k);
+    let r = sim_core::head::layout::INJECTOR_NOSE as f32 * 0.5e3 * k;
+    sh.circle(x, y, r, &["injector."], 0.25);
+    sh.handle_at(sh.s(x, y), (r * sh.k).max(10.0), "injector.x", sh.world(move |x, y| vec![("injector.x".to_string(), ((x - cx) / k) as f64 * 1e-3), ("injector.y".to_string(), ((y - cy) / k) as f64 * 1e-3)]));
+}
+
+/// Small head seen from above on the fuel sheet, to move the direct injector (a diesel has no ignition sheet).
+fn injector_inset(sh: &Sheet) {
+    let (cx, cy, room) = (142.0, 46.0, 42.0);
+    let b = sh.cfg.kin.bore.si() as f32 * 1e3;
+    let k = (room / (0.5 * b)).min(1.0);
+    sh.circle(cx, cy, 0.5 * b * k, &[], 0.0);
+    for v in &sh.cfg.layout.valves {
+        sh.circle(cx + v.x.si() as f32 * 1e3 * k, cy + v.y.si() as f32 * 1e3 * k, v.head_diameter.si() as f32 * 0.5e3 * k, &[], 0.08);
+    }
+    for p in &sh.cfg.layout.plugs {
+        sh.circle(cx + p.x.si() as f32 * 1e3 * k, cy + p.y.si() as f32 * 1e3 * k, sh.cfg.layout.plug_hole_diameter.si() as f32 * 0.5e3 * k, &[], 0.0);
+    }
+    injector_top(sh, cx, cy, k);
+    if sh.cfg.layout.injector.is_some() {
+        sh.text(cx, cy - 0.5 * b * k - 3.0, Align2::CENTER_TOP, tf!("injector x {} · y {}", sh.val("injector.x"), sh.val("injector.y")), &["injector."], 10.0);
+        sh.text(cx, cy + 0.5 * b * k + 3.0, Align2::CENTER_BOTTOM, t!("drag the injector to move it"), &["injector."], 10.0);
+    }
 }
 
 /// Head seen from above: bore circle, valves and plugs. `ids_of` gives the zone of each valve kind.
@@ -1053,7 +1071,7 @@ fn ignition(sh: &Sheet) {
         let k = i + 1;
         sh.handle_at(c, (r_hole * sh.k).max(10.0), &format!("plug.{k}.x"), sh.world(move |x, y| vec![(format!("plug.{k}.x"), x as f64 * 1e-3), (format!("plug.{k}.y"), y as f64 * 1e-3)]));
     }
-    injector_top(sh);
+    injector_top(sh, 0.0, 0.0, 1.0);
     // Crank arm and the spark at the advance mark.
     let arm = at(theta, r * 0.82);
     sh.poly(&[[cx, cy], arm], false, &[]);
@@ -1248,8 +1266,6 @@ fn intake(sh: &Sheet) {
                 spray(sh, ntip, [iv[0] - 6.0, deck + 12.0], 0.22, 36, phi_ids);
             }
             sh.leader([14.0, 118.0], [ntip[0] - 0.42 * 22.0, ntip[1] + 0.91 * 22.0], t!("injector"), phi_ids);
-            // Distance from the intake valves: an editable value, it chooses the duct that receives the fuel.
-            sh.text(-190.0, 124.0, Align2::LEFT_TOP, tf!("injector {} from the intake valves", sh.val("fuel_system.injector_distance")), &["fuel_system.injector_distance"], 10.0);
         }
         K::DirectInjection => {
             let ntip = [bx0 + 8.0, deck - 1.0];
@@ -1258,8 +1274,6 @@ fn intake(sh: &Sheet) {
                 spray(sh, ntip, [bx0 + 40.0, deck - 30.0], 0.25, 30, phi_ids);
             }
             sh.leader([30.0, 118.0], [ntip[0] - 0.5 * 22.0, ntip[1] + 0.866 * 22.0], t!("direct injector"), phi_ids);
-            // Nozzle position in the head plane: an editable value (a diesel has no ignition sheet to drag it on).
-            sh.text(195.0, 124.0, Align2::RIGHT_TOP, tf!("injector x {} · y {}", sh.val("injector.x"), sh.val("injector.y")), &["injector.x", "injector.y"], 10.0);
         }
         K::Carburettor(_) | K::Premixed => {
             // Venturi throat upstream of the throttle with the main jet nozzle.
@@ -1390,11 +1404,20 @@ fn fuel(sh: &Sheet) {
             sh.fill(&[[-60.0, 20.0], [20.0, 20.0], [20.0, 26.0], [-60.0, 26.0]], &["fuel_system.film_fraction", "fuel_system.film_time_constant"], 0.18);
             sh.text(-20.0, 14.0, Align2::CENTER_TOP, tf!("wall film {} · τ {}", sh.val("fuel_system.film_fraction"), sh.val("fuel_system.film_time_constant")), &["fuel_system.film_fraction", "fuel_system.film_time_constant"], 10.0);
         }
-        // Injector body and spray cone.
-        sh.poly(&[[-70.0, 105.0], [-55.0, 105.0], [-40.0, 72.0], [-48.0, 70.0]], true, &["fuel_system.rail_pressure", "fuel_system.dead_time"]);
+        // Injector body and spray cone; in a port it slides along it.
+        let port = sh.cfg.fuel_system.kind == sim_core::fuel::FuelSystemKind::PortInjection;
+        let dx = if port { 119.0 - 2.0 * (sh.num("fuel_system.injector_distance") as f32 * 1e3).clamp(20.0, 105.0) } else { 0.0 };
+        if port {
+            let at = -44.0 + dx;
+            sh.dim([at, 78.0], [75.0, 78.0], 0.0, &tf!("injector {} from the intake valves", sh.val("fuel_system.injector_distance")), &["fuel_system.injector_distance"]);
+            sh.handle(at, 70.0, "fuel_system.injector_distance", |x, _| ((75.0 - x) * 0.5e-3).clamp(0.01, 0.3) as f64);
+        } else {
+            injector_inset(sh);
+        }
+        sh.poly(&[[-70.0 + dx, 105.0], [-55.0 + dx, 105.0], [-40.0 + dx, 72.0], [-48.0 + dx, 70.0]], true, &["fuel_system.rail_pressure", "fuel_system.dead_time"]);
         for k in 0..12 {
             let f = ((k as f32 * 0.21) + sh.t * 1.3).fract();
-            sh.circle(-44.0 + f * 55.0, 70.0 - f * 40.0 + (k as f32).sin() * f * 6.0, 1.0, &["fuel_system.rail_pressure"], 0.6);
+            sh.circle(-44.0 + dx + f * 55.0, 70.0 - f * 40.0 + (k as f32).sin() * f * 6.0, 1.0, &["fuel_system.rail_pressure"], 0.6);
         }
         sh.poly(&[[-120.0, 105.0], [20.0, 105.0]], false, &["fuel_system.rail_pressure"]);
         sh.text(-120.0, 108.0, Align2::LEFT_BOTTOM, tf!("rail {}", sh.val("fuel_system.rail_pressure")), &["fuel_system.rail_pressure"], 10.5);

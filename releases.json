@@ -1,5 +1,37 @@
 [
   {
+    "version": "0.2.0",
+    "date": "2026-12-27",
+    "en": {
+      "summary": "See the charge move and the fuel being injected.",
+      "added": [
+        "Injectors and fuel rails in the 3D view, for port and direct injection",
+        "Fuel spray droplets, following the simulated injection",
+        "Direct injector moved with the mouse, like the spark plugs",
+        "Adjustable distance of the port injectors from the valves"
+      ],
+      "improved": [
+        "Gas particles turn with the simulated swirl and tumble",
+        "Particles flow round each valve through its real opening, in both directions",
+        "Diesel pistons drawn with their bowl"
+      ]
+    },
+    "fr": {
+      "summary": "Voir la charge tourbillonner et le carburant s'injecter.",
+      "added": [
+        "Injecteurs et rampes dans la vue 3D, en injection indirecte et directe",
+        "Gouttes de carburant, selon l'injection simulée",
+        "Injecteur direct déplaçable à la souris, comme les bougies",
+        "Distance réglable entre injecteurs indirects et soupapes"
+      ],
+      "improved": [
+        "Les particules de gaz suivent le swirl et le tumble simulés",
+        "Les particules contournent chaque soupape par son ouverture réelle, dans les deux sens",
+        "Pistons diesel dessinés avec leur bol"
+      ]
+    }
+  },
+  {
     "version": "0.1.0",
     "date": "2026-12-26",
     "en": {

@@ -1998,7 +1998,7 @@ Non représentés : raies de la turbine, bruit de « scie » au-delà de Mach 1 
   tous les deux tours en quatre temps), jauge du limiteur sous le disque. Les **bougies se déplacent à la
   souris** sur la vue de dessus ; un fantôme vert ou rouge indique si la position respecte les ponts
   minimaux avec les soupapes et l'alésage (`HeadLayout::validate`) et le dôme au PMH. Paramètres
-  `plug.<k>.x` et `plug.<k>.y` (à reconstruction).
+  `plug.<k>.x` et `plug.<k>.y` (à reconstruction). Même principe pour l'injecteur direct (§34.18).
 - **Démarreur** : couronne et pignon engrenés au rapport des dentures, moteur (nez, carcasse et inducteurs,
   induit, flasque), solénoïde avec bornes et fourchette, batterie avec ses éléments et son câble.
 - **Conduits** : sous-onglets « Tous les cylindres », « Cyl. 1… N » et « Commun ». Chaque élément est
@@ -2360,8 +2360,7 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
   - Conduits : corde d'un tube droit devant la paroi intérieure, état de la maille.
 - **Particules** (`particles.rs`) : jusqu'à 500 000, déplacées par un compute shader.
   - Conduits : vitesse 1D simulée, profil turbulent en puissance 1/7, position le long de l'axe.
-  - Cylindres : positions relatives à l'espace entre piston et toit ; jets aux soupapes selon la vitesse simulée
-    dans le conduit ; rouleau et mélange illustratifs [S].
+  - Cylindres : mouvement simulé, voir §34.18.
   - L'horloge est le temps simulé : arrêt en pause, retour en cas de reflux (tests).
   - Au-delà d'un demi-conduit par image, seule la statistique de l'écoulement est montrée : passer au ralenti.
   - Transparence sans tri : les traînées sont faibles et l'ordre se voit peu [S].
@@ -2519,6 +2518,42 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
   (`single_cylinder_4t_si`) ; l'éclairage de la combustion est une mise en scène (lampes hors champ, flamme et
   suie atténuées). `-- stills <préfixe>` rend quelques images fixes pour le réglage.
 - Absent des captures `PISTONFORGE_SHOT`, sauf avec `PISTONFORGE_SHOT_SPLASH`.
+
+### 34.18 F8 — mouvement de la charge, soupapes, bol, injecteurs et gouttes (réalisé)
+
+La simulation ne change pas : `CylinderSample` et `EngineGeometry` montrent des grandeurs qu'elle calculait déjà.
+
+- **Swirl et tumble** (`particles_step.wgsl`) : vitesse angulaire et amplitude de la cellule du §38.
+  - Swirl : rotation en bloc, exacte quel que soit le pas d'image.
+  - Tumble : champ de ψ = A sin(πx/B) sin(πz/H), ramené à la corde du cylindre ; vers l'échappement sous la culasse.
+  - Turbulence : marche aléatoire √(2ν_t dt), bornée par u′ dt.
+  - Modèle du §38 coupé : pas de tourbillons, turbulence de la corrélation.
+- **Soupapes** : une particule passe par une soupape ouverte, tirée selon son débit. Elle contourne la tête dans la fente
+  que laisse la levée, à la vitesse simulée (débit / aire effective, au plus sonique), dans les deux sens.
+  - Forme du trajet, décroissance du jet et rebond sur le piston : illustratifs [S].
+  - Aspiration vers une soupape qui laisse sortir le gaz : puits, r³ = r₀³ − 3Qt/2π.
+  - Le gaz sorti n'est plus montré ; il revient avec celui qui entre.
+  - Deux temps : lumières comme avant, illustratives [S].
+- **Bol** : piston creusé aux dimensions simulées, couronne relevée pour laisser tourner le pied de bielle [S]. Le rayon des
+  particules est placé par fraction de volume : elles y entrent quand le piston monte (chasse).
+- **Injecteurs** (`engine_parts::InjectorSite`) : corps, logement dans la culasse et rampe par banc, formes [S].
+  - Dans le conduit, à `injector_distance` des soupapes.
+  - Direct, à `HeadLayout::injector` : couché sous le conduit près du bord de l'alésage (bride relevée), sinon dans un puits
+    entre les arbres à cames, incliné pour passer à côté des lobes. Le diesel mesuré à six cylindres (§39) garde un
+    contact avec ses cames : la disposition trouvée pour ses quatre soupapes ne laisse pas de passage.
+- **Position de l'injecteur direct** : paramètres `injector.x` et `injector.y`, à la souris sur les fiches Allumage et
+  Carburant, avec les ponts minimaux des bougies. Clés de préréglage facultatives `fuel_system.injector_x` et `injector_y`.
+  Par défaut, l'endroit libre le plus proche du bord d'admission (essence) ou de l'axe (diesel). Sans effet sur les
+  résultats : le cylindre est 0D. `injector_distance` est réglable aussi, et choisit la maille qui reçoit le carburant.
+- **Gouttes** : un cinquième de particules en plus. Elles naissent pendant les ouvertures simulées, transmises par
+  intervalles : une injection plus courte qu'une image compte aussi.
+  - Pénétration ∝ t, puis ∝ √t après la rupture du jet (forme de Hiroyasu et Arai, SAE 900475). Coefficients 0,39 et 2,95
+    **non vérifiés sur l'article [S]**.
+  - Taille (100 µm conduit, 15 µm direct essence, 10 µm diesel), nombre et angle des trous, évaporation en d² : [S].
+  - Affichage seulement : la simulation évapore toujours le carburant d'un coup (§23.3).
+- **Coût mesuré** : 0,2 à 0,3 ms pour 100 000 particules et 20 000 gouttes (RTX 3080, 1280 × 800).
+- **Tests** : `gpu_tests.rs` (swirl sur les deux bancs d'un V, tumble, soupapes, gouttes), `tests/display.rs` (carburant montré
+  = carburant délivré), collisions de tous les préréglages et de trois moteurs mesurés à injection directe.
 
 ## 35. Passe d'optimisation de la simulation
 
@@ -3097,7 +3132,7 @@ prise au gaz pour accélérer les tourbillons (de l'ordre de 10 J/kg).
   - Bouffée d'échappement à Mach 1,2 et plus à la sortie de la culasse : à débit constant, d(ṁu + pA)/dp = A(1 − M²)
     est négatif, donc la contre-pression du collecteur accélérait la dernière maille jusqu'à épuiser son énergie.
     `supersonic_outflow` garde au moins la poussée du gaz qui arrive (jonctions et volumes).
-- Vue : Analyse, onglet « Swirl et tumble » (rapports et u′ sur le cycle). Réglages : Configuration, Géométrie.
+- Vue : Analyse, onglet « Swirl et tumble » (rapports et u′ sur le cycle) ; particules de la vue 3D (§34.18). Réglages : Configuration, Géométrie.
 
 ### 38.4 Résultats de la première version (`tests/charge_motion.rs`, exemple `charge_motion`)
 

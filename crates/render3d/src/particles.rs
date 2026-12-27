@@ -4,12 +4,14 @@
 
 use crate::blackbody::emission_rgb;
 use crate::gas::{GasFrame, MAX_CYLINDERS};
+use crate::engine_parts::InjectorSite;
 use crate::gpu::Gpu;
 use crate::route::{Layout, arc_fractions};
 use crate::scene::{Dims, Palette};
 use glam::{Mat4, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
-use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot, LinkGeom};
+use sim_core::engine::sim::SprayPulse;
+use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot, InjectorGeom, InjectorPlace, LinkGeom};
 
 /// Most particles.
 pub const MAX_PARTICLES: u32 = 500_000;
@@ -41,11 +43,13 @@ pub struct ParticleOptions {
     pub ducts: bool,
     /// The section plane removes them too (by default the flow stays whole).
     pub cut: bool,
+    /// Droplets of the injected fuel, a fifth more particles.
+    pub spray: bool,
 }
 
 impl Default for ParticleOptions {
     fn default() -> Self {
-        ParticleOptions { on: true, count: 100_000, size_mm: 0.45, life: 6.0, turbulence: 1.0, trail: 1.0, cylinders: true, ducts: true, cut: false }
+        ParticleOptions { on: true, count: 100_000, size_mm: 0.45, life: 6.0, turbulence: 1.0, trail: 1.0, cylinders: true, ducts: true, cut: false, spray: true }
     }
 }
 
@@ -68,9 +72,104 @@ pub struct FlowPaths {
     valves: Vec<[[f32; 4]; 2]>,
     /// Displacement of a cylinder, m³.
     displacement: f32,
+    nozzle: Option<Nozzle>,
+}
+
+/// Where the fuel comes out, and how much.
+#[derive(Debug, Clone)]
+struct Nozzle {
+    geom: InjectorGeom,
+    diesel: bool,
+    /// Tip and direction of the spray in the frame of a cylinder (direct injection).
+    tip: [Vec3; 2],
+    /// Pipe, fraction of its length and place in its section, per cylinder (port injection).
+    ports: Vec<[f32; 4]>,
+}
+
+impl Nozzle {
+    /// Number of holes **[S]**: 7 for a diesel (as its flame plumes), 6 in a petrol chamber, 4 in a port.
+    fn holes(&self) -> f32 {
+        match self.geom.place {
+            InjectorPlace::Port(_) => 4.0,
+            _ if self.diesel => 7.0,
+            _ => 6.0,
+        }
+    }
+
+    /// Half angle of the cone of the holes about the direction of the spray, rad **[S]**.
+    fn ring(&self) -> f32 {
+        if self.diesel { 1.29 } else { 0.42 }
+    }
+
+    /// Diameter of a hole from the static flow, `ṁ = n C_d π d²/4 √(2ρΔp)`, with `C_d` = 0.8 **[S]**.
+    fn hole(&self) -> f64 {
+        let (flow, dp) = self.geom.flow;
+        let g = (2.0 * self.geom.rho_liquid * dp.max(1.0)).sqrt();
+        (4.0 * flow.max(1e-9) / (self.holes() as f64 * 0.8 * std::f64::consts::PI * g)).sqrt()
+    }
+
+    /// Speed of the tip of a spray before its break-up, and penetration over √t after it, in gas of density `rho`
+    /// (form of Hiroyasu and Arai, SAE 900475; the coefficients could not be checked on the paper **[S]**).
+    fn penetration(&self, dp: f64, rho: f64) -> [f32; 2] {
+        let dp = dp.max(1e3);
+        [(0.39 * (2.0 * dp / self.geom.rho_liquid).sqrt()) as f32, (2.95 * (dp / rho.max(0.05)).powf(0.25) * self.hole().sqrt()) as f32]
+    }
+
+    /// Share of a droplet that evaporates each second in gas at `t`, by the d² law: `K/d²`, `K = 8k/(ρ c_p) ln(1+B)`,
+    /// `B = c_p (T − T_boil)/h_fg`. Droplets of 100 µm in a port, 15 µm in a petrol chamber, 10 µm in a diesel, and round
+    /// properties of the gas and the fuels **[S]**: it only decides how long they are seen, the simulation evaporates the
+    /// fuel at once.
+    fn evaporation(&self, t: f64) -> f32 {
+        let d = match self.geom.place {
+            InjectorPlace::Port(_) => 100e-6,
+            _ if self.diesel => 10e-6,
+            _ => 15e-6,
+        };
+        let boil = if self.diesel { 490.0 } else { 370.0 };
+        let b = (1100.0 * (t - boil) / 3.0e5).max(0.02);
+        (8.0 * 0.05 / (self.geom.rho_liquid * 1100.0) * (1.0 + b).ln() / (d * d)) as f32
+    }
 }
 
 impl FlowPaths {
+    /// Adds the injectors: their places in the world, and that of a direct one in the frame of a cylinder.
+    pub(crate) fn with_injectors(mut self, g: &EngineGeometry, sites: &[Option<InjectorSite>], chamber: Option<InjectorSite>) -> FlowPaths {
+        let Some(geom) = g.injector else { return self };
+        let mut n = Nozzle { geom, diesel: g.diesel, tip: [Vec3::ZERO, -Vec3::Z], ports: Vec::new() };
+        match geom.place {
+            InjectorPlace::Chamber(_) => {
+                let Some(i) = chamber else { return self };
+                // A lying nozzle has its holes turned down into the chamber.
+                // Those of a leaning diesel nozzle still make a cone about the cylinder axis.
+                let dir = if g.diesel { -Vec3::Z } else if i.well { -i.axis } else { (-i.axis - Vec3::Z * 0.45).normalize() };
+                n.tip = [i.tip, dir];
+            }
+            InjectorPlace::Port(_) => {
+                for (c, i) in sites.iter().enumerate() {
+                    let pipe = g.links.iter().find_map(|l| match l {
+                        LinkGeom::Valves { cylinder, exhaust: false, port: (p, _) } if *cylinder == c => Some(*p),
+                        _ => None,
+                    });
+                    let at = i.zip(pipe).and_then(|(i, p)| {
+                        let k = self.source.iter().position(|&s| s == p)?;
+                        let first = self.pipes[k].info[0] as usize;
+                        let nodes = &self.nodes[first..first + NODES];
+                        let centre = |j: usize| Vec3::from_slice(&nodes[j][0]);
+                        let j = (0..NODES).min_by(|&a, &b| centre(a).distance(i.tip).total_cmp(&centre(b).distance(i.tip)))?;
+                        let ax = (centre((j + 1).min(NODES - 1)) - centre(j.saturating_sub(1))).normalize_or(Vec3::Z);
+                        let normal = Vec3::from_slice(&nodes[j][1]);
+                        let out = (i.tip - centre(j)).reject_from(ax).normalize_or(normal);
+                        Some([k as f32, j as f32 / (NODES - 1) as f32, 0.9 * out.dot(normal), 0.9 * out.dot(ax.cross(normal))])
+                    });
+                    let Some(at) = at else { return self };
+                    n.ports.push(at);
+                }
+            }
+        }
+        self.nozzle = Some(n);
+        self
+    }
+
     /// Reads the placed ducts.
     pub fn new(g: &EngineGeometry, d: &Dims, layout: &Layout) -> FlowPaths {
         let mut f = FlowPaths { displacement: (0.25 * std::f64::consts::PI * g.bore * g.bore * g.stroke).max(1e-9) as f32, ..Default::default() };
@@ -136,6 +235,9 @@ pub struct FlowFrame {
     pub motion: Vec<[f32; 4]>,
     /// Lifts of the valves of every cylinder, m.
     pub lifts: Vec<[f32; MAX_VALVES]>,
+    /// Last openings of the injector of every cylinder, with the density (kg/m³) and temperature (K) of the gas in front
+    /// of it.
+    pub sprays: Vec<(Vec<SprayPulse>, f64, f64)>,
     /// Data colour of every pipe cell, in the order of `cells`; empty in the real look.
     pub colours: Vec<[f32; 4]>,
     /// Data colours of the unburned and burned zones of every cylinder.
@@ -190,7 +292,15 @@ impl FlowFrame {
             })
             .collect();
         let lifts = s.cylinders.iter().map(|c| std::array::from_fn(|v| c.valve_lifts.get(v).map_or(0.0, |&x| fin(x).max(0.0)))).collect();
-        FlowFrame { time: s.time, omega: s.omega as f32, cells, cylinders, motion, lifts, colours: Vec::new(), zones: Vec::new() }
+        let sprays = s
+            .cylinders
+            .iter()
+            .map(|c| {
+                let (rho, t) = if matches!(g.injector.map(|i| i.place), Some(InjectorPlace::Port(_))) { (1.0, c.t_unburned) } else { (c.density, c.t_unburned) };
+                (c.sprays.iter().copied().filter(|p| p.mass > 0.0).collect(), rho, t)
+            })
+            .collect();
+        FlowFrame { time: s.time, omega: s.omega as f32, cells, cylinders, motion, lifts, sprays, colours: Vec::new(), zones: Vec::new() }
     }
 
     /// Gives the particles the data colours of the gas that carries them.
@@ -231,6 +341,10 @@ struct FlowUniform {
     motion: [[f32; 4]; MAX_CYLINDERS],
     valve: [[[f32; 4]; 2]; MAX_VALVES],
     lift: [[f32; MAX_VALVES]; MAX_CYLINDERS],
+    e: [f32; 4],
+    nozzle: [[f32; 4]; 2],
+    port: [[f32; 4]; MAX_CYLINDERS],
+    spray: [[[f32; 4]; 4]; MAX_CYLINDERS],
 }
 
 #[repr(C)]
@@ -260,6 +374,8 @@ pub struct Particles {
     body: [[f32; 4]; 72],
     time: Option<f64>,
     count: u32,
+    /// With the droplets.
+    total: u32,
     steps: u32,
 }
 
@@ -326,6 +442,7 @@ impl Particles {
             body,
             time: None,
             count: 0,
+            total: 0,
             steps: 0,
         }
     }
@@ -344,16 +461,18 @@ impl Particles {
     pub fn advance(&mut self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder, flow: &FlowFrame, gas: &GasFrame, o: &ParticleOptions) {
         self.count = if o.on && (o.cylinders || o.ducts) { o.count.min(MAX_PARTICLES) } else { 0 };
         let (Some(nodes), Some(pipes)) = (&self.nodes, &self.pipes) else {
-            self.count = 0;
+            (self.count, self.total) = (0, 0);
             return;
         };
+        let nozzle = self.paths.nozzle.as_ref().filter(|n| o.spray && gas.cylinders() > 0 && (o.ducts || n.ports.is_empty()));
+        self.total = self.count + if nozzle.is_some() { self.count / 5 } else { 0 };
         if self.count == 0 {
             self.time = None;
             return;
         }
-        if self.parts.as_ref().is_none_or(|p| p.1 < self.count) {
-            let b = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("particles"), size: self.count as u64 * PARTICLE, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
-            self.parts = Some((b, self.count));
+        if self.parts.as_ref().is_none_or(|p| p.1 < self.total) {
+            let b = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("particles"), size: self.total as u64 * PARTICLE, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
+            self.parts = Some((b, self.total));
             self.time = None;
         }
         // Going back in time or jumping ahead starts afresh.
@@ -394,6 +513,24 @@ impl Particles {
         valve.iter_mut().zip(&self.paths.valves).for_each(|(a, b)| *a = *b);
         let mut lift = [[0.0; MAX_VALVES]; MAX_CYLINDERS];
         lift.iter_mut().zip(&flow.lifts).for_each(|(a, b)| *a = *b);
+        let mut spray = [[[0.0f32; 4]; 4]; MAX_CYLINDERS];
+        let mut port = [[0.0; 4]; MAX_CYLINDERS];
+        let (mut e, mut at) = ([self.total as f32, 1.0, 0.0, 1.0], [[0.0; 4]; 2]);
+        if let Some(n) = nozzle {
+            // The life of the particles in revolutions gives that of the longest-lived droplets.
+            e = [self.total as f32, n.holes(), n.ring(), o.life.max(0.1) * rev];
+            at = [n.tip[0].extend(if n.ports.is_empty() { 1.0 } else { 2.0 }).to_array(), n.tip[1].extend(0.0).to_array()];
+            port.iter_mut().zip(&n.ports).for_each(|(a, b)| *a = *b);
+            for (to, (pulses, rho, t)) in spray.iter_mut().zip(&flow.sprays) {
+                // The two openings nearest to this step, the last one last.
+                for (j, p) in pulses.iter().rev().take(2).enumerate() {
+                    let [v, k] = n.penetration(p.dp, *rho);
+                    let flow_rate = p.mass / (p.end - p.start).max(1e-7) / n.geom.full_mass.max(1e-9);
+                    to[2 - 2 * j] = [(flow.time - p.start) as f32, (flow.time - p.end) as f32, v, k];
+                    to[3 - 2 * j] = [flow_rate as f32, n.evaporation(*t), 0.0, 0.0];
+                }
+            }
+        }
         let u = FlowUniform {
             a: [dt, self.steps as f32, self.count as f32, if o.ducts { self.paths.pipes.len() as f32 } else { 0.0 }],
             b: [share, o.turbulence.max(0.0), o.life.max(0.1) * rev, o.size_mm.clamp(0.05, 5.0) * 1e-3],
@@ -405,6 +542,10 @@ impl Particles {
             motion,
             valve,
             lift,
+            e,
+            nozzle: at,
+            port,
+            spray,
         };
         gpu.queue.write_buffer(&self.flow, 0, bytemuck::bytes_of(&u));
         let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -416,7 +557,7 @@ impl Particles {
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("particle step"), timestamp_writes: None });
         pass.set_pipeline(&self.step);
         pass.set_bind_group(0, &bind, &[]);
-        pass.dispatch_workgroups(self.count.div_ceil(64), 1, 1);
+        pass.dispatch_workgroups(self.total.div_ceil(64), 1, 1);
     }
 
     /// Prepares the drawing for a camera; `None` when there is nothing to draw.
@@ -449,14 +590,14 @@ impl Particles {
     pub fn draw(&self, pass: &mut wgpu::RenderPass, bind: &wgpu::BindGroup) {
         pass.set_pipeline(&self.draw);
         pass.set_bind_group(0, bind, &[]);
-        pass.draw(0..6, 0..self.count);
+        pass.draw(0..6, 0..self.total);
     }
 
     /// Places in the ducts or cylinders and world positions with temperatures (tests).
     #[cfg(test)]
     pub(crate) fn read(&self, gpu: &Gpu) -> Vec<[[f32; 4]; 5]> {
         let Some((b, _)) = &self.parts else { return Vec::new() };
-        let size = self.count as u64 * PARTICLE;
+        let size = self.total as u64 * PARTICLE;
         let out = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("particle readback"), size, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         enc.copy_buffer_to_buffer(b, 0, &out, 0, size);

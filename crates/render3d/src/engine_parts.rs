@@ -8,10 +8,10 @@
 
 use crate::mesh::Mesh;
 use crate::parts::{Detail, bolt, pose, ring};
-use crate::scene::{Dims, bank_frame};
+use crate::scene::{Dims, bank_frame, lobe_width};
 use crate::sdf::{Cavity, Prim, Solid};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
-use sim_core::engine::snapshot::{EngineGeometry, RoofGeom, ValveGeom};
+use sim_core::engine::snapshot::{EngineGeometry, InjectorPlace, RoofGeom, ValveGeom};
 use std::f32::consts::{PI, TAU};
 
 /// Valve train of one side (intake or exhaust) of a head, in the bank frame of cylinder 0 of the
@@ -190,6 +190,123 @@ pub fn plug_frame(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, side: f32, axia
     (Vec3::new(d.e + side * x, y - axial, d.deck + z), Vec3::new(side * u.x, u.y, u.z))
 }
 
+/// How an injector stands: its tip, its axis (outwards), the lengths of its nose and of its body behind it, m.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InjectorSite {
+    /// Tip, where the holes are.
+    pub tip: Vec3,
+    /// Unit axis, away from the tip.
+    pub axis: Vec3,
+    /// Length of the thin nose.
+    pub nose: f32,
+    /// Length of the body, up to the rail.
+    pub body: f32,
+    /// Stands in a well through the cam box, like a plug.
+    pub well: bool,
+}
+
+/// Radii of the nose, of the body and of the fuel rail of an injector, m **[S]**.
+pub const INJECTOR: [f32; 3] = [0.0037, 0.0088, 0.0085];
+/// Slope of an injector that lies under a port, rad **[S]**.
+const LYING: f32 = 0.17;
+
+/// Side of the head under whose port a direct injector lies (true: exhaust); `None` when it stands in a well or there
+/// is none. It lies when it is near the edge of the bore.
+fn lying(g: &EngineGeometry, d: &Dims) -> Option<bool> {
+    match g.injector?.place {
+        InjectorPlace::Chamber([x, _]) if x.abs() as f32 > 0.30 * d.b => Some(x > 0.0),
+        _ => None,
+    }
+}
+
+/// Direct injector of a cylinder in the frame of its bank: under the port near the edge of the bore, otherwise in a
+/// well between the camshafts.
+pub fn chamber_injector(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, side: f32, axial: f32) -> Option<InjectorSite> {
+    let InjectorPlace::Chamber(p) = g.injector?.place else { return None };
+    if let Some(exhaust) = lying(g, d) {
+        let (x, y) = (p[0] as f32, p[1] as f32);
+        let lat = if exhaust { side } else { -side };
+        let tip = Vec3::new(d.e + side * x, y - axial, d.deck + d.roof_at(g.roof, x, y) + 0.0032);
+        return Some(InjectorSite { tip, axis: Vec3::new(lat * LYING.cos(), 0.0, LYING.sin()), nose: ((plan.half_w - x.abs()) / LYING.cos() - 0.004).max(0.012), body: 0.036, well: false });
+    }
+    let (tip, mut axis) = plug_frame(g, d, plan, side, axial, &p);
+    // It leans along the camshafts until it passes beside their lobes, where the next cylinder leaves room.
+    if let Some(cam) = plan.cams.first() {
+        let y = p[1] as f32;
+        let free = |t: f32| g.valves.iter().all(|v| (t - v.y as f32).abs() > 0.5 * lobe_width(v) + 0.0145);
+        let to = (0..80).map(|i| i as f32 * 0.0005).flat_map(|s| [y + s, y - s]).find(|&t| free(t) && t.abs() < 0.36 * d.pitch).unwrap_or(y);
+        let up = (cam.z - tip.z) / axis.z.max(0.3);
+        axis = (axis * up + Vec3::Y * (to - y)).normalize_or(axis);
+    }
+    let nose = 0.022;
+    Some(InjectorSite { tip, axis, nose, body: ((plan.top - tip.z) / axis.z.max(0.3) + 0.028 - nose).max(0.03), well: true })
+}
+
+/// Injector in a port of centre line `path` (from the valves outwards) and radius `r`, at the distance `at` from the
+/// valves, aimed at them from the side of `up`.
+pub fn port_injector(path: &[Vec3], r: f32, at: f32, up: Vec3) -> Option<InjectorSite> {
+    let len = crate::route::length(path);
+    let mut left = at.clamp(0.3 * len, (len - 0.006).max(0.3 * len));
+    let (mut p, mut out) = (*path.last()?, up);
+    for q in path.windows(2) {
+        let l = q[0].distance(q[1]);
+        if l > 1e-6 {
+            out = (q[1] - q[0]) / l;
+            if left <= l {
+                p = q[0] + out * left;
+                break;
+            }
+        }
+        left -= l;
+    }
+    let n = (up - out * up.dot(out)).normalize_or(out.any_orthonormal_vector());
+    let (s, c) = 0.98f32.sin_cos();
+    let axis = out * c + n * s;
+    Some(InjectorSite { tip: p + axis * (0.93 * r / s), axis, nose: 0.010, body: 0.046, well: false })
+}
+
+/// Holes that go through a head to a chamber from its top, in the frame of the bank: tip, axis and radius of the
+/// thread or nose of the plugs and of an upright injector.
+fn wells(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, side: f32, axial: f32) -> Vec<(Vec3, Vec3, f32)> {
+    let mut v: Vec<_> = g.plugs.iter().map(|p| plug_frame(g, d, plan, side, axial, p)).map(|(t, u)| (t, u, plug_thread(g))).collect();
+    v.extend(chamber_injector(g, d, plan, side, axial).filter(|i| i.well).map(|i| (i.tip, i.axis, INJECTOR[0])));
+    v
+}
+
+/// Injector (local: tip at the origin, axis +z): its steel parts, and its moulded body with the connector.
+pub fn injector(site: &InjectorSite) -> (Mesh, Mesh) {
+    let [rn, rb, _] = INJECTOR;
+    let (a, b) = (site.nose, site.nose + site.body);
+    // Coil at the foot of the body; a long injector goes on as a tube.
+    let coil = a + site.body.min(0.030);
+    let mut steel = Mesh::lathe(&[(0.0, -0.0004), (0.45 * rn, -0.0004), (0.8 * rn, 0.0008), (rn, 0.0020), (rn, a), (rb, a), (rb, a + 0.006), (0.0, a + 0.006)], 32);
+    steel.append(&Mesh::lathe(&[(0.0, coil), (0.0062, coil), (0.0062, b - 0.007), (0.0072, b - 0.006), (0.0072, b), (0.0, b)], 32));
+    let mut body = Mesh::lathe(&[(0.0, a + 0.006), (rb - 0.0004, a + 0.006), (rb - 0.0004, coil - 0.004), (0.0066, coil), (0.0, coil)], 32);
+    // Seal of the nose, then the connector, on the top of a tube that stands in a well.
+    body.append(&Mesh::lathe(&[(rn, 0.0045), (rn + 0.0002, 0.0050), (rn + 0.0002, 0.0065), (rn, 0.0070)], 24));
+    let foot = if site.well { b - 0.022 } else { coil - 0.012 };
+    let mouth = [(-0.0050f32, -0.0035f32), (0.0050, -0.0035), (0.0050, 0.0035), (-0.0050, 0.0035)].map(|(x, y)| Vec2::new(x, y));
+    body.append(&bevelled(&mouth, 0.0, 0.017, 0.0008).transformed(pose(Vec3::new(0.0, 0.0, foot), Vec3::new(0.0, 0.94, 0.342))));
+    (steel, body)
+}
+
+/// Fuel rail over the injectors `at` of a bank (all along one line): a tube with a cup on each.
+pub fn fuel_rail(at: &[InjectorSite], pitch: f32) -> Mesh {
+    let r = INJECTOR[2];
+    let end = |i: &InjectorSite| i.tip + i.axis * (i.nose + i.body + 0.6 * r);
+    let Some(first) = at.first().map(end) else { return Mesh::default() };
+    let far = at.iter().map(end).fold(first, |a, p| if p.distance(first) > a.distance(first) { p } else { a });
+    let (first, far) = at.iter().map(end).fold((first, far), |(a, b), p| if p.distance(b) > a.distance(b) { (p, b) } else { (a, b) });
+    let along = (far - first).normalize_or(at[0].axis.cross(Vec3::Z).normalize_or(Vec3::X));
+    let (a, l) = (first - along * 0.22 * pitch, first.distance(far) + 0.44 * pitch);
+    let mut m = Mesh::lathe(&[(0.0, 0.0), (r - 0.001, 0.0), (r, 0.001), (r, l - 0.001), (r - 0.001, l), (0.0, l)], 32).transformed(pose(a, along));
+    for i in at {
+        let p = i.tip + i.axis * (i.nose + i.body - 0.007);
+        m.append(&Mesh::lathe(&[(0.0076, 0.0), (0.0098, 0.0), (0.0098, 0.009), (0.0076, 0.009), (0.0076, 0.0)], 32).transformed(pose(p, i.axis)));
+    }
+    m
+}
+
 /// Ends of the port of one side of a head, in the frame of its cylinder: `(seat, axis, flange,
 /// outwards)`. `r`: its radius.
 pub fn port_ends(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, side: f32, exhaust: bool, r: f32) -> (Vec3, Vec3, Vec3, Vec3) {
@@ -205,7 +322,9 @@ pub fn port_ends(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, side: f32, exhau
     let n = v.len() as f32;
     let (x, y) = (v.iter().map(|v| v.x as f32).sum::<f32>() / n, v.iter().map(|v| v.y as f32).sum::<f32>() / n);
     let ax = d.roof_axis(g.roof, x, y);
-    (Vec3::new(d.e + side * x, y, d.deck + d.roof_at(g.roof, x, y)), Vec3::new(side * ax.x, ax.y, ax.z), Vec3::new(d.e + lat * w, y, d.port_height(r)), out)
+    // Room for an injector and its rail under the port.
+    let height = if lying(g, d) == Some(exhaust) { d.port_height(r).max(d.deck + 0.37 * d.b + r) } else { d.port_height(r) };
+    (Vec3::new(d.e + side * x, y, d.deck + d.roof_at(g.roof, x, y)), Vec3::new(side * ax.x, ax.y, ax.z), Vec3::new(d.e + lat * w, y, height), out)
 }
 
 /// Raises the head until the valve springs stand on the roof of the ports.
@@ -262,8 +381,8 @@ fn port_cavity(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, port: &P
     // A plug well may stand in the way: the branches then pass on either side of it, and the runner
     // starts behind.
     let wall = WELL + 0.0025;
-    let wells: Vec<_> = g.plugs.iter().map(|q| plug_frame(g, d, plan, side, port.axial, q)).collect();
-    let off = |q: Vec3| wells.iter().map(|(t, u)| ((q - *t).reject_from(*u)).length()).fold(f32::MAX, f32::min);
+    let wells = wells(g, d, plan, side, port.axial);
+    let off = |q: Vec3| wells.iter().map(|(t, u, _)| ((q - *t).reject_from(*u)).length()).fold(f32::MAX, f32::min);
     let blocked = p.iter().any(|&q| off(q) < r + wall);
     let first = p.iter().rposition(|&q| !clear(q) || off(q) < r + wall).map_or(0, |i| i + 1).min(p.len().saturating_sub(2));
     let twin = valves.len() > 1 && blocked;
@@ -273,7 +392,7 @@ fn port_cavity(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, port: &P
         let (a, c) = (s + u * 0.30 * dh, s + u * 0.62 * dh);
         let rt = THROAT * dh;
         parts.push(Prim::Round { a, b: c, ra: rt, rb: rt });
-        if let Some((t, w)) = wells.first().filter(|_| twin) {
+        if let Some((t, w, _)) = wells.first().filter(|_| twin) {
             // Beside the well, at the height of the flange.
             let z = (p[p.len() - 1].z - t.z) / w.z.max(0.3);
             let at = *t + *w * z;
@@ -702,19 +821,36 @@ fn head(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, ports: &[Port])
             s.last.push(Prim::Cone { a: seat, b: seat + u * len, ra: rs, rb: rs });
             s.last.push(Prim::Cone { a: seat + u * foot, b: seat + u * (len + 0.4 * b), ra: 0.45 * dh, rb: 0.45 * dh });
         }
-        for p in &g.plugs {
-            let (tip, u) = plug_frame(g, d, plan, side, a, p);
+        for (tip, u, thread) in wells(g, d, plan, side, a) {
             if !plan.cams.is_empty() {
                 // Wall of the well where it passes beside a port.
                 let floor = tube_foot(g, d, plan, tip, u) + 0.001;
-                s.then.push(Prim::Cone { a: tip + u * 0.012, b: tip + u * 0.017, ra: plug_thread(g) + 0.0025, rb: plug_thread(g) + 0.0025 });
+                s.then.push(Prim::Cone { a: tip + u * 0.012, b: tip + u * 0.017, ra: thread + 0.0025, rb: thread + 0.0025 });
                 s.then.push(Prim::Cone { a: tip + u * 0.017, b: tip + u * floor, ra: WELL + 0.0028, rb: WELL + 0.0028 });
             }
-            s.last.push(Prim::Cone { a: tip - u * 0.003, b: tip + u * 0.02, ra: plug_thread(g) + FIT, rb: plug_thread(g) + FIT });
+            s.last.push(Prim::Cone { a: tip - u * 0.003, b: tip + u * 0.02, ra: thread + FIT, rb: thread + FIT });
             s.last.push(Prim::Cone { a: tip + u * 0.019, b: tip + u * 0.5, ra: WELL, rb: WELL });
             if !plan.cams.is_empty() {
                 // Seat of the plug tube.
                 s.last.push(Prim::Cone { a: tip + u * (tube_foot(g, d, plan, tip, u) - FIT), b: tip + u * 0.5, ra: TUBE[1] + FIT, rb: TUBE[1] + FIT });
+            }
+        }
+    }
+    // Injectors that lie under the ports, or spray into them.
+    let boss = INJECTOR[1] + 0.0035;
+    for &a in &ax {
+        if let Some(i) = chamber_injector(g, d, plan, side, a).filter(|i| !i.well) {
+            s.last.push(Prim::Cone { a: i.tip - i.axis * 0.012, b: i.tip + i.axis * 0.3, ra: INJECTOR[0] + FIT, rb: INJECTOR[0] + FIT });
+            s.last.push(Prim::Cone { a: i.tip + i.axis * (i.nose - 0.002), b: i.tip + i.axis * 0.3, ra: INJECTOR[1] + FIT, rb: INJECTOR[1] + FIT });
+        }
+    }
+    if let Some(InjectorPlace::Port(at)) = g.injector.map(|i| i.place) {
+        for port in ports.iter().filter(|p| p.bank == k && !p.exhaust) {
+            let path: Vec<Vec3> = port.path.iter().map(|&q| world.transform_point3(q)).collect();
+            if let Some(i) = port_injector(&path, port.r, at as f32, Vec3::Z) {
+                s.then.push(Prim::Cone { a: i.tip + i.axis * 0.004, b: i.tip + i.axis * 0.024, ra: boss, rb: boss });
+                s.last.push(Prim::Cone { a: i.tip - i.axis * 0.006, b: i.tip + i.axis * 0.3, ra: INJECTOR[0] + FIT, rb: INJECTOR[0] + FIT });
+                s.last.push(Prim::Cone { a: i.tip + i.axis * (i.nose - 0.001), b: i.tip + i.axis * 0.3, ra: INJECTOR[1] + FIT, rb: INJECTOR[1] + FIT });
             }
         }
     }
@@ -792,8 +928,7 @@ fn cover(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize) -> Solid {
     s.cut.push(slab(id, Vec3::new(d.e - plan.half_w - 0.2 * b, y0 - 0.2 * b, z0 - 0.4 * b), Vec3::new(d.e + plan.half_w + 0.2 * b, y1 + 0.2 * b, z0), 0.0));
     // Holes of the plug tubes (see [`trim`]), between the lobes.
     for &a in &ax {
-        for p in &g.plugs {
-            let (tip, u) = plug_frame(g, d, plan, side, a, p);
+        for (tip, u, _) in wells(g, d, plan, side, a) {
             let at = |z: f32| tip + u * ((z - tip.z) / u.z.max(0.3));
             s.last.push(Prim::Cone { a: at(z0 - 0.05), b: at(plan.top + 0.05), ra: TUBE[1] + FIT, rb: TUBE[1] + FIT });
         }
@@ -820,8 +955,7 @@ fn trim(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize) -> Mesh {
     // Tubes of the plug wells, from the floor of the cam box to just above the cover.
     let shell = Solid { last: Vec::new(), ..cover(g, d, plan, k) };
     for &a in &ax {
-        for p in &g.plugs {
-            let (tip, u) = plug_frame(g, d, plan, side, a, p);
+        for (tip, u, _) in wells(g, d, plan, side, a) {
             let foot = tube_foot(g, d, plan, tip, u);
             let across = u.any_orthonormal_vector() * TUBE[1];
             let out = (0..400).rev().map(|i| i as f32 * 0.0005).find(|&t| [across, -across].iter().any(|&w| shell.distance(tip + u * t + w) < 0.0)).unwrap_or(foot + 0.02);

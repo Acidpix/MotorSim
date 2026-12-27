@@ -282,6 +282,22 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
         }
     }
 
+    // Direct injector, with its spray while it is open.
+    if let Some(sim_core::engine::snapshot::InjectorPlace::Chamber(at)) = geom.injector.map(|i| i.place) {
+        let x = finite(at[0], 0.0).clamp(-b / 2.0, b / 2.0);
+        let y = roof_y(x);
+        // Lying under a port near the edge of the bore, upright elsewhere.
+        let lean = if x.abs() > 0.3 * b { (x.signum() * 0.27 * b, 0.08 * b) } else { (0.0, 0.3 * b) };
+        painter.line_segment([p(x + 0.1 * lean.0, y + 0.1 * lean.1), p(x + lean.0, y + lean.1)], Stroke::new(px(0.05 * b).max(3.0), Color32::from_rgb(150, 154, 165)));
+        painter.line_segment([p(x, y), p(x + 0.1 * lean.0, y + 0.1 * lean.1)], Stroke::new(px(0.02 * b).max(1.5), Color32::from_rgb(200, 204, 215)));
+        if snap.injecting(snap.focus) {
+            for k in -2..=2 {
+                let a = k as f64 * if geom.diesel { 0.6 } else { 0.2 } + if x.abs() > 0.3 * b { -x.signum() * 0.9 } else { 0.0 };
+                painter.line_segment([p(x, y), p(x + 0.2 * b * a.sin(), y - 0.2 * b * a.cos())], Stroke::new(1.5_f32, Color32::from_rgb(255, 190, 60)));
+            }
+        }
+    }
+
     let txt = tf!("{:+.0}° ATDC · {} · p = {:.2} bar", finite(snap.angle_atdc_deg, 0.0), stroke_name_in(snap.angle_atdc_deg, geom.cycle_angle.to_degrees()), finite(snap.p, 0.0) / 1e5);
     painter.text(rect.left_top() + Vec2::new(6.0, 4.0), Align2::LEFT_TOP, txt, FontId::proportional(13.0), Color32::from_rgb(230, 230, 230));
 }

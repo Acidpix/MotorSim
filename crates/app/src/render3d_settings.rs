@@ -489,7 +489,7 @@ impl App {
                     ui.add(egui::Slider::new(v, 0.5..=40.0).logarithmic(true).suffix(t!(" turns")));
                 });
                 setting(ui, ic::WAVES, t!("Turbulence"), &mut q.turbulence, &d.turbulence, |ui, v| {
-                    ui.add(egui::Slider::new(v, 0.0..=4.0)).on_hover_text(t!("Mixing and tumble in the cylinder (illustrative)"));
+                    ui.add(egui::Slider::new(v, 0.0..=4.0)).on_hover_text(t!("Mixing by the eddies in the cylinder (1: the simulated turbulence) and in the ducts (illustrative). Swirl and tumble are always the simulated ones."));
                 });
                 setting(ui, ic::WIND, t!("Trails"), &mut q.trail, &d.trail, |ui, v| {
                     ui.add(egui::Slider::new(v, 0.0..=4.0)).on_hover_text(t!("Length, as a share of the way covered between two images. In real time the gas is too fast to follow: use slow motion."));
@@ -497,6 +497,7 @@ impl App {
                 row_with(ui, Some(ic::EYE), t!("Where"), |ui| {
                     ui.checkbox(&mut q.cylinders, t!("cylinders"));
                     ui.checkbox(&mut q.ducts, t!("ducts"));
+                    ui.checkbox(&mut q.spray, t!("injected fuel")).on_hover_text(t!("Droplets from the injectors, at the simulated pressure and time. Their size and the shape of the jets are illustrative."));
                 });
             }
         });
