@@ -82,6 +82,7 @@ impl GasFrame {
     /// Adds a cylinder. `frame`: its frame (lateral, −crank axis, bore axis; origin on the
     /// crankshaft), `side`: sign of its head layout, `crown`: crown height in that frame,
     /// `hidden`: the piston is not drawn, on the removed side of a section.
+    #[expect(clippy::too_many_arguments, reason = "the pose of one cylinder")]
     pub(crate) fn push(&mut self, g: &EngineGeometry, d: &Dims, s: &CylinderSample, frame: Mat4, side: f32, crown: f32, hidden: bool) {
         let k = self.c[1] as usize;
         if k >= MAX_CYLINDERS {
