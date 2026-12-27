@@ -20,6 +20,7 @@ struct Particle {
     color: vec4<f32>,
     // cylinder: speed of the jet that carries it (local, m/s), or its way round a valve: fraction of the way in,
     // azimuth, place across the gap; w: 0 in the charge, k + 1 passing valve k, -1 out of the engine, unseen
+    // duct: w -1 out of the pipes, unseen
     // Fuel droplets, in a duct or a cylinder: direction of their hole (local) or scatter in the section, and age (s);
     // a droplet passing valve k has -k - 1 there, and its way round it as above. In a cylinder their `q` is in metres.
     aux: vec4<f32>,
@@ -30,6 +31,8 @@ struct Pipe {
     info: vec4<f32>,
     // length, first data colour, valve end (1 right, -1 left, 0 none), 2 × cylinder + exhaust side
     size: vec4<f32>,
+    // what the left and the right ends lead to: pipe (negative: none) and its end (0 left, 1 right)
+    next: vec4<f32>,
 };
 
 struct Node {
@@ -46,7 +49,7 @@ struct Flow {
     b: vec4<f32>,
     // number of valves, combustion shown, displacement (m³), emissivity of the hot particles
     c: vec4<f32>,
-    // trail (simulated s), longest trail (m), ambient luminance, real look (0: data colours)
+    // trail (simulated s), longest trail (m), ambient luminance, look (0: data colours, 1: real, 2: real with lit beads)
     d: vec4<f32>,
     // per cylinder: speed into it through the intake and the exhaust valves (negative: out), crank speed, crown speed
     cyl: array<vec4<f32>, 32>,
@@ -62,7 +65,7 @@ struct Flow {
     lift: array<vec4<f32>, 96>,
     // all the particles, droplets last; holes of the nozzle, half angle of the ring they make (rad)
     e: vec4<f32>,
-    // nozzle in a cylinder (local): tip and kind (0 none, 1 in the chamber, 2 in the port), direction of the spray
+    // nozzle in a cylinder (local): tip and kind (0 none, 1 in the chamber, 2 in the port, 3 jet of a carburettor, in the first port; its flow is that of the first opening), direction of the spray; volume of the ducts (m³)
     nozzle: array<vec4<f32>, 2>,
     // nozzle in the port of each cylinder: pipe, fraction of its length, place in the section
     port: array<vec4<f32>, 32>,

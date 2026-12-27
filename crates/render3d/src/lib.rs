@@ -6,9 +6,11 @@
 //! cd/m²): hot walls emit the black-body radiance of their simulated temperature, environments
 //! are given in cd/m², and the camera exposure (EV100) maps luminance to the display.
 
+pub mod beads;
 pub mod blackbody;
 pub mod bvh;
 pub mod camera;
+pub mod carburettor;
 pub mod cinema;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod dlss;

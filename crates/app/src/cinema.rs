@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
+use render3d::beads::{Beads, by_the_section};
 use render3d::cinema::Shot;
 use render3d::env::EnvMap;
 use render3d::gpu::{EnvTexture, Gpu};
@@ -168,6 +169,7 @@ fn run(inp: Inputs, progress: &Mutex<Progress>, cancel: &AtomicBool) -> Result<S
     let traced = job.spp > 0;
     let mut tracer = None;
     let mut raster = None;
+    let mut beads = traced.then(|| Beads::new(&gpu, &scene.flow_paths()));
     if traced {
         let mut t = PathTracer::new(&gpu);
         t.set_meshes(&gpu, &scene.meshes);
@@ -219,6 +221,18 @@ fn run(inp: Inputs, progress: &Mutex<Progress>, cancel: &AtomicBool) -> Result<S
                 c.apply(&mut opts.cut);
             }
             frames.push(scene.frame(&st.model.engine.snapshot(), &opts, &palette));
+        }
+        if let (Some(b), Some(last)) = (&mut beads, frames.last()) {
+            // The beads draw their way during the shutter interval; they stand the same in every pose of it.
+            let mut shown = last.clone();
+            let n = shown.instances.len();
+            b.advance(&gpu, &shown);
+            b.read(&gpu, &shown);
+            let cut = shown.particles.cut;
+            b.add_to(&mut shown, scene.bead(), Some((exposure as f64 * speed) as f32), by_the_section(cut));
+            for f in &mut frames {
+                f.instances.extend_from_slice(&shown.instances[n..]);
+            }
         }
         set_stage(progress, f, t!("rendering"));
         let out = if let Some(t) = &mut tracer {
@@ -340,5 +354,42 @@ mod tests {
         let n = wav.len() as i64;
         assert!((n - 4800).abs() < 600, "{n}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The ready-made film look, path-traced: blue beads of fresh gas on a black background.
+    #[test]
+    fn traced_film_shows_the_beads() {
+        let Ok(gpu) = Gpu::headless() else {
+            eprintln!("no GPU adapter, test skipped");
+            return;
+        };
+        let cfg = host::load_config(concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/single_cylinder_4t_si_carb.toml")).unwrap();
+        let mut model = host::build_model(&cfg).unwrap();
+        let mut frame = AcousticFrame::default();
+        while model.engine.time() < 0.05 {
+            model.step(&mut frame);
+        }
+        let keep = std::env::var("FILM_LOOK").ok();
+        let dir = keep.clone().map_or_else(|| std::env::temp_dir().join(format!("pistonforge_look_test_{}", std::process::id())), PathBuf::from);
+        let mut prefs = View3dPrefs::default();
+        prefs.film_look();
+        let env = prefs.environment().0;
+        let at = render3d::glam::Vec3::new(0.0, -0.08, 0.22);
+        let cam = Camera { position: at + render3d::glam::Vec3::new(1.0, 0.0, 0.1), target: at, focal_mm: 60.0, ..Camera::default() };
+        let (width, height, spp) = if keep.is_some() { (1280, 720, 64) } else { (320, 180, 4) };
+        let shot = Shot {
+            keys: vec![Key { t: 0.0, camera: cam, throttle: 0.7, cut: None }, Key { t: 0.2, camera: cam, throttle: 0.7, cut: None }],
+            job: RenderJob { width, height, fps: 30, spp, speed: 0.01, motion_samples: 2, folder: dir.to_string_lossy().into_owned(), ..RenderJob::default() },
+        };
+        let inputs = Inputs { shot, prefs, color_by: ColorBy::Temperature, wall_colors: false, cfg, listener: Listener::Rider, model, gpu, env };
+        let r = run(inputs, &Mutex::new(Progress::default()), &AtomicBool::new(false));
+        assert!(r.is_ok(), "{r:?}");
+        let last = image::open(dir.join("frame_00005.png")).unwrap().to_rgb8();
+        let share = |f: &dyn Fn([u8; 3]) -> bool| last.pixels().filter(|p| f(p.0)).count() as f32 / last.pixels().len() as f32;
+        let (blue, black) = (share(&|p| p[2] > 120 && p[2] as i32 > p[0] as i32 + 60), share(&|p| p.iter().all(|&c| c < 12)));
+        assert!(blue > 0.02 && black > 0.1, "blue {blue}, black {black}");
+        if keep.is_none() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

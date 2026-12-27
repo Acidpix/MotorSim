@@ -511,7 +511,7 @@ fn bearings(s: &mut Solid, g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usi
     let floor = cam_floor(g, d, plan) - 0.004;
     for c in &plan.cams {
         let x = d.e + side * (c.x - d.e);
-        let rs = 0.72 * c.base;
+        let rs = JOURNAL * c.base;
         let (w, h) = (rs + 0.06 * b, 0.040 * b);
         for &y in &ys {
             s.then.push(slab(id, Vec3::new(x - w, -y - h, floor), Vec3::new(x + w, -y + h, c.z), 0.012 * b));
@@ -1368,14 +1368,89 @@ pub fn wheels(d: &Dims) -> (Mesh, Mesh) {
 ///
 /// `rest`: place of the centre of the roller seen from the camshaft, valve closed: along
 /// the valve axis, and across it (the valves of a side need not be in line).
-pub fn lobe(rest: Vec2, roller: f32, curve: &[f64], w: f32) -> Mesh {
+///
+/// Returns the ground track with its rounded edges, then the flanks: a machined land, a shallow recess and the boss
+/// that joins the shaft **[S]**.
+pub fn lobe(rest: Vec2, roller: f32, curve: &[f64], w: f32, base: f32) -> (Mesh, Mesh) {
     let n = curve.len().max(3);
     let lift = |i: usize| curve.get(i % n).copied().unwrap_or(0.0).max(0.0) as f32;
     // The centre of the roller follows the lift; the cam is that curve moved inwards by the radius
     // of the roller, so it touches it on its flanks too.
     let centre = |i: usize| { let u = Vec2::from_angle(TAU * i as f32 / n as f32); u * (rest.x + lift(i)) + u.perp() * rest.y };
     let outline: Vec<Vec2> = (0..n).map(|i| centre(i) + (centre(i + 1) - centre(i + n - 1)).perp().normalize_or_zero() * roller).collect();
-    bevelled(&outline, -0.5 * w, 0.5 * w, 0.06 * w)
+    let outline = outline.as_slice();
+    let normal = move |i: usize| (outline[(i + 1) % n] - outline[(i + n - 1) % n]).perp().normalize_or_zero() * -1.0;
+    let (mut track, mut flanks) = (Mesh::default(), Mesh::default());
+    // Rings of points (place, normal), joined two by two.
+    type Ring<'a> = &'a dyn Fn(usize) -> (Vec3, Vec3);
+    let join = |m: &mut Mesh, a: Ring, b: Ring, up: bool| {
+        let first = m.positions.len() as u32;
+        for i in 0..n {
+            for (p, q) in [a(i), b(i)] {
+                m.vertex(p, q);
+            }
+        }
+        for i in 0..n as u32 {
+            let j = (i + 1) % n as u32;
+            let (p, q, r, s) = (first + 2 * i, first + 2 * j, first + 2 * j + 1, first + 2 * i + 1);
+            if up { m.quad(p, q, r, s) } else { m.quad(s, r, q, p) }
+        }
+    };
+    let c = 0.09 * w;
+    let h = 0.5 * w;
+    let edge = move |t: f32| (c * (1.0 - (t * 0.5 * PI).cos()), h - c + c * (t * 0.5 * PI).sin());
+    join(&mut track, &|i| (outline[i].extend(c - h), normal(i).extend(0.0)), &|i| (outline[i].extend(h - c), normal(i).extend(0.0)), true);
+    let (land, deep, hub) = (c + 0.10 * base, 0.045 * w, JOURNAL * base);
+    for s in [-1.0f32, 1.0] {
+        let up = s > 0.0;
+        for k in 0..4 {
+            let ring = |t: f32| move |i: usize| {
+                let ((inset, z), a) = (edge(t), t * 0.5 * PI);
+                ((outline[i] - normal(i) * inset).extend(s * z), (normal(i) * a.cos()).extend(s * a.sin()))
+            };
+            join(&mut track, &ring(k as f32 / 4.0), &ring((k + 1) as f32 / 4.0), up);
+        }
+        let face = |inset: f32, z: f32, slope: f32| move |i: usize| ((outline[i] - normal(i) * inset).extend(s * z), (normal(i) * -slope).extend(s).normalize());
+        // The boss is round: its points stand at the angles of those of the outline.
+        let round = |r: f32, z: f32, nr: f32, nz: f32| move |i: usize| { let u = outline[i].normalize_or(Vec2::X); ((u * r).extend(s * z), (u * nr).extend(s * nz).normalize()) };
+        join(&mut flanks, &face(c, h, 0.0), &face(land, h, 0.0), up);
+        join(&mut flanks, &face(land, h, 1.0), &face(land + deep, h - deep, 1.0), up);
+        join(&mut flanks, &face(land + deep, h - deep, 0.0), &round(hub + 0.6 * deep, h - deep, 0.0, 1.0), up);
+        join(&mut flanks, &round(hub + 0.6 * deep, h - deep, 0.3, 1.0), &round(hub, h - 0.4 * deep, 1.0, 0.3), up);
+        let top = h + 0.07 * w;
+        join(&mut flanks, &round(hub, h - 0.4 * deep, 1.0, 0.0), &round(hub, top - 0.0006, 1.0, 0.0), up);
+        join(&mut flanks, &round(hub, top - 0.0006, 1.0, 1.0), &round(hub - 0.0006, top, 1.0, 1.0), up);
+        join(&mut flanks, &round(hub - 0.0006, top, 0.0, 1.0), &round(0.5 * CORE * base, top, 0.0, 1.0), up);
+    }
+    // Closed inside the shaft.
+    (track, flanks)
+}
+
+/// Radius of the bearings of a camshaft over that of its base circle, and of the shaft between them **[S]**.
+pub const JOURNAL: f32 = 0.72;
+/// See [`JOURNAL`].
+const CORE: f32 = 0.60;
+
+/// A camshaft without its lobes (axis z, from 0 to `len`): the ground journals at `bearings`, `half` long on either
+/// side, and the hollow cast shaft that carries them.
+pub fn cam_shaft(base: f32, len: f32, bearings: &[f32], half: f32) -> (Mesh, Mesh) {
+    let (rj, rc, ri, f) = (JOURNAL * base, CORE * base, 0.26 * base, 0.10 * base);
+    let mut at: Vec<f32> = bearings.to_vec();
+    at.sort_by(f32::total_cmp);
+    let mut journals = Mesh::default();
+    let mut core = vec![(ri, 0.0), (rc - 0.0010, 0.0), (rc, 0.0010)];
+    for z in at {
+        let (a, b) = ((z - half).max(0.004), (z + half).min(len - 0.004));
+        journals.append(&Mesh::lathe(&[(rc - 0.002, a), (rj - 0.0008, a), (rj, a + 0.0008), (rj, b - 0.0008), (rj - 0.0008, b), (rc - 0.002, b), (rc - 0.002, a)], 72));
+        // Fillets up to the shoulders.
+        core.extend([(rc, a - f), (rc + 0.25 * (rj - rc), a - 0.4 * f), (rj - 0.0012, a - 0.0001), (rc - 0.001, a - 0.0001), (rc - 0.001, b + 0.0001), (rj - 0.0012, b + 0.0001), (rc + 0.25 * (rj - rc), b + 0.4 * f), (rc, b + f)]);
+    }
+    core.extend([(rc, len - 0.0010), (rc - 0.0010, len), (ri, len), (ri, 0.0)]);
+    // Close bearings leave no room for both fillets.
+    for k in 1..core.len() - 3 {
+        core[k].1 = core[k].1.max(core[k - 1].1).clamp(0.0, len);
+    }
+    (journals, Mesh::lathe(&core, 72))
 }
 
 /// Valve spring: a coil of round wire with closed ends ground flat **[S]** (proportions; the simulation

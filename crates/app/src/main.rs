@@ -664,8 +664,8 @@ impl App {
     /// Development screenshots for interface checks: `PISTONFORGE_SHOT=<file.png>` saves the window
     /// after `PISTONFORGE_SHOT_FRAMES` frames (default 150) and quits. `PISTONFORGE_SHOT_WS` selects the
     /// workspace by its label, `PISTONFORGE_SHOT_GROUP` the settings category, `PISTONFORGE_SHOT_TAB=n` the
-    /// tab shown by the cards (0 first), `PISTONFORGE_SHOT_VIEW=3d`
-    /// the 3D engine view, `PISTONFORGE_SHOT_SET=id=value;…` parameters (SI) applied with a rebuild,
+    /// tab shown by the cards (0 first), `PISTONFORGE_SHOT_VIEW=<3d|cross|head|wheel|ducts|all>`
+    /// the engine view, `PISTONFORGE_SHOT_SET=id=value;…` parameters (SI) applied with a rebuild,
     /// `PISTONFORGE_SHOT_LIB=n` the display of the library (0 to 3), `PISTONFORGE_SHOT_HOVER=v2_4t_si.toml`
     /// the engine under the pointer there, `PISTONFORGE_SHOT_SIZE=1000x700` the window size.
     /// `PISTONFORGE_SHOT_SPLASH` keeps the start-up screen, left out of the screenshots otherwise.
@@ -697,8 +697,11 @@ impl App {
             if let Some((w, h)) = std::env::var("PISTONFORGE_SHOT_SIZE").ok().and_then(|v| v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
             }
-            if std::env::var("PISTONFORGE_SHOT_VIEW").is_ok_and(|v| v == "3d") {
-                self.view_kind = ViewKind::Scene3d;
+            if let Ok(v) = std::env::var("PISTONFORGE_SHOT_VIEW") {
+                let views = [("3d", ViewKind::Scene3d), ("cross", ViewKind::Cross), ("head", ViewKind::Head), ("wheel", ViewKind::Wheel), ("ducts", ViewKind::Ducts), ("all", ViewKind::All)];
+                if let Some(&(_, kind)) = views.iter().find(|x| x.0 == v) {
+                    self.view_kind = kind;
+                }
             }
             if std::env::var_os("PISTONFORGE_SHOT_SILENCERS").is_some() {
                 self.duct_tab = settings::DuctTab::Silencers;

@@ -1,16 +1,16 @@
 //! Films of the simulated flow for the web site, path-traced: every particle is a lit bead that the rays meet.
 //!
-//! `cargo run --release -p render3d --example flow -- <particles|valves> <out folder> [samples] [first] [last]`
+//! `cargo run --release -p render3d --example flow -- <particles|valves|direct|carburettor> <out folder> [samples] [first] [last]`
 //!
 //! `particles`: a single-cylinder engine and its ducts, the gas followed from the intake to the exhaust.
 //! `valves`: the same engine with an injector in its port, cut through the axis of an intake valve. The injection
-//! ends shortly before the valve opens. One cycle each; the images past the cycle are there to blend the loop.
+//! ends shortly before the valve opens. `direct`, `carburettor`: the same section with the other two ways to bring the fuel. One cycle each; the images past the cycle are there to blend the loop.
 
-use glam::{Mat4, Quat, Vec3};
+use glam::Vec3;
+use render3d::beads::Beads;
 use render3d::camera::Camera;
 use render3d::env::{EnvMap, EnvPreset, ev100_for_illuminance};
-use render3d::particles::Particles;
-use render3d::scene::{Instance, Material, SectionCut, flags};
+use render3d::scene::{SectionCut, flags};
 use render3d::{Background, EngineScene, Gpu, Look, Palette, ParticleOptions, PathTracer, RenderSettings, SceneOptions, Section, TraceSettings, Visible};
 use sim_core::engine::{Engine, EngineConfig};
 
@@ -32,29 +32,27 @@ injector_distance = "60 mm"
 start_of_injection = "108 deg"
 "#;
 
-/// Colours are given to the beads below; the data look makes every particle present and carries the fuel fraction.
-struct FuelShare;
-impl Palette for FuelShare {
-    fn gas(&self, _: f64, _: f64, _: f64, y_fuel: f64) -> [f32; 3] {
-        [y_fuel as f32, 1.0, 1.0]
+const FUEL: [f32; 3] = [1.0, 0.72, 0.04];
+
+/// Nothing is shown in data colours.
+struct NoData;
+impl Palette for NoData {
+    fn gas(&self, _: f64, _: f64, _: f64, _: f64) -> [f32; 3] {
+        [1.0; 3]
     }
     fn wall(&self, _: f64) -> [f32; 3] {
         [0.0; 3]
     }
 }
 
-/// Fresh gas blue, then violet and red as it heats.
-fn heat(t: f32) -> [f32; 3] {
-    let x = ((t - 330.0) / 520.0).clamp(0.0, 1.0);
-    let (cold, mid, hot) = ([0.02, 0.20, 1.0], [0.45, 0.06, 0.55], [1.0, 0.12, 0.02]);
-    let mix = |a: [f32; 3], b: [f32; 3], f: f32| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * f);
-    if x < 0.5 { mix(cold, mid, 2.0 * x) } else { mix(mid, hot, 2.0 * x - 1.0) }
+fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
-const FUEL: [f32; 3] = [1.0, 0.72, 0.04];
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [shot, folder] = [0, 1].map(|i| args.get(i).expect("usage: flow <particles|valves> <out folder> [samples] [first] [last]").clone());
+    let [shot, folder] = [0, 1].map(|i| args.get(i).expect("usage: flow <particles|valves|direct|carburettor> <out folder> [samples] [first] [last]").clone());
     let number = |i: usize, or: usize| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(or);
     let (spp, first, last) = (number(2, 128) as u32, number(3, 0), number(4, CYCLE + BLEND));
     let (direct, carb) = (shot == "direct", shot == "carburettor");
@@ -69,7 +67,11 @@ fn main() {
         // The carburettor closer to the head, for both to be in the picture.
         let long = "name = \"runner\"\nlength = \"180 mm\"";
         assert!(text.contains(long));
-        text = text.replace(long, "name = \"runner\"\nlength = \"120 mm\"");
+        text = text.replace(long, "name = \"runner\"\nlength = \"60 mm\"");
+        // A slide carburettor has no butterfly: nothing stands in the way of the air when the slide is raised.
+        let a = text.find("[[link]]\ntype = \"throttle\"").expect("throttle");
+        let b = a + 8 + text[a + 8..].find("[[").expect("next link");
+        text.replace_range(a..b, "[[link]]\ntype = \"junction\"\nports = [\"carb_outlet:right\", \"runner:left\"]\n\n");
     }
     let mut config = EngineConfig::from_toml(&text).expect("preset");
     if direct {
@@ -83,9 +85,7 @@ fn main() {
     run_to(&mut engine, start - 1440.0);
 
     let geometry = engine.geometry();
-    let mut scene = EngineScene::with_detail(&geometry, render3d::parts::Detail(2.0));
-    scene.meshes.push(render3d::mesh::Mesh::sphere(12, 6));
-    let bead = (scene.meshes.len() - 1) as u32;
+    let scene = EngineScene::with_detail(&geometry, render3d::parts::Detail(2.0));
     let gpu = Gpu::headless().expect("gpu");
     // A warm and a cold panel on either side, turned so that the section stays in the dark blue.
     let preset = EnvPreset::BlackTwoTone;
@@ -100,13 +100,16 @@ fn main() {
     let site = scene.injector_site(0).map(|s| s.tip);
     let (lo, hi) = scene.core_bounds();
     let (section, offset, centre, distance, count, radius) = if valves {
-        let at = axial + if direct { 0.0 } else if carb { 0.006 } else { -valve.y as f32 };
-        let centre = if carb { Vec3::new(at, -0.100, 0.270) } else if direct { Vec3::new(at, -0.008, 0.215) } else { Vec3::new(at, -0.0245, 0.2309) };
-        (Section::Transverse, at - axial, centre, if carb { 0.62 } else { 0.34 }, if carb { 220_000 } else { 70_000 }, if carb { 0.55 } else { 0.42f32 })
+        let at = axial + if direct { 0.0 } else { 0.0008 };
+        // Through the injector or the nozzle; the intake valve stays whole in front of the section.
+        assert!(direct || -valve.y as f32 - 0.5 * valve.head_diameter as f32 <= at - axial);
+        let centre = if carb { Vec3::new(at, -0.116, 0.252) } else if direct { Vec3::new(at, -0.008, 0.215) } else { Vec3::new(at, -0.045, 0.245) };
+        (Section::Transverse, at - axial, centre, if carb { 0.64 } else if direct { 0.34 } else { 0.42 }, if carb { 80_000 } else { 70_000 }, if carb { 0.6 } else { 0.42f32 })
     } else {
         (Section::Transverse, 0.0, (lo + hi) * 0.5 + Vec3::new(0.0, 0.05, 0.08), 0.95, 60_000, 0.8)
     };
-    let options = ParticleOptions { count, ..ParticleOptions::default() };
+    // They live as long as the film: a bead only comes and goes with the gas.
+    let options = ParticleOptions { count, life: 1e4, size_mm: radius, ..ParticleOptions::default() };
     let cut = SectionCut { offset, hatch: false, clear_ducts: !valves, ..Default::default() };
     let camera_at = |image: usize| {
         // A slow sway that closes on itself with the cycle.
@@ -117,70 +120,43 @@ fn main() {
     };
 
     println!("injector {site:?}, block {lo} {hi}, valves {:?}", geometry.valves);
-    let mut particles = Particles::new(&gpu, wgpu::TextureFormat::Rgba16Float, None, 1);
-    particles.set_paths(&gpu, &scene.flow_paths());
     let mut tracer = PathTracer::with_backend(&gpu, true);
     tracer.set_environment(&gpu, &map);
     tracer.set_meshes(&gpu, &scene.meshes);
-    let dt = STEP / (RPM * 6.0);
     let preroll = (1440.0 / STEP) as usize;
+    let mut beads = Beads::new(&gpu, &scene.flow_paths());
     let clock = std::time::Instant::now();
     for k in 0..preroll + last {
         run_to(&mut engine, start - 1440.0 + STEP * k as f64);
         let snap = engine.snapshot();
         let image = k as i64 - preroll as i64;
         let camera = camera_at(image.max(0) as usize);
-        let visible = Visible { ducts: true, ..Default::default() };
-        let opt = SceneOptions { section, cut, visible, camera: camera.position, look: Look::Data, particles: options, ..SceneOptions::default() };
-        let flow = scene.frame(&snap, &opt, &FuelShare);
-        let mut enc = gpu.device.create_command_encoder(&Default::default());
-        particles.advance(&gpu, &mut enc, &flow.flow, &flow.gas, &options);
-        gpu.queue.submit([enc.finish()]);
+        let visible = Visible::default();
+        let opt = SceneOptions { section, cut, visible, camera: camera.position, look: Look::Real, reference_luminance: 0.72 * white, particles: options, ..SceneOptions::default() };
+        let mut frame = scene.frame(&snap, &opt, &NoData);
+        beads.advance(&gpu, &frame);
         gpu.device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        let jumps = if image >= first as i64 - 8 { beads.read(&gpu, &frame) } else { 0 };
         if image < first as i64 {
             continue;
         }
-        let opt = SceneOptions { look: Look::Real, reference_luminance: 0.72 * white, ..opt };
-        let mut frame = scene.frame(&snap, &opt, &FuelShare);
         // Dark castings, for the flow to stand out.
         for i in &mut frame.instances {
             if i.material.flags & flags::CUT != 0 && i.material.ior == 0.0 {
                 i.material.base = i.material.base.map(|c| c * 0.3);
             }
         }
-        let plane = frame.plane;
-        for (i, p) in particles.read(&gpu).iter().enumerate() {
-            let (at, v) = (Vec3::new(p[1][0], p[1][1], p[1][2]), Vec3::new(p[2][0], p[2][1], p[2][2]));
-            let fuel = i >= count as usize;
-            if p[3][3] <= 0.0 || p[2][3] <= 0.0 || at.distance(centre) > 1.2 * distance {
-                continue;
-            }
-            // The simulation evaporates the fuel at once: droplets still drawn after the firing TDC are leftovers.
-            if fuel && p[0][3] < -0.5 && (snap.theta.to_degrees()).rem_euclid(720.0) < 335.0 {
-                continue;
-            }
-            // The carburettor needs many beads, the cylinder beside it would be full of them.
-            if carb && p[0][3] < -0.5 && i % 3 != 0 {
-                continue;
-            }
-            // Those of the removed half would hide the section.
-            if plane.is_some_and(|q| valves && q.truncate().dot(at) + q.w > if carb && at.y > lo.y { 0.013 } else { 0.002 }) {
-                continue;
-            }
-            // Drawn out along its way, as by a shutter.
-            let r = radius * 1e-3 * if fuel { 0.8 } else { 0.55 + 0.6 * ((i * 7919 % 1000) as f32 / 1000.0) };
-            let long = (0.35 * v.length() * dt as f32).min(6.0 * r);
-            let turn = Quat::from_rotation_arc(Vec3::Z, v.try_normalize().unwrap_or(Vec3::Z));
-            // Fuel of a carburettor travels as vapour with the air: as many beads as its share, 6 for 1 to be seen.
-            let fuel = fuel || carb && (i * 104_729 % 1000) as f32 / 1000.0 < (6.0 * p[3][0] / p[3][1].max(1e-9)).min(0.5);
-            let colour = if fuel { FUEL } else { heat(p[1][3]) };
-            let mut m = Material::dielectric(colour.map(|c| 0.8 * c), 0.25);
-            // The flow dims away from the section, for its depth to be read.
-            let deep = plane.filter(|_| valves).map_or(1.0, |q| ((q.truncate().dot(at) + q.w) / 0.016).min(0.0).exp());
-            let glow = deep * white * if fuel { 0.9 } else { 0.5 };
-            m.emission = colour.map(|c| c * glow);
-            frame.instances.push(Instance { mesh: bead, transform: Mat4::from_scale_rotation_translation(Vec3::new(r, r, r + long), turn, at), material: m, clip: None, cells: None, bore: [0.0; 2] });
+        for i in frame.instances.iter_mut().filter(|i| i.material.flags & flags::LIQUID != 0 && carb) {
+            // Fuel lit from inside, to have the colour of the beads.
+            i.material.emission = FUEL.map(|c| 0.35 * c * white);
         }
+        beads.add_to(&mut frame, scene.bead(), None, |at, ahead| {
+            // Those of the removed half would hide the section: they go as they leave it. Around a valve that stands
+            // whole in front of the section they are kept.
+            let reach = 0.002 + if direct { 0.0 } else { 0.014 * (1.0 - smooth(0.06, 0.10, at.y.abs())) };
+            let cut = if valves { 1.0 - smooth(reach - 0.002, reach + 0.002, ahead) } else { 1.0 };
+            if at.distance(centre) > 1.2 * distance { 0.0 } else { cut }
+        });
         tracer.set_frames(&gpu, &[frame]);
         let trace = TraceSettings { render: settings, max_bounces: 5 };
         for _ in 0..spp.div_ceil(8) {
@@ -188,6 +164,6 @@ fn main() {
             gpu.device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
         }
         tracer.output().expect("image").save_png(&gpu, std::path::Path::new(&format!("{folder}/{image:04}.png"))).expect("png");
-        println!("{image}: {:.0} deg, injecting {}, lift {:.2} mm, fuel {:.3} mg, {:.0} s", image as f64 * STEP, snap.injecting(0), snap.cylinders[0].valve_lifts[0] * 1e3, engine.fuel_delivered() * 1e6, clock.elapsed().as_secs_f32());
+        println!("{image}: {:.0} deg, injecting {}, lift {:.2} mm, fuel {:.3} mg, {jumps} beads moved elsewhere, {:.0} s", image as f64 * STEP, snap.injecting(0), snap.cylinders[0].valve_lifts[0] * 1e3, engine.fuel_delivered() * 1e6, clock.elapsed().as_secs_f32());
     }
 }

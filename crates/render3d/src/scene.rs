@@ -146,6 +146,8 @@ pub mod materials {
     /// Chrome-silicon spring wire, shot-peened and oiled: darker and more satin than machined steel
     /// **[S]**.
     pub const SPRING_WIRE: Material = Material::metal([0.33, 0.34, 0.37], 0.36).finished(finish::PEENED);
+    /// Cast shaft of the cams, phosphated: dark and satin **[S]**.
+    pub const CAM_CORE: Material = Material::metal([0.20, 0.20, 0.21], 0.42).finished(finish::IRON);
     /// Fluorocarbon rubber of the valve stem seals **[S]**.
     pub const SEAL: Material = Material::dielectric([0.030, 0.060, 0.045], 0.45).finished(finish::RUBBER);
     /// Engine oil in the sump.
@@ -565,13 +567,18 @@ struct Ids {
     gasket: Vec<MeshId>,
     /// Camshaft of one cylinder, in the order of `HeadPlan::cams`.
     cams: Vec<MeshId>,
+    /// Flanks of its lobes, in the same order.
+    cam_flanks: Vec<MeshId>,
+    /// Journals and cast shaft of every camshaft: those of the first bank, then those of the second.
+    cam_shafts: Vec<(MeshId, MeshId)>,
     rod_bolts: MeshId,
+    /// Sphere of the particles, in the traced views.
+    bead: MeshId,
     pulley: MeshId,
     valves: Vec<MeshId>,
     /// Seat insert and guide of each valve.
     seats: Vec<(MeshId, MeshId)>,
     /// Shaft between the lobes (unit cylinder).
-    cam_shaft: MeshId,
     /// First of the [`ep::OIL_POSES`] shapes of the oil in the sump (world frame).
     oil: Option<MeshId>,
     /// Compressor and turbine wheels of every placed turbocharger, with its element index.
@@ -611,6 +618,8 @@ pub struct EngineScene {
     stem: Vec<f32>,
     /// Closed spring height and largest lift of each valve, m.
     spring_len: Vec<(f32, f32)>,
+    /// Carburettor: its sizes, its place in the world and its parts.
+    carburettor: Option<(crate::carburettor::Venturi, Mat4, Vec<DrawnPart>)>,
     /// Place of the injector of each cylinder, world frame.
     injectors: Vec<Option<ep::InjectorSite>>,
     /// Heads as closed solids.
@@ -629,6 +638,14 @@ fn tappet(d: &Dims, roof: RoofGeom, v: &sim_core::engine::snapshot::ValveGeom, l
     let top = Vec2::new(d.e + x + ax.x * up, d.deck + d.roof_at(roof, x, y) + ax.z * up) - Vec2::new(cam.x, cam.z);
     let dir = -cam.axis;
     Vec2::new(top.dot(dir), top.dot(dir.perp()))
+}
+
+/// A part of the carburettor.
+type DrawnPart = (MeshId, Material, crate::carburettor::Motion);
+
+/// Axial places of the first and last cylinders of a bank (the first larger than the last: none).
+fn bank_span(g: &EngineGeometry, bank: usize) -> (f32, f32) {
+    g.cylinders.iter().filter(|c| c.bank == bank).fold((f32::MAX, f32::MIN), |(l, h), c| (l.min(c.axial as f32), h.max(c.axial as f32)))
 }
 
 /// Width of a cam lobe, m **[S]**.
@@ -809,6 +826,7 @@ impl EngineScene {
         let (rod, rod_bolts) = ep::rod(&d, pin_r, q);
         ids.rod = add(rod);
         ids.rod_bolts = add(rod_bolts);
+        ids.bead = add(Mesh::sphere(12, 6));
 
         // Crank throw (local: x along the crankshaft, crankpin at +z, distance r).
         let (r, tw, pl, rj, rc) = (d.r, d.tw, d.pl, d.rj, d.rc);
@@ -887,20 +905,37 @@ impl EngineScene {
         let (amin, amax) = if amin > amax { (0.0, 0.0) } else { (amin, amax) };
         let half = (0.5 * d.pitch.max(pl + 2.0 * tw + 0.1 * b)).max(0.64 * b);
         let crank_x = [amin - half, amax + half];
+        // The shafts, from one end of each bank to the other inside the cover.
+        for bank in 0..d.tilt.len() {
+            let span = bank_span(geometry, bank);
+            let reach = ep::end_bearing(&d) + 0.045 * b;
+            for c in plan.cams.iter().filter(|_| span.0 <= span.1) {
+                let mut ax: Vec<f32> = geometry.cylinders.iter().filter(|c| c.bank == bank).map(|c| c.axial as f32).collect();
+                ax.sort_by(f32::total_cmp);
+                let from = span.0 - reach;
+                let mut at = vec![span.0 - ep::end_bearing(&d) - from, span.1 + ep::end_bearing(&d) - from];
+                at.extend(ax.windows(2).map(|w| 0.5 * (w[0] + w[1]) - from));
+                let (journals, core) = ep::cam_shaft(c.base, span.1 - span.0 + 2.0 * reach, &at, 0.043 * b);
+                ids.cam_shafts.push((add(journals), add(core)));
+            }
+        }
         // One set of lobes per side and cylinder (axis z = −y of the bank frame), on a shaft drawn
         // apart.
-        ids.cam_shaft = add(Mesh::cylinder(32));
         // The heads of the right bank of a V are mirrored: a second set.
         for side in [1.0f32, -1.0].into_iter().take(d.tilt.len().min(2)) {
             for c in &plan.cams {
-                let mut m = Mesh::default();
+                let (mut m, mut flanks) = (Mesh::default(), Mesh::default());
                 for (v, &len) in geometry.valves.iter().zip(&stem).filter(|(v, _)| v.exhaust == c.exhaust) {
                     let w = lobe_width(v);
                     let mut rest = tappet(&d, geometry.roof, v, len, c);
                     rest.y *= side;
-                    m.append(&ep::lobe(rest, ep::roller(b), &geometry.lift_curves[usize::from(c.exhaust)], w).transformed(Mat4::from_translation(Vec3::Z * -(v.y as f32))));
+                    let at = Mat4::from_translation(Vec3::Z * -(v.y as f32));
+                    let (track, sides) = ep::lobe(rest, ep::roller(b), &geometry.lift_curves[usize::from(c.exhaust)], w, c.base);
+                    m.append(&track.transformed(at));
+                    flanks.append(&sides.transformed(at));
                 }
                 ids.cams.push(add(m));
+                ids.cam_flanks.push(add(flanks));
             }
         }
 
@@ -916,13 +951,14 @@ impl EngineScene {
             stem,
             spring_len,
             injectors: Vec::new(),
+            carburettor: None,
             #[cfg(test)]
             solid_heads: Vec::new(),
             boxes: Vec::new(),
         };
 
         // Ducts: ports leave the head side at mid-height of the head, outwards.
-        let layout = {
+        let mut layout = {
             let s = &scene;
             let port = |c: usize, exhaust: bool| -> PortSite {
                 let (frame, side) = s.cylinder_frame(c);
@@ -941,6 +977,7 @@ impl EngineScene {
             let site = Site { port: &port, obstacles, bounds: s.core_bounds() };
             route::layout(&s.geometry, &site)
         };
+        crate::carburettor::stand_in_line(&mut layout, geometry);
         // Castings, with the ports the layout ran through the heads.
         let (mut ports, mut port_pipes) = (Vec::new(), Vec::new());
         for l in &scene.geometry.links {
@@ -992,7 +1029,14 @@ impl EngineScene {
         }
         // Parts of the same surface share a mesh, so that hundreds of screws cost one draw.
         let mut merged: Vec<(DuctPart, Mesh)> = Vec::new();
-        for mut p in parts::build(&scene.geometry, &layout, detail) {
+        // The carburettor is drawn whole, in place of the two pipes of its venturi.
+        scene.place_carburettor(&layout);
+        let mut bare = layout.clone();
+        if let Some(k) = scene.geometry.carburettor.filter(|_| scene.carburettor.is_some()) {
+            bare.pipes[k.inlet.0] = None;
+            bare.pipes[k.outlet.0] = None;
+        }
+        for mut p in parts::build(&scene.geometry, &bare, detail) {
             // A port is the surface of the casting itself.
             if let Source::Pipe(i) = p.source
                 && p.in_head
@@ -1029,6 +1073,40 @@ impl EngineScene {
         scene.layout = layout;
         scene.boxes = scene.meshes.iter().map(Mesh::bounds).collect();
         scene
+    }
+
+    /// Finds where the carburettor stands and adds its meshes.
+    fn place_carburettor(&mut self, layout: &Layout) {
+        let Some(k) = self.geometry.carburettor else { return };
+        let ends = |(p, right): (usize, bool)| -> Option<(Vec3, Vec3, [f32; 2], f32)> {
+            let (r, g) = (layout.pipes.get(p)?.as_ref()?, self.geometry.pipes.get(p)?);
+            let (first, last) = (*r.path.first()?, *r.path.last()?);
+            Some(if right { (last, first, [r.d[1], r.d[0]], g.length as f32) } else { (first, last, r.d, g.length as f32) })
+        };
+        let (Some(a), Some(b)) = (ends(k.inlet), ends(k.outlet)) else { return };
+        let v = crate::carburettor::Venturi { d: [a.2[1], a.2[0], b.2[1]], length: [a.3, b.3], jet: k.main_jet as f32 };
+        let along = (b.1 - a.1).normalize_or(Vec3::Y);
+        let up = (Vec3::Z - along * along.z).try_normalize().unwrap_or_else(|| along.any_orthonormal_vector());
+        let frame = Mat4::from_cols(along.cross(up).extend(0.0), along.extend(0.0), up.extend(0.0), a.0.extend(1.0));
+        let parts = v
+            .parts()
+            .into_iter()
+            .map(|p| {
+                self.meshes.push(p.mesh);
+                ((self.meshes.len() - 1) as MeshId, p.material, p.motion)
+            })
+            .collect();
+        self.carburettor = Some((v, frame, parts));
+    }
+
+    /// Sphere of radius 1 that draws a particle in the traced views (see [`crate::beads`]).
+    pub fn bead(&self) -> MeshId {
+        self.ids.bead
+    }
+
+    /// Sizes of the carburettor and its place in the world (see [`crate::carburettor`] for its frame).
+    pub fn carburettor(&self) -> Option<(crate::carburettor::Venturi, Mat4)> {
+        self.carburettor.as_ref().map(|c| (c.0, c.1))
     }
 
     /// Finds where the injectors stand and adds their meshes.
@@ -1134,7 +1212,8 @@ impl EngineScene {
             let roof = self.dims.roof_at(self.geometry.roof, tip.x, tip.y);
             ep::InjectorSite { tip: tip.with_z(tip.z.min(roof - 0.0015)), ..i }
         });
-        FlowPaths::new(&self.geometry, &self.dims, &self.layout).with_injectors(&self.geometry, &self.injectors, chamber)
+        let jet = self.carburettor.as_ref().map(|(v, frame, _)| frame.transform_point3(Vec3::Z * v.outlet()));
+        FlowPaths::new(&self.geometry, &self.dims, &self.layout).with_injectors(&self.geometry, &self.injectors, chamber).with_carburettor(&self.geometry, jet)
     }
 
     /// Unit normal of the section and the place it goes through before the offset.
@@ -1178,14 +1257,15 @@ impl EngineScene {
         let ids = &self.ids;
         // The pin and the camshafts are polished; the ends of the crankshaft share their mesh.
         let pin = |i: &Instance| i.mesh == ids.cylinder_lo && i.material.finish_bits() == 0 && i.material.roughness < 0.2;
-        let parts = [ids.piston, ids.rings, ids.rod, ids.rod_bolts, ids.cam_shaft];
+        let parts = [ids.piston, ids.rings, ids.rod, ids.rod_bolts];
+        let shaft = |m: MeshId| ids.cam_flanks.contains(&m) || ids.cam_shafts.iter().any(|s| s.0 == m || s.1 == m);
         let spring = |m: MeshId| ids.springs.iter().any(|&s| (s..s + SPRING_POSES).contains(&m));
-        frame.instances.retain(|i| parts.contains(&i.mesh) || ids.valves.contains(&i.mesh) || ids.cams.contains(&i.mesh) || spring(i.mesh) || ids.cups.iter().any(|c| c.0 == i.mesh) || pin(i));
+        frame.instances.retain(|i| parts.contains(&i.mesh) || shaft(i.mesh) || ids.valves.contains(&i.mesh) || ids.cams.contains(&i.mesh) || spring(i.mesh) || ids.cups.iter().any(|c| c.0 == i.mesh) || pin(i));
     }
 
     /// Poses every object for `snap`.
     pub fn frame(&self, snap: &EngineSnapshot, opt: &SceneOptions, pal: &dyn Palette) -> Frame {
-        use materials::{BRONZE, CERAMIC, SEAL, SEAT, SPRING_WIRE};
+        use materials::{BRONZE, CAM_CORE, CERAMIC, SEAL, SEAT, SPRING_WIRE};
         let su = &opt.surfaces;
         let mt = &su.palette();
         let d = &self.dims;
@@ -1317,10 +1397,12 @@ impl EngineScene {
             }
             // Camshafts: the lobe point of the current angle faces the tappet.
             let set = if side < 0.0 { self.plan.cams.len() } else { 0 };
-            for (cam, &mesh) in self.plan.cams.iter().zip(&ids.cams[set.min(ids.cams.len())..]) {
+            for (k, (cam, &mesh)) in self.plan.cams.iter().zip(&ids.cams[set.min(ids.cams.len())..]).enumerate() {
                 let at = Vec3::new(d.e + side * (cam.x - d.e), 0.0, cam.z);
                 let dir = Vec2::new(-side * cam.axis.x, -cam.axis.y);
-                push(mesh, frame * ep::cam_pose(at, dir, 0.5 * phi), mt.polished_steel);
+                let pose = frame * ep::cam_pose(at, dir, 0.5 * phi);
+                push(mesh, pose, mt.polished_steel);
+                push(ids.cam_flanks[set + k], pose, mt.steel.finished(finish::TURNED));
             }
             // Plugs.
             for p in &self.geometry.plugs {
@@ -1342,15 +1424,18 @@ impl EngineScene {
 
         // Camshafts, from one end of the bank to the other inside the cover.
         for (bank, &tau) in d.tilt.iter().enumerate() {
-            let span = self.geometry.cylinders.iter().filter(|c| c.bank == bank).fold((f32::MAX, f32::MIN), |(l, h), c| (l.min(c.axial as f32), h.max(c.axial as f32)));
+            let span = bank_span(&self.geometry, bank);
             if span.0 > span.1 {
                 continue;
             }
             let side = if tau > 1e-6 { -1.0 } else { 1.0 };
             let reach = ep::end_bearing(d) + 0.045 * b;
-            for cam in &self.plan.cams {
+            for (cam, &(journals, core)) in self.plan.cams.iter().zip(&ids.cam_shafts[(bank * self.plan.cams.len()).min(ids.cam_shafts.len())..]) {
                 let at = |a: f32| Vec3::new(d.e + side * (cam.x - d.e), -a, cam.z);
-                push(ids.cam_shaft, bank_frame(tau, 0.0) * segment(at(span.0 - reach), at(span.1 + reach), 0.72 * cam.base), mt.polished_steel);
+                let (from, to) = (at(span.0 - reach), at(span.1 + reach));
+                let pose = bank_frame(tau, 0.0) * Mat4::from_translation(from) * z_to(to - from);
+                push(journals, pose, mt.polished_steel);
+                push(core, pose, CAM_CORE);
             }
         }
 
@@ -1370,12 +1455,13 @@ impl EngineScene {
         // default: they are what a section is for).
         let crank = [ids.throw, ids.rod, ids.rod_bolts, ids.piston, ids.rings, ids.cylinder_lo, ids.flywheel, ids.pulley];
         let spring = |m: MeshId| ids.springs.iter().any(|&s| (s..s + SPRING_POSES).contains(&m));
-        let gear = |m: MeshId| ids.valves.contains(&m) || ids.cams.contains(&m) || spring(m) || ids.cups.iter().any(|c| c.0 == m || c.1 == m) || m == ids.cam_shaft;
+        let shaft = |m: MeshId| ids.cam_shafts.iter().any(|s| s.0 == m || s.1 == m);
+        let gear = |m: MeshId| ids.valves.contains(&m) || ids.cams.contains(&m) || spring(m) || ids.cups.iter().any(|c| c.0 == m || c.1 == m) || ids.cam_flanks.contains(&m) || shaft(m);
         let pistons: Vec<Mat4> = out.iter().filter(|i| i.mesh == ids.piston).map(|i| i.transform).collect();
         out.retain(|i| (opt.visible.crank || !crank.contains(&i.mesh)) && (opt.visible.valve_gear || !gear(i.mesh)));
         if is_cut && opt.cut.housings && opt.section != Section::Longitudinal && !opt.cut.keep_loose {
             // The camshafts run along the whole bank.
-            for i in out.iter_mut().filter(|i| i.mesh == ids.cam_shaft) {
+            for i in out.iter_mut().filter(|i| shaft(i.mesh)) {
                 i.material.flags |= flags::CUT;
             }
         }
@@ -1498,6 +1584,25 @@ impl EngineScene {
                     on_ducts.push((mesh, el.frame * t));
                     out.push(Instance { mesh, transform: el.frame * t, material: m, clip: None, cells: None, bore: [0.0; 2] });
                 }
+            }
+        }
+        if let Some((venturi, frame, parts)) = self.carburettor.as_ref().filter(|_| opt.visible.ducts) {
+            for &(mesh, material, motion) in parts {
+                let transform = *frame * venturi.pose(motion, snap.throttle as f32);
+                let mut m = material;
+                let opens = m.flags & flags::CUT != 0;
+                m.flags &= !flags::CUT;
+                if opens && clear && m.flags & flags::LIQUID == 0 && motion == crate::carburettor::Motion::Fixed && m.metallic > 0.5 && m.base[2] > 0.5 {
+                    // Its castings are of glass with the ducts.
+                    m.flags |= flags::GHOST;
+                    (m.alpha, m.ior) = (su.glass.opacity, su.glass.ior);
+                }
+                if opens {
+                    m.flags |= cut;
+                } else {
+                    on_ducts.push((mesh, transform));
+                }
+                out.push(Instance { mesh, transform, material: m, clip: None, cells: None, bore: [0.0; 2] });
             }
         }
         for &(e, compressor, turbine) in ids.wheels.iter().filter(|_| opt.visible.turbo) {
@@ -2021,7 +2126,7 @@ pub(crate) mod tests {
     impl EngineScene {
         fn name_of(&self, m: MeshId) -> String {
             let i = &self.ids;
-            let one = [("piston", i.piston), ("rings", i.rings), ("rod", i.rod), ("throw", i.throw), ("flywheel", i.flywheel), ("plug", i.plug_metal), ("ceramic", i.plug_ceramic), ("liner", i.bore), ("block", i.block), ("bulkheads", i.bulkheads), ("sump", i.sump), ("front", i.front), ("screws", i.screws), ("rod_bolts", i.rod_bolts), ("pulley", i.pulley), ("shaft", i.cylinder_lo), ("cylinder", i.cylinder), ("cam", i.cam_shaft)];
+            let one = [("piston", i.piston), ("rings", i.rings), ("rod", i.rod), ("throw", i.throw), ("flywheel", i.flywheel), ("plug", i.plug_metal), ("ceramic", i.plug_ceramic), ("liner", i.bore), ("block", i.block), ("bulkheads", i.bulkheads), ("sump", i.sump), ("front", i.front), ("screws", i.screws), ("rod_bolts", i.rod_bolts), ("pulley", i.pulley), ("shaft", i.cylinder_lo), ("cylinder", i.cylinder)];
             if let Some((n, _)) = one.iter().find(|x| x.1 == m) {
                 return n.to_string();
             }
@@ -2044,6 +2149,9 @@ pub(crate) mod tests {
             }
             if i.seats.iter().any(|s| s.1 == m) {
                 return "guide".into();
+            }
+            if i.cam_flanks.contains(&m) || i.cam_shafts.iter().any(|s| s.0 == m || s.1 == m) {
+                return "cam".into();
             }
             if i.fins == Some(m) {
                 return "fins".into();

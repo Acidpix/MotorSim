@@ -1,5 +1,35 @@
 [
   {
+    "version": "0.4.0",
+    "date": "2026-12-28",
+    "en": {
+      "summary": "See the air, the fuel and the carburettor at work.",
+      "added": [
+        "Slide carburettor in 3D and 2D: slide, needle, jet and float bowl, with the fuel torn off by the air",
+        "Particles as lit beads coloured by temperature, golden for the fuel; also in photorealistic images and films",
+        "\"Film\" look in one click: the lighting and section of the films on the web site",
+        "2D views: injectors and their sprays, cams, valve springs and the injection on the timing wheel"
+      ],
+      "improved": [
+        "Camshafts redrawn: ground lobes with recessed sides, bearings and hollow shaft",
+        "Particles travel from one duct to the next without vanishing"
+      ]
+    },
+    "fr": {
+      "summary": "L'air, le carburant et le carburateur se voient enfin travailler.",
+      "added": [
+        "Carburateur à boisseau en 3D et en 2D : boisseau, aiguille, gicleur et cuve, avec l'essence arrachée par l'air",
+        "Particules en billes éclairées, colorées par la température, dorées pour le carburant ; aussi dans les images photoréalistes et les films",
+        "Style « Film » en un clic : l'éclairage et la coupe des films du site",
+        "Vues 2D : injecteurs et leurs jets, cames, ressorts de soupape et injection sur le diagramme de distribution"
+      ],
+      "improved": [
+        "Arbres à cames redessinés : cames rectifiées aux flancs évidés, portées et arbre creux",
+        "Les particules passent d'un conduit au suivant sans disparaître"
+      ]
+    }
+  },
+  {
     "version": "0.3.1",
     "date": "2026-12-27",
     "en": {

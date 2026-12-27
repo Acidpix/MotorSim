@@ -3,6 +3,7 @@
 use sim_core::{t, tf};
 use eframe::egui::{self, Color32, Sense};
 use eframe::egui_wgpu;
+use render3d::beads::{Beads, by_the_section};
 use render3d::camera::{Camera, Orbit};
 use render3d::env::{EnvMap, EnvPreset, ev100_for_illuminance};
 use render3d::gpu::{EnvTexture, Gpu, Output};
@@ -223,6 +224,21 @@ impl View3dPrefs {
         }
     }
 
+    /// The look of the films of the web site: lit beads on black between a warm and a cold panel, seen in a section
+    /// across the engine, with dark castings.
+    pub fn film_look(&mut self) {
+        let d = View3dPrefs::default();
+        self.choose_environment(EnvPreset::BlackTwoTone);
+        (self.look, self.section, self.background) = (Look::Real, Section::Transverse, Background::Black);
+        (self.env_yaw_deg, self.env_intensity, self.dim, self.auto_exposure, self.ev_bias) = (92.0, 1.0, false, true, -0.45);
+        self.cut = SectionCut { hatch: false, ..d.cut };
+        self.particles = ParticleOptions { on: true, beads: true, cut: true, spray: true, cylinders: true, ducts: true, ..self.particles };
+        self.surfaces = d.surfaces;
+        for s in [&mut self.surfaces.castings, &mut self.surfaces.iron] {
+            s.colour = s.colour.map(|c| 0.3 * c);
+        }
+    }
+
     /// Opens an HDRI file and remembers it.
     pub fn choose_hdri(&mut self, path: String) {
         remember(&mut self.recent_hdri, &path);
@@ -343,6 +359,8 @@ pub fn effective_renderer(chosen: Renderer, freeze: bool, photo: bool) -> Render
 /// Path-tracing state of the view.
 struct Traced {
     tracer: PathTracer,
+    /// The particles its rays meet.
+    beads: Option<Beads>,
     scene_gen: u64,
     env_gen: u64,
     backdrop_gen: u64,
@@ -665,7 +683,7 @@ impl View3d {
             return 0.93;
         }
         if prefs.renderer == Renderer::Photo && self.traced.is_none() && let Some(b) = &self.scene {
-            self.traced = Some(Traced { tracer: PathTracer::with_backend(&self.gpu, hardware || !b.software), scene_gen: 0, env_gen: 0, backdrop_gen: 0, key: 0 });
+            self.traced = Some(Traced { beads: None, tracer: PathTracer::with_backend(&self.gpu, hardware || !b.software), scene_gen: 0, env_gen: 0, backdrop_gen: 0, key: 0 });
             return 0.96;
         }
         1.0
@@ -825,9 +843,10 @@ impl View3d {
                 self.traced = None;
                 self.texture_stale = true;
             }
-            let t = self.traced.get_or_insert_with(|| Traced { tracer: PathTracer::with_backend(&self.gpu, hardware || !built.software), scene_gen: 0, env_gen: 0, backdrop_gen: 0, key: 0 });
+            let t = self.traced.get_or_insert_with(|| Traced { beads: None, tracer: PathTracer::with_backend(&self.gpu, hardware || !built.software), scene_gen: 0, env_gen: 0, backdrop_gen: 0, key: 0 });
             if t.scene_gen != self.scene_gen {
                 t.tracer.set_mesh_data(&self.gpu, &built.data);
+                t.beads = None;
                 t.scene_gen = self.scene_gen;
                 t.key = 0;
             }
@@ -848,12 +867,17 @@ impl View3d {
                 v.to_bits().hash(&mut h);
             }
             (snap.time.to_bits(), snap.theta.to_bits(), size, prefs.bounces, prefs.section, prefs.glow, prefs.flame, wall_colors, color_by as u8).hash(&mut h);
-            (prefs.visible, prefs.gas, prefs.look, format!("{:?}{:?}{:?}{:?}", opts.cut, prefs.medium, prefs.surfaces, prefs.colour_opacity)).hash(&mut h);
+            (prefs.visible, prefs.gas, prefs.look, format!("{:?}{:?}{:?}{:?}{:?}", opts.cut, prefs.medium, prefs.surfaces, prefs.colour_opacity, prefs.particles)).hash(&mut h);
             format!("{settings:?}").hash(&mut h);
             let key = h.finish() | 1;
             let changed = key != t.key;
             if changed {
-                let frame = scene.frame(snap, &opts, &palette);
+                let mut frame = scene.frame(snap, &opts, &palette);
+                let beads = t.beads.get_or_insert_with(|| Beads::new(&self.gpu, &scene.flow_paths()));
+                beads.advance(&self.gpu, &frame);
+                beads.read(&self.gpu, &frame);
+                let cut = frame.particles.cut;
+                beads.add_to(&mut frame, scene.bead(), None, by_the_section(cut));
                 t.tracer.set_frames(&self.gpu, &[frame]);
                 t.key = key;
             }

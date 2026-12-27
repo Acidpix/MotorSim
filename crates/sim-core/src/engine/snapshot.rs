@@ -205,6 +205,8 @@ pub struct EngineGeometry {
     pub bowl: Option<(f64, f64)>,
     /// Injector of each cylinder.
     pub injector: Option<InjectorGeom>,
+    /// Carburettor.
+    pub carburettor: Option<CarburettorGeom>,
     /// Valves.
     pub valves: Vec<ValveGeom>,
     /// Spark plug positions in the head plane, m.
@@ -258,6 +260,19 @@ pub struct InjectorGeom {
     /// Density of the liquid, kg/m³.
     pub rho_liquid: f64,
     /// Most fuel of one opening, kg: a stoichiometric cylinder of air at 1.2 kg/m³, or the full-load quantity.
+    pub full_mass: f64,
+}
+
+/// Carburettor on the intake duct.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CarburettorGeom {
+    /// Pipe before the throat of the venturi, and whether the throat is its right end.
+    pub inlet: (usize, bool),
+    /// Pipe after the throat, and whether the throat is its right end.
+    pub outlet: (usize, bool),
+    /// Diameter of the main jet, m.
+    pub main_jet: f64,
+    /// Fuel of a stoichiometric cylinder of air at 1.2 kg/m³, kg.
     pub full_mass: f64,
 }
 
@@ -436,6 +451,8 @@ pub struct EngineSnapshot {
     pub volumes: Vec<(f64, f64)>,
     /// Throttle command, 0..1.
     pub throttle: f64,
+    /// Fuel that leaves the jets of the carburettor, kg/s.
+    pub jet_flow: f64,
     /// Starter engaged.
     pub starter: bool,
     /// Battery terminal voltage, V.
@@ -492,6 +509,7 @@ impl Engine {
             dome_height: cfg.chamber.dome_top(),
             bowl: cfg.chamber.bowl_dims(),
             injector: self.injector_geometry(),
+            carburettor: self.carburettor_geometry(),
             valves: cfg
                 .layout
                 .valves
@@ -604,6 +622,19 @@ impl Engine {
         }
     }
 
+    fn carburettor_geometry(&self) -> Option<CarburettorGeom> {
+        let FuelSystemKind::Carburettor(k) = &self.cfg.fuel_system.kind else { return None };
+        let throat = port(&k.venturi);
+        let outlet = self.ducts.as_ref()?.sys.links.iter().find_map(|l| match l {
+            DuctLink::Junction { ports } if ports.len() == 2 => {
+                let [a, b] = [port(&ports[0]), port(&ports[1])];
+                if a == throat { Some(b) } else if b == throat { Some(a) } else { None }
+            }
+            _ => None,
+        })?;
+        Some(CarburettorGeom { inlet: throat, outlet, main_jet: k.main_jet, full_mass: 1.2 * self.cfg.kin.displacement() / self.stoichiometric_air() })
+    }
+
     fn injector_geometry(&self) -> Option<InjectorGeom> {
         let fs = &self.cfg.fuel_system;
         let place = match fs.kind {
@@ -706,6 +737,7 @@ impl Engine {
             pipe_walls: self.ducts.as_ref().map(|d| d.pipes.iter().map(|p| p.wall_temperatures().to_vec()).collect()).unwrap_or_default(),
             volumes: self.ducts.as_ref().map(|d| d.volume_states()).unwrap_or_default(),
             throttle: self.ducts.as_ref().map(|d| d.throttle).unwrap_or(1.0),
+            jet_flow: self.jet_flow(),
             starter: self.starter.engaged,
             battery_voltage: self.starter.terminal_voltage(self.omega()),
             ignition: self.ignition,

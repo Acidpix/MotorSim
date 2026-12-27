@@ -1863,6 +1863,11 @@ impl Engine {
         self.fuel.delivered
     }
 
+    /// Fuel that leaves the jets of the carburettor, kg/s.
+    pub fn jet_flow(&self) -> f64 {
+        self.fuel.jet_flow.iter().sum()
+    }
+
     /// Electrical width of the last main injection of cylinder `c`, s.
     pub fn injection_width(&self, c: usize) -> f64 {
         self.cyl[c].pulse_width

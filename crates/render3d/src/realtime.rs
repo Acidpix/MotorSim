@@ -52,6 +52,7 @@ struct Images {
     depth_tex: wgpu::Texture,
     hit: wgpu::TextureView,
     overlay: wgpu::TextureView,
+    overlay_depth: wgpu::TextureView,
     result: wgpu::TextureView,
     output: Output,
     unused: wgpu::Buffer,
@@ -235,6 +236,16 @@ impl Realtime {
             motion: view(&motion_tex),
             hit: view(&tex("rt hit", traced, wgpu::TextureFormat::R32Float, none)),
             overlay: view(&tex("rt overlay", traced, HDR_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT)),
+            overlay_depth: view(&gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("rt overlay depth"),
+                size: wgpu::Extent3d { width: traced[0], height: traced[1], depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: crate::particles::OVER_DEPTH,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            })),
             result: view(&tex("rt result", size, HDR_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT)),
             output: Output::new(gpu, size),
             unused: gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("rt unused"), size: 16, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false }),
@@ -325,12 +336,12 @@ impl Realtime {
         self.particles.advance(gpu, &mut enc, &frame.flow, &frame.gas, &frame.particles);
         let (projection, view) = (camera.projection(aspect), camera.view());
         let shift = Mat4::from_translation(Vec3::new(-2.0 * jitter[0] / traced[0] as f32, 2.0 * jitter[1] / traced[1] as f32, 0.0));
-        let bind = self.particles.view_over(gpu, shift * projection * view, camera.position, frame.plane.filter(|_| frame.particles.cut), traced[1] as f32, exposure, fwd_of(&camera), &im.depth);
+        let bind = self.particles.view_over(gpu, shift * projection * view, camera.position, frame.plane.map(|p| (p, frame.particles.cut)), traced[1] as f32, exposure, fwd_of(&camera), &im.depth);
         if let Some(b) = &bind {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("realtime particles"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &im.overlay, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })],
-                depth_stencil_attachment: None,
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &im.overlay_depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }), stencil_ops: None }),
                 timestamp_writes: edges.map(|query_set| wgpu::RenderPassTimestampWrites { query_set, beginning_of_pass_write_index: None, end_of_pass_write_index: Some(3) }),
                 occlusion_query_set: None,
                 multiview_mask: None,

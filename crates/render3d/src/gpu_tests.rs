@@ -382,6 +382,43 @@ fn particles_follow_the_simulated_flow() {
     assert!(in_cylinder > 1000);
 }
 
+/// Particles go from one pipe to the next, and leave and come back only by the ends that lead nowhere.
+#[test]
+fn particles_go_on_into_the_next_pipe() {
+    use crate::particles::{FlowFrame, ParticleOptions, Particles};
+    let Some(gpu) = device() else { return };
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/single_cylinder_4t_si_ducts.toml");
+    let engine = sim_core::engine::Engine::new(sim_core::engine::EngineConfig::load(path).unwrap(), 300.0).unwrap();
+    let (g, snap) = (engine.geometry(), engine.snapshot());
+    let scene = EngineScene::new(&g);
+    let mut p = Particles::new(&gpu, crate::gpu::HDR_FORMAT, None, 1);
+    p.set_paths(&gpu, &scene.flow_paths());
+    let gas = scene.frame(&snap, &SceneOptions::default(), &Grey).gas;
+    let o = ParticleOptions { count: 8192, turbulence: 0.0, life: 1e6, cylinders: false, spray: false, ..Default::default() };
+    let mut flow = FlowFrame::new(&g, &snap);
+    for c in &mut flow.cells {
+        c[0] = 30.0;
+    }
+    let (mut before, mut crossed): (Vec<[[f32; 4]; 5]>, usize) = (Vec::new(), 0);
+    for k in 0..200 {
+        flow.time = k as f64 * 2e-4;
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        p.advance(&gpu, &mut enc, &flow, &gas, &o);
+        gpu.queue.submit([enc.finish()]);
+        let now = p.read(&gpu);
+        let place = |q: &[[f32; 4]; 5]| glam::Vec3::new(q[1][0], q[1][1], q[1][2]);
+        for (a, b) in before.iter().zip(&now).filter(|(a, b)| a[4][3] >= 0.0 && b[4][3] >= 0.0) {
+            // 6 mm at the mean speed; the pipes of this preset meet in line or within a throttle body.
+            let step = place(a).distance(place(b));
+            assert!(step < 0.02, "image {k}: {step} m, from pipe {} at {} to pipe {} at {}", a[0][3], a[0][0], b[0][3], b[0][0]);
+            crossed += usize::from(a[0][3] != b[0][3]);
+        }
+        before = now;
+    }
+    let outside = before.iter().filter(|q| q[4][3] < 0.0).count() as f32 / before.len() as f32;
+    assert!(crossed > 1000 && (0.05..0.5).contains(&outside), "{crossed} crossings, {outside} outside");
+}
+
 /// Particles of the cylinders of one engine, moved without turbulence: places in the frame of each cylinder.
 struct Stirred {
     gpu: TestGpu,
@@ -1088,5 +1125,43 @@ fn particles_take_the_data_colours() {
     for q in &all {
         let c = q[3];
         assert!(c[0] == 0.0 && c[2] == 0.0 && (c[1] - 100.0).abs() < 0.1, "{c:?}");
+    }
+}
+
+/// The carburettor of a single cylinder stands in the plane of the bore, with the pipe ends still joined, and its
+/// particles become beads of the traced image, none of them ahead of a section that removes them.
+#[test]
+fn a_single_has_its_carburettor_in_line_and_traced_beads() {
+    use crate::beads::{Beads, by_the_section};
+    let Some(gpu) = device() else { return };
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/single_cylinder_4t_si_carb.toml");
+    let mut engine = sim_core::engine::Engine::new(sim_core::engine::EngineConfig::load(path).unwrap(), 300.0).unwrap();
+    let g = engine.geometry();
+    let scene = EngineScene::new(&g);
+    let k = g.carburettor.unwrap();
+    let (a, b) = (scene.layout.pipes[k.inlet.0].as_ref().unwrap(), scene.layout.pipes[k.outlet.0].as_ref().unwrap());
+    assert!(a.path.last().unwrap().distance(b.path[0]) < 1e-4);
+    // In line with its port, itself a few millimetres off the axis of the bore.
+    let x = b.path[0].x;
+    assert!((x - g.cylinders[0].axial as f32).abs() < 0.005 && a.path.iter().chain(&b.path).all(|p| (p.x - x).abs() < 1e-4), "{:?}", a.path);
+    let mut o = SceneOptions { section: Section::Transverse, look: crate::scene::Look::Real, ..SceneOptions::default() };
+    (o.particles.count, o.particles.cut) = (5000, true);
+    let mut beads = Beads::new(&gpu, &scene.flow_paths());
+    for _ in 0..12 {
+        let t = engine.time() + 2e-4;
+        while engine.time() < t {
+            engine.step().unwrap();
+        }
+        let mut f = scene.frame(&engine.snapshot(), &o, &Grey);
+        beads.advance(&gpu, &f);
+        beads.read(&gpu, &f);
+        let n = f.instances.len();
+        beads.add_to(&mut f, scene.bead(), None, by_the_section(true));
+        assert!(f.instances.len() > n + 500, "{}", f.instances.len() - n);
+        let q = f.plane.unwrap();
+        for i in &f.instances[n..] {
+            let c = i.transform.w_axis.truncate();
+            assert!(c.is_finite() && q.truncate().dot(c) + q.w < 0.0027 && i.material.emission.iter().all(|e| e.is_finite()), "{c}");
+        }
     }
 }

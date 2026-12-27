@@ -7,9 +7,10 @@ use std::collections::HashMap;
 
 use eframe::egui::{self, Align2, Color32, FontId, Mesh, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
 
-use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot, LinkGeom};
+use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot, InjectorPlace, LinkGeom};
 
 use super::colors::{composition_color, gas_color, lerp_color, pressure_diverging, temperature_color, wall_color};
+use super::fuel_parts::{self, CarburettorState};
 use super::geom2d::finite;
 use super::{ColorBy, ViewOptions};
 use crate::theme;
@@ -367,6 +368,9 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
         let dir = if p.exhaust { 1.0 } else { -1.0 };
         band(&painter, pos2(cx + dir * cyl_w / 2.0, at.y), half * 0.8, col, at, half, col);
     }
+    // The carburettor stands over the joint of its two pipes; its slide is the throttle.
+    let placed_pipe = |i: usize| net.placed.iter().position(|p| p.node == Node::Pipe(i));
+    let carb = geom.carburettor.and_then(|k| Some((k, fuel_parts::venturi(geom)?, placed_pipe(k.inlet.0)?, placed_pipe(k.outlet.0)?)));
     // Elements.
     for (p, r) in net.placed.iter().zip(&boxes) {
         let r = *r;
@@ -419,7 +423,9 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
                     (c.iter().map(|x| x.p).sum::<f64>() / n, c.iter().map(|x| x.t).sum::<f64>() / n)
                 });
                 tip = Some(tf!("{}: {:.0} mm × Ø {:.0} mm{}", g.name, g.length * 1e3, g.d_left.max(g.d_right) * 1e3, describe(state)));
-                name = Some(&g.name);
+                if !carb.is_some_and(|x| [x.0.inlet.0, x.0.outlet.0].contains(&i)) {
+                    name = Some(&g.name);
+                }
             }
             Node::Volume(v) => {
                 painter.rect(r, 5.0, vol_color(v), Stroke::new(1.2_f32, EDGE), egui::StrokeKind::Inside);
@@ -431,6 +437,15 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
             Node::Link(k) => {
                 let c = r.center();
                 match &geom.links[k] {
+                    LinkGeom::Throttle { a, b } if carb.is_some_and(|x| [a.0, b.0].contains(&x.0.outlet.0)) => {
+                        // Plain duct: the throttle is the slide of the carburettor.
+                        let end = |port: Port| {
+                            let g = &geom.pipes[port.0];
+                            (0.5 * thick(if port.1 { g.d_right } else { g.d_left }), cell(port.0, if port.1 { g.n_cells.max(1) - 1 } else { 0 }))
+                        };
+                        let ((ha, ca), (hb, cb)) = (end(*b), end(*a));
+                        band(&painter, pos2(r.min.x, c.y), ha, ca, pos2(r.max.x, c.y), hb, cb);
+                    }
                     LinkGeom::Throttle { .. } => {
                         let open = finite(snap.throttle, 1.0).clamp(0.0, 1.0) as f32;
                         painter.rect(Rect::from_center_size(c, vec2(r.width(), r.height())), 2.0, Color32::from_rgb(48, 51, 58), Stroke::new(1.0_f32, EDGE), egui::StrokeKind::Inside);
@@ -495,6 +510,41 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
             }
         }
     }
+    if let Some((k, v, a, b)) = carb {
+        let at_throat = pos2(0.5 * (boxes[a].max.x + boxes[b].min.x), boxes[b].center().y);
+        // As wide as the pipes are thick, unless that does not fit in its row.
+        let scale = (thick(v.d[1] as f64) / v.d[1]).min(0.45 * row_h / fuel_parts::HEIGHT.1).max(0.1);
+        let at = |x: f32, y: f32| at_throat + vec2(x, -y) * scale;
+        let n = |i: usize| geom.pipes[i].n_cells.max(1);
+        let state = CarburettorState {
+            opening: finite(snap.throttle, 1.0) as f32,
+            flow: finite(snap.jet_flow / k.full_mass.max(1e-9), 0.0).max(0.0) as f32,
+            time: finite(snap.time, 0.0),
+            gas: [cell(k.inlet.0, if k.inlet.1 { n(k.inlet.0) - 1 } else { 0 }), cell(k.outlet.0, if k.outlet.1 { n(k.outlet.0) - 1 } else { 0 })],
+        };
+        fuel_parts::carburettor(&painter, &v, &state, &at);
+        let area = Rect::from_two_pos(at(-fuel_parts::HALF_LENGTH, fuel_parts::HEIGHT.0), at(fuel_parts::HALF_LENGTH, -fuel_parts::HEIGHT.1));
+        painter.text(pos2(area.center().x, area.max.y + 1.0), Align2::CENTER_TOP, t!("carburettor"), FontId::proportional(10.0), NAME);
+        ui.interact(area, resp.id.with("carburettor"), Sense::hover()).on_hover_text(tf!("Slide carburettor\nslide open at {:.0} % · main jet {:.2} mm · fuel {:.2} g/s", state.opening.clamp(0.0, 1.0) * 100.0, k.main_jet * 1e3, finite(snap.jet_flow, 0.0) * 1e3));
+    }
+    // Injectors: on the intake pipe of each cylinder, or in its chamber (drawn with the cylinder below).
+    if let Some(InjectorPlace::Port(distance)) = geom.injector.map(|i| i.place) {
+        for l in &geom.links {
+            let LinkGeom::Valves { cylinder, exhaust: false, port, .. } = l else { continue };
+            if !shown.contains(cylinder) {
+                continue;
+            }
+            let Some(k) = placed_pipe(port.0) else { continue };
+            let r = boxes[k];
+            let f = (finite(distance, 0.05) / geom.pipes[port.0].length.max(1e-3)).clamp(0.05, 0.95) as f32;
+            let tip = pos2(r.max.x - f * r.width(), r.min.y);
+            let size = (row_h * 0.3).clamp(10.0, 34.0);
+            fuel_parts::injector(&painter, tip, vec2(-0.42, -0.91), size);
+            if snap.injecting(*cylinder) {
+                fuel_parts::drops(&painter, tip, vec2(0.7 * size, 0.9 * r.height()), 0.25, 24, finite(snap.time, 0.0), 1.4);
+            }
+        }
+    }
     // Cylinders, one per row; a click shows it in detail in the other views.
     let shift = (net.rows - shown.len()) as f32 * 0.5;
     for (row, &c) in shown.iter().enumerate() {
@@ -510,6 +560,13 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
             let t = if s.burning { s.t_burned * s.burned_fraction + s.t_unburned * (1.0 - s.burned_fraction) } else { s.t_unburned };
             painter.rect_filled(Rect::from_min_max(r.min + vec2(2.0, 1.5), pos2(r.max.x - 2.0, top)), 2.0, gas_color(opts.color_by, s.p, t, s.burned_fraction, 0.0, None));
             painter.rect_filled(Rect::from_min_size(pos2(r.min.x + 2.0, top), vec2(cyl_w - 4.0, ph)), 1.0, Color32::from_rgb(180, 182, 192));
+        }
+        if matches!(geom.injector.map(|i| i.place), Some(InjectorPlace::Chamber(_))) {
+            let tip = pos2(r.center().x, r.min.y + 1.5);
+            fuel_parts::injector(&painter, tip, vec2(0.0, -1.0), (ch * 0.22).clamp(7.0, 16.0));
+            if snap.injecting(c) {
+                fuel_parts::drops(&painter, tip, vec2(0.0, ch * 0.3), 0.6, 16, finite(snap.time, 0.0), 1.2);
+            }
         }
         painter.rect_stroke(r, 4.0, Stroke::new(if on { 2.0 } else { 1.0_f32 }, if on { theme::accent() } else { EDGE }), egui::StrokeKind::Outside);
         if ch > 13.0 {

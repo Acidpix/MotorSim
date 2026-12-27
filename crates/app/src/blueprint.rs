@@ -1143,16 +1143,60 @@ fn injector(sh: &Sheet, tip: [f32; 2], dir: [f32; 2], ids: &[&str]) {
     }
 }
 
-fn intake(sh: &Sheet) {
-    use sim_core::fuel::FuelSystemKind as K;
+/// Slide carburettor on the intake path: the slide on its cable, its needle in the needle jet and the screw that stops
+/// it at idle.
+fn slide_carburettor(sh: &Sheet, yc: f32, hh: f32) {
     let cfg = sh.cfg;
     let thr: &[&str] = &["controls.throttle"];
     let idle_ids: &[&str] = &["controls.idle_throttle"];
-    let phi_ids: &[&str] = &["mixture.phi"];
-    let theta = sh.t * SHEET_OMEGA; // crank angle of the sheet clock
-    let c4 = theta.rem_euclid(2.0 * TAU); // 0: TDC at the start of the intake stroke
-    // --- Throttle body (duct centre y = 55, half height 18) ---
-    let (yc, hh) = (55.0f32, 18.0f32);
+    let (sx, th) = (-150.0f32, 13.0f32);
+    for side in [1.0f32, -1.0] {
+        let y = |h: f32| yc + side * h;
+        sh.poly(&[[-198.0, y(hh)], [sx - 30.0, y(hh)], [sx - 14.0, y(th)], [sx + 14.0, y(th)], [sx + 30.0, y(hh)], [-110.0, y(hh)]], false, &[]);
+    }
+    sh.text(-198.0, yc + hh + 3.0, Align2::LEFT_BOTTOM, "air →", &[], 11.0);
+    let (throttle, idle) = (cfg.throttle as f32, cfg.idle_throttle as f32);
+    // The stop screw holds the slide at least at the idle opening; a slit is left when shut.
+    let travel = 2.0 * th - 3.0;
+    let foot_at = move |f: f32| yc + th - (1.0 - f.clamp(0.0, 1.0)) * travel;
+    let foot = foot_at(throttle.max(idle));
+    let (height, top) = (32.0f32, yc + th + 46.0);
+    // Barrel, cap, slide and cable.
+    sh.poly(&[[sx - 14.0, yc + th], [sx - 14.0, top], [sx + 14.0, top], [sx + 14.0, yc + th]], false, &[]);
+    sh.rect(sx - 17.0, top, sx + 17.0, top + 5.0, &[], 0.2);
+    sh.rect(sx - 12.0, foot, sx + 12.0, foot + height, thr, 0.18);
+    sh.poly(&[[sx, foot + height], [sx, top + 16.0]], false, thr);
+    // Needle and needle jet.
+    sh.poly(&[[sx - 1.6, foot], [sx - 0.6, foot - 2.0 * th - 4.0], [sx + 0.6, foot - 2.0 * th - 4.0], [sx + 1.6, foot]], false, thr);
+    sh.rect(sx - 4.0, yc - th - 20.0, sx + 4.0, yc - th, &["mixture.phi"], 0.2);
+    // Lug on the slide, out through a slot of the barrel, resting on the stop screw.
+    let lug = |f: f32| foot_at(f) + 20.0;
+    let tip = lug(idle);
+    sh.poly(&[[sx + 12.0, lug(throttle.max(idle))], [sx + 26.0, lug(throttle.max(idle))]], false, thr);
+    sh.rect(sx + 21.0, tip - 18.0, sx + 24.0, tip, idle_ids, 0.25);
+    let mut t = tip - 16.0;
+    while t < tip - 3.0 {
+        sh.poly(&[[sx + 21.0, t], [sx + 24.0, t + 1.5]], false, idle_ids);
+        t += 3.0;
+    }
+    sh.rect(sx + 19.0, tip - 22.0, sx + 26.0, tip - 18.0, idle_ids, 0.3);
+    sh.handle(sx - 6.0, foot, "controls.throttle", move |_, y| {
+        let f = 1.0 - (yc + th - y) / travel;
+        // Against the stop screw, the pedal is released.
+        if f <= idle + 0.004 { 0.0 } else { f.min(1.0) as f64 }
+    });
+    sh.handle(sx + 22.5, tip - 22.0, "controls.idle_throttle", move |_, y| (1.0 - (yc + th - (y + 22.0 - 20.0)) / travel).clamp(0.0, 0.3) as f64);
+    let rest = if throttle <= idle { t!("resting on the stop") } else { t!("off the stop") };
+    sh.leader([-105.0, 122.0], [sx + 22.5, tip - 10.0], &tf!("idle stop {}", sh.val("controls.idle_throttle")), idle_ids);
+    sh.text(sx, -12.0, Align2::CENTER_TOP, tf!("slide {rest}"), &[], 9.5);
+    sh.text(sx, -26.0, Align2::CENTER_TOP, tf!("throttle {}", sh.val("controls.throttle")), thr, 11.0);
+}
+
+/// Butterfly throttle body with its idle stop screw, lever and return spring.
+fn butterfly(sh: &Sheet, yc: f32, hh: f32) {
+    let cfg = sh.cfg;
+    let thr: &[&str] = &["controls.throttle"];
+    let idle_ids: &[&str] = &["controls.idle_throttle"];
     sh.poly(&[[-198.0, yc + hh], [-110.0, yc + hh]], false, &[]);
     sh.poly(&[[-198.0, yc - hh], [-110.0, yc - hh]], false, &[]);
     sh.text(-198.0, yc + hh + 3.0, Align2::LEFT_BOTTOM, "air →", &[], 11.0);
@@ -1240,6 +1284,21 @@ fn intake(sh: &Sheet) {
     sh.poly(&ell, true, thr);
     sh.poly(&[[fx, fy - fr], [fx, fy + fr]], false, &[]);
     sh.text(fx, fy - fr - 3.0, Align2::CENTER_TOP, t!("front view"), &[], 9.5);
+}
+
+fn intake(sh: &Sheet) {
+    use sim_core::fuel::FuelSystemKind as K;
+    let cfg = sh.cfg;
+    let phi_ids: &[&str] = &["mixture.phi"];
+    let theta = sh.t * SHEET_OMEGA; // crank angle of the sheet clock
+    let c4 = theta.rem_euclid(2.0 * TAU); // 0: TDC at the start of the intake stroke
+    // --- Throttle body or carburettor (duct centre y = 55, half height 18) ---
+    let (yc, hh) = (55.0f32, 18.0f32);
+    if matches!(cfg.fuel_system.kind, K::Carburettor(_)) {
+        slide_carburettor(sh, yc, hh);
+    } else {
+        butterfly(sh, yc, hh);
+    }
     // --- Runner and port down to the intake valve ---
     let (bx0, bx1, deck) = (-5.0f32, 65.0f32, 30.0f32);
     let iv = [12.0f32, deck];
@@ -1275,15 +1334,18 @@ fn intake(sh: &Sheet) {
             }
             sh.leader([30.0, 118.0], [ntip[0] - 0.5 * 22.0, ntip[1] + 0.866 * 22.0], t!("direct injector"), phi_ids);
         }
-        K::Carburettor(_) | K::Premixed => {
+        K::Carburettor(_) => {
+            spray(sh, [-150.0, yc - 11.0], [-112.0, yc + 2.0], 0.08, 26, phi_ids);
+            sh.leader([-40.0, -30.0], [-146.0, yc - 27.0], t!("jet at the venturi throat"), phi_ids);
+        }
+        K::Premixed => {
             // Venturi throat upstream of the throttle with the main jet nozzle.
             let (vx, vw) = (-182.0f32, 7.0f32);
             sh.poly(&[[vx - 14.0, yc + hh], [vx, yc + hh - vw], [vx + 14.0, yc + hh]], false, &[]);
             sh.poly(&[[vx - 14.0, yc - hh], [vx, yc - hh + vw], [vx + 14.0, yc - hh]], false, &[]);
             sh.rect(vx - 1.5, yc - hh - 14.0, vx + 1.5, yc - 2.0, phi_ids, 0.3);
             spray(sh, [vx, yc - 2.0], [-115.0, yc + 2.0], 0.06, 26, phi_ids);
-            let label = if matches!(cfg.fuel_system.kind, K::Premixed) { t!("charge premixed upstream") } else { t!("jet at the venturi throat") };
-            sh.leader([-60.0, -8.0], [vx + 1.5, yc - hh - 10.0], label, phi_ids);
+            sh.leader([-60.0, -8.0], [vx + 1.5, yc - hh - 10.0], t!("charge premixed upstream"), phi_ids);
         }
     }
     sh.text(-104.0, yc - hh - 16.0, Align2::LEFT_TOP, t!("air + fuel mixture"), phi_ids, 10.0);
@@ -1381,7 +1443,8 @@ fn fuel(sh: &Sheet) {
         sh.dashed([-40.0, level], [40.0, level], &["fuel_system.float_head"]);
         sh.dim([46.0, level], [46.0, -10.0], 0.0, &sh.val("fuel_system.float_head"), &["fuel_system.float_head"]);
         // Main jet and emulsion tube up to the venturi throat.
-        sh.poly(&[[0.0, -60.0], [0.0, 30.0]], false, &["fuel_system.main_jet"]);
+        sh.poly(&[[-4.0, -60.0], [-4.0, 33.0]], false, &["fuel_system.main_jet"]);
+        sh.poly(&[[4.0, -60.0], [4.0, 33.0]], false, &["fuel_system.main_jet"]);
         sh.circle(0.0, -60.0, 3.0, &["fuel_system.main_jet"], 0.5);
         sh.leader([-90.0, -40.0], [0.0, -60.0], &tf!("main jet {}", sh.val("fuel_system.main_jet")), &["fuel_system.main_jet"]);
         // Idle circuit downstream of the throttle with its mixture screw.
@@ -1393,9 +1456,20 @@ fn fuel(sh: &Sheet) {
         sh.rect(-110.0, -60.0, -80.0, -20.0, &["fuel_system.pump_volume"], 0.08);
         sh.poly(&[[-95.0, -20.0], [-95.0, 22.0]], false, &["fuel_system.pump_volume"]);
         sh.text(-95.0, -64.0, Align2::CENTER_TOP, tf!("accelerator pump {}", sh.val("fuel_system.pump_volume")), &["fuel_system.pump_volume"], 10.0);
-        // Throttle plate.
-        let a = 0.3 + sh.cfg.throttle as f32 * 1.2;
-        sh.poly(&[[60.0 - 16.0 * a.cos(), 40.0 - 16.0 * a.sin()], [60.0 + 16.0 * a.cos(), 40.0 + 16.0 * a.sin()]], false, &["controls.throttle"]);
+        // Slide over the throat, with its needle in the needle jet, and the floats of the bowl.
+        let thr: &[&str] = &["controls.throttle"];
+        let (throat, travel) = (48.0f32, 14.0f32);
+        let foot = throat - (1.0 - sh.cfg.throttle.max(sh.cfg.idle_throttle) as f32) * travel;
+        sh.poly(&[[-17.0, 50.0], [-17.0, 102.0], [17.0, 102.0], [17.0, 50.0]], false, &[]);
+        sh.rect(-20.0, 102.0, 20.0, 108.0, &[], 0.2);
+        sh.rect(-15.0, foot, 15.0, foot + 32.0, thr, 0.18);
+        sh.poly(&[[0.0, foot + 32.0], [0.0, 120.0]], false, thr);
+        sh.poly(&[[-2.0, foot], [-0.7, foot - 24.0], [0.7, foot - 24.0], [2.0, foot]], true, thr);
+        sh.leader([95.0, 100.0], [15.0, foot + 20.0], &tf!("slide {}", sh.val("controls.throttle")), thr);
+        sh.handle(-9.0, foot, "controls.throttle", move |_, y| (1.0 - (throat - y) / travel).clamp(0.0, 1.0) as f64);
+        for x in [-18.0f32, 18.0] {
+            sh.circle(x, level, 8.0, &["fuel_system.float_head"], 0.12);
+        }
     } else {
         // Port with the injector aimed at the valve, wall film on the port floor.
         sh.poly(&[[-150.0, 70.0], [40.0, 70.0], [90.0, 20.0]], false, &[]);

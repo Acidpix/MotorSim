@@ -498,7 +498,7 @@ impl RasterRenderer {
         let t = self.targets.as_ref().unwrap();
         let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("raster") });
         self.particles.advance(gpu, &mut enc, &frame.flow, &frame.gas, &frame.particles);
-        let particles = self.particles.view(gpu, vp, camera.position, frame.plane.filter(|_| frame.particles.cut), size[1] as f32);
+        let particles = self.particles.view(gpu, vp, camera.position, frame.plane.map(|p| (p, frame.particles.cut)), size[1] as f32);
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("raster"),

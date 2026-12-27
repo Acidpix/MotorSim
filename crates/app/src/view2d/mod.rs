@@ -5,6 +5,7 @@ use eframe::egui;
 pub mod colors;
 mod cross;
 mod ducts;
+mod fuel_parts;
 mod geom2d;
 mod head;
 mod wheel;

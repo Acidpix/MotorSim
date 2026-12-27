@@ -430,6 +430,12 @@ Champ libre **[S]** (ni sol, ni directivité, ni bruit de jet turbulent). Export
 - **Coupe 2D** depuis `EngineSnapshot` : piston, bielle, manivelle, soupapes ou lumières ; gaz colorés selon la
   température (zones brûlée/imbrûlée, fronts de flamme) ou la pression ; **parois colorées selon leur
   température** ; conduits colorés par pression ou température (ondes visibles) ; turbo.
+  - Ressorts et cames tournant selon les lois de levée simulées ; injecteur direct ou dans le conduit, avec son jet
+    pendant l'ouverture.
+  - Carburateur à boisseau (`fuel_parts.rs`), aux cotes de celui de la vue 3D : boisseau sur la commande des gaz,
+    aiguille, gicleurs, cuve, gouttes selon le débit simulé. Aussi sur la vue des conduits (à la place du papillon,
+    avec les injecteurs) et sur la planche « Carburant ».
+  - Diagramme de distribution : arcs des dernières injections.
 - **Vue de dessus de la culasse** : toutes les soupapes et bougies, fronts de flamme qui s'étendent depuis
   chaque bougie pendant la combustion.
 - **Observation du cycle** : barre de contrôle du temps (curseur logarithmique de k, pause, pas à pas, retour
@@ -2359,9 +2365,20 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
   - Diesel : panaches depuis l'injecteur, élargis selon la fraction brûlée [S].
   - Conduits : corde d'un tube droit devant la paroi intérieure, état de la maille.
   - Coupe : le gaz d'un cylindre suit son piston, entier, coupé (« pièces mobiles ») ou absent avec lui (test).
+- **Carburateur** (`carburettor.rs`) : à boisseau, aiguille, gicleur et cuve, autour du venturi simulé. Alésage, col et
+  gicleur ont les cotes simulées, le reste des proportions courantes **[S]**. Le boisseau suit la commande des gaz : aucun
+  papillon n'est dessiné à côté. Il reste de niveau ; sur un monocylindre il se place droit devant la culasse.
+- **Arbres à cames** (`engine_parts.rs`) : piste rectifiée au profil simulé, flancs évidés, arbre creux brut de fonderie et
+  portées rectifiées à la place des paliers **[S]**.
 - **Particules** (`particles.rs`) : jusqu'à 500 000, déplacées par un compute shader.
   - Conduits : vitesse 1D simulée, profil turbulent en puissance 1/7, position le long de l'axe.
+  - Au bout d'un conduit : passage au suivant, à la même place dans la section (jonction de deux bouts, papillon, filtre,
+    turbo). Aux autres bouts la particule sort, et revient avec le gaz qui entre, là où il entre (test).
   - Cylindres : mouvement simulé, voir §34.18.
+  - Billes éclairées (`ParticleOptions.beads`, par défaut) : opaques, bleues à froid, rouges à chaud, dorées pour le
+    carburant **[S]** ; elles naissent, changent de couleur et s'effacent en quelques images. Sans elles : traînées fines,
+    air invisible.
+  - Vue photoréaliste et films : `beads.rs` relit les particules et les ajoute aux instances, que les rayons rencontrent.
   - L'horloge est le temps simulé : arrêt en pause, retour en cas de reflux (tests).
   - Au-delà d'un demi-conduit par image, seule la statistique de l'écoulement est montrée : passer au ralenti.
   - Transparence sans tri : les traînées sont faibles et l'ordre se voit peu [S].

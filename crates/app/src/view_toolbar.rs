@@ -166,7 +166,7 @@ impl App {
     fn display_tools(&mut self, ui: &mut egui::Ui) {
         let p = &mut self.prefs.view3d;
         for (look, label, tip) in [
-            (Look::Real, t!("Real"), t!("What a camera would see: bare materials, hot parts glowing, blue flame and fuel droplets. Air and burned gas are invisible.")),
+            (Look::Real, t!("Real"), t!("What a camera would see: bare materials, hot parts glowing, blue flame and fuel droplets. Air and burned gas are invisible, unless the particles are lit beads.")),
             (Look::Data, t!("Data"), t!("False colours of the simulated values, with their scale")),
         ] {
             if text_button(ui, label, tip, p.look == look).clicked() {

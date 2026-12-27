@@ -53,12 +53,31 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot) {
         painter.text(pos, Align2::CENTER_CENTER, label, FontId::proportional(9.0), Color32::from_rgb(170, 170, 180));
     }
 
+    // Injections of the last cycle: from the opening to the closing of the injector, at the present speed.
+    if geom.injector.is_some() && let Some(cyl) = snap.cylinders.get(snap.focus) {
+        let speed = finite(snap.omega, 0.0).abs().to_degrees();
+        let now = finite(snap.angle_atdc_deg, 0.0);
+        let amber = Color32::from_rgb(235, 178, 40);
+        painter.text(rect.left_bottom() + Vec2::new(6.0, -4.0), Align2::LEFT_BOTTOM, t!("injection"), FontId::proportional(10.0), amber);
+        for s in cyl.sprays.iter().rev().filter(|s| s.mass > 0.0) {
+            let (since, until) = (speed * (snap.time - s.start), speed * (snap.time - s.end).max(0.0));
+            if !(since.is_finite() && since < 720.0) {
+                continue;
+            }
+            // At least a degree, to be seen.
+            let from = now - since;
+            arc(big, from, from + (since - until).max(1.0), amber, 5.0);
+        }
+    }
+
     // Spark.
-    let adv = finite(snap.advance_deg, 0.0);
-    let a = ang(720.0 - adv);
-    let sp = Pos2::new(c.x + a.cos() * big, c.y + a.sin() * big);
-    painter.circle_filled(sp, 5.0, Color32::from_rgb(255, 240, 90));
-    painter.text(sp + Vec2::new(a.cos(), a.sin()) * 12.0, Align2::CENTER_CENTER, t!("spark"), FontId::proportional(9.0), Color32::from_rgb(255, 240, 90));
+    if !geom.diesel {
+        let adv = finite(snap.advance_deg, 0.0);
+        let a = ang(720.0 - adv);
+        let sp = Pos2::new(c.x + a.cos() * big, c.y + a.sin() * big);
+        painter.circle_filled(sp, 5.0, Color32::from_rgb(255, 240, 90));
+        painter.text(sp + Vec2::new(a.cos(), a.sin()) * 12.0, Align2::CENTER_CENTER, t!("spark"), FontId::proportional(9.0), Color32::from_rgb(255, 240, 90));
+    }
 
     // Needle.
     let na = ang(finite(snap.angle_atdc_deg, 0.0));

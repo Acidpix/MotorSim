@@ -54,6 +54,79 @@ fn spawn_cyl(k: u32) -> Particle {
     return p;
 }
 
+// Speed into the pipes through the end `side` of pipe `pi` when nothing is joined to it, times its section, m³/s.
+fn inflow(pi: u32, side: u32) -> f32 {
+    if (pipes[pi].next[2u * side] >= 0.0) {
+        return 0.0;
+    }
+    let u = cell_at(pi, f32(side)).x * select(1.0, -1.0, side == 1u);
+    let r = nodes[u32(pipes[pi].info.x) + side * (NODES - 1u)].p.w;
+    return max(u, 0.0) * 3.14159265 * r * r;
+}
+
+// A particle out of the pipes comes back with the gas that enters them, at the place it enters. About a quarter of them
+// wait outside.
+fn enter_duct(p0: Particle, dt: f32) -> Particle {
+    var p = p0;
+    let n = u32(F.a.w);
+    var total = 0.0;
+    for (var e = 0u; e < 2u * n; e += 1u) {
+        total += inflow(e / 2u, e % 2u);
+    }
+    if (total <= 0.0 || rand() >= total * dt / max(0.3 * F.nozzle[1].w, 1e-9)) {
+        return p;
+    }
+    var x = rand() * total;
+    for (var e = 0u; e < 2u * n; e += 1u) {
+        let q = inflow(e / 2u, e % 2u);
+        if (q > 0.0) {
+            // Entered at any instant of the step.
+            let way = min(abs(cell_at(e / 2u, f32(e % 2u)).x) * dt * rand() / pipes[e / 2u].size.x, 0.9);
+            p.q = vec4<f32>(select(way, 1.0 - way, e % 2u == 1u), disc() * 0.93, f32(e / 2u));
+            if (x < q) {
+                break;
+            }
+            x -= q;
+        }
+    }
+    p.aux.w = 0.0;
+    p.vel.w = F.b.z * (0.3 + 0.7 * rand());
+    return p;
+}
+
+// Past the end of its pipe: on into the next one, at the same place of the section, or out.
+fn pass_on(p0: Particle) -> Particle {
+    var p = p0;
+    for (var k = 0u; k < 8u; k += 1u) {
+        let right = p.q.x > 1.0;
+        if (!right && p.q.x >= 0.0) {
+            return p;
+        }
+        let pi = u32(p.q.w);
+        let to = select(pipes[pi].next.xy, pipes[pi].next.zw, right);
+        if (to.x < 0.0) {
+            break;
+        }
+        let end = select(0.0, 1.0, right);
+        let beyond = select(-p.q.x, p.q.x - 1.0, right) * pipes[pi].size.x;
+        let r0 = nodes[u32(pipes[pi].info.x) + u32(end) * (NODES - 1u)].p.w;
+        let off = (centre(pi, end, p.q.yz).p - centre(pi, end, vec2<f32>(0.0)).p) / max(r0, 1e-6);
+        let pj = u32(to.x);
+        let c = centre(pj, to.y, vec2<f32>(0.0)).p;
+        let e1 = normalize(centre(pj, to.y, vec2<f32>(1.0, 0.0)).p - c);
+        let e2 = normalize(centre(pj, to.y, vec2<f32>(0.0, 1.0)).p - c);
+        var o = vec2<f32>(dot(off, e1), dot(off, e2));
+        // Around a sharp corner the section keeps its share of the radius.
+        o *= length(p.q.yz) / max(length(o), 1e-6);
+        let x = beyond / pipes[pj].size.x;
+        p.q = vec4<f32>(select(x, 1.0 - x, to.y > 0.5), o, to.x);
+    }
+    if (p.q.x < 0.0 || p.q.x > 1.0) {
+        p.aux.w = -1.0;
+    }
+    return p;
+}
+
 // ---- Places in a cylinder ----
 
 fn to_world(c: Cyl, l: vec3<f32>) -> vec3<f32> {
@@ -242,12 +315,44 @@ fn colour_at(pi: u32, s: f32) -> vec3<f32> {
     return mix(flow[a].rgb, flow[b].rgb, fract(x));
 }
 
+const FUEL: vec3<f32> = vec3<f32>(1.0, 0.72, 0.04);
+
+fn beads() -> bool {
+    return F.d.w > 1.5;
+}
+
+// Colour of a lit bead in gas at `t`: blue when fresh, violet then red as it heats, orange and brighter in the flame [S].
+fn heat(t: f32) -> vec3<f32> {
+    let x = clamp((t - 330.0) / 520.0, 0.0, 1.0);
+    let mid = vec3<f32>(0.45, 0.06, 0.55);
+    let red = mix(vec3<f32>(1.0, 0.12, 0.02), vec3<f32>(1.7, 0.62, 0.11), smoothstep(1300.0, 2500.0, t));
+    return select(mix(mid, red, 2.0 * x - 1.0), mix(vec3<f32>(0.02, 0.20, 1.0), mid, 2.0 * x), x < 0.5);
+}
+
+fn fuel_colour() -> vec4<f32> {
+    if (beads()) {
+        return vec4<f32>(F.d.z * FUEL, 1.0);
+    }
+    return select(vec4<f32>(F.d.z * vec3<f32>(1.0, 0.50, 0.06), 0.95), vec4<f32>(F.d.z * vec3<f32>(1.3), 0.8), F.d.w > 0.5);
+}
+
+// The new colour of a particle that had the colour `old`: nothing blinks, it comes and changes over a few images.
+fn settle(old: vec4<f32>, now: vec4<f32>) -> vec4<f32> {
+    let a = min(now.a, old.a + 0.25 * now.a);
+    return vec4<f32>(select(now.rgb, mix(old.rgb, now.rgb, 0.4), old.a > 0.0 && beads()), select(now.a, a, F.a.y > 0.5));
+}
+
 // Colour of a particle in gas of temperature `t`, fuel and burned fractions `yf`, `yb`, of data
 // colour `data`; `u` its own random number.
 fn tint(t: f32, yf: f32, yb: f32, u: f32, data: vec3<f32>) -> vec4<f32> {
     let amb = F.d.z;
     if (F.d.w < 0.5) {
         return vec4<f32>(data * amb, 0.7);
+    }
+    if (beads()) {
+        // As many beads of fuel as its share, 6 for 1 to be seen; the last ones turn little by little.
+        let fuel = smoothstep(-0.01, 0.01, clamp(yf * 6.0, 0.0, 0.5) - 0.01 - fract(u * 57.31)) * f32(yf > 1e-3);
+        return vec4<f32>(amb * mix(heat(t), FUEL, fuel * (1.0 - yb)), 1.0);
     }
     var c = vec3<f32>(0.0);
     var a = 0.0;
@@ -356,7 +461,52 @@ fn hidden(p0: Particle) -> Particle {
     return p;
 }
 
+// Fuel torn from the needle jet of a carburettor: dragged along by the air in half a millisecond, spread over the
+// section within a diameter or so, gone after 5 to 13 cm, or a few milliseconds where the air stands still [S].
+// Its aux: place it goes to in the section, own speed (m/s), way done (m); its life is what is left to evaporate.
+fn torn(i: u32, p0: Particle, dt: f32) -> Particle {
+    var p = p0;
+    let own = f32(pcg(i * 2654435u + 7u) >> 8u) * (1.0 / 16777216.0);
+    let reach = 0.05 + 0.08 * own;
+    var time = dt;
+    if (p.vel.w <= 0.0) {
+        if (rand() >= 0.5 * dt * F.spray[1].x) {
+            return hidden(p);
+        }
+        time = dt * rand();
+        p.q = vec4<f32>(F.port[0].y, F.port[0].zw, F.port[0].x);
+        p.aux = vec4<f32>(disc() * 0.8, 0.0, 0.0);
+    }
+    let pi = min(u32(p.q.w), max(u32(F.a.w), 1u) - 1u);
+    let g = cell_at(pi, p.q.x);
+    // Each its own way: some are slower, some spread sooner.
+    let own_too = fract(own * 91.7);
+    p.aux.z += (g.x * (0.65 + 0.4 * own_too) - p.aux.z) * (1.0 - exp(-time / 5e-4));
+    let step = p.aux.z * time;
+    let o = mix(p.q.yz, p.aux.xy + (disc() - p.aux.xy) * 0.2, 1.0 - exp(-abs(step) / mix(0.015, 0.09, fract(own * 517.3))));
+    p.q = vec4<f32>(p.q.x + step / pipes[pi].size.x, o, p.q.w);
+    let way_done = p.aux.w + abs(step) + 20.0 * time;
+    p.aux.w = 0.0;
+    p = pass_on(p);
+    if (p.aux.w < 0.0 || way_done >= reach) {
+        return hidden(p);
+    }
+    p.aux.w = way_done;
+    let pj = u32(p.q.w);
+    if (pj != pi) {
+        p.aux.z = abs(p.aux.z) * select(-1.0, 1.0, p.q.x < 0.5);
+    }
+    let here = duct_place(pj, p.q.x, p.q.yz, own);
+    p.vel = vec4<f32>(here.ax * p.aux.z, F.b.z * (1.0 - way_done / reach));
+    p.pos = vec4<f32>(here.p, 0.0);
+    p.color = fuel_colour();
+    return p;
+}
+
 fn droplet(i: u32, p0: Particle, dt: f32) -> Particle {
+    if (F.nozzle[0].w > 2.5 && F.a.y > 0.5) {
+        return torn(i, p0, dt);
+    }
     var p = p0;
     let ncyl = u32(GAS.c.y);
     let kind = u32(F.nozzle[0].w);
@@ -437,8 +587,20 @@ fn droplet(i: u32, p0: Particle, dt: f32) -> Particle {
                 }
             }
             if (into > 0u && time > 0.0) {
+                // Down the valve it waited behind, if that one flows, on the side it was.
+                let l = vec3<f32>(dot(c.w0.xyz, p.pos.xyz) + c.w0.w, dot(c.w1.xyz, p.pos.xyz) + c.w1.w, dot(c.w2.xyz, p.pos.xyz) + c.w2.w);
+                var near = 1e9;
+                for (var j = 0u; j < u32(F.c.x); j += 1u) {
+                    let d = distance(l, F.valve[2u * j].xyz);
+                    if (side_of(j) == 0u && valve_flow(k, j) > 0.0 && d < near) {
+                        near = d;
+                        into = j + 1u;
+                    }
+                }
+                let e = across(F.valve[2u * into - 1u].xyz);
+                let d = l - F.valve[2u * into - 2u].xyz;
                 p.q.w = -1.0 - f32(k);
-                p.aux = vec4<f32>(0.0, 6.2831853 * rand(), rand(), -f32(into));
+                p.aux = vec4<f32>(0.0, atan2(dot(d, e[1]), dot(d, e[0])), rand(), -f32(into));
                 time *= rand();
             }
         }
@@ -497,10 +659,17 @@ fn droplet(i: u32, p0: Particle, dt: f32) -> Particle {
         world = to_world(c, l);
         v = dir_world(c, vl);
     }
+    if (p.q.w < -0.5) {
+        // The flame and the burned gas take the last of them.
+        let c = GAS.cyl[u32(-p.q.w - 0.5)];
+        if ((c.state.x > 0.5 || c.comp.z > 0.5) && c.glow_b.w > 1000.0) {
+            rate += 700.0;
+        }
+    }
     // Four revolutions at most on a cold wall.
     p.vel = vec4<f32>(v, p.vel.w - dt * max(F.b.z * rate, F.b.z * 1.5 / F.e.w));
     p.pos = vec4<f32>(world, 0.0);
-    p.color = select(vec4<f32>(F.d.z * vec3<f32>(1.0, 0.50, 0.06), 0.95), vec4<f32>(F.d.z * vec3<f32>(1.3), 0.8), F.d.w > 0.5);
+    p.color = fuel_colour();
     return p;
 }
 
@@ -512,6 +681,7 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     rng = pcg(i ^ pcg(u32(F.a.y) * 0x9E3779B9u + 17u));
     var p = parts[i];
+    var before = p.color;
     let dt = F.a.x;
     if (i >= u32(F.a.z)) {
         parts[i] = droplet(i - u32(F.a.z), p, dt);
@@ -532,8 +702,17 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
         p.vel.w *= rand();
     } else if (p.vel.w <= 0.0 && p.aux.w == 0.0) {
         if (in_cyl) { p = spawn_cyl(k0); } else { p = spawn_duct(i); }
+        before.a = 0.0;
     }
     p.vel.w -= dt;
+    if (!in_cyl && p.aux.w < 0.0 && dt > 0.0) {
+        p = enter_duct(p, dt);
+    }
+    if (!in_cyl && p.aux.w < 0.0) {
+        p.color = vec4<f32>(0.0);
+        parts[i] = p;
+        return;
+    }
     if (!in_cyl) {
         let pi = u32(p.q.w);
         let info = pipes[pi].info;
@@ -546,6 +725,7 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
         if (abs(ds) > 0.5) {
             // More than half a pipe per image: only the statistics of the flow can be shown.
             p.q.x = rand();
+            before.a = 0.0;
         } else {
             p.q.x += ds;
         }
@@ -558,8 +738,11 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         p.q.y = o.x;
         p.q.z = o.y;
-        if (p.q.x < 0.0 || p.q.x > 1.0) {
-            p = spawn_duct(i);
+        p = pass_on(p);
+        if (p.aux.w < 0.0) {
+            p.color = vec4<f32>(0.0);
+            parts[i] = p;
+            return;
         }
         let pj = u32(p.q.w);
         let at = duct_place(pj, p.q.x, p.q.yz, own);
@@ -569,7 +752,7 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
         let h = cell_at(pj, p.q.x);
         p.pos = vec4<f32>(at.p, h.y);
         p.vel = vec4<f32>(ax * h.x, p.vel.w);
-        p.color = tint(h.y, h.z, h.w, own, colour_at(pj, p.q.x));
+        p.color = settle(before, tint(h.y, h.z, h.w, own, colour_at(pj, p.q.x)));
     } else {
         let k = k0;
         let c = GAS.cyl[k];
@@ -674,7 +857,9 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
                     let gate = 0.56 * g.w;
                     if (r3 < gate * gate * gate) {
                         let e = across(ax);
-                        p.aux = vec4<f32>(1.0 - 0.5 * rand(), atan2(dot(d, e[1]), dot(d, e[0])), rand(), f32(to) + 1.0);
+                        // As far along as it can be in this step.
+                        let far = min(0.5, abs(F.cyl[k][side_of(to)]) * time / (WAY * g.w));
+                        p.aux = vec4<f32>(1.0 - far * rand(), atan2(dot(d, e[1]), dot(d, e[0])), rand(), f32(to) + 1.0);
                         l = way_point(k, to, p.aux.xyz);
                         vl = (way_point(k, to, p.aux.xyz) - way_point(k, to, p.aux.xyz - vec3<f32>(0.02, 0.0, 0.0))) * (F.cyl[k][side_of(to)] / (0.02 * WAY * g.w));
                     } else {
@@ -720,7 +905,7 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
         let hot = select(c.glow_u.w, c.glow_b.w, yb > 0.5);
         p.pos = vec4<f32>(world, hot);
         p.vel = vec4<f32>(dir_world(c, vl), p.vel.w);
-        p.color = tint(hot, c.comp.y, yb, own, F.tone[2u * k + u32(yb > 0.5)].rgb);
+        p.color = settle(before, tint(hot, c.comp.y, yb, own, F.tone[2u * k + u32(yb > 0.5)].rgb));
     }
     parts[i] = p;
 }

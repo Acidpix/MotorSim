@@ -228,6 +228,8 @@ struct Chain {
     inline: Vec<(ElementKind, f32, f32, f32)>,
     /// Arc intervals that stay straight.
     straight: Vec<(f32, f32)>,
+    /// Arc interval of a carburettor, that stays level for the fuel in its bowl.
+    level: Option<(f32, f32)>,
     len: f32,
     /// Outer radius at arc positions.
     radii: Vec<(f32, f32)>,
@@ -473,7 +475,11 @@ impl Placer<'_> {
             worst = worst.max(e);
             sum += e;
         }
-        25.0 * worst + 25.0 * sum / n as f32
+        let tilt = c.level.map_or(0.0, |(a, b)| {
+            let p = |s: f32| path[((s / c.len * (path.len() - 1) as f32) as usize).min(path.len() - 1)];
+            (p(b) - p(a)).normalize_or_zero().z.abs()
+        });
+        25.0 * worst + 25.0 * sum / n as f32 + 6.0 * tilt
     }
 
     /// Shortest duct length from hub `h` to every placed hub through what is still to be placed.
@@ -1103,6 +1109,7 @@ fn reverse(c: &mut Chain) {
     for s in &mut c.straight {
         *s = (l - s.1, l - s.0);
     }
+    c.level = c.level.map(|s| (l - s.1, l - s.0));
     for r in &mut c.radii {
         r.0 = l - r.0;
     }
@@ -1451,6 +1458,13 @@ fn relax(pl: &mut Placer) {
                     }
                 }
             }
+            if let Some((a, b)) = c.level {
+                let (i, j) = ((a / r.ds).floor().max(0.0) as usize, ((b / r.ds).ceil() as usize).min(n - 1));
+                let mean = r.x[i..=j].iter().map(|x| x.z).sum::<f32>() / (j - i + 1) as f32;
+                for x in &mut r.x[i..=j] {
+                    x.z += 0.5 * (mean - x.z);
+                }
+            }
             for pass in 0..8 {
                 if !r.free_end[0] && let Some((p, o)) = ends[0] {
                     r.x[0] = p;
@@ -1647,6 +1661,8 @@ pub fn layout(geom: &EngineGeometry, site: &Site) -> Layout {
                 let d = d1.max(pipe_d(geom, next));
                 let item = match &geom.links[li] {
                     // Radius taken by each around the duct, beyond the bore.
+                    // The slide of a carburettor is its throttle.
+                    LinkGeom::Throttle { .. } if geom.carburettor.is_some_and(|k| [e.0, next.0].contains(&k.outlet.0)) => None,
                     LinkGeom::Throttle { .. } => Some((ElementKind::Throttle, 0.45 * d)),
                     LinkGeom::Filter { .. } => Some((ElementKind::Filter, 0.55 * d)),
                     LinkGeom::Orifice { .. } => Some((ElementKind::Orifice, 0.5 * d)),
@@ -1667,6 +1683,24 @@ pub fn layout(geom: &EngineGeometry, site: &Site) -> Layout {
                     bumps.push((c.len - body, c.len + body, reach));
                 }
                 e = next;
+            }
+            if let Some(k) = geom.carburettor {
+                let mut s = 0.0;
+                let mut span: Option<(f32, f32)> = None;
+                for &(p, _) in &c.pipes {
+                    let l = (geom.pipes[p].length as f32).max(0.002);
+                    if p == k.inlet.0 || p == k.outlet.0 {
+                        span = Some((span.map_or(s, |x| x.0), s + l));
+                    }
+                    s += l;
+                }
+                if let Some((a, b)) = span {
+                    // A stub too short to bend before the engine or the airbox.
+                    let near = |rest: f32| if rest < 0.03 { rest } else { 0.008 };
+                    c.straight.push((a - near(a), b + near(c.len - b)));
+                    c.level = span;
+                    bumps.push((a + 0.002, b - 0.002, 0.5 * geom.pipes[k.inlet.0].d_left.max(geom.pipes[k.inlet.0].d_right) as f32 + 0.020));
+                }
             }
             for (a, b, r) in bumps {
                 let old = c.clone();

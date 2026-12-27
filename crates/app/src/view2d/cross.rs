@@ -3,9 +3,10 @@
 use sim_core::tf;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 
-use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot, RoofGeom};
+use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot, InjectorPlace, RoofGeom};
 
 use super::colors::{gas_color, lerp_color, wall_color};
+use super::fuel_parts::{self, CarburettorState};
 use super::geom2d::{circle_points, clip_convex, fill_poly, finite, stroke_name_in, view_size};
 use super::{ColorBy, ViewOptions};
 
@@ -32,16 +33,45 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
         RoofGeom::PentRoof(..) => geom.roof.pent(b / 2.0).map_or(0.0, |p| p.top()),
         RoofGeom::Hemispherical => b / 2.0,
     };
-    let head_top = deck + roof_h + 0.35 * b;
+    // The head is a block of `block_top`; the cams and what feeds the intake stand above and beside it.
+    let block_top = deck + roof_h + 0.35 * b;
+    let port_low = deck + roof_h * 0.35 + 0.1 * b;
+    let port_high = port_low + 0.17 * b;
+    let port_mid = 0.5 * (port_low + port_high);
+    // The carburettor is drawn a little smaller than the engine, on a short duct.
+    let carb = fuel_parts::venturi(geom);
+    let carb_scale = 0.75;
+    let carb_x = -(0.95 * b + 0.15 * b + (carb_scale * fuel_parts::HALF_LENGTH) as f64);
+    // Port injector: distance from the intake valve.
+    let port_injector = match geom.injector.map(|i| i.place) {
+        Some(InjectorPlace::Port(at)) => Some(finite(at, 0.05).clamp(0.3 * b, 2.0 * b)),
+        _ => None,
+    };
+    let cam_base = 0.09 * b;
+    let lift_max = geom.lift_curves.iter().flatten().fold(0.0f64, |m, l| m.max(finite(*l, 0.0))).min(0.3 * b);
+    let cam_top = if geom.valves.is_empty() { 0.0 } else { deck + roof_h + 0.45 * b + 2.0 * cam_base + lift_max + 0.04 * b };
+    let mut head_top = block_top.max(cam_top);
+    if carb.is_some() {
+        head_top = head_top.max(port_mid + (carb_scale * fuel_parts::HEIGHT.0) as f64);
+    }
     let y_min = -(1.3 * r + 0.16 * b); // crankcase circle around the counterweight
     let half_w = (1.1 * b).max(1.3 * r);
-    let (w_world, h_world) = (2.0 * half_w, head_top - y_min);
+    // Where the intake duct ends on the left, and the left edge of the drawing.
+    let intake_end = port_injector.map_or(0.95 * b, |at| (at + 0.45 * b).max(0.95 * b));
+    let left = match carb {
+        Some(_) => half_w.max(-carb_x + (carb_scale * fuel_parts::HALF_LENGTH) as f64 + 0.05 * b),
+        None => half_w.max(intake_end + 0.1 * b),
+    };
+    let (w_world, h_world) = (left + half_w, head_top - y_min);
 
     let size = view_size(ui, (h_world / w_world) as f32);
     let (resp, painter) = ui.allocate_painter(size, Sense::hover());
     let rect = resp.rect;
-    let s = ((rect.width() as f64 / w_world).min(rect.height() as f64 / h_world)).max(1e-6);
-    let origin = Pos2::new(rect.center().x, rect.top() + ((head_top) * s) as f32 + ((rect.height() as f64 - h_world * s) / 2.0) as f32);
+    // A strip stays free at the top for the line of text.
+    let strip = 20.0;
+    let room = rect.height() as f64 - strip;
+    let s = ((rect.width() as f64 / w_world).min(room / h_world)).max(1e-6);
+    let origin = Pos2::new(rect.center().x + (0.5 * (left - half_w) * s) as f32, rect.top() + (strip + head_top * s + (room - h_world * s) / 2.0) as f32);
     let p = |x: f64, y: f64| Pos2::new(origin.x + (x * s) as f32, origin.y - (y * s) as f32);
     let px = |m: f64| (m * s) as f32;
 
@@ -81,7 +111,7 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
     // Head block.
     let head_col = if wall_on { wall1(snap, "head_bulk").map(wall_color).unwrap_or(Color32::from_rgb(95, 98, 108)) } else { Color32::from_rgb(95, 98, 108) };
     let head_half = b / 2.0 + wall_t;
-    painter.rect_filled(Rect::from_two_pos(p(-head_half, head_top), p(head_half, deck)), 0.0, head_col);
+    painter.rect_filled(Rect::from_two_pos(p(-head_half, block_top), p(head_half, deck)), 0.0, head_col);
 
     // Ports and valves geometry.
     let first = |exhaust: bool| geom.valves.iter().enumerate().find(|(_, v)| v.exhaust == exhaust);
@@ -116,14 +146,38 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
         let sgn = if vp.exhaust { 1.0 } else { -1.0 };
         let sy = roof_y(vp.sx);
         let h = vp.dh / 2.0 * 0.9;
-        let y_lo = deck + roof_h * 0.35 + 0.1 * b;
-        let y_hi = y_lo + 0.17 * b;
+        let (y_lo, y_hi) = (port_low, port_high);
         let x_out = sgn * port_x;
         let col = if vp.exhaust { wc("exhaust_port", Color32::from_rgb(95, 50, 45)) } else { wc("intake_port", Color32::from_rgb(40, 65, 100)) };
         let pts = vec![p(vp.sx - h, sy), p(vp.sx + h, sy), p(x_out, y_hi), p(x_out, y_lo)];
         fill_poly(&painter, if vp.exhaust { vec![pts[1], pts[0], pts[3], pts[2]] } else { pts }, col, Stroke::NONE);
         // Stub leaving the head.
-        painter.rect_filled(Rect::from_two_pos(p(x_out, y_hi), p(sgn * 0.95 * b, y_lo)), 0.0, col);
+        let end = if vp.exhaust { 0.95 * b } else { intake_end };
+        painter.rect_filled(Rect::from_two_pos(p(x_out, y_hi), p(sgn * end, y_lo)), 0.0, col);
+    }
+
+    // Slide carburettor on the intake, with the duct that joins it to the port.
+    if let (Some(v), Some(k)) = (carb, geom.carburettor) {
+        let gas = |pipe: usize| {
+            let cells = snap.pipes.get(pipe).filter(|c| !c.is_empty());
+            cells.map_or(Color32::from_rgb(40, 65, 100), |c| {
+                let n = c.len() as f64;
+                let mean = |f: &dyn Fn(&sim_core::engine::snapshot::CellSample) -> f64| c.iter().map(f).sum::<f64>() / n;
+                gas_color(opts.color_by, mean(&|x| x.p), mean(&|x| x.t), mean(&|x| x.y_burned), mean(&|x| x.y_fuel), Some(50_000.0))
+            })
+        };
+        let state = CarburettorState {
+            opening: finite(snap.throttle, 1.0) as f32,
+            flow: finite(snap.jet_flow / k.full_mass.max(1e-9), 0.0).max(0.0) as f32,
+            time: finite(snap.time, 0.0),
+            gas: [gas(k.inlet.0), gas(k.outlet.0)],
+        };
+        let at = |x: f32, y: f32| p(carb_x + (x * carb_scale) as f64, port_mid + (y * carb_scale) as f64);
+        let out = v.d[1] + (v.d[2] - v.d[1]) * (fuel_parts::HALF_LENGTH / v.length[1]).min(1.0);
+        let h = (0.5 * out * carb_scale) as f64;
+        let x = carb_x + (fuel_parts::HALF_LENGTH * carb_scale) as f64;
+        fill_poly(&painter, vec![p(x, port_mid + h), p(-0.95 * b, port_high), p(-0.95 * b, port_low), p(x, port_mid - h)], state.gas[1], Stroke::new(1.0_f32, Color32::from_rgb(128, 132, 142)));
+        fuel_parts::carburettor(&painter, &v, &state, &at);
     }
 
     // Chamber gas.
@@ -264,6 +318,31 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
         let stem_end = (head_c.0 + nv.x as f64 * (0.45 * b + roof_h), head_c.1 + nv.y as f64 * (0.45 * b + roof_h));
         painter.line_segment([hc, p(stem_end.0, stem_end.1)], Stroke::new(px(vp.stem).max(2.0), col));
         fill_poly(&painter, vec![off(-1.0, 0.0), off(1.0, 0.0), off(0.6, 1.0), off(-0.6, 1.0)], col, Stroke::new(1.0_f32, Color32::BLACK));
+        // Spring under its retainer, and the cam that pushes the stem.
+        let up = |d: f64, a: f64| p(seat.0 + nx as f64 * d + tx as f64 * a, seat.1 + ny as f64 * d + ty as f64 * a);
+        let length = 0.45 * b + roof_h;
+        let (low, high) = (0.55 * length, length - lift - 0.05 * b);
+        let coil: Vec<Pos2> = (0..=12).map(|i| up(low + (high - low) * i as f64 / 12.0, if i % 2 == 0 { 0.07 * b } else { -0.07 * b })).collect();
+        painter.add(egui::Shape::line(coil, Stroke::new(1.5_f32, Color32::from_rgb(150, 154, 165))));
+        painter.line_segment([up(length - lift - 0.05 * b, -0.09 * b), up(length - lift - 0.05 * b, 0.09 * b)], Stroke::new(px(0.025 * b).max(2.0), Color32::from_rgb(170, 172, 182)));
+        let curve = &geom.lift_curves[vp.exhaust as usize];
+        if !curve.is_empty() {
+            let cycle = finite(geom.cycle_angle, 4.0 * std::f64::consts::PI).to_degrees().max(1.0);
+            let now = (finite(snap.angle_atdc_deg, 0.0) / cycle).rem_euclid(1.0);
+            // The cam turns once a cycle: the point under the stem at the angle `q` from it meets it `q` of a turn later.
+            let lobe: Vec<(f64, f64)> = (0..96)
+                .map(|i| {
+                    let q = i as f64 / 96.0;
+                    let l = curve[(((now + q) % 1.0) * curve.len() as f64) as usize % curve.len()];
+                    let (sin, cos) = (q * std::f64::consts::TAU).sin_cos();
+                    let r = cam_base + finite(l, 0.0).clamp(0.0, 0.3 * b);
+                    (length + cam_base - r * cos, r * sin)
+                })
+                .collect();
+            let hull: Vec<Pos2> = convex_hull(lobe).into_iter().map(|(d, a)| up(d, a)).collect();
+            fill_poly(&painter, hull, Color32::from_rgb(160, 164, 176), Stroke::new(1.0_f32, Color32::from_rgb(90, 92, 102)));
+            painter.circle(up(length + cam_base, 0.0), px(0.4 * cam_base).max(2.0), Color32::from_rgb(70, 72, 80), Stroke::new(1.0_f32, Color32::from_rgb(120, 122, 132)));
+        }
     }
 
     // Spark plugs.
@@ -282,20 +361,38 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
         }
     }
 
-    // Direct injector, with its spray while it is open.
-    if let Some(sim_core::engine::snapshot::InjectorPlace::Chamber(at)) = geom.injector.map(|i| i.place) {
-        let x = finite(at[0], 0.0).clamp(-b / 2.0, b / 2.0);
-        let y = roof_y(x);
-        // Lying under a port near the edge of the bore, upright elsewhere.
-        let lean = if x.abs() > 0.3 * b { (x.signum() * 0.27 * b, 0.08 * b) } else { (0.0, 0.3 * b) };
-        painter.line_segment([p(x + 0.1 * lean.0, y + 0.1 * lean.1), p(x + lean.0, y + lean.1)], Stroke::new(px(0.05 * b).max(3.0), Color32::from_rgb(150, 154, 165)));
-        painter.line_segment([p(x, y), p(x + 0.1 * lean.0, y + 0.1 * lean.1)], Stroke::new(px(0.02 * b).max(1.5), Color32::from_rgb(200, 204, 215)));
-        if snap.injecting(snap.focus) {
-            for k in -2..=2 {
-                let a = k as f64 * if geom.diesel { 0.6 } else { 0.2 } + if x.abs() > 0.3 * b { -x.signum() * 0.9 } else { 0.0 };
-                painter.line_segment([p(x, y), p(x + 0.2 * b * a.sin(), y - 0.2 * b * a.cos())], Stroke::new(1.5_f32, Color32::from_rgb(255, 190, 60)));
+    // Injector, with its spray while it is open.
+    let open = snap.injecting(snap.focus);
+    let time = finite(snap.time, 0.0);
+    let drop = px(0.012 * b).max(1.2);
+    match geom.injector.map(|i| i.place) {
+        Some(InjectorPlace::Chamber(at)) => {
+            let x = finite(at[0], 0.0).clamp(-b / 2.0, b / 2.0);
+            let y = roof_y(x);
+            // Lying under a port near the edge of the bore, upright elsewhere.
+            let lying = x.abs() > 0.3 * b;
+            let back = if lying { Vec2::new(x.signum() as f32 * 0.96, -0.28) } else { Vec2::new(0.0, -1.0) };
+            fuel_parts::injector(&painter, p(x, y), back, px(0.45 * b));
+            if open {
+                let a = if lying { -x.signum() * 0.9 } else { 0.0 };
+                let jets: &[f64] = if geom.diesel { &[-1.0, -0.5, 0.5, 1.0] } else { &[0.0] };
+                let half = if geom.diesel { 0.08 } else { 0.35 };
+                for k in jets {
+                    let q = a + k * 1.1;
+                    fuel_parts::drops(&painter, p(x, y), Vec2::new(q.sin() as f32, q.cos() as f32) * px(0.4 * b), half, 40, time, drop);
+                }
             }
         }
+        Some(InjectorPlace::Port(_)) => {
+            if let (Some(at), Some(vp)) = (port_injector, vplaces.iter().find(|v| !v.exhaust)) {
+                let tip = p(vp.sx - at, port_high);
+                fuel_parts::injector(&painter, tip, Vec2::new(-0.42, -0.91), px(0.45 * b));
+                if open {
+                    fuel_parts::drops(&painter, tip, p(vp.sx, roof_y(vp.sx)) - tip, 0.12, 50, time, drop);
+                }
+            }
+        }
+        None => {}
     }
 
     let txt = tf!("{:+.0}° ATDC · {} · p = {:.2} bar", finite(snap.angle_atdc_deg, 0.0), stroke_name_in(snap.angle_atdc_deg, geom.cycle_angle.to_degrees()), finite(snap.p, 0.0) / 1e5);
