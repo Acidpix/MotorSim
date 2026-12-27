@@ -1,5 +1,23 @@
 [
   {
+    "version": "0.3.1",
+    "date": "2026-12-27",
+    "en": {
+      "summary": "The flame front stays visible in lengthwise sections.",
+      "added": [],
+      "improved": [
+        "3D view: the flame no longer disappears when a lengthwise section passes beyond the cylinders, or in a V engine"
+      ]
+    },
+    "fr": {
+      "summary": "Le front de flamme reste visible dans les coupes en long.",
+      "added": [],
+      "improved": [
+        "Vue 3D : la flamme ne disparaît plus quand la coupe en long dépasse les cylindres, ni sur un moteur en V"
+      ]
+    }
+  },
+  {
     "version": "0.3.0",
     "date": "2026-12-27",
     "en": {

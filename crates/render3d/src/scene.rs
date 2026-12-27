@@ -1571,8 +1571,11 @@ impl EngineScene {
                 }
             }
         }
+        // Pistons left whole on the removed side keep their flame.
+        let whole = !opt.cut.moving && (opt.section == Section::Longitudinal || opt.cut.keep_loose);
+        let gas_cut = if is_cut && opt.cut.housings && opt.medium.cut { 1 + u8::from(whole) } else { 0 };
         // Turbulence turns over with the crankshaft, so it freezes with the simulation.
-        gases.set_options(&opt.medium, !data, opt.reference_luminance, (snap.theta.rem_euclid(1000.0 * std::f64::consts::TAU) / std::f64::consts::TAU) as f32 * 4.0, is_cut && opt.cut.housings && opt.medium.cut, [if opt.cut.hatch { su.hatch.clamp(0.0, 1.0) } else { 0.0 }, su.hatch_size.max(0.1), if data { 0.0 } else { su.grain.clamp(0.0, 3.0) }]);
+        gases.set_options(&opt.medium, !data, opt.reference_luminance, (snap.theta.rem_euclid(1000.0 * std::f64::consts::TAU) / std::f64::consts::TAU) as f32 * 4.0, gas_cut, [if opt.cut.hatch { su.hatch.clamp(0.0, 1.0) } else { 0.0 }, su.hatch_size.max(0.1), if data { 0.0 } else { su.grain.clamp(0.0, 3.0) }]);
         out.extend(transparent);
 
         let plane = is_cut.then(|| self.section_plane(opt, snap.focus));

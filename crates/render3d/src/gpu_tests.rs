@@ -125,6 +125,47 @@ fn background_is_independent_of_the_lighting() {
     }
 }
 
+/// A section that leaves the pistons whole leaves their flame too, however far it goes and in both banks of a V.
+#[test]
+fn the_flame_stays_with_the_pistons_of_the_removed_side() {
+    use crate::raster::Background;
+    use crate::scene::{Look, SectionCut};
+    let Some(gpu) = device() else { return };
+    for (bank, offset) in [(0.0, -0.17), (0.0, 0.0), (0.8, 0.0), (-0.8, 0.0)] {
+        let mut g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35, 0.35), 1, bank);
+        g.pipes.clear();
+        g.links.clear();
+        let scene = EngineScene::new(&g);
+        let mut orbit = Orbit { yaw: 1.3, pitch: 0.3, ..Orbit::default() };
+        let (lo, hi) = scene.core_bounds();
+        orbit.frame(lo, hi);
+        let cam = orbit.camera();
+        let size = [240u32, 160];
+        let set = RenderSettings { ev100: 8.0, background: Background::Black, ..Default::default() };
+        let mut raster = RasterRenderer::new(&gpu);
+        raster.set_meshes(&gpu, &scene.meshes);
+        let mut pt = crate::pathtrace::PathTracer::new(&gpu);
+        pt.set_meshes(&gpu, &scene.meshes);
+        let mut shoot = |lit: bool, traced: bool| -> Vec<u8> {
+            let mut opt = SceneOptions { section: Section::Longitudinal, look: Look::Real, cut: SectionCut { offset, ..Default::default() }, camera: cam.position, reference_luminance: 0.72 * 256.0, ..SceneOptions::default() };
+            opt.particles.on = false;
+            opt.medium.combustion = lit;
+            let frame = scene.frame(&crate::scene::tests::snapshot(&g, 10.0), &opt, &Grey);
+            if traced {
+                pt.set_frames(&gpu, std::slice::from_ref(&frame));
+                pt.render(&gpu, size, &cam, &crate::pathtrace::TraceSettings { render: set, max_bounces: 2 }, 8).read(&gpu).unwrap()
+            } else {
+                raster.render(&gpu, size, &cam, &frame, &set).read(&gpu).unwrap()
+            }
+        };
+        for traced in [false, true] {
+            let (lit, out) = (shoot(true, traced), shoot(false, traced));
+            let n = lit.chunks(4).zip(out.chunks(4)).filter(|(a, b)| a[2] as i32 - b[2] as i32 > 40).count();
+            assert!(n > 20, "bank {bank}, offset {offset}, traced {traced}: {n} pixels of flame");
+        }
+    }
+}
+
 /// A picture comes out with its own colours, the right way up, in both renderers, and another
 /// environment than the one that lights the engine does not depend on the exposure.
 #[test]
@@ -281,7 +322,7 @@ fn particles_follow_the_simulated_flow() {
     let snap = crate::scene::tests::snapshot(&g, 30.0);
     let frame = scene.frame(&snap, &SceneOptions { look: crate::scene::Look::Real, ..SceneOptions::default() }, &Grey);
     let mut gas: GasFrame = frame.gas;
-    gas.set_options(&GasOptions::default(), true, 100.0, 0.0, false, [0.0, 1.0, 0.0]);
+    gas.set_options(&GasOptions::default(), true, 100.0, 0.0, 0, [0.0, 1.0, 0.0]);
     let o = ParticleOptions { count: 4096, turbulence: 0.0, life: 1e6, ..Default::default() };
     let mut flow = FlowFrame::new(&g, &snap);
     let mut go = |time: f64, u: f32| {

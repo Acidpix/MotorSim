@@ -70,15 +70,15 @@ impl GasFrame {
         self.c[1] as u32
     }
 
-    /// Sets the options. `drawn`: darkness and spacing of the section hatching, strength of the surface finishes (0 smooth). `real`: flame and
+    /// Sets the options. `cut`: the section plane cuts the gas (1), but leaves half of each cylinder (2). `drawn`: darkness and spacing of the section hatching, strength of the surface finishes (0 smooth). `real`: flame and
     /// black-body light (otherwise the gas emits nothing: data colours are drawn instead);
     /// `phase`: turbulence time, a small multiple of the crank revolutions.
-    pub(crate) fn set_options(&mut self, o: &GasOptions, real: bool, ambient: f32, phase: f32, cut: bool, drawn: [f32; 3]) {
+    pub(crate) fn set_options(&mut self, o: &GasOptions, real: bool, ambient: f32, phase: f32, cut: u8, drawn: [f32; 3]) {
         let f = |b: bool| f32::from(b);
         self.a = [0.0, f(o.combustion), 0.0, 0.0];
         self.b = [o.flame.max(0.0), o.wrinkle.max(0.0), if real { o.soot.max(0.0) } else { 0.0 }, ambient];
         self.c = [o.steps.clamp(4, 128) as f32, self.c[1], f(real), phase];
-        self.d = [f(cut), drawn[0], drawn[1], drawn[2]];
+        self.d = [f32::from(cut), drawn[0], drawn[1], drawn[2]];
     }
 
     /// Adds a cylinder. `frame`: its frame (lateral, −crank axis, bore axis; origin on the

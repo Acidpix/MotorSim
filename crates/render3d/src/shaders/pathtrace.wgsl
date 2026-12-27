@@ -308,7 +308,7 @@ fn path(ro0: vec3<f32>, rd0: vec3<f32>, ndc: vec2<f32>, slice: u32) -> vec3<f32>
             var span = cyl_span(c, cyl_local(c, ro, 1.0), cyl_local(c, rd, 0.0));
             span = vec2<f32>(max(span.x, 0.0), min(span.y, h.t));
             if (GAS.d.x > 0.5 && P.opts.y != 0u) {
-                span = clip_plane(ro, rd, P.plane, span);
+                span = clip_plane(ro, rd, gas_plane(c, P.plane), span);
             }
             if (span.y > span.x) {
                 let m = cyl_march(k, ro, rd, span, rand());
