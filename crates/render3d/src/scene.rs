@@ -383,6 +383,9 @@ pub struct Frame {
     pub pose_sets: Vec<std::ops::Range<MeshId>>,
 }
 
+/// Thickness of the piston under its bowl over the bore **[S]**.
+const BOWL_FLOOR: f32 = 0.06;
+
 /// Derived dimensions, m (f32).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Dims {
@@ -434,8 +437,10 @@ impl Dims {
         let l = fin(g.rod_length, 0.15).max(1.2 * r);
         let e = if g.pin_offset.is_finite() { g.pin_offset as f32 } else { 0.0 };
         let dc = if g.deck_clearance.is_finite() { g.deck_clearance.max(0.0) as f32 } else { 0.001 };
-        // Piston proportions of the 2D cross-section: pin to crown 0.30 B, total height 0.55 B [S].
-        let pin_to_crown = 0.30 * b;
+        // Piston proportions of the 2D cross-section: pin to crown 0.30 B, total height 0.55 B [S]. A bowl raises the
+        // crown until the small end of the rod turns under its floor.
+        let bowl = g.bowl.map_or(0.0, |(_, depth)| depth as f32);
+        let pin_to_crown = (0.30 * b).max(if bowl > 0.0 { bowl + BOWL_FLOOR * b + 0.19 * b } else { 0.0 });
         let skirt = 0.25 * b;
         let s_tdc = ((r + l).powi(2) - e * e).max(0.0).sqrt();
         let s_bdc = ((l - r).powi(2) - e * e).max(0.0).sqrt();
@@ -469,7 +474,7 @@ impl Dims {
             skirt,
             deck,
             roof_h,
-            bore_bottom: s_bdc + pin_to_crown - 0.45 * b,
+            bore_bottom: s_bdc - 0.15 * b,
             head_top: deck + roof_h + 0.55 * b,
             pitch,
             width: 1.6 * b,
@@ -760,23 +765,28 @@ impl EngineScene {
         let rr = 0.5 * b * 0.996;
         let g = 0.018 * b;
         let (pc, sk) = (d.pin_to_crown, d.skirt);
-        let grooves = [0.215 * b, 0.165 * b, 0.115 * b];
+        let grooves = [pc - 0.085 * b, pc - 0.135 * b, pc - 0.185 * b];
         let gw = 0.022 * b;
         let _ = sk;
         // Crown and ring belt; the skirt hangs below.
         let belt = grooves[2] - 0.03 * b;
         // Hollow under the crown, where the small end of the rod turns.
-        let (ri, cav) = (0.37 * b, pc - 0.09 * b);
+        let bowl = geometry.bowl.map(|(r, depth)| ((r as f32).min(rr - 0.08 * b), depth as f32));
+        let (ri, cav) = (0.37 * b, pc - bowl.map_or(0.09 * b, |(_, depth)| depth + BOWL_FLOOR * b));
         let mut prof = vec![(0.0, cav), (ri - 0.04 * b, cav), (ri, cav - 0.04 * b), (ri, belt), (rr, belt), (rr, grooves[2])];
         for (i, &gz) in grooves.iter().rev().enumerate() {
             prof.extend_from_slice(&[(rr - g, gz), (rr - g, gz + gw), (rr, gz + gw)]);
             let next = if i + 1 < grooves.len() { grooves[grooves.len() - 2 - i] } else { pc - 0.012 * b };
             prof.push((rr, next));
         }
-        prof.extend_from_slice(&[(rr - 0.012 * b, pc), (0.0, pc)]);
+        prof.push((rr - 0.012 * b, pc));
+        match bowl {
+            Some((r, depth)) => prof.extend_from_slice(&[(r, pc), (r, pc - depth), (0.0, pc - depth)]),
+            None => prof.push((0.0, pc)),
+        }
         let mut piston = Mesh::lathe(&prof, 96);
         let q = detail.0.clamp(0.4, 2.0);
-        piston.append(&ep::piston_skirt(&d, rr, belt, 0.11 * b, q));
+        piston.append(&ep::piston_skirt(&d, rr, belt, cav, 0.11 * b, q));
         let dome = (geometry.dome_height as f32).clamp(0.0, d.roof_h);
         if dome.is_finite() && dome > 0.0 {
             piston.append(&dome_cap(&d, geometry.roof, dome, rr - 0.012 * b, pc));
@@ -1064,7 +1074,7 @@ impl EngineScene {
 
     /// Fixed places of the gas flow, for the particles.
     pub fn flow_paths(&self) -> FlowPaths {
-        FlowPaths::new(&self.geometry, &self.layout)
+        FlowPaths::new(&self.geometry, &self.dims, &self.layout)
     }
 
     /// Unit normal of the section and the place it goes through before the offset.
@@ -1459,6 +1469,17 @@ impl EngineScene {
                     cells: None,
                     bore: [0.0; 2],
                 });
+                if let Some((r, depth)) = self.geometry.bowl {
+                    let (r, depth) = (0.99 * r as f32, depth as f32);
+                    transparent.push(Instance {
+                        mesh: ids.cylinder,
+                        transform: frame * Mat4::from_translation(Vec3::new(d.e, 0.0, crown - depth + 1e-4)) * Mat4::from_scale(Vec3::new(r, r, depth - 1e-4)),
+                        material: m,
+                        clip: None,
+                        cells: None,
+                        bore: [0.0; 2],
+                    });
+                }
             }
             let rf = s.flame_radius as f32;
             if opt.flame && data && s.burning && rf.is_finite() && rf > 0.0 {
@@ -1634,6 +1655,8 @@ pub(crate) mod tests {
             density: 8.0,
             y_fuel: 0.06,
             y_burned: 0.4,
+            volume: 5e-5,
+            ..Default::default()
         };
         EngineSnapshot {
             cylinders: (0..g.cylinders.len()).map(cyl).collect(),

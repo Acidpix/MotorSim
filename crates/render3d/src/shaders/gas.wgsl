@@ -19,7 +19,8 @@ struct Cyl {
     // black-body radiance of the burned and unburned zones, cd/m²; w: their temperature
     glow_b: vec4<f32>,
     glow_u: vec4<f32>,
-    // tips of the plugs; plugs[0].w: x of the ridge of a pent roof
+    // tips of the plugs; plugs[0].w: x of the ridge of a pent roof; plugs[1].w, plugs[2].w: radius and depth of the
+    // bowl in the piston (0: none)
     plugs: array<vec4<f32>, 4>,
 };
 
@@ -73,6 +74,11 @@ fn roof_z(c: Cyl, p: vec2<f32>) -> f32 {
         return max(min((rb + p.x) / (rb + ridge), (rb - p.x) / (rb - ridge)), 0.0) * c.dims.z;
     }
     return 0.0;
+}
+
+// Height of the piston crown, or of the floor of its bowl, at the distance `r` from the axis.
+fn crown_z(c: Cyl, r: f32) -> f32 {
+    return c.dims.y - select(0.0, c.plugs[2].w, r < c.plugs[1].w);
 }
 
 // Emission (cd/m² per metre) and extinction (1/m) of the gas of a cylinder at the local point `p`.
@@ -136,7 +142,7 @@ fn cyl_span(c: Cyl, ro: vec3<f32>, rd: vec3<f32>) -> vec2<f32> {
     }
     let top = c.dims.z + 1e-4;
     let dz = select(rd.z, 1e-7, abs(rd.z) < 1e-7);
-    let za = (c.dims.y - ro.z) / dz;
+    let za = (c.dims.y - c.plugs[2].w - ro.z) / dz;
     let zb = (top - ro.z) / dz;
     return vec2<f32>(max(t0, min(za, zb)), min(t1, max(za, zb)));
 }
@@ -171,7 +177,7 @@ fn cyl_march(k: u32, ro: vec3<f32>, rd: vec3<f32>, span: vec2<f32>, jitter: f32)
     let ld = cyl_local(c, rd, 0.0);
     for (var i = 0.0; i < n; i += 1.0) {
         let p = lo + ld * (span.x + (i + jitter) * dt);
-        if (p.z > roof_z(c, p.xy)) {
+        if (p.z > roof_z(c, p.xy) || p.z < crown_z(c, length(p.xy))) {
             continue;
         }
         let g = cyl_gas(c, p);

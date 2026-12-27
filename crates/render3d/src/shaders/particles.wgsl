@@ -2,8 +2,12 @@
 //
 // In the ducts a particle keeps its place along the pipe (fraction of the length) and in the
 // section; it moves at the simulated 1D velocity with a turbulent velocity profile. In the
-// cylinders (0D in the simulation) positions are relative to the space between crown and roof, so
-// they follow the piston; tumble and valve jets are illustrative [S].
+// cylinders (0D in the simulation) positions are relative to the space between crown and roof, by
+// fraction of its volume along the radius, so they follow the piston and enter its bowl. They turn
+// with the simulated swirl and tumble cell, and spread with the simulated eddy viscosity.
+//
+// Between the two they go round the head of an open valve, at the simulated speed, through the gap
+// that its simulated lift leaves; the shape of that path and the decay of the jet beyond [S].
 
 struct Particle {
     // duct: fraction of the length, place in the unit disc; cylinder: x/rb, y/rb, height fraction
@@ -14,12 +18,15 @@ struct Particle {
     vel: vec4<f32>,
     // rgb, opacity
     color: vec4<f32>,
+    // cylinder: speed of the jet that carries it (local, m/s), or its way round a valve: fraction of the way in,
+    // azimuth, place across the gap; w: 0 in the charge, k + 1 passing valve k, -1 out of the engine, unseen
+    aux: vec4<f32>,
 };
 
 struct Pipe {
     // first node, first cell, cell count, cumulated share of the particles
     info: vec4<f32>,
-    // length
+    // length, first data colour, valve end (1 right, -1 left, 0 none), 2 × cylinder + exhaust side
     size: vec4<f32>,
 };
 
@@ -35,18 +42,22 @@ struct Flow {
     a: vec4<f32>,
     // share in the cylinders, turbulence, life (s of simulated time), size (m)
     b: vec4<f32>,
-    // unused, combustion shown, unused; emissivity of the hot particles
+    // number of valves, combustion shown, displacement (m³), emissivity of the hot particles
     c: vec4<f32>,
     // trail (simulated s), longest trail (m), ambient luminance, real look (0: data colours)
     d: vec4<f32>,
-    // mean place of the intake and exhaust valves in the head plane
-    valves: vec4<f32>,
-    // per cylinder: speed in through the intake, out through the exhaust, crank speed, crown speed
+    // per cylinder: speed into it through the intake and the exhaust valves (negative: out), crank speed, crown speed
     cyl: array<vec4<f32>, 32>,
     // black-body radiance every 50 K from 500 K
     body: array<vec4<f32>, 72>,
     // data colours of each cylinder: unburned zone, burned zone
     tone: array<vec4<f32>, 64>,
+    // per cylinder: swirl (rad/s), rate of the tumble cell Aπ/(BH) (1/s), turbulence intensity (m/s), eddy viscosity (m²/s)
+    motion: array<vec4<f32>, 32>,
+    // per valve: centre of the seat (local), head diameter; outward axis, stem diameter (negative: exhaust)
+    valve: array<vec4<f32>, 24>,
+    // lifts, three vectors of four valves per cylinder (m)
+    lift: array<vec4<f32>, 96>,
 };
 
 const NODES: u32 = 32u;

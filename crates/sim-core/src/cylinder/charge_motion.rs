@@ -176,6 +176,17 @@ impl ChargeMotion {
         j / (shape.bore * shape.bore / 16.0 + h * h / 12.0)
     }
 
+    /// Amplitude `A` of the stream function of the tumble cell, m²/s; positive when the gas goes to the exhaust side at
+    /// the top of the cell.
+    pub fn cell_amplitude(&self, shape: &ChamberShape, v: f64) -> f64 {
+        shape.cell(shape.height(v)).0 * self.tumble
+    }
+
+    /// Eddy viscosity `ν_t = C_μ k²/ε`, m²/s.
+    pub fn eddy_viscosity(&self) -> f64 {
+        C_MU * self.k * self.k / self.eps.max(1e-9)
+    }
+
     /// Kinetic energy of the tumble, J/kg.
     pub fn tumble_energy(&self, shape: &ChamberShape, v: f64) -> f64 {
         shape.cell(shape.height(v)).1 * self.tumble * self.tumble

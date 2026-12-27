@@ -104,6 +104,9 @@ impl GasFrame {
         }
         // Place of the ridge of a pent roof, in the free number of the first plug.
         plugs[0][3] = g.roof.pent(0.5 * d.b as f64 * 0.998).map_or(0.0, |p| p.ridge() as f32);
+        if let Some((r, depth)) = g.bowl {
+            (plugs[1][3], plugs[2][3]) = (r as f32, depth as f32);
+        }
         let fin = |x: f64| if x.is_finite() { x as f32 } else { 0.0 };
         self.cyl[k] = CylGas {
             w: [row(0), row(1), row(2)],

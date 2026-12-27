@@ -2,10 +2,11 @@
 //! abstract geometry; all drawing happens in the application.
 
 use super::ducts::{DuctHeat, DuctLink};
-use super::sim::{CycleResult, Engine};
+use super::sim::{CycleResult, Engine, SPRAYS, SprayPulse};
 use crate::cylinder::ZoneMode;
 use crate::flow::face::End;
 use crate::flow::valve::ValveKind;
+use crate::fuel::FuelSystemKind;
 use crate::head::chamber::RoofShape;
 use crate::head::chamber::PentProfile;
 use crate::thermal::engine_walls::Cooling;
@@ -200,6 +201,10 @@ pub struct EngineGeometry {
     /// surface is the roof surface lowered by `max roof height − dome_height` and clipped at the
     /// crown plane (`Chamber::dome_height`).
     pub dome_height: f64,
+    /// Bowl in the piston crown: radius and depth, m.
+    pub bowl: Option<(f64, f64)>,
+    /// Injector of each cylinder.
+    pub injector: Option<InjectorGeom>,
     /// Valves.
     pub valves: Vec<ValveGeom>,
     /// Spark plug positions in the head plane, m.
@@ -232,6 +237,28 @@ pub struct EngineGeometry {
     /// Valve events in degrees relative to firing TDC: (intake opening, intake closing, exhaust
     /// opening, exhaust closing), as lift-off / seating angles.
     pub valve_events_deg: [f64; 4],
+}
+
+/// Place of an injector.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum InjectorPlace {
+    /// In the combustion chamber, at this place of the head plane, m.
+    Chamber([f64; 2]),
+    /// In the intake port, at this distance from the valve end of its pipe, m.
+    Port(f64),
+}
+
+/// Injector and the fuel it sprays.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InjectorGeom {
+    /// Place.
+    pub place: InjectorPlace,
+    /// Static mass flow (kg/s) at a pressure difference (Pa).
+    pub flow: (f64, f64),
+    /// Density of the liquid, kg/m³.
+    pub rho_liquid: f64,
+    /// Most fuel of one opening, kg: a stoichiometric cylinder of air at 1.2 kg/m³, or the full-load quantity.
+    pub full_mass: f64,
 }
 
 /// A perforated pipe section and what surrounds it.
@@ -283,6 +310,21 @@ pub struct CylinderSample {
     pub y_fuel: f64,
     /// Burned-gas mass fraction of the whole charge, residuals included.
     pub y_burned: f64,
+    /// Volume of the cylinder, m³.
+    pub volume: f64,
+    /// Angular speed of the swirl, rad/s, positive from the exhaust side (+x) towards +y.
+    pub swirl: f64,
+    /// Amplitude `A` of the tumble cell `ψ = A sin(πx/B) sin(πz/H)`, m²/s, positive when the gas goes to the exhaust
+    /// side under the head.
+    pub tumble: f64,
+    /// Turbulence intensity, m/s.
+    pub u_prime: f64,
+    /// Eddy viscosity, m²/s.
+    pub nu_t: f64,
+    /// Gas speed through the intake and the exhaust valves, m/s, positive into the cylinder.
+    pub valve_jets: [f64; 2],
+    /// Last openings of the injector, oldest first; entries without mass are unused.
+    pub sprays: [SprayPulse; SPRAYS],
 }
 
 /// Gas state of one pipe cell.
@@ -440,6 +482,8 @@ impl Engine {
                 RoofShape::Hemispherical => RoofGeom::Hemispherical,
             },
             dome_height: cfg.chamber.dome_top(),
+            bowl: cfg.chamber.bowl_dims(),
+            injector: self.injector_geometry(),
             valves: cfg
                 .layout
                 .valves
@@ -552,6 +596,17 @@ impl Engine {
         }
     }
 
+    fn injector_geometry(&self) -> Option<InjectorGeom> {
+        let fs = &self.cfg.fuel_system;
+        let place = match fs.kind {
+            FuelSystemKind::DirectInjection => InjectorPlace::Chamber([0.0, 0.0]),
+            FuelSystemKind::PortInjection => InjectorPlace::Port(fs.injector_distance),
+            _ => return None,
+        };
+        let full_mass = fs.quantity.as_ref().map_or(1.2 * self.cfg.kin.displacement() / self.stoichiometric_air(), |q| q.full_load);
+        Some(InjectorGeom { place, flow: (fs.injector.static_flow, fs.injector.dp_rated), rho_liquid: self.cfg.fuel.rho_liquid, full_mass })
+    }
+
     /// Instantaneous state of cylinder `c`.
     pub fn cylinder_sample(&self, c: usize) -> CylinderSample {
         let th = self.cylinder_thermo(c);
@@ -559,7 +614,15 @@ impl Engine {
         let st = self.cylinder_state(c);
         let (mu, mb): (f64, f64) = (st.mu.iter().sum(), st.mb.iter().sum());
         let m = (mu + mb).max(1e-12);
+        let [swirl, tumble, u_prime, nu_t] = self.charge_flow(c);
         CylinderSample {
+            volume: self.cfg.kin.volume(local),
+            swirl,
+            tumble,
+            u_prime,
+            nu_t,
+            valve_jets: self.valve_jets(c),
+            sprays: self.sprays(c),
             angle_atdc_deg: self.angle_deg_pub(local),
             piston_from_tdc: self.cfg.kin.distance_from_tdc(local),
             valve_lifts: (0..self.cfg.layout.valves.len()).map(|i| self.cylinder_valve_lift(c, i)).collect(),

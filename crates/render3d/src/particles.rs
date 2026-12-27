@@ -6,7 +6,7 @@ use crate::blackbody::emission_rgb;
 use crate::gas::{GasFrame, MAX_CYLINDERS};
 use crate::gpu::Gpu;
 use crate::route::{Layout, arc_fractions};
-use crate::scene::Palette;
+use crate::scene::{Dims, Palette};
 use glam::{Mat4, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot, LinkGeom};
@@ -14,6 +14,10 @@ use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot, LinkGeom};
 /// Most particles.
 pub const MAX_PARTICLES: u32 = 500_000;
 const NODES: usize = 32;
+/// Most valves of a cylinder (the size of the shader's array).
+pub const MAX_VALVES: usize = 12;
+/// Bytes of a particle.
+const PARTICLE: u64 = 80;
 
 /// Appearance of the particles.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -27,7 +31,7 @@ pub struct ParticleOptions {
     pub size_mm: f32,
     /// Life, crank revolutions.
     pub life: f32,
-    /// Turbulent mixing (1 normal) **[S]**.
+    /// Turbulent mixing (1: the simulated turbulence).
     pub turbulence: f32,
     /// Trail length, as a fraction of the way done in one image.
     pub trail: f32,
@@ -60,20 +64,22 @@ pub struct FlowPaths {
     nodes: Vec<[[f32; 4]; 2]>,
     /// Geometry pipe of each entry of `pipes`.
     source: Vec<usize>,
-    valves: [f32; 4],
+    /// Seat centre (local frame of a cylinder) and head diameter, then axis and stem diameter (negative: exhaust).
+    valves: Vec<[[f32; 4]; 2]>,
+    /// Displacement of a cylinder, m³.
+    displacement: f32,
 }
 
 impl FlowPaths {
     /// Reads the placed ducts.
-    pub fn new(g: &EngineGeometry, layout: &Layout) -> FlowPaths {
-        let mut f = FlowPaths::default();
-        let mean = |ex: bool| {
-            let v: Vec<_> = g.valves.iter().filter(|v| v.exhaust == ex).collect();
-            let n = v.len().max(1) as f64;
-            [(v.iter().map(|v| v.x).sum::<f64>() / n) as f32, (v.iter().map(|v| v.y).sum::<f64>() / n) as f32]
-        };
-        let (i, e) = (mean(false), mean(true));
-        f.valves = [i[0], i[1], e[0], e[1]];
+    pub fn new(g: &EngineGeometry, d: &Dims, layout: &Layout) -> FlowPaths {
+        let mut f = FlowPaths { displacement: (0.25 * std::f64::consts::PI * g.bore * g.bore * g.stroke).max(1e-9) as f32, ..Default::default() };
+        for v in g.valves.iter().take(MAX_VALVES) {
+            let (x, y) = (v.x as f32, v.y as f32);
+            let seat = Vec3::new(x, y, d.roof_at(g.roof, x, y));
+            let stem = v.stem_diameter as f32 * if v.exhaust { -1.0 } else { 1.0 };
+            f.valves.push([seat.extend(v.head_diameter as f32).to_array(), d.roof_axis(g.roof, x, y).extend(stem).to_array()]);
+        }
         let mut cell = 0usize;
         let mut acc = 0.0f32;
         for (k, p) in layout.pipes.iter().enumerate() {
@@ -93,9 +99,14 @@ impl FlowPaths {
                     let r = 0.5 * (p.d[0] + (p.d[1] - p.d[0]) * x);
                     f.nodes.push([c.extend(r).to_array(), normal.extend(0.0).to_array()]);
                 }
+                // A port cast in a head ends at the seats of the valves.
+                let (end, of) = g.links.iter().find_map(|l| match l {
+                    LinkGeom::Valves { cylinder, exhaust, port: (q, right) } if *q == k && p.head_port => Some((if *right { 1.0 } else { -1.0 }, (2 * cylinder + usize::from(*exhaust)) as f32)),
+                    _ => None,
+                }).unwrap_or((0.0, 0.0));
                 // Share by inner surface: thin pipes stay readable next to the big ones.
                 acc += len * 0.5 * (p.d[0] + p.d[1]);
-                f.pipes.push(Pipe { info: [first as f32, cell as f32, n as f32, acc], size: [len, 0.0, 0.0, 0.0] });
+                f.pipes.push(Pipe { info: [first as f32, cell as f32, n as f32, acc], size: [len, 0.0, end, of] });
                 f.source.push(k);
             }
             cell += n;
@@ -118,8 +129,13 @@ pub struct FlowFrame {
     pub omega: f32,
     /// Velocity, temperature, fuel and burned fractions of every pipe cell.
     pub cells: Vec<[f32; 4]>,
-    /// Per cylinder: speed in through the intake, out through the exhaust (m/s), crank speed.
+    /// Per cylinder: speed into it through the intake and the exhaust valves (m/s, negative: out), crank speed (rad/s),
+    /// upward speed of the crown (m/s).
     pub cylinders: Vec<[f32; 4]>,
+    /// Per cylinder: swirl (rad/s), rate of the tumble cell (1/s), turbulence intensity (m/s), eddy viscosity (m²/s).
+    pub motion: Vec<[f32; 4]>,
+    /// Lifts of the valves of every cylinder, m.
+    pub lifts: Vec<[f32; MAX_VALVES]>,
     /// Data colour of every pipe cell, in the order of `cells`; empty in the real look.
     pub colours: Vec<[f32; 4]>,
     /// Data colours of the unburned and burned zones of every cylinder.
@@ -140,19 +156,41 @@ impl FlowFrame {
                 });
             }
         }
-        let mut cylinders = vec![[0.0f32, 0.0, s.omega as f32, 0.0]; g.cylinders.len()];
-        for l in &g.links {
-            if let LinkGeom::Valves { cylinder, exhaust, port: (p, right) } = l
-                && let (Some(c), Some(v)) = (cylinders.get_mut(*cylinder), s.pipes.get(*p))
-                && let Some(cell) = if *right { v.last() } else { v.first() }
-            {
-                let into = if *right { cell.u } else { -cell.u } as f32;
-                if into.is_finite() {
-                    if *exhaust { c[1] = -into } else { c[0] = into }
+        let fin = |x: f64| if x.is_finite() { x as f32 } else { 0.0 };
+        let (r, l) = (0.5 * g.stroke, g.rod_length);
+        // Height of the piston at the crank angle `a` after TDC.
+        let height = |a: f64| r * a.cos() + (l * l - (r * a.sin() - g.pin_offset).powi(2)).max(0.0).sqrt();
+        let mut cylinders: Vec<[f32; 4]> = s
+            .cylinders
+            .iter()
+            .map(|c| {
+                let a = c.angle_atdc_deg.to_radians();
+                [fin(c.valve_jets[0]), fin(c.valve_jets[1]), fin(s.omega), fin((height(a + 1e-4) - height(a - 1e-4)) / 2e-4 * s.omega)]
+            })
+            .collect();
+        cylinders.resize(g.cylinders.len(), [0.0; 4]);
+        if g.valves.is_empty() {
+            // Piston ports: the speed in the ducts next to the cylinder.
+            for l in &g.links {
+                if let LinkGeom::Valves { cylinder, exhaust, port: (p, right) } = l
+                    && let (Some(c), Some(v)) = (cylinders.get_mut(*cylinder), s.pipes.get(*p))
+                    && let Some(cell) = if *right { v.last() } else { v.first() }
+                {
+                    c[usize::from(*exhaust)] = fin(if *right { cell.u } else { -cell.u });
                 }
             }
         }
-        FlowFrame { time: s.time, omega: s.omega as f32, cells, cylinders, colours: Vec::new(), zones: Vec::new() }
+        let motion = s
+            .cylinders
+            .iter()
+            .map(|c| {
+                // A π/(B H), with the mean height H of the cell.
+                let h = c.volume / (0.25 * std::f64::consts::PI * g.bore * g.bore);
+                [c.swirl, if h > 0.0 { c.tumble * std::f64::consts::PI / (g.bore * h) } else { 0.0 }, c.u_prime, c.nu_t].map(fin)
+            })
+            .collect();
+        let lifts = s.cylinders.iter().map(|c| std::array::from_fn(|v| c.valve_lifts.get(v).map_or(0.0, |&x| fin(x).max(0.0)))).collect();
+        FlowFrame { time: s.time, omega: s.omega as f32, cells, cylinders, motion, lifts, colours: Vec::new(), zones: Vec::new() }
     }
 
     /// Gives the particles the data colours of the gas that carries them.
@@ -187,10 +225,12 @@ struct FlowUniform {
     b: [f32; 4],
     c: [f32; 4],
     d: [f32; 4],
-    valves: [f32; 4],
     cyl: [[f32; 4]; MAX_CYLINDERS],
     body: [[f32; 4]; 72],
     tone: [[[f32; 4]; 2]; MAX_CYLINDERS],
+    motion: [[f32; 4]; MAX_CYLINDERS],
+    valve: [[[f32; 4]; 2]; MAX_VALVES],
+    lift: [[f32; MAX_VALVES]; MAX_CYLINDERS],
 }
 
 #[repr(C)]
@@ -312,7 +352,7 @@ impl Particles {
             return;
         }
         if self.parts.as_ref().is_none_or(|p| p.1 < self.count) {
-            let b = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("particles"), size: self.count as u64 * 64, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
+            let b = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("particles"), size: self.count as u64 * PARTICLE, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
             self.parts = Some((b, self.count));
             self.time = None;
         }
@@ -348,15 +388,23 @@ impl Particles {
         for (a, b) in tone.iter_mut().zip(&flow.zones) {
             *a = *b;
         }
+        let mut motion = [[0.0; 4]; MAX_CYLINDERS];
+        motion.iter_mut().zip(&flow.motion).for_each(|(a, b)| *a = *b);
+        let mut valve = [[[0.0; 4]; 2]; MAX_VALVES];
+        valve.iter_mut().zip(&self.paths.valves).for_each(|(a, b)| *a = *b);
+        let mut lift = [[0.0; MAX_VALVES]; MAX_CYLINDERS];
+        lift.iter_mut().zip(&flow.lifts).for_each(|(a, b)| *a = *b);
         let u = FlowUniform {
             a: [dt, self.steps as f32, self.count as f32, if o.ducts { self.paths.pipes.len() as f32 } else { 0.0 }],
             b: [share, o.turbulence.max(0.0), o.life.max(0.1) * rev, o.size_mm.clamp(0.05, 5.0) * 1e-3],
-            c: [gas.a[0], gas.a[1], gas.a[2], 0.5 * gas.b[2]],
+            c: [self.paths.valves.len() as f32, gas.a[1], self.paths.displacement, 0.5 * gas.b[2]],
             d: [dt * o.trail.max(0.0), 0.03 * o.trail.max(0.0), gas.b[3], gas.c[2]],
-            valves: self.paths.valves,
             cyl,
             body: self.body,
             tone,
+            motion,
+            valve,
+            lift,
         };
         gpu.queue.write_buffer(&self.flow, 0, bytemuck::bytes_of(&u));
         let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -406,9 +454,9 @@ impl Particles {
 
     /// Places in the ducts or cylinders and world positions with temperatures (tests).
     #[cfg(test)]
-    pub(crate) fn read(&self, gpu: &Gpu) -> Vec<[[f32; 4]; 4]> {
+    pub(crate) fn read(&self, gpu: &Gpu) -> Vec<[[f32; 4]; 5]> {
         let Some((b, _)) = &self.parts else { return Vec::new() };
-        let size = self.count as u64 * 64;
+        let size = self.count as u64 * PARTICLE;
         let out = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("particle readback"), size, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         enc.copy_buffer_to_buffer(b, 0, &out, 0, size);
