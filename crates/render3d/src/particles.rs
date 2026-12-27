@@ -593,9 +593,10 @@ impl Particles {
         pass.draw(0..6, 0..self.total);
     }
 
-    /// Places in the ducts or cylinders and world positions with temperatures (tests).
-    #[cfg(test)]
-    pub(crate) fn read(&self, gpu: &Gpu) -> Vec<[[f32; 4]; 5]> {
+    /// Reads the particles back, the fuel droplets after the [`ParticleOptions::count`] first: place in the duct or
+    /// cylinder, world position and temperature, velocity and life left, colour and opacity, and what
+    /// `particles.wgsl` keeps in `aux`.
+    pub fn read(&self, gpu: &Gpu) -> Vec<[[f32; 4]; 5]> {
         let Some((b, _)) = &self.parts else { return Vec::new() };
         let size = self.total as u64 * PARTICLE;
         let out = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("particle readback"), size, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
