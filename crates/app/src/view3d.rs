@@ -8,7 +8,7 @@ use render3d::env::{EnvMap, EnvPreset, ev100_for_illuminance};
 use render3d::gpu::{EnvTexture, Gpu, Output};
 use render3d::scene::{EngineScene, Palette, SceneOptions, Section};
 use render3d::parts::Detail;
-use render3d::{Background, DlssQuality, Fit, Realtime, RealtimeSettings, GasOptions, Look, ParticleOptions, SectionCut, MeshData, PathTracer, RasterRenderer, RenderSettings, TraceSettings, Visible};
+use render3d::{Background, ReconstructionQuality, Fit, Realtime, RealtimeSettings, GasOptions, Look, ParticleOptions, SectionCut, MeshData, PathTracer, RasterRenderer, RenderSettings, TraceSettings, Visible};
 use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -74,7 +74,7 @@ pub struct View3dPrefs {
     /// Renderer.
     pub renderer: Renderer,
     /// Traced resolution of the real-time path tracer.
-    pub dlss: DlssQuality,
+    pub dlss: ReconstructionQuality,
     /// Its samples per traced pixel.
     pub rt_samples: u32,
     /// Its longest light path, bounces.
@@ -150,7 +150,7 @@ impl Default for View3dPrefs {
             focal_mm: 50.0,
             path_traced: false,
             renderer: Renderer::Fast,
-            dlss: DlssQuality::Balanced,
+            dlss: ReconstructionQuality::Balanced,
             rt_samples: 1,
             rt_bounces: 4,
             max_spp: 1024,

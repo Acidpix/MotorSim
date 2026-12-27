@@ -7,7 +7,7 @@
 use render3d::camera::Orbit;
 use render3d::env::{EnvMap, EnvPreset, ev100_for_illuminance};
 use render3d::gpu::EnvTexture;
-use render3d::{Background, DlssQuality, EngineScene, Look, MeshData, Gpu, Palette, PathTracer, RasterRenderer, Realtime, RealtimeSettings, RenderSettings, SceneOptions, Section, TraceSettings, Visible};
+use render3d::{Background, ReconstructionQuality, EngineScene, Look, MeshData, Gpu, Palette, PathTracer, RasterRenderer, Realtime, RealtimeSettings, RenderSettings, SceneOptions, Section, TraceSettings, Visible};
 use sim_core::engine::{Engine, EngineConfig};
 
 struct Heat;
@@ -192,7 +192,7 @@ fn main() {
                 rt.set_backdrop(b.clone());
             }
             rt.set_scene(&gpu, &MeshData::new(&scene.meshes, false), &scene.flow_paths());
-            let quality = DlssQuality::ALL[std::env::var("GALLERY_DLSS").ok().and_then(|s| s.parse::<usize>().ok()).unwrap_or(2)];
+            let quality = ReconstructionQuality::ALL[std::env::var("GALLERY_DLSS").ok().and_then(|s| s.parse::<usize>().ok()).unwrap_or(2)];
             let out_size = if std::env::var_os("GALLERY_1440").is_some() { [2560, 1440] } else { size };
             let set = RealtimeSettings { trace: TraceSettings { render: settings, max_bounces: 4 }, quality, samples: 1 };
             let still = std::env::var_os("GALLERY_STILL").is_some();

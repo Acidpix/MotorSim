@@ -815,7 +815,7 @@ fn dump_pathtrace_png() {
     image::save_buffer(&path, &px, 960, 600, image::ExtendedColorType::Rgba8).unwrap();
 }
 
-/// Real-time path tracing with DLSS (RTX card, recent driver): motion vectors reproject the
+/// Real-time path tracing with the reconstruction of the system (DLSS, MetalFX): motion vectors reproject the
 /// surfaces, and a still image converges to the reference.
 #[test]
 fn realtime_follows_the_scene_and_converges() {
@@ -833,7 +833,7 @@ fn realtime_follows_the_scene_and_converges() {
     let scene = EngineScene::new(&g);
     let env = crate::env::EnvMap::preset(crate::env::EnvPreset::Studio, 256);
     let render = RenderSettings { ev100: crate::env::ev100_for_illuminance(env.incident_illuminance()), ..Default::default() };
-    let set = RealtimeSettings { trace: TraceSettings { render, max_bounces: 3 }, quality: crate::dlss::DlssQuality::Quality, samples: 1 };
+    let set = RealtimeSettings { trace: TraceSettings { render, max_bounces: 3 }, quality: crate::reconstruct::ReconstructionQuality::Quality, samples: 1 };
     rt.set_environment(&gpu, &env);
     rt.set_scene(&gpu, &MeshData::new(&scene.meshes, false), &scene.flow_paths());
     let mut orbit = Orbit::default();
@@ -909,6 +909,63 @@ fn realtime_follows_the_scene_and_converges() {
     }
     println!("still image: rms error {:.2} of 255", sq.sqrt());
     assert!(sq.sqrt() < 9.0, "{}", sq.sqrt());
+}
+
+/// While the camera and the crankshaft turn, the reconstructed image stays that of the instant: no
+/// trail, no lag, against the accumulated reference of the last pose.
+#[test]
+fn realtime_keeps_up_with_the_motion() {
+    use crate::pathtrace::{MeshData, PathTracer, TraceSettings};
+    use crate::realtime::{Realtime, RealtimeSettings};
+    let Some(gpu) = device() else { return };
+    let mut rt = match Realtime::new(&gpu) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("{e}, test skipped");
+            return;
+        }
+    };
+    let g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35, 0.35), 2, 0.0);
+    let scene = EngineScene::new(&g);
+    let env = crate::env::EnvMap::preset(crate::env::EnvPreset::Studio, 256);
+    let render = RenderSettings { ev100: crate::env::ev100_for_illuminance(env.incident_illuminance()), ..Default::default() };
+    let set = RealtimeSettings { trace: TraceSettings { render, max_bounces: 3 }, quality: crate::reconstruct::ReconstructionQuality::Quality, samples: 1 };
+    rt.set_environment(&gpu, &env);
+    rt.set_scene(&gpu, &MeshData::new(&scene.meshes, false), &scene.flow_paths());
+    let mut orbit = Orbit::default();
+    let (lo, hi) = scene.core_bounds();
+    orbit.frame(lo, hi);
+    let (w, h) = (960usize, 600usize);
+    let size = [w as u32, h as u32];
+    let mut last = None;
+    for k in 0..40 {
+        orbit.rotate(3.0, 0.5);
+        let cam = orbit.camera();
+        let mut o = SceneOptions { section: Section::Longitudinal, look: crate::scene::Look::Real, camera: cam.position, ..SceneOptions::default() };
+        o.particles.on = false;
+        let frame = scene.frame(&crate::scene::tests::snapshot(&g, 30.0 + 2.0 * k as f64), &o, &Grey);
+        rt.render(&gpu, size, &cam, &frame, &set).unwrap();
+        last = Some((cam, frame));
+    }
+    let (cam, frame) = last.unwrap();
+    let a = rt.output().unwrap().read(&gpu).unwrap();
+    let mut pt = PathTracer::new(&gpu);
+    pt.set_environment(&gpu, &env);
+    pt.set_meshes(&gpu, &scene.meshes);
+    pt.set_frames(&gpu, &[frame]);
+    let b = pt.render(&gpu, size, &cam, &set.trace, 256).read(&gpu).unwrap();
+    let error = |n: usize| {
+        let mean = |v: &[u8], x: usize, y: usize| (0..n * n).map(|k| { let i = ((y * n + k / n) * w + x * n + k % n) * 4; (v[i] as f32 + v[i + 1] as f32 + v[i + 2] as f32) / 3.0 }).sum::<f32>() / (n * n) as f32;
+        let (bw, bh) = (w / n, h / n);
+        ((0..bw * bh).map(|k| (mean(&a, k % bw, k / bw) - mean(&b, k % bw, k / bw)).powi(2)).sum::<f32>() / (bw * bh) as f32).sqrt()
+    };
+    println!("moving image: rms error {:.2} of 255 over blocks, {:.2} over pixels", error(4), error(1));
+    if let Ok(path) = std::env::var("PISTONFORGE_RT_SHOT") {
+        for (name, v) in [("live", &a), ("reference", &b)] {
+            image::save_buffer(format!("{path}_{name}.png"), v, size[0], size[1], image::ExtendedColorType::Rgba8).unwrap();
+        }
+    }
+    assert!(error(4) < 9.0, "{}", error(4));
 }
 
 /// In the data colours the particles take the colour of the gas that carries them.

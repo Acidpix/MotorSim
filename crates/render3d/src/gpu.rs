@@ -1,8 +1,8 @@
 //! GPU resources shared by the raster view and the path tracer: device handles, the environment
 //! texture, the tone-mapping pass and the offscreen output.
 
-use crate::dlss::{self, Missing};
 use crate::env::EnvMap;
+use crate::reconstruct::{Able, Missing};
 
 /// Device and queue (cheap clones of wgpu handles) and what they can do.
 #[derive(Debug, Clone)]
@@ -17,8 +17,8 @@ pub struct Gpu {
     pub ray_query: bool,
     /// Adapter, when known (DLSS needs it).
     pub adapter: Option<wgpu::Adapter>,
-    /// DLSS Ray Reconstruction is available on this device, or why not.
-    pub dlss: Result<(), Missing>,
+    /// What the system's reconstruction can do on this device, or why there is none.
+    pub reconstruction: Result<Able, Missing>,
 }
 
 /// Instance, adapter and device made together, for an application that shares them.
@@ -29,6 +29,38 @@ pub struct GpuSetup {
     pub adapter: wgpu::Adapter,
     /// Device and queue.
     pub gpu: Gpu,
+}
+
+/// What DLSS can do wherever it runs: down to a third of the resolution.
+const DLSS: Able = Able { max_scale: 3.0 };
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn dlss_instance(desc: &wgpu::InstanceDescriptor) -> Result<wgpu::Instance, Missing> {
+    if std::env::var_os("PISTONFORGE_NO_DLSS").is_some() {
+        Err(Missing::Disabled)
+    } else if desc.backends == wgpu::Backends::VULKAN {
+        crate::dlss::instance(desc)
+    } else {
+        Err(Missing::Card)
+    }
+}
+#[cfg(all(windows, target_arch = "x86_64"))]
+use crate::dlss::device as dlss_device;
+
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+fn dlss_instance(_: &wgpu::InstanceDescriptor) -> Result<wgpu::Instance, Missing> {
+    Err(Missing::System)
+}
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+fn dlss_device(_: &wgpu::Adapter, _: &wgpu::DeviceDescriptor) -> Result<(wgpu::Device, wgpu::Queue), Missing> {
+    Err(Missing::System)
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use crate::metalfx::able as metalfx;
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+fn metalfx(_: &wgpu::Device) -> Result<Able, Missing> {
+    Err(Missing::Chip)
 }
 
 impl GpuSetup {
@@ -48,15 +80,8 @@ impl GpuSetup {
     fn with(backends: wgpu::Backends) -> Result<GpuSetup, String> {
         let desc = wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle_from_env() };
         // DLSS wants extensions of its own; whatever it lacks, the usual device serves.
-        let extended = if std::env::var_os("PISTONFORGE_NO_DLSS").is_some() {
-            Err(Missing::Disabled)
-        } else if backends == wgpu::Backends::VULKAN {
-            dlss::instance(&desc)
-        } else {
-            Err(Missing::Card)
-        };
-        let (instance, mut dlss) = match extended {
-            Ok(i) => (i, Ok(())),
+        let (instance, mut dlss) = match dlss_instance(&desc) {
+            Ok(i) => (i, Ok(DLSS)),
             Err(m) => (wgpu::Instance::new(desc), Err(m)),
         };
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })).map_err(|e| e.to_string())?;
@@ -77,7 +102,7 @@ impl GpuSetup {
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,
         };
-        let extended = dlss.and_then(|()| if ray_query { dlss::device(&adapter, &descriptor) } else { Err(Missing::Card) });
+        let extended = dlss.and_then(|_| if ray_query { dlss_device(&adapter, &descriptor) } else { Err(Missing::Card) });
         let (device, queue) = match extended {
             Ok(d) => d,
             Err(m) => {
@@ -85,7 +110,8 @@ impl GpuSetup {
                 pollster::block_on(adapter.request_device(&descriptor)).map_err(|e| e.to_string())?
             }
         };
-        let gpu = Gpu { device, queue, name: format!("{} ({:?})", info.name, info.backend), ray_query, adapter: Some(adapter.clone()), dlss };
+        let reconstruction = if cfg!(target_os = "macos") { metalfx(&device) } else { dlss };
+        let gpu = Gpu { device, queue, name: format!("{} ({:?})", info.name, info.backend), ray_query, adapter: Some(adapter.clone()), reconstruction };
         Ok(GpuSetup { instance, adapter, gpu })
     }
 }
@@ -94,7 +120,8 @@ impl Gpu {
     /// Handles made elsewhere (the application's own device).
     pub fn shared(device: wgpu::Device, queue: wgpu::Queue, name: String) -> Gpu {
         let ray_query = device.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
-        Gpu { device, queue, name, ray_query, adapter: None, dlss: Err(Missing::Card) }
+        let reconstruction = if cfg!(target_os = "macos") { metalfx(&device) } else { Err(Missing::Card) };
+        Gpu { device, queue, name, ray_query, adapter: None, reconstruction }
     }
 
     /// Creates a headless device on the best adapter (tests, offline rendering without a window).

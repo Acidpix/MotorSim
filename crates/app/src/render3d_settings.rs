@@ -8,7 +8,7 @@ use eframe::egui::{self, RichText};
 use egui_phosphor::regular as ic;
 use render3d::env::EnvPreset;
 use render3d::scene::CutSide;
-use render3d::{Background, DlssQuality, EnvMap, Fit, Look, Section};
+use render3d::{Background, ReconstructionQuality, EnvMap, Fit, Look, Section};
 
 use crate::App;
 use crate::theme::{muted, warn};
@@ -209,7 +209,7 @@ impl App {
         let live_missing = match (&live_info, &self.render_gpu) {
             (Some(Err(e)), _) => Some(e.clone()),
             (_, Some(g)) if !g.ray_query => Some(t!("graphics card without hardware ray tracing").into()),
-            (_, Some(g)) => g.dlss.err().map(|m| m.label().to_string()),
+            (_, Some(g)) => g.reconstruction.err().map(|m| m.label().to_string()),
             _ => None,
         };
         // What the buttons of the section side set: the side facing the camera, the one now kept.
@@ -573,7 +573,7 @@ impl App {
         if live_missing.is_none() {
             group(ui, "NVIDIA DLSS", |ui| {
                 setting(ui, ic::ARROWS_OUT_SIMPLE, t!("Traced resolution"), &mut p.dlss, &def.dlss, |ui, v| {
-                    for q in DlssQuality::ALL {
+                    for q in ReconstructionQuality::ALL {
                         ui.selectable_value(v, q, q.label());
                     }
                 });

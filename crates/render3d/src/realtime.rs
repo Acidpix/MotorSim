@@ -1,15 +1,15 @@
 //! Real-time path tracing: one or two samples per pixel at a reduced resolution, reconstructed by
-//! DLSS Ray Reconstruction (see [`crate::dlss`]). Every image is a new pose of the scene; what the
+//! the system's denoiser (see [`crate::reconstruct`]). Every image is a new pose of the scene; what the
 //! accumulating [`PathTracer`] does by adding samples, the reconstruction does by following the
 //! surfaces from image to image.
 
 use sim_core::t;
 use crate::camera::Camera;
-use crate::dlss::{DlssQuality, Inputs, Reconstruction};
 use crate::env::{EnvMap, exposure_scale};
 use crate::gpu::{Gpu, HDR_FORMAT, Output, Tonemap};
 use crate::particles::{FlowPaths, Particles};
 use crate::pathtrace::{MeshData, PathTracer, TraceSettings};
+use crate::reconstruct::{self, Inputs, Reconstruction, ReconstructionQuality};
 use crate::scene::{Frame, MeshId};
 use glam::{Mat4, Vec3};
 use std::collections::HashMap;
@@ -20,7 +20,7 @@ pub struct RealtimeSettings {
     /// Exposure, environment, bounces.
     pub trace: TraceSettings,
     /// Traced resolution.
-    pub quality: DlssQuality,
+    pub quality: ReconstructionQuality,
     /// Samples per traced pixel.
     pub samples: u32,
 }
@@ -258,7 +258,7 @@ impl Realtime {
 
         let old = self.previous.filter(|_| !self.reset).unwrap_or(camera);
         let (right, up, fwd) = camera_axes(&old);
-        let jitter = self.reconstruction.jitter(self.index);
+        let jitter = reconstruct::jitter(self.index, traced, size);
         let exposure = exposure_scale(set.trace.render.ev100);
         let aspect = traced[0] as f32 / traced[1] as f32;
         let u = RtUniform {

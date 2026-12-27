@@ -10,7 +10,10 @@ pub mod blackbody;
 pub mod bvh;
 pub mod camera;
 pub mod cinema;
-pub mod dlss;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod dlss;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod metalfx;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod ngx;
 pub mod engine_parts;
@@ -23,6 +26,7 @@ pub mod parts;
 pub mod pathtrace;
 pub mod raster;
 pub mod realtime;
+pub mod reconstruct;
 pub mod route;
 pub mod scene;
 pub mod surfaces;
@@ -41,6 +45,6 @@ pub use pathtrace::{MeshData, PathTracer, TraceSettings};
 pub use raster::{Background, Fit, RasterRenderer, RenderSettings};
 pub use scene::{EngineScene, Frame, Palette, Look, SceneOptions, Section, SectionCut, Visible};
 pub use gas::GasOptions;
-pub use dlss::DlssQuality;
 pub use particles::ParticleOptions;
 pub use realtime::{Realtime, RealtimeSettings};
+pub use reconstruct::ReconstructionQuality;

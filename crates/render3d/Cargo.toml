@@ -20,3 +20,8 @@ serde = { workspace = true, features = ["derive"] }
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
 ash = { version = "0.38", default-features = false }
 libloading = "0.8"
+
+# MetalFX is opened in the system at run time; wgpu already brings these.
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+objc2 = "0.6"
+objc2-metal = "0.3"
