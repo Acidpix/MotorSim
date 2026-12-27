@@ -408,7 +408,12 @@ impl PathTracer {
             .collect();
         let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("pt blas") });
         enc.build_acceleration_structures(entries.iter(), std::iter::empty());
-        gpu.queue.submit([enc.finish()]);
+        let built = gpu.queue.submit([enc.finish()]);
+        if cfg!(target_vendor = "apple") {
+            // The structure of a pose names those of the meshes by identifier: Metal does not see
+            // that it depends on them, and would build it from unfinished ones.
+            let _ = gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(built), timeout: None });
+        }
         self.hw_tlas.clear();
     }
 

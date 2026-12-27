@@ -224,6 +224,49 @@ fn hardware_and_software_rays_agree() {
     }
 }
 
+/// One hardware tracer that follows a turning engine sees every pose as the software one does: the
+/// structures of the meshes are used again and again, those of the poses rebuilt.
+#[test]
+fn hardware_rays_follow_a_moving_engine() {
+    use crate::pathtrace::{PathTracer, TraceSettings};
+    let Some(gpu) = device() else { return };
+    if !gpu.ray_query {
+        eprintln!("no ray queries on {}, test skipped", gpu.name);
+        return;
+    }
+    let g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35, 0.35), 2, 0.0);
+    let scene = EngineScene::new(&g);
+    let mut orbit = Orbit::default();
+    let (lo, hi) = scene.core_bounds();
+    orbit.frame(lo, hi);
+    let cam = orbit.camera();
+    let pose = |k: usize| scene.frame(&crate::scene::tests::snapshot(&g, 30.0 + 40.0 * k as f64), &SceneOptions { section: Section::Longitudinal, look: crate::scene::Look::Real, camera: cam.position, ..SceneOptions::default() }, &Grey);
+    let set = TraceSettings { max_bounces: 2, ..Default::default() };
+    let tracer = |hw| { let mut pt = PathTracer::with_backend(&gpu, hw); pt.set_meshes(&gpu, &scene.meshes); pt };
+    let (mut soft, mut hard) = (tracer(false), tracer(true));
+    let tone = |c: &[f32; 3]| { let l = crate::blackbody::luminance(*c) / 500.0; l / (1.0 + l) };
+    let mut before: Option<Vec<[f32; 3]>> = None;
+    for k in 0..12 {
+        // Poses drawn without waiting for the card, as in the live view, come before the one read.
+        for past in k..k + 3 {
+            hard.set_frames(&gpu, &[pose(past)]);
+            hard.render(&gpu, [96, 60], &cam, &set, 1);
+        }
+        let shoot = |pt: &mut PathTracer| {
+            pt.set_frames(&gpu, &[pose(k)]);
+            pt.render(&gpu, [96, 60], &cam, &set, 32);
+            pt.read_radiance(&gpu).unwrap()
+        };
+        let (a, b) = (shoot(&mut soft), shoot(&mut hard));
+        let apart = |a: &[[f32; 3]], b: &[[f32; 3]]| a.iter().zip(b).map(|(x, y)| (tone(x) - tone(y)).abs()).sum::<f32>() / a.len() as f32;
+        let e = apart(&a, &b);
+        let moved = before.as_ref().map_or(1.0, |p| apart(p, &a));
+        println!("pose {k}: mean {e:.5}, moved {moved:.5}");
+        assert!(e < 0.002 && moved > 2.0 * e, "pose {k}: mean {e}, moved {moved}");
+        before = Some(a);
+    }
+}
+
 /// Particles stay in their ducts and cylinders, stop with the simulation, and run backwards when
 /// the simulated flow does.
 #[test]
