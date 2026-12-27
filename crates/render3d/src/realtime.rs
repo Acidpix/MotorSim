@@ -13,6 +13,7 @@ use crate::reconstruct::{self, Inputs, Reconstruction, ReconstructionQuality};
 use crate::scene::{Frame, MeshId};
 use glam::{Mat4, Vec3};
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 
 /// Options of the real-time renderer.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -61,18 +62,38 @@ struct Images {
 pub struct Times {
     /// Rays.
     pub trace: f32,
-    /// Reconstruction.
+    /// Reconstruction (and tone mapping on Apple cards).
     pub reconstruct: f32,
 }
 
-/// Rolling timestamp queries.
+/// Rolling timestamp queries: 0 start of the rays, 1 their end, 2 end of the reconstruction. Apple
+/// cards only write them at the edges of a pass: 1 is then the end of the rays, 2 the end of the
+/// tone mapping, 3 the end of the particles.
 struct Clock {
+    /// Can write anywhere between passes.
+    inside: bool,
+    /// The particles were drawn in the measured image.
+    drawn: bool,
     set: wgpu::QuerySet,
     resolve: wgpu::Buffer,
     read: wgpu::Buffer,
     period: f32,
-    /// 0 free, 1 waiting for the map, 2 mapped.
+    /// 0 free, 1 image being drawn, 2 image finished, 3 waiting for the map, 4 mapped.
     state: std::sync::Arc<std::sync::atomic::AtomicU8>,
+}
+
+impl Clock {
+    fn resolve(&self, enc: &mut wgpu::CommandEncoder, n: u32) {
+        enc.resolve_query_set(&self.set, 0..n, &self.resolve, 0);
+        enc.copy_buffer_to_buffer(&self.resolve, 0, &self.read, 0, 8 * n as u64);
+    }
+
+    /// Asks for the times, once the commands that copy them are submitted.
+    fn map(&self) {
+        self.state.store(3, Ordering::Release);
+        let s = self.state.clone();
+        self.read.slice(..).map_async(wgpu::MapMode::Read, move |r| s.store(if r.is_ok() { 4 } else { 0 }, Ordering::Release));
+    }
 }
 
 /// The real-time path tracer.
@@ -111,10 +132,12 @@ impl Realtime {
         let tracer = PathTracer::new(gpu);
         let (pipeline, layout) = tracer.realtime_pipeline(gpu);
         let uniform = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("realtime"), size: std::mem::size_of::<RtUniform>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let clock = gpu.device.features().contains(wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS).then(|| {
-            let buffer = |usage| gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("realtime clock"), size: 24, usage, mapped_at_creation: false });
+        let clock = gpu.device.features().contains(wgpu::Features::TIMESTAMP_QUERY).then(|| {
+            let buffer = |usage| gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("realtime clock"), size: 32, usage, mapped_at_creation: false });
             Clock {
-                set: gpu.device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("realtime clock"), ty: wgpu::QueryType::Timestamp, count: 3 }),
+                inside: gpu.device.features().contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS),
+                drawn: false,
+                set: gpu.device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("realtime clock"), ty: wgpu::QueryType::Timestamp, count: 4 }),
                 resolve: buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
                 read: buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST),
                 period: gpu.queue.get_timestamp_period(),
@@ -279,10 +302,14 @@ impl Realtime {
         let guides = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("realtime"), layout: &self.layout, entries: &entries });
 
         let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("realtime") });
-        let stamp = |enc: &mut wgpu::CommandEncoder, k: u32| if let Some(c) = &self.clock { enc.write_timestamp(&c.set, k) };
+        let stamp = |enc: &mut wgpu::CommandEncoder, k: u32| if let Some(c) = self.clock.as_ref().filter(|c| c.inside) { enc.write_timestamp(&c.set, k) };
+        // At the edges of the passes, one image is measured at a time: Metal does not see that a
+        // reading of the times depends on the passes that write them.
+        let edges = self.clock.as_ref().filter(|c| !c.inside && c.state.load(Ordering::Acquire) == 0).map(|c| &c.set);
+        let measured = edges.is_some();
         stamp(&mut enc, 0);
         {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("realtime"), timestamp_writes: None });
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("realtime"), timestamp_writes: edges.map(|query_set| wgpu::ComputePassTimestampWrites { query_set, beginning_of_pass_write_index: Some(0), end_of_pass_write_index: Some(1) }) });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &binds[0], &[]);
             pass.set_bind_group(1, &guides, &[]);
@@ -298,7 +325,7 @@ impl Realtime {
                 label: Some("realtime particles"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &im.overlay, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: edges.map(|query_set| wgpu::RenderPassTimestampWrites { query_set, beginning_of_pass_write_index: None, end_of_pass_write_index: Some(3) }),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -325,21 +352,29 @@ impl Realtime {
             },
         )?;
         let mut end = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("realtime tonemap") });
-        let mut asked = false;
-        if let Some(c) = &self.clock {
+        if let Some(c) = self.clock.as_ref().filter(|c| c.inside) {
             end.write_timestamp(&c.set, 2);
-            if c.state.load(std::sync::atomic::Ordering::Acquire) == 0 {
-                end.resolve_query_set(&c.set, 0..3, &c.resolve, 0);
-                end.copy_buffer_to_buffer(&c.resolve, 0, &c.read, 0, 24);
+        }
+        let edge = edges.map(|query_set| wgpu::RenderPassTimestampWrites { query_set, beginning_of_pass_write_index: None, end_of_pass_write_index: Some(2) });
+        self.tonemap.run_timed(gpu, &mut end, &im.result, &im.output, 1.0, 1.0, edge);
+        let mut asked = false;
+        if let Some(c) = &mut self.clock {
+            if measured {
+                c.drawn = bind.is_some();
+            } else if c.inside && c.state.load(Ordering::Acquire) == 0 {
+                c.resolve(&mut end, 3);
                 asked = true;
             }
         }
-        self.tonemap.run(gpu, &mut end, &im.result, &im.output, 1.0, 1.0);
         gpu.queue.submit([enc.finish(), cmd, end.finish()]);
-        if asked && let Some(c) = &self.clock {
-            c.state.store(1, std::sync::atomic::Ordering::Release);
-            let s = c.state.clone();
-            c.read.slice(..).map_async(wgpu::MapMode::Read, move |r| s.store(if r.is_ok() { 2 } else { 0 }, std::sync::atomic::Ordering::Release));
+        if let Some(c) = &self.clock {
+            if asked {
+                c.map();
+            } else if measured {
+                c.state.store(1, Ordering::Release);
+                let s = c.state.clone();
+                gpu.queue.on_submitted_work_done(move || s.store(2, Ordering::Release));
+            }
         }
         self.previous = Some(camera);
         self.index = self.index.wrapping_add(1);
@@ -350,14 +385,21 @@ impl Realtime {
     fn read_clock(&mut self, gpu: &Gpu) {
         let Some(c) = &self.clock else { return };
         let _ = gpu.device.poll(wgpu::PollType::Poll);
-        if c.state.load(std::sync::atomic::Ordering::Acquire) == 2 {
+        if c.state.load(Ordering::Acquire) == 2 {
+            let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("realtime clock") });
+            // The fourth only exists if a pass wrote it.
+            c.resolve(&mut enc, if c.drawn { 4 } else { 3 });
+            gpu.queue.submit([enc.finish()]);
+            c.map();
+        } else if c.state.load(Ordering::Acquire) == 4 {
             if let Ok(d) = c.read.slice(..).get_mapped_range() {
                 let t: &[u64] = bytemuck::cast_slice(&d);
                 let ms = |a: u64, b: u64| b.saturating_sub(a) as f32 * c.period * 1e-6;
-                self.times = Times { trace: ms(t[0], t[1]), reconstruct: ms(t[1], t[2]) };
+                let traced = if !c.inside && c.drawn { t[3] } else { t[1] };
+                self.times = Times { trace: ms(t[0], traced), reconstruct: ms(traced, t[2]) };
             }
             c.read.unmap();
-            c.state.store(0, std::sync::atomic::Ordering::Release);
+            c.state.store(0, Ordering::Release);
         }
     }
 

@@ -276,6 +276,12 @@ impl Tonemap {
 
     /// Tone-maps `input` (linear, divided by `samples`) into `out` with the exposure `scale`.
     pub fn run(&self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder, input: &wgpu::TextureView, out: &Output, scale: f32, samples: f32) {
+        self.run_timed(gpu, enc, input, out, scale, samples, None);
+    }
+
+    /// The same, with the times of the pass written where asked.
+    #[expect(clippy::too_many_arguments, reason = "those of `run` and the clock")]
+    pub(crate) fn run_timed(&self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder, input: &wgpu::TextureView, out: &Output, scale: f32, samples: f32, timestamp_writes: Option<wgpu::RenderPassTimestampWrites>) {
         gpu.queue.write_buffer(&self.uniform, 0, bytemuck::cast_slice(&[scale, 1.0 / samples.max(1.0), 0.0, 0.0]));
         let bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("tonemap"),
@@ -286,7 +292,7 @@ impl Tonemap {
             label: Some("tonemap"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &out.view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes,
             occlusion_query_set: None,
                 multiview_mask: None,
         });
