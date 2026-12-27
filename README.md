@@ -37,7 +37,9 @@ Without a Mac: on GitHub, Actions › macOS › Run workflow. The zip is in the 
 a `v*` tag publishes a release with the Windows, Linux and macOS archives. The application is not notarized by Apple: at the first start, macOS refuses to
 open it; allow it in System Settings › Privacy & Security › Open Anyway.
 
-## Real-time ray tracing (NVIDIA RTX)
+## Real-time ray tracing
+
+### Windows (NVIDIA RTX)
 
 The 3D view path-traces on the RT cores of any card with Vulkan ray queries. Real-time path tracing also
 uses NVIDIA DLSS Ray Reconstruction, which is proprietary. As in Blender's Cycles, it is neither in this
@@ -48,6 +50,14 @@ licence can be put next to the executable; do not redistribute it with this prog
 
 Settings › 3D view › Diagnostics says whether it is available, and otherwise why. `PISTONFORGE_NO_DLSS=1` leaves
 it out.
+
+### Mac (Apple silicon)
+
+Real-time path tracing uses MetalFX, which is part of macOS: it takes macOS 26 or newer and a chip on which MetalFX
+denoises. There is nothing to install. `PISTONFORGE_NO_METALFX=1` leaves it out. The first time a view of a new size is
+drawn, the fast view stands in for a moment while macOS prepares MetalFX.
+
+## Languages
 
 The interface is in French, English, German, Spanish, Italian, Portuguese, Romanian, Dutch or Polish
 (Settings › General, « Paramètres › Général »). Every language, French and English included, is a file of

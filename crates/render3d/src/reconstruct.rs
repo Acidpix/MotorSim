@@ -174,6 +174,9 @@ mod none {
         pub fn new(gpu: &Gpu) -> Result<Reconstruction, String> {
             Err(gpu.reconstruction.err().unwrap_or(Missing::System).label().into())
         }
+        pub fn ready(&mut self, _: [u32; 2], _: ReconstructionQuality) -> bool {
+            match *self {}
+        }
         pub fn prepare(&mut self, _: &Gpu, _: [u32; 2], _: ReconstructionQuality) -> Result<([u32; 2], bool), String> {
             match *self {}
         }

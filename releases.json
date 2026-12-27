@@ -1,5 +1,27 @@
 [
   {
+    "version": "0.3.0",
+    "date": "2026-12-27",
+    "en": {
+      "summary": "Real-time path tracing comes to the Mac.",
+      "added": [
+        "Real-time path-traced 3D view on Apple silicon with MetalFX (macOS 26 or newer)"
+      ],
+      "improved": [
+        "Mac: parts no longer missing from the photorealistic rendering"
+      ]
+    },
+    "fr": {
+      "summary": "Le path tracing temps réel arrive sur Mac.",
+      "added": [
+        "Vue 3D en path tracing temps réel sur Apple silicon avec MetalFX (macOS 26 ou plus récent)"
+      ],
+      "improved": [
+        "Mac : plus de pièces manquantes dans le rendu photoréaliste"
+      ]
+    }
+  },
+  {
     "version": "0.2.0",
     "date": "2026-12-27",
     "en": {

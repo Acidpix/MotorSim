@@ -8,6 +8,7 @@ use eframe::egui::{self, RichText};
 use egui_phosphor::regular as ic;
 use render3d::env::EnvPreset;
 use render3d::scene::CutSide;
+use render3d::reconstruct::{METHOD, Method};
 use render3d::{Background, ReconstructionQuality, EnvMap, Fit, Look, Section};
 
 use crate::App;
@@ -204,6 +205,9 @@ impl App {
         let mut save_png: Option<std::path::PathBuf> = None;
         let n_cyl = self.cfg.cylinders.len();
         let card = self.view3d.as_ref().map(|v| (v.gpu().name.clone(), v.gpu().ray_query));
+        // Each system has its own reconstruction, and its own words.
+        let apple = METHOD == Method::MetalFx;
+        let able = self.render_gpu.as_ref().and_then(|g| g.reconstruction.ok());
         // Why there is no real-time path tracing, if so.
         let live_info = self.view3d.as_ref().and_then(|v| v.live_info.clone());
         let live_missing = match (&live_info, &self.render_gpu) {
@@ -554,27 +558,31 @@ impl App {
             setting(ui, ic::SPARKLE, t!("Rendering"), &mut p.renderer, &def.renderer, |ui, v| {
                 ui.selectable_value(v, Renderer::Fast, t!("Fast")).on_hover_text(t!("Rasterisation, about 1 ms per image"));
                 let ok = live_missing.is_none();
-                let r = ui.add_enabled_ui(ok, |ui| ui.selectable_value(v, Renderer::Realtime, t!("RTX real time"))).inner;
-                r.on_hover_text(t!("Rays traced at every image, denoised and upscaled by NVIDIA DLSS Ray Reconstruction")).on_disabled_hover_text(live_missing.clone().unwrap_or_default());
+                let r = ui.add_enabled_ui(ok, |ui| ui.selectable_value(v, Renderer::Realtime, if apple { t!("Real time") } else { t!("RTX real time") })).inner;
+                r.on_hover_text(if apple { t!("Rays traced at every image, denoised and upscaled by Apple MetalFX") } else { t!("Rays traced at every image, denoised and upscaled by NVIDIA DLSS Ray Reconstruction") }).on_disabled_hover_text(live_missing.clone().unwrap_or_default());
                 if studio {
                     ui.selectable_value(v, Renderer::Photo, t!("Photorealistic")).on_hover_text(t!("Reference, without AI: the image refines as long as nothing moves"));
                 }
             });
             if let Some(e) = &live_missing {
-                ui.small(RichText::new(tf!("RTX real time: {e}.")).color(muted()));
+                ui.small(RichText::new(if apple { tf!("Real time: {e}.") } else { tf!("RTX real time: {e}.") }).color(muted()));
             }
             if let Some((_, true)) = &card {
                 setting(ui, ic::CPU, t!("RT cores"), &mut p.rt_cores, &def.rt_cores, |ui, v| {
-                    ui.checkbox(v, t!("rays traced by the RTX hardware (otherwise by an equivalent, slower computation)"));
+                    ui.checkbox(v, if apple { t!("rays traced by the hardware (otherwise by an equivalent, slower computation)") } else { t!("rays traced by the RTX hardware (otherwise by an equivalent, slower computation)") });
                 });
             }
         });
 
         if live_missing.is_none() {
-            group(ui, "NVIDIA DLSS", |ui| {
+            group(ui, if apple { "Apple MetalFX" } else { "NVIDIA DLSS" }, |ui| {
                 setting(ui, ic::ARROWS_OUT_SIMPLE, t!("Traced resolution"), &mut p.dlss, &def.dlss, |ui, v| {
-                    for q in ReconstructionQuality::ALL {
-                        ui.selectable_value(v, q, q.label());
+                    // Those the device can do; a finer one stands for a choice out of its reach.
+                    let now = able.map_or(*v, |a| v.within(a));
+                    for q in ReconstructionQuality::ALL.into_iter().filter(|q| able.is_none_or(|a| q.within(a) == *q)) {
+                        if ui.selectable_label(now == q, q.label()).clicked() {
+                            *v = q;
+                        }
                     }
                 });
                 setting(ui, ic::IMAGES, t!("Samples"), &mut p.rt_samples, &def.rt_samples, |ui, v| {
@@ -583,10 +591,17 @@ impl App {
                 setting(ui, ic::ARROWS_OUT, t!("Bounces"), &mut p.rt_bounces, &def.rt_bounces, |ui, v| {
                     ui.add(egui::Slider::new(v, 1..=12));
                 });
-                if let Some(Ok((s, t))) = &live_info {
-                    row(ui, Some(ic::TIMER), t!("Graphics card time"), &format!("{:.1} ms", t.trace + t.reconstruct), Some(&tf!("rays {:.1} ms at {} × {}, DLSS {:.1} ms", t.trace, s[0], s[1], t.reconstruct)));
+                // Nothing rather than zero where the card does not measure.
+                if let Some(Ok((s, t))) = &live_info
+                    && *t != Default::default()
+                {
+                    let parts = if apple { tf!("rays {:.1} ms at {} × {}, MetalFX {:.1} ms", t.trace, s[0], s[1], t.reconstruct) } else { tf!("rays {:.1} ms at {} × {}, DLSS {:.1} ms", t.trace, s[0], s[1], t.reconstruct) };
+                    row(ui, Some(ic::TIMER), t!("Graphics card time"), &format!("{:.1} ms", t.trace + t.reconstruct), Some(&parts));
                 }
-                ui.small(RichText::new(t!("NVIDIA, GeForce RTX and DLSS are trademarks of NVIDIA Corporation. At real speed the moving parts make more than one turn per image: they stay blurrier than in slow motion.")).color(muted()));
+                if !apple {
+                    ui.small(RichText::new(t!("NVIDIA, GeForce RTX and DLSS are trademarks of NVIDIA Corporation.")).color(muted()));
+                }
+                ui.small(RichText::new(t!("At real speed the moving parts make more than one turn per image: they stay blurrier than in slow motion.")).color(muted()));
             });
         }
 
@@ -612,7 +627,7 @@ impl App {
             Some((name, rt)) => {
                 row(ui, Some(ic::GRAPHICS_CARD), t!("Graphics card"), name, None);
                 row(ui, Some(ic::CPU), t!("Hardware ray tracing"), if *rt { t!("available") } else { t!("unavailable") }, (!rt).then_some(t!("the path tracer uses a software computation")));
-                row(ui, Some(ic::MAGIC_WAND), "DLSS Ray Reconstruction", if live_missing.is_none() { t!("available") } else { t!("unavailable") }, live_missing.as_deref());
+                row(ui, Some(ic::MAGIC_WAND), if apple { "Apple MetalFX" } else { "DLSS Ray Reconstruction" }, if live_missing.is_none() { t!("available") } else { t!("unavailable") }, live_missing.as_deref());
             }
             None => {
                 ui.label(RichText::new(t!("Open the 3D view to see the state of the graphics card.")).color(muted()));

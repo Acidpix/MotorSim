@@ -244,9 +244,15 @@ impl Realtime {
         self.reset = true;
     }
 
+    /// An image of this size can be drawn without waiting. Otherwise what it needs is being made on
+    /// another thread: show something else and ask again.
+    pub fn ready(&mut self, size: [u32; 2], quality: ReconstructionQuality) -> bool {
+        self.reconstruction.ready(image_size(size), quality)
+    }
+
     /// Renders the next image.
     pub fn render(&mut self, gpu: &Gpu, size: [u32; 2], camera: &Camera, frame: &Frame, set: &RealtimeSettings) -> Result<&Output, String> {
-        let size = [size[0].clamp(64, 8192), size[1].clamp(64, 8192)];
+        let size = image_size(size);
         let (traced, lost) = self.reconstruction.prepare(gpu, size, set.quality)?;
         self.reset |= lost;
         self.images(gpu, traced, size);
@@ -421,6 +427,10 @@ impl Realtime {
         };
         (read(&im.motion_tex, 8).chunks(2).map(|c| [c[0], c[1]]).collect(), read(&im.depth_tex, 4))
     }
+}
+
+fn image_size(size: [u32; 2]) -> [u32; 2] {
+    size.map(|n| n.clamp(64, 8192))
 }
 
 fn fwd_of(c: &Camera) -> Vec3 {

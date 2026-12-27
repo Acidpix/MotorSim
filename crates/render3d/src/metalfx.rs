@@ -25,6 +25,9 @@ fn descriptor() -> Option<&'static AnyClass> {
     if opened.is_null() { None } else { AnyClass::get(c"MTLFXTemporalDenoisedScalerDescriptor") }
 }
 
+/// A Metal image, kept.
+type Texture = Retained<ProtocolObject<dyn MTLTexture>>;
+
 fn raw_device(device: &wgpu::Device) -> Option<Retained<ProtocolObject<dyn MTLDevice>>> {
     // SAFETY: the handle is retained and only used for queries and creations.
     unsafe { device.as_hal::<Metal>() }.map(|d| d.raw_device().clone())
@@ -45,6 +48,52 @@ pub fn able(device: &wgpu::Device) -> Result<Able, Missing> {
         }
         Ok(Able { max_scale: msg_send![class, supportedInputContentMaxScaleForDevice: &*raw] })
     }
+}
+
+/// The denoiser, on its way from the thread that made it.
+struct Scaler(Retained<AnyObject>);
+// SAFETY: the object is not tied to the thread that made it, and has one owner at a time.
+unsafe impl Send for Scaler {}
+
+/// Makes a denoiser. The system compiles its programs then: from a tenth of a second to several
+/// seconds for a size it has not seen yet.
+fn make(device: &wgpu::Device, class: &AnyClass, traced: [u32; 2], size: [u32; 2]) -> Option<Scaler> {
+    let raw = raw_device(device)?;
+    // SAFETY: setters of the descriptor, with the types of its header.
+    unsafe {
+        let d: Retained<AnyObject> = msg_send![class, new];
+        let _: () = msg_send![&*d, setColorTextureFormat: MTLPixelFormat::RGBA16Float];
+        let _: () = msg_send![&*d, setOutputTextureFormat: MTLPixelFormat::RGBA16Float];
+        let _: () = msg_send![&*d, setDiffuseAlbedoTextureFormat: MTLPixelFormat::RGBA16Float];
+        let _: () = msg_send![&*d, setSpecularAlbedoTextureFormat: MTLPixelFormat::RGBA16Float];
+        let _: () = msg_send![&*d, setNormalTextureFormat: MTLPixelFormat::RGBA16Float];
+        let _: () = msg_send![&*d, setTransparencyOverlayTextureFormat: MTLPixelFormat::RGBA16Float];
+        let _: () = msg_send![&*d, setTransparencyOverlayTextureEnabled: true];
+        let _: () = msg_send![&*d, setDepthTextureFormat: MTLPixelFormat::R32Float];
+        let _: () = msg_send![&*d, setRoughnessTextureFormat: MTLPixelFormat::R32Float];
+        let _: () = msg_send![&*d, setSpecularHitDistanceTextureFormat: MTLPixelFormat::R32Float];
+        let _: () = msg_send![&*d, setSpecularHitDistanceTextureEnabled: true];
+        let _: () = msg_send![&*d, setMotionTextureFormat: MTLPixelFormat::RG32Float];
+        let _: () = msg_send![&*d, setInputWidth: traced[0] as usize];
+        let _: () = msg_send![&*d, setInputHeight: traced[1] as usize];
+        let _: () = msg_send![&*d, setOutputWidth: size[0] as usize];
+        let _: () = msg_send![&*d, setOutputHeight: size[1] as usize];
+        let _: () = msg_send![&*d, setRequiresSynchronousInitialization: true];
+        let made: Option<Retained<AnyObject>> = msg_send![&*d, newTemporalDenoisedScalerWithDevice: &*raw];
+        made.map(Scaler)
+    }
+}
+
+/// Rounded up, so as never to exceed the largest scale.
+fn traced_size(size: [u32; 2], quality: ReconstructionQuality) -> [u32; 2] {
+    size.map(|n| ((n as f32 / quality.scale() - 1e-3).ceil() as u32).clamp(1, n))
+}
+
+/// Denoiser being made on another thread.
+struct Pending {
+    traced: [u32; 2],
+    size: [u32; 2],
+    made: std::thread::JoinHandle<Option<Scaler>>,
 }
 
 struct Context {
@@ -68,6 +117,7 @@ pub struct Reconstruction {
     pipeline: wgpu::ComputePipeline,
     uniform: wgpu::Buffer,
     context: Option<Context>,
+    pending: Option<Pending>,
 }
 
 // SAFETY: the scaler is not tied to a thread, and every use takes `&mut self`.
@@ -83,7 +133,7 @@ impl Reconstruction {
         let shader = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("metalfx guides"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/metalfx_guides.wgsl").into()) });
         let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("metalfx guides"), layout: None, module: &shader, entry_point: Some("guides"), compilation_options: Default::default(), cache: None });
         let uniform = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("metalfx guides"), size: 16, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        Ok(Reconstruction { device: gpu.device.clone(), class, able, pipeline, uniform, context: None })
+        Ok(Reconstruction { device: gpu.device.clone(), class, able, pipeline, uniform, context: None, pending: None })
     }
 
     /// Frees the scaler, once the card no longer uses it: command buffers do not keep it.
@@ -92,6 +142,25 @@ impl Reconstruction {
             let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
             drop(c);
         }
+    }
+
+    /// `prepare` would answer at once. Otherwise what it needs is being made on another thread.
+    pub fn ready(&mut self, size: [u32; 2], quality: ReconstructionQuality) -> bool {
+        let quality = quality.within(self.able);
+        if self.context.as_ref().is_some_and(|c| c.size == size && c.quality == quality) {
+            return true;
+        }
+        if let Some(p) = &self.pending {
+            if !p.made.is_finished() {
+                return false;
+            }
+            if p.size == size && p.traced == traced_size(size, quality) {
+                return true;
+            }
+        }
+        let (device, class, traced) = (self.device.clone(), self.class, traced_size(size, quality));
+        self.pending = Some(Pending { traced, size, made: std::thread::spawn(move || make(&device, class, traced, size)) });
+        false
     }
 
     /// Resolution to trace for an image of `size`; `true` if the history was lost.
@@ -104,31 +173,13 @@ impl Reconstruction {
             return Ok((c.traced, false));
         }
         self.release();
-        // Rounded up, so as never to exceed the largest scale.
-        let traced = size.map(|n| ((n as f32 / quality.scale() - 1e-3).ceil() as u32).clamp(1, n));
-        let raw = raw_device(&gpu.device).ok_or(Missing::Chip.label())?;
-        // SAFETY: setters of the descriptor, with the types of its header.
-        let scaler: Option<Retained<AnyObject>> = unsafe {
-            let d: Retained<AnyObject> = msg_send![self.class, new];
-            let _: () = msg_send![&*d, setColorTextureFormat: MTLPixelFormat::RGBA16Float];
-            let _: () = msg_send![&*d, setOutputTextureFormat: MTLPixelFormat::RGBA16Float];
-            let _: () = msg_send![&*d, setDiffuseAlbedoTextureFormat: MTLPixelFormat::RGBA16Float];
-            let _: () = msg_send![&*d, setSpecularAlbedoTextureFormat: MTLPixelFormat::RGBA16Float];
-            let _: () = msg_send![&*d, setNormalTextureFormat: MTLPixelFormat::RGBA16Float];
-            let _: () = msg_send![&*d, setTransparencyOverlayTextureFormat: MTLPixelFormat::RGBA16Float];
-            let _: () = msg_send![&*d, setTransparencyOverlayTextureEnabled: true];
-            let _: () = msg_send![&*d, setDepthTextureFormat: MTLPixelFormat::R32Float];
-            let _: () = msg_send![&*d, setRoughnessTextureFormat: MTLPixelFormat::R32Float];
-            let _: () = msg_send![&*d, setSpecularHitDistanceTextureFormat: MTLPixelFormat::R32Float];
-            let _: () = msg_send![&*d, setSpecularHitDistanceTextureEnabled: true];
-            let _: () = msg_send![&*d, setMotionTextureFormat: MTLPixelFormat::RG32Float];
-            let _: () = msg_send![&*d, setInputWidth: traced[0] as usize];
-            let _: () = msg_send![&*d, setInputHeight: traced[1] as usize];
-            let _: () = msg_send![&*d, setOutputWidth: size[0] as usize];
-            let _: () = msg_send![&*d, setOutputHeight: size[1] as usize];
-            let _: () = msg_send![&*d, setRequiresSynchronousInitialization: true];
-            msg_send![&*d, newTemporalDenoisedScalerWithDevice: &*raw]
+        let traced = traced_size(size, quality);
+        let made = match self.pending.take() {
+            Some(p) if p.traced == traced && p.size == size => p.made.join().ok().flatten(),
+            // One for another size may still be in the making: it ends by itself.
+            _ => make(&self.device, self.class, traced, size),
         };
+        let scaler = made.map(|m| m.0);
         let scaler = scaler.ok_or_else(|| tf!("MetalFX: no denoiser for {} × {}", size[0], size[1]))?;
         let tex = |label: &str, format: wgpu::TextureFormat, usage: wgpu::TextureUsages| {
             let t = gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -202,7 +253,7 @@ impl Reconstruction {
             let [color, diffuse, specular, normal, depth, motion, hit, rough, overlay, output] = &images[..] else { unreachable!() };
             if !c.checked {
                 c.checked = true;
-                let asked: [(&str, usize, &Retained<ProtocolObject<dyn MTLTexture>>); 10] = [
+                let asked: [(&str, usize, &Texture); 10] = [
                     ("color", msg_send![s, colorTextureUsage], color),
                     ("diffuse", msg_send![s, diffuseAlbedoTextureUsage], diffuse),
                     ("specular", msg_send![s, specularAlbedoTextureUsage], specular),
@@ -232,7 +283,7 @@ impl Reconstruction {
             let _: () = msg_send![s, setTransparencyOverlayTexture: &**overlay];
             let _: () = msg_send![s, setOutputTexture: &**output];
             let _: () = msg_send![s, setDepthReversed: true];
-            // The camera matrices are left out: they change nothing measurable here (§34.13).
+            // The camera matrices are left out: they change nothing measurable here (§34.19).
             // The motion is in pixels, towards the previous image; the colour already exposed.
             let _: () = msg_send![s, setMotionVectorScaleX: 1.0f32];
             let _: () = msg_send![s, setMotionVectorScaleY: 1.0f32];
@@ -257,7 +308,7 @@ impl Drop for Reconstruction {
 }
 
 /// The Metal texture of a view of a whole image.
-fn image(v: &wgpu::TextureView) -> Option<Retained<ProtocolObject<dyn MTLTexture>>> {
+fn image(v: &wgpu::TextureView) -> Option<Texture> {
     // SAFETY: the handle is only read, and retained.
     unsafe { v.texture().as_hal::<Metal>() }.map(|t| t.raw_handle().retain())
 }

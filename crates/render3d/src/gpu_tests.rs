@@ -911,6 +911,43 @@ fn realtime_follows_the_scene_and_converges() {
     assert!(sq.sqrt() < 9.0, "{}", sq.sqrt());
 }
 
+/// Every quality at several sizes of the view, one after the other as when the user changes them.
+#[test]
+fn realtime_follows_the_size_and_the_quality() {
+    use crate::pathtrace::{MeshData, TraceSettings};
+    use crate::realtime::{Realtime, RealtimeSettings};
+    use crate::reconstruct::ReconstructionQuality;
+    let Some(gpu) = device() else { return };
+    let (mut rt, able) = match (Realtime::new(&gpu), gpu.reconstruction) {
+        (Ok(r), Ok(a)) => (r, a),
+        (r, _) => {
+            eprintln!("{}, test skipped", r.err().unwrap_or_default());
+            return;
+        }
+    };
+    let g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35, 0.35), 1, 0.0);
+    let scene = EngineScene::new(&g);
+    rt.set_environment(&gpu, &crate::env::EnvMap::preset(crate::env::EnvPreset::Studio, 256));
+    rt.set_scene(&gpu, &MeshData::new(&scene.meshes, false), &scene.flow_paths());
+    let mut orbit = Orbit::default();
+    let (lo, hi) = scene.core_bounds();
+    orbit.frame(lo, hi);
+    let cam = orbit.camera();
+    let frame = scene.frame(&crate::scene::tests::snapshot(&g, 30.0), &SceneOptions { camera: cam.position, ..SceneOptions::default() }, &Grey);
+    for size in [[640u32, 400], [333, 517], [1281, 799]] {
+        for quality in ReconstructionQuality::ALL {
+            for _ in 0..3 {
+                rt.render(&gpu, size, &cam, &frame, &RealtimeSettings { trace: TraceSettings { max_bounces: 2, ..Default::default() }, quality, samples: 1 }).unwrap();
+            }
+            let traced = rt.traced_size();
+            let ratio = size[0] as f32 / traced[0] as f32;
+            assert!((ratio / quality.within(able).scale() - 1.0).abs() < 0.05, "{size:?} {quality:?}: {traced:?}");
+            let px = rt.output().unwrap().read(&gpu).unwrap();
+            assert!(px.chunks(4).any(|p| p[..3] != px[..3]), "{size:?} {quality:?}: empty image");
+        }
+    }
+}
+
 /// While the camera and the crankshaft turn, the reconstructed image stays that of the instant: no
 /// trail, no lag, against the accumulated reference of the last pose.
 #[test]

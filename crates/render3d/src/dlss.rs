@@ -132,6 +132,11 @@ impl Reconstruction {
         }
     }
 
+    /// `prepare` never makes the interface wait.
+    pub fn ready(&mut self, _: [u32; 2], _: ReconstructionQuality) -> bool {
+        true
+    }
+
     /// Resolution to trace for an image of `size`; `true` if the history was lost.
     pub fn prepare(&mut self, gpu: &Gpu, size: [u32; 2], quality: ReconstructionQuality) -> Result<([u32; 2], bool), String> {
         if let Some(c) = &self.context

@@ -1,5 +1,6 @@
 //! The toolbar of the engine view: every tool in one place, at the bottom, in named groups.
 
+use render3d::reconstruct::{METHOD, Method};
 use sim_core::t;
 use eframe::egui::{self, RichText};
 use egui_phosphor::regular as ic;
@@ -224,7 +225,7 @@ impl App {
         let shown = crate::view3d::effective_renderer(p.renderer, p.freeze, studio);
         for (r, icon, tip) in [
             (Renderer::Fast, ic::LIGHTNING, t!("Fast view")),
-            (Renderer::Realtime, ic::FILM_STRIP, t!("RTX real time: rays traced at every image, reconstructed by DLSS")),
+            (Renderer::Realtime, ic::FILM_STRIP, if METHOD == Method::MetalFx { t!("Real time: rays traced at every image, reconstructed by MetalFX") } else { t!("RTX real time: rays traced at every image, reconstructed by DLSS") }),
             (Renderer::Photo, ic::SPARKLE, t!("Photorealistic: the image refines as long as nothing moves (freeze the moment)")),
         ] {
             let selected = if studio { p.renderer == r } else { shown == r };

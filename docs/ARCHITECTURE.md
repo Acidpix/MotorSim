@@ -2425,6 +2425,8 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
 
 - **Limite** : au régime réel, le vilebrequin fait plus d'un tour par image. Aucune image passée ne sert alors à
   reconstruire ces pièces, qui restent plus floues qu'au ralenti.
+- Ce que DLSS partage avec MetalFX (images, qualités, décalages, raisons d'absence) est dans `reconstruct.rs`,
+  et `Gpu::dlss` est devenu `Gpu::reconstruction`. Sur Mac : §34.19.
 
 ### 34.13 F4 — contacts, sièges, huile, matières (réalisé)
 
@@ -2554,6 +2556,43 @@ La simulation ne change pas : `CylinderSample` et `EngineGeometry` montrent des 
 - **Coût mesuré** : 0,2 à 0,3 ms pour 100 000 particules et 20 000 gouttes (RTX 3080, 1280 × 800).
 - **Tests** : `gpu_tests.rs` (swirl sur les deux bancs d'un V, tumble, soupapes, gouttes), `tests/display.rs` (carburant montré
   = carburant délivré), collisions de tous les préréglages et de trois moteurs mesurés à injection directe.
+
+### 34.19 RT4 — path tracing temps réel sur Mac, MetalFX (réalisé)
+
+- **`metalfx.rs`** : `MTLFXTemporalDenoisedScaler` débruite et agrandit en une passe, à la place de DLSS (§34.12).
+  Apple silicon et macOS 26 au minimum. Le framework est ouvert au démarrage et ses classes cherchées par leur nom :
+  rien n'est lié, l'application démarre toujours sur macOS 11. `PISTONFORGE_NO_METALFX=1` le laisse de côté.
+  `objc2-metal-fx` est écarté, car il lie le framework sans condition.
+- **Conventions**, établies par l'en-tête d'Apple ou par essai :
+
+  | Entrée | Convention |
+  |---|---|
+  | Mouvement | pixels, vers l'image précédente, échelle 1 |
+  | Décalage | opposé de celui des rayons, comme pour DLSS (essai : les autres signes augmentent l'écart) |
+  | Profondeur | celle de la projection, 1 au plan proche et 0 au loin (`metalfx_guides.wgsl`) |
+  | Rugosité | perceptuelle, dans une image à part |
+  | Particules | prémultipliées (test `the_overlay_is_premultiplied`) |
+  | Matrices de caméra | sans effet mesurable, non transmises |
+
+- **Création en arrière-plan** : le système compile ses programmes pour chaque nouvelle taille, de 0,1 à 4,5 s. Un
+  autre fil s'en charge ; `Realtime::ready` répond « pas encore » et l'interface montre la vue rapide.
+- **Structures d'accélération** : la structure d'une pose désigne celles des maillages par identifiant. Metal ne voit
+  pas cette dépendance et la construisait trop tôt : des pièces manquaient, aussi dans le rendu photoréaliste.
+  `build_hw_meshes` attend donc la fin des maillages (Apple seulement).
+- **Temps GPU** : les puces Apple n'horodatent qu'aux bords des passes, et la lecture n'attend pas l'écriture. Une
+  image à la fois est mesurée, puis lue une fois finie. Le temps de MetalFX comprend le tone mapping.
+- **Validation** (M5, macOS 27.2) : tracés matériel et logiciel égaux, aussi sur douze poses successives ; vecteurs
+  exacts à 0,12 pixel près ; écart quadratique moyen à la référence (blocs de 4 × 4) de 5,7/255 image fixe
+  (DLSS : 1,3) et 4,1/255 caméra et moteur en mouvement. L'écart restant est surtout sur les métaux.
+- **Performance**, M5 (10 cœurs GPU), vue en coupe, 2560 × 1440, processeur compris :
+
+  | Moteur | Qualité (1707 × 960) | Performance (1280 × 720) |
+  |---|---|---|
+  | 4 cylindres turbo | 42 ms | 30 ms |
+  | V8 | 51 ms | 29 ms |
+  | V24 | 59 ms | 31 ms |
+
+  MetalFX en prend 13 à 15 ms en Qualité et 9 à 11 ms en Performance ; le reste est surtout le tracé.
 
 ## 35. Passe d'optimisation de la simulation
 

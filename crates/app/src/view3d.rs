@@ -8,6 +8,7 @@ use render3d::env::{EnvMap, EnvPreset, ev100_for_illuminance};
 use render3d::gpu::{EnvTexture, Gpu, Output};
 use render3d::scene::{EngineScene, Palette, SceneOptions, Section};
 use render3d::parts::Detail;
+use render3d::reconstruct::{METHOD, Method};
 use render3d::{Background, ReconstructionQuality, Fit, Realtime, RealtimeSettings, GasOptions, Look, ParticleOptions, SectionCut, MeshData, PathTracer, RasterRenderer, RenderSettings, TraceSettings, Visible};
 use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot};
 use std::hash::{Hash, Hasher};
@@ -21,7 +22,7 @@ pub enum Renderer {
     /// Rasterised.
     #[default]
     Fast,
-    /// Path traced at every image, reconstructed by DLSS.
+    /// Path traced at every image, reconstructed by the system (DLSS, MetalFX).
     Realtime,
     /// Path traced, refined as long as nothing moves: the reference.
     Photo,
@@ -766,7 +767,7 @@ impl View3d {
         }
         let snap = self.frozen.as_ref().unwrap_or(snap);
 
-        // Without DLSS the real-time renderer gives way to the fast one.
+        // Without a reconstruction the real-time renderer gives way to the fast one.
         let chosen = effective_renderer(prefs.renderer, prefs.freeze, photo);
         let mut renderer = chosen;
         if renderer == Renderer::Realtime {
@@ -794,12 +795,18 @@ impl View3d {
                         r.reset();
                         l.key = key;
                     }
-                    let frame = scene.frame(snap, &opts, &palette);
-                    let set = RealtimeSettings { trace: TraceSettings { render: settings, max_bounces: prefs.rt_bounces }, quality: prefs.dlss, samples: prefs.rt_samples };
-                    let failed = r.render(&self.gpu, size, &cam, &frame, &set).err();
-                    self.live_info = Some(Ok((r.traced_size(), r.times())));
-                    if let Some(e) = failed {
-                        l.renderer = Err(e);
+                    if r.ready(size, prefs.dlss) {
+                        let frame = scene.frame(snap, &opts, &palette);
+                        let set = RealtimeSettings { trace: TraceSettings { render: settings, max_bounces: prefs.rt_bounces }, quality: prefs.dlss, samples: prefs.rt_samples };
+                        let failed = r.render(&self.gpu, size, &cam, &frame, &set).err();
+                        self.live_info = Some(Ok((r.traced_size(), r.times())));
+                        if let Some(e) = failed {
+                            l.renderer = Err(e);
+                        }
+                    } else {
+                        // New size or quality: the fast view fills in, without freezing the interface.
+                        renderer = Renderer::Fast;
+                        ui.ctx().request_repaint();
                     }
                 }
                 Err(e) => {
@@ -888,7 +895,7 @@ impl View3d {
             painter.circle(p, 7.0, c, egui::Stroke::new(1.5_f32, Color32::from_black_alpha(160)));
         }
         if let (Renderer::Realtime, Some(Err(e))) = (chosen, &self.live_info) {
-            ui.painter().text(rect.left_bottom() + egui::vec2(10.0, -8.0), egui::Align2::LEFT_BOTTOM, tf!("RTX real time unavailable: {e}. Fast view shown."), egui::FontId::proportional(12.0), Color32::from_gray(225));
+            ui.painter().text(rect.left_bottom() + egui::vec2(10.0, -8.0), egui::Align2::LEFT_BOTTOM, if METHOD == Method::MetalFx { tf!("Real time unavailable: {e}. Fast view shown.") } else { tf!("RTX real time unavailable: {e}. Fast view shown.") }, egui::FontId::proportional(12.0), Color32::from_gray(225));
         }
         if let Some((n, target)) = self.progress {
             let hint = if !prefs.freeze && n < 4 { t!("  ·  freeze the moment to refine") } else { "" };
