@@ -7,8 +7,12 @@ while read -r local_ref _ _ _; do
 done
 [ "$tagged" = yes ] || exit 0
 
-site="$(git rev-parse --show-toplevel)/../PistonForge-Site"
+# The site sits beside the main checkout, also when the push comes from a worktree. The release notes are read
+# from the checkout that pushes.
+common=$(git rev-parse --path-format=absolute --git-common-dir)
+site="${common%/.git}/../PistonForge-Site"
 [ -d "$site" ] || { echo "Web site not updated: $site not found." >&2; exit 0; }
+export PISTONFORGE_REPO="$(git rev-parse --show-toplevel)"
 export PATH="$PATH:/c/Program Files/nodejs"
 echo "Updating the web site..."
 (cd "$site" && node scripts/publish.mjs) || echo "Web site NOT updated: run 'npm run publish' in $site." >&2
