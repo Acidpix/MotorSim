@@ -256,9 +256,9 @@ fn particles_follow_the_simulated_flow() {
     let b = go(2e-3, 10.0);
     let still = go(2e-3, 10.0);
     let back = go(3e-3, -10.0);
-    let ducts = |v: &[[f32; 4]; 4]| v[0][3] > -0.5;
+    let ducts = |v: &[[f32; 4]; 5]| v[0][3] > -0.5;
     // Median displacement along the pipes, where the particle did not leave by an end.
-    let shift = |x: &[[[f32; 4]; 4]], y: &[[[f32; 4]; 4]]| {
+    let shift = |x: &[[[f32; 4]; 5]], y: &[[[f32; 4]; 5]]| {
         let mut d: Vec<f32> = x.iter().zip(y).filter(|(p, q)| ducts(p) && p[0][3] == q[0][3] && (0.2..0.8).contains(&p[0][0]) && (q[0][0] - p[0][0]).abs() < 0.1).map(|(p, q)| q[0][0] - p[0][0]).collect();
         d.sort_by(f32::total_cmp);
         d[d.len() / 2]
@@ -285,6 +285,151 @@ fn particles_follow_the_simulated_flow() {
         }
     }
     assert!(in_cylinder > 1000);
+}
+
+/// Particles of the cylinders of one engine, moved without turbulence: places in the frame of each cylinder.
+struct Stirred {
+    gpu: TestGpu,
+    particles: crate::particles::Particles,
+    frame: crate::scene::Frame,
+    time: f64,
+}
+
+impl Stirred {
+    fn new(bank: f64, set: impl Fn(&mut sim_core::engine::snapshot::CylinderSample)) -> Option<(Stirred, EngineScene)> {
+        let gpu = device()?;
+        let g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35, 0.35), if bank > 0.0 { 2 } else { 1 }, bank);
+        let scene = EngineScene::new(&g);
+        let mut snap = crate::scene::tests::snapshot(&g, 30.0);
+        snap.omega = 0.0;
+        for c in &mut snap.cylinders {
+            // Half the stroke down.
+            (c.piston_from_tdc, c.valve_lifts, c.volume) = (0.043, vec![0.0; 4], 0.25 * std::f64::consts::PI * 0.08 * 0.08 * 0.05);
+            set(c);
+        }
+        let o = crate::particles::ParticleOptions { count: 8192, turbulence: 0.0, life: 1e6, ducts: false, ..Default::default() };
+        let frame = scene.frame(&snap, &SceneOptions { particles: o, ..SceneOptions::default() }, &Grey);
+        let mut particles = crate::particles::Particles::new(&gpu, crate::gpu::HDR_FORMAT, None, 1);
+        particles.set_paths(&gpu, &scene.flow_paths());
+        Some((Stirred { gpu, particles, frame, time: 0.0 }, scene))
+    }
+
+    fn go(&mut self, dt: f64) -> Vec<[[f32; 4]; 5]> {
+        self.time += dt;
+        self.frame.flow.time = self.time;
+        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        self.particles.advance(&self.gpu, &mut enc, &self.frame.flow, &self.frame.gas, &self.frame.particles);
+        self.gpu.queue.submit([enc.finish()]);
+        self.particles.read(&self.gpu)
+    }
+}
+
+/// Place of a particle of cylinder `k` in the frame of its head: exhaust towards +x, deck at z = 0.
+fn in_head(scene: &EngineScene, q: &[[f32; 4]; 5]) -> (usize, glam::Vec3) {
+    let k = (-1.0 - q[0][3]) as usize;
+    let (frame, side) = scene.cylinder_frame(k);
+    let l = frame.inverse().transform_point3(glam::Vec3::new(q[1][0], q[1][1], q[1][2])) - glam::Vec3::new(scene.dims.e, 0.0, scene.dims.deck);
+    (k, glam::Vec3::new(side * l.x, l.y, l.z))
+}
+
+/// The charge turns by ω dt, from the exhaust side towards +y, under both banks of a V.
+#[test]
+fn particles_turn_with_the_simulated_swirl() {
+    let Some((mut s, scene)) = Stirred::new(1.2, |c| c.swirl = 400.0) else { return };
+    s.go(0.0);
+    let (a, b) = (s.go(1e-3), s.go(1e-3));
+    let mut seen = [0; 2];
+    for (p, q) in a.iter().zip(&b) {
+        let ((k, p), (_, q)) = (in_head(&scene, p), in_head(&scene, q));
+        if p.truncate().length() > 0.01 {
+            let turn = p.truncate().angle_to(q.truncate());
+            assert!((turn - 0.4).abs() < 0.01, "cylinder {k}: {turn} rad");
+            seen[k] += 1;
+        }
+    }
+    assert!(seen[0] > 1000 && seen[1] > 1000);
+    let c = s.go(0.0);
+    assert!(b.iter().zip(&c).all(|(p, q)| (0..3).all(|i| (p[1][i] - q[1][i]).abs() < 1e-6)), "paused");
+}
+
+/// The tumble goes to the exhaust side under the head and back over the piston.
+#[test]
+fn particles_turn_with_the_simulated_tumble() {
+    let Some((mut s, scene)) = Stirred::new(0.0, |c| c.tumble = 0.5) else { return };
+    s.go(0.0);
+    let (a, b) = (s.go(5e-5), s.go(5e-5));
+    let (mut top, mut low) = (Vec::new(), Vec::new());
+    for (p, q) in a.iter().zip(&b) {
+        let z = p[0][2];
+        let ((_, l), (_, m)) = (in_head(&scene, p), in_head(&scene, q));
+        if l.truncate().length() < 0.015 {
+            if z > 0.85 { top.push((m.x - l.x) / 5e-5) } else if z < 0.15 { low.push((m.x - l.x) / 5e-5) }
+        }
+    }
+    let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
+    // Peak speed of the cell along x: A π/H = 0.5 π / 0.05 = 31 m/s.
+    assert!((20.0..34.0).contains(&mean(&top)), "{} m/s under the head", mean(&top));
+    assert!((-34.0..-20.0).contains(&mean(&low)), "{} m/s over the piston", mean(&low));
+}
+
+/// Gas leaves only through the valves that are open, and comes in through the gap they leave.
+#[test]
+fn particles_go_round_the_open_valves() {
+    // Valves of the test engine: intake 0 and 1, exhaust 2 and 3. One of each kind stays closed.
+    let Some((mut s, scene)) = Stirred::new(0.0, |c| (c.valve_lifts, c.valve_jets) = (vec![0.0, 0.0, 0.005, 0.0], [0.0, -150.0])) else { return };
+    s.go(0.0);
+    let mut out = Vec::new();
+    let mut passing = 0;
+    for _ in 0..200 {
+        out = s.go(2e-5);
+        for q in &out {
+            assert!(q[4][3] == 0.0 || q[4][3] == 3.0 || q[4][3] == -1.0, "through a closed valve: {}", q[4][3]);
+            passing += usize::from(q[4][3] > 0.0);
+        }
+    }
+    let gone = out.iter().filter(|q| q[4][3] < 0.0).count();
+    // 4 ms at 150 m/s through 0.7 π · 22 mm · 5 mm: 0.14 l of the 0.25 l, thinned as it goes.
+    assert!(passing > 1000 && (0.25..0.65).contains(&(gone as f32 / out.len() as f32)), "{passing} seen, {gone} gone");
+    // Intake through the second valve.
+    let (lift, jet) = (0.004f32, 80.0f32);
+    s.frame.flow.cylinders[0] = [jet, 0.0, 0.0, 0.0];
+    s.frame.flow.lifts[0] = [0.0; crate::particles::MAX_VALVES];
+    s.frame.flow.lifts[0][1] = lift;
+    let mut before = out;
+    let v = scene.geometry.valves[1];
+    let seat = glam::Vec3::new(v.x as f32, v.y as f32, scene.dims.roof_at(scene.geometry.roof, v.x as f32, v.y as f32));
+    let ax = scene.dims.roof_axis(scene.geometry.roof, v.x as f32, v.y as f32);
+    let dh = v.head_diameter as f32;
+    let (mut inside, mut freed) = (0, 0);
+    for _ in 0..100 {
+        let now = s.go(1e-5);
+        for (p, q) in before.iter().zip(&now) {
+            // Some gas was still passing the exhaust valve when it shut.
+            assert!([-1.0, 0.0, 2.0].contains(&q[4][3]));
+            if q[4][3] > 0.0 {
+                inside += 1;
+                let d = in_head(&scene, q).1 - seat;
+                let (h, r) = (d.dot(ax), d.reject_from(ax).length());
+                assert!(r < 0.56 * dh && h > -lift - 0.05 * dh && h < 0.46 * dh, "h {h}, r {r}");
+                // Not in the head of the valve, nor in its stem.
+                let up = h + lift;
+                assert!(!(0.0..0.05 * dh).contains(&up) || r > 0.499 * dh, "in the valve: {up}, {r}");
+                assert!(r > 0.5 * v.stem_diameter as f32);
+            }
+            if p[4][3] == 2.0 && q[4][3] == 0.0 {
+                freed += 1;
+                assert!(glam::Vec3::new(q[4][0], q[4][1], q[4][2]).length() < jet * 1.01);
+                assert!(in_head(&scene, q).1.distance(seat) < 0.6 * dh + lift + 1.5e-5 * jet);
+            }
+        }
+        before = now;
+    }
+    assert!(inside > 200 && freed > 50, "{inside} inside, {freed} came in");
+    // The gas stays between piston and head.
+    for q in before.iter().filter(|q| q[4][3] == 0.0) {
+        let l = in_head(&scene, q).1;
+        assert!(l.truncate().length() < 0.04 && l.z < scene.dims.roof_h && l.z > -0.05, "{l}");
+    }
 }
 
 /// Without data colours a cold engine emits nothing and takes no colour from the palette.

@@ -619,6 +619,27 @@ struct Cyl {
     dsl: crate::combustion::diesel::DieselState,
     /// Swirl, tumble and turbulence of the charge.
     motion: ChargeMotion,
+    /// Last openings of the injector (ring), for display, their number, and the entry of each of the two pulses
+    /// once open.
+    sprays: [SprayPulse; SPRAYS],
+    spray_count: usize,
+    spray_of: [Option<usize>; 2],
+}
+
+/// Injector openings kept for display: as many as a slow image rate needs at high engine speed.
+pub const SPRAYS: usize = 4;
+
+/// One opening of an injector.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SprayPulse {
+    /// Simulated time of the opening, s.
+    pub start: f64,
+    /// Simulated time of the closing, or of the last step while it is open, s.
+    pub end: f64,
+    /// Fuel delivered so far, kg.
+    pub mass: f64,
+    /// Pressure difference across the nozzle at the opening, Pa.
+    pub dp: f64,
 }
 
 /// Crank angle before firing TDC at which the advance of the next spark is read from the map, rad.
@@ -990,6 +1011,9 @@ impl Engine {
                 ivc_ref: None,
                 rho_ivc: m0 / v0,
                 motion: ChargeMotion::initial(cfg.kin.mean_piston_speed(speed.abs())),
+                sprays: Default::default(),
+                spray_count: 0,
+                spray_of: [None; 2],
                 after_spark: false,
                 knock: KnockIntegrator::new(),
                 comb: comb.clone(),
@@ -1766,8 +1790,23 @@ impl Engine {
             FuelSystemKind::PortInjection | FuelSystemKind::DirectInjection => {
                 let direct = matches!(fs.kind, FuelSystemKind::DirectInjection);
                 for (c, cy) in self.cyl.iter_mut().enumerate() {
-                    let open = cy.pulse.advance(dt) + cy.pulse2.advance(dt);
+                    let delays = [cy.pulse.delay, cy.pulse2.delay];
+                    let opens = [cy.pulse.advance(dt), cy.pulse2.advance(dt)];
+                    let open = opens[0] + opens[1];
                     let dp = if direct { fs.rail_pressure - cy.th.p } else { fs.rail_pressure };
+                    for k in 0..2 {
+                        if opens[k] > 0.0 {
+                            let start = self.time + delays[k];
+                            let i = *cy.spray_of[k].get_or_insert_with(|| {
+                                let i = cy.spray_count % SPRAYS;
+                                cy.spray_count += 1;
+                                cy.sprays[i] = SprayPulse { start, dp: dp.max(0.0), ..Default::default() };
+                                i
+                            });
+                            cy.sprays[i].end = start + opens[k];
+                            cy.sprays[i].mass += fs.injector.mass_rate(dp) * opens[k];
+                        }
+                    }
                     let m = fs.injector.mass_rate(dp) * open;
                     self.fuel.delivered += m;
                     if direct {
@@ -2360,6 +2399,7 @@ impl Engine {
                 let width = fs.pulse_width.filter(|_| !maps).unwrap_or_else(|| fs.injector.pulse_width(mass, dp));
                 cy.pulse_width = width;
                 cy.pulse = Pulse::start(width, fs.injector.dead_time);
+                cy.spray_of[0] = None;
                 if width > 0.0 {
                     cy.dsl.delay_active = true;
                     cy.dsl.commanded += mass;
@@ -2371,6 +2411,7 @@ impl Engine {
             if self.crossed(t0, t1, fs.start_of_injection - sep) && m_pilot > 0.0 {
                 let width = fs.injector.pulse_width(m_pilot, fs.rail_pressure - cy.th.p);
                 cy.pulse2 = Pulse::start(width, fs.injector.dead_time);
+                cy.spray_of[1] = None;
                 cy.dsl.commanded += m_pilot;
                 cy.dsl.delay_active = true;
             }
@@ -2631,6 +2672,61 @@ impl Engine {
         let v = self.cfg.kin.volume(self.theta - cy.phase);
         let w = self.omega.abs().max(1.0);
         [cy.motion.swirl_speed(&self.shape, v) / w, cy.motion.tumble_speed(&self.shape, v) / w, cy.motion.u_prime()]
+    }
+
+    /// Motion of the charge of cylinder `c` for display: angular speed of the swirl (rad/s), amplitude of the stream
+    /// function of the tumble cell (m²/s), turbulence intensity (m/s) and eddy viscosity (m²/s). With the algebraic
+    /// correlation there are no vortices.
+    pub(crate) fn charge_flow(&self, c: usize) -> [f64; 4] {
+        let cy = &self.cyl[c];
+        let v = self.cfg.kin.volume(self.theta - cy.phase);
+        if self.cfg.charge_motion.enabled {
+            let m = &cy.motion;
+            [m.swirl_speed(&self.shape, v), m.cell_amplitude(&self.shape, v), m.u_prime(), m.eddy_viscosity()]
+        } else {
+            let sp = self.cfg.kin.mean_piston_speed(self.omega.abs());
+            let u = self.turbulence(cy, sp, cy.x.st.mass() / v, v);
+            // k–ε with l_T = u′³/ε: ν_t = 0.09 · 9/4 · u′ l_T.
+            [0.0, 0.0, u, 0.2025 * u * self.integral_scale(cy, v)]
+        }
+    }
+
+    /// Mean gas speed through the valves of each side of cylinder `c` over the last step, m/s: the mass flow in the
+    /// effective area, at most sonic; positive into the cylinder. Zero for a closed side and for a two-stroke.
+    pub(crate) fn valve_jets(&self, c: usize) -> [f64; 2] {
+        let cy = &self.cyl[c];
+        let a = &self.work[c].a;
+        let local = self.theta - cy.phase;
+        let mut out = [0.0; 2];
+        for (s, kind) in [ValveKind::Intake, ValveKind::Exhaust].into_iter().enumerate() {
+            let flow = total(&a.m_in[s]);
+            let cd = if s == 0 { &self.cfg.flow_intake } else { &self.cfg.flow_exhaust };
+            let area: f64 = self.cfg.layout.valves.iter().enumerate().filter(|(_, v)| v.kind == kind).map(|(i, v)| v.effective_area(self.lift_local(i, local, self.omega).max(0.0), cd)).sum();
+            if area <= 1e-9 || flow == 0.0 {
+                continue;
+            }
+            let (y, t) = match &self.ducts {
+                _ if flow < 0.0 => (fractions(&cy.x.st.mu), cy.th.t_mean),
+                Some(d) => (d.valve_end(c, kind).y, d.valve_end(c, kind).t),
+                None if s == 0 => (self.y_intake, self.cfg.intake.t),
+                None => (self.y_exhaust, self.cfg.exhaust.t),
+            };
+            let r = self.gas.r(&y);
+            let sonic = (self.gas.gamma(&y, t) * r * t).sqrt();
+            out[s] = (flow * r * t / (cy.th.p * area)).clamp(-sonic, sonic);
+        }
+        out
+    }
+
+    /// Stoichiometric air-fuel ratio of the fuel.
+    pub(crate) fn stoichiometric_air(&self) -> f64 {
+        self.gas.afr_st
+    }
+
+    /// Last openings of the injector of cylinder `c`, oldest first; unused entries have no mass.
+    pub(crate) fn sprays(&self, c: usize) -> [SprayPulse; SPRAYS] {
+        let cy = &self.cyl[c];
+        std::array::from_fn(|k| cy.sprays[(cy.spray_count + k) % SPRAYS])
     }
 
     fn start_combustion(&self, cy: &mut Cyl, local: f64, v: f64) -> Result<(), SimError> {

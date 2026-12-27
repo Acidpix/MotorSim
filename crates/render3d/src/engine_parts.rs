@@ -1139,7 +1139,7 @@ fn fins(g: &EngineGeometry, d: &Dims, plan: &HeadPlan) -> Mesh {
 // --- moving parts -----------------------------------------------------------------------------
 
 /// Skirt and pin bosses of a piston (local: z along the bore, z = 0 on the pin axis, pin along y).
-pub fn piston_skirt(d: &Dims, rr: f32, top: f32, pin_r: f32, q: f32) -> Mesh {
+pub fn piston_skirt(d: &Dims, rr: f32, top: f32, under: f32, pin_r: f32, q: f32) -> Mesh {
     let b = d.b;
     let t = 0.055 * b;
     let mut s = Solid { blend: 0.03 * b, ..Default::default() };
@@ -1149,7 +1149,7 @@ pub fn piston_skirt(d: &Dims, rr: f32, top: f32, pin_r: f32, q: f32) -> Mesh {
     for k in [-1.0f32, 1.0] {
         s.cut.push(slab(Mat4::IDENTITY, Vec3::new(-0.30 * b, (k * 0.62 * b).min(k * 0.36 * b), -d.skirt - 0.1 * b), Vec3::new(0.30 * b, (k * 0.62 * b).max(k * 0.36 * b), pin_r * 1.2), 0.08 * b));
         s.then.push(Prim::Cone { a: Vec3::Y * k * 0.17 * b, b: Vec3::Y * k * 0.36 * b, ra: pin_r + 0.06 * b, rb: pin_r + 0.055 * b });
-        s.then.push(slab(Mat4::IDENTITY, Vec3::new(-0.05 * b, (k * 0.17 * b).min(k * 0.36 * b), 0.0), Vec3::new(0.05 * b, (k * 0.17 * b).max(k * 0.36 * b), top + 0.13 * b), 0.01 * b));
+        s.then.push(slab(Mat4::IDENTITY, Vec3::new(-0.05 * b, (k * 0.17 * b).min(k * 0.36 * b), 0.0), Vec3::new(0.05 * b, (k * 0.17 * b).max(k * 0.36 * b), under + 0.005 * b), 0.01 * b));
         s.then.push(slab(Mat4::IDENTITY, Vec3::new(-0.32 * b, (k * 0.36 * b).min(k * 0.31 * b), -0.02 * b), Vec3::new(0.32 * b, (k * 0.36 * b).max(k * 0.31 * b), top), 0.01 * b));
     }
     s.last.push(Prim::Cone { a: Vec3::Y * -b, b: Vec3::Y * b, ra: pin_r + 0.0004, rb: pin_r + 0.0004 });
