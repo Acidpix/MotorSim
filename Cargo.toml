@@ -24,3 +24,9 @@ codegen-units = 1
 [profile.bench]
 lto = "thin"
 codegen-units = 1
+
+# Tests in CI: the optimisation of the release, without the link-time work that costs minutes of compilation.
+[profile.ci]
+inherits = "release"
+lto = false
+codegen-units = 16

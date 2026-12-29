@@ -34,7 +34,7 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       # The whole-engine suites of sim-core are in physics.yml.
-      - name: Unit tests (release, physics tests are long in debug)
-        run: cargo test --workspace --release --lib --bins
+      - name: Unit tests (optimised, physics tests are long in debug)
+        run: cargo test --workspace --profile ci --lib --bins
       - name: Documentation tests
-        run: cargo test --workspace --release --doc
+        run: cargo test --workspace --profile ci --doc

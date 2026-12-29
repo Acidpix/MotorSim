@@ -44,4 +44,4 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Tests
-        run: cargo test -p sim-core --release --test "*"
+        run: cargo test -p sim-core --profile ci --test "*"
