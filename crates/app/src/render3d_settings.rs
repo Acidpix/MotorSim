@@ -314,11 +314,6 @@ impl App {
         });
 
         group(ui, t!("Colours"), |ui| {
-            row_with(ui, Some(ic::FILM_STRIP), t!("Ready-made look"), |ui| {
-                if ui.button(t!("Film")).on_hover_text(t!("Black background, a warm and a cold light, dark castings, a section across the engine and lit particles: the look of the films on the web site.")).clicked() {
-                    p.film_look();
-                }
-            });
             setting(ui, ic::PAINT_BRUSH, t!("Look"), &mut p.look, &def.look, |ui, v| {
                 ui.selectable_value(v, Look::Real, t!("Real")).on_hover_text(t!("What a camera would see: bare materials, hot parts glowing, blue flame and fuel droplets. Air and burned gas are invisible, unless the particles are lit beads."));
                 ui.selectable_value(v, Look::Data, t!("Data")).on_hover_text(t!("False colours of the simulated values, with their scale"));

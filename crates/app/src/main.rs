@@ -285,6 +285,8 @@ struct App {
     cinema_play: Option<(Instant, f32)>,
     cinema_task: Option<cinema::RenderTask>,
     cinema_msg: Option<String>,
+    /// Settings of the 3D view before the Magic button.
+    magic_undo: Option<Box<view3d::View3dPrefs>>,
     /// A light was moved in the 3D view: saved once the mouse is released.
     lights_dragged: bool,
 }
@@ -361,6 +363,7 @@ impl App {
             cinema_play: None,
             cinema_task: None,
             cinema_msg: None,
+            magic_undo: None,
             lights_dragged: false,
         };
         app.start_host();
@@ -795,6 +798,15 @@ impl App {
                     self.send(ModelCommand::Throttle(1.0));
                     self.send(ModelCommand::HoldSpeed(Some(300.0)));
                     self.send_load();
+                }
+            }
+            // `PISTONFORGE_SHOT_MAGIC`: as after the Magic button, its first light selected.
+            if std::env::var_os("PISTONFORGE_SHOT_MAGIC").is_some() {
+                self.magic_undo = Some(Box::new(self.prefs.view3d.clone()));
+                self.prefs.view3d.magic();
+                if let Some(v) = &mut self.view3d {
+                    v.lights.selected = Some(0);
+                    v.frame_lights(&self.prefs.view3d.lights);
                 }
             }
             if std::env::var_os("PISTONFORGE_SHOT_METAL").is_some() {

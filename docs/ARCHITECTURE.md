@@ -2259,6 +2259,11 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
 - **Validation** : éclairement au sol à 1,3 % de la quadrature pour quatre faces ; même résultat en matériel et en logiciel ;
   la pénombre s'élargit avec la taille.
 
+- **Magic button** (barre de la vue 3D, groupe « Studio ») : le style des films, dont l'environnement (`EnvPreset::Film`,
+  bicolore tourné de 92°, aussi dans la liste) est remplacé par les cinq lumières de `lights::film`. L'exposition est fixée,
+  pour qu'une lumière changée ne modifie pas les autres. `undo_magic` ne reprend que les réglages touchés. Un test compare
+  les deux images (couleur moyenne à 20 % près) ; `MAGIC_LOOK=<préfixe>` les enregistre.
+
 ### 34.4 R1 — vue temps réel (réalisée)
 
 - Pixellisation MSAA ×4 vers une cible linéaire `Rgba16Float`, puis tone mapping vers `Rgba8UnormSrgb`.

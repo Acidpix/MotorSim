@@ -35,6 +35,8 @@ pub struct Handles {
 }
 
 const AXES: [Vec3; 3] = [Vec3::X, Vec3::Y, Vec3::Z];
+/// Largest side of a light, radii of the stage.
+const MAX_SIZE: f32 = 30.0;
 /// Reach of the mouse around a handle, points.
 const REACH: f32 = 11.0;
 
@@ -113,7 +115,7 @@ fn moved(l: &Light, part: Part, stage: Stage, s: &Screen, d: Vec2, at: Pos2) -> 
                 let t = (p - s.camera.position).dot(n) / k;
                 if t > 0.0 {
                     let q = (s.camera.position + ray * t - p) / stage.radius;
-                    l.size = [q.dot(r), q.dot(u)].map(|x| (2.0 * x.abs()).clamp(0.02, 10.0));
+                    l.size = [q.dot(r), q.dot(u)].map(|x| (2.0 * x.abs()).clamp(0.02, MAX_SIZE));
                 }
             }
         }
@@ -324,8 +326,8 @@ pub fn settings(ui: &mut egui::Ui, p: &mut View3dPrefs, stage: Stage, camera: &C
         }
     };
     row_split(ui, Some(ic::ARROWS_OUT_SIMPLE), t!("Size"), share, |ui| {
-        length(ui, &mut l.size[0], 0.02, 10.0, t!("Width"));
-        length(ui, &mut l.size[1], 0.02, 10.0, t!("Height"));
+        length(ui, &mut l.size[0], 0.02, MAX_SIZE, t!("Width"));
+        length(ui, &mut l.size[1], 0.02, MAX_SIZE, t!("Height"));
     });
     row_split(ui, Some(ic::ARROWS_OUT_CARDINAL), t!("Position"), share, |ui| {
         length(ui, &mut l.position.x, -20.0, 20.0, t!("Along the crankshaft, from the centre of the engine"));

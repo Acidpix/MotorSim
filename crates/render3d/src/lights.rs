@@ -154,6 +154,32 @@ impl Light {
     }
 }
 
+/// The lights of [`crate::EnvPreset::Film`] as soft boxes: a warm panel, two cold ones, a strip above, and
+/// a large dim one for the fill of the room.
+pub fn film() -> Vec<Light> {
+    // Azimuth, elevation, half angles, luminance and colour, as in `EnvMap::preset`; the fill is in
+    // front and low, where nothing else is: the faces of a section mirror it.
+    let warm = [1.0, 0.42, 0.10];
+    let cold = [0.10, 0.45, 1.0];
+    [
+        (Shape::Square, 0.1, 0.35, [0.45, 0.60], 3200.0, warm, 0.25),
+        (Shape::Square, 2.4, 0.35, [0.45, 0.60], 2600.0, cold, 0.25),
+        (Shape::Square, 4.4, 0.6, [0.30, 0.60], 1200.0, cold, 0.25),
+        (Shape::Square, 1.2, 1.3, [1.0, 0.20], 700.0, [1.0; 3], 0.25),
+        (Shape::Round, 4.85, -0.35, [1.05, 0.8], 90.0, [1.0; 3], 0.3),
+    ]
+    .into_iter()
+    .map(|(shape, phi, elev, half, l, c, softness): (Shape, f32, f32, [f32; 2], f32, [f32; 3], f32)| {
+        let (phi, distance) = (phi + crate::env::FILM_YAW, 4.5);
+        let to = Vec3::new(phi.cos() * elev.cos(), phi.sin() * elev.cos(), elev.sin());
+        let mut light = Light { shape, position: to * distance, size: half.map(|h| 2.0 * distance * h.tan()), softness, tint: Tint::Colour(c), ..Light::default() };
+        light.aim(Vec3::ZERO);
+        light.set_luminance(l * luminance(c));
+        light
+    })
+    .collect()
+}
+
 /// Shader form of a light (`lights.wgsl`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Default, bytemuck::Pod, bytemuck::Zeroable)]

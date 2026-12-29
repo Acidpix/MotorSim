@@ -356,6 +356,57 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The lights of the Magic button give nearly the image of the environment they replace.
+    /// `MAGIC_LOOK=<prefix>` keeps larger images, and those of the fast view.
+    #[test]
+    fn magic_lights_stay_close_to_the_film_environment() {
+        let Ok(gpu) = Gpu::headless() else {
+            eprintln!("no GPU adapter, test skipped");
+            return;
+        };
+        let cfg = host::load_config(concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/single_cylinder_4t_si_carb.toml")).unwrap();
+        let model = host::build_model(&cfg).unwrap();
+        let scene = EngineScene::new(&model.geometry());
+        let snap = model.engine.snapshot();
+        let stage = render3d::Stage::new(scene.core_bounds());
+        let keep = std::env::var("MAGIC_LOOK").ok();
+        let (size, spp) = if keep.is_some() { ([960, 600], 256) } else { ([240, 150], 64) };
+        let (mut film, mut magic) = (View3dPrefs::default(), View3dPrefs::default());
+        film.film_look();
+        magic.magic();
+        let mut raster = RasterRenderer::new(&gpu);
+        raster.set_meshes(&gpu, &scene.meshes);
+        let mut pt = PathTracer::new(&gpu);
+        pt.set_meshes(&gpu, &scene.meshes);
+        for (k, yaw) in [0.5f32, 2.1, -0.9].into_iter().enumerate() {
+            let mut orbit = render3d::Orbit { yaw, ..Default::default() };
+            let (lo, hi) = scene.core_bounds();
+            orbit.frame(lo, hi);
+            let cam = orbit.camera();
+            let mut seen = Vec::new();
+            for (name, p) in [("film", &film), ("magic", &magic)] {
+                let env = p.environment().0;
+                let lux = p.lux(&env.meter());
+                let set = p.render_settings(lux, stage);
+                let frame = scene.frame(&snap, &p.scene_options(cam.position, lux, false), &AppPalette(ColorBy::Temperature));
+                pt.set_environment(&gpu, &env);
+                pt.set_frames(&gpu, std::slice::from_ref(&frame));
+                let out = pt.render(&gpu, size, &cam, &TraceSettings { render: set, max_bounces: 5 }, spp);
+                let px = out.read(&gpu).unwrap();
+                if let Some(f) = &keep {
+                    out.save_png(&gpu, Path::new(&format!("{f}_{k}_{name}.png"))).unwrap();
+                    raster.set_environment(EnvTexture::new(&gpu, &env));
+                    raster.render(&gpu, size, &cam, &frame, &set).save_png(&gpu, Path::new(&format!("{f}_{k}_{name}_fast.png"))).unwrap();
+                }
+                seen.push([0, 1, 2].map(|c| px.iter().skip(c).step_by(4).map(|&v| v as f32).sum::<f32>() / (size[0] * size[1]) as f32));
+            }
+            println!("view {k}: {seen:?}");
+            for c in 0..3 {
+                assert!((seen[1][c] / seen[0][c] - 1.0).abs() < 0.2, "view {k}: {seen:?}");
+            }
+        }
+    }
+
     /// The ready-made film look, path-traced: blue beads of fresh gas on a black background.
     #[test]
     fn traced_film_shows_the_beads() {

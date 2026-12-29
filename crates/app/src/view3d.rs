@@ -243,18 +243,37 @@ impl View3dPrefs {
     }
 
     /// The look of the films of the web site: lit beads on black between a warm and a cold panel, seen in a section
-    /// across the engine, with dark castings.
+    /// across the engine, with dark castings. Lit by its environment; [`View3dPrefs::magic`] has real lights.
     pub fn film_look(&mut self) {
         let d = View3dPrefs::default();
-        self.choose_environment(EnvPreset::BlackTwoTone);
+        self.choose_environment(EnvPreset::Film);
         (self.look, self.section, self.background) = (Look::Real, Section::Transverse, Background::Black);
-        (self.env_yaw_deg, self.env_intensity, self.dim, self.auto_exposure, self.ev_bias) = (92.0, 1.0, false, true, -0.45);
+        (self.env_yaw_deg, self.env_intensity, self.dim, self.auto_exposure, self.ev_bias) = (0.0, 1.0, false, true, -0.45);
         self.cut = SectionCut { hatch: false, ..d.cut };
         self.particles = ParticleOptions { on: true, beads: true, cut: true, spray: true, cylinders: true, ducts: true, ..self.particles };
         self.surfaces = d.surfaces;
         for s in [&mut self.surfaces.castings, &mut self.surfaces.iron] {
             s.colour = s.colour.map(|c| 0.3 * c);
         }
+    }
+
+    /// The Magic button: the look of the films, its environment replaced by lights that can be changed.
+    pub fn magic(&mut self) {
+        self.film_look();
+        self.env = EnvPreset::Dark;
+        self.lights = render3d::lights::film();
+        // Fixed, so that changing one light does not change how the others look. The film's exposure, for
+        // the light these give.
+        self.auto_exposure = false;
+        self.ev_manual = ev100_for_illuminance(self.lux(&Meter::default())) - EnvPreset::Film.exposure_bias() - self.ev_bias;
+    }
+
+    /// Takes back from `old` everything [`View3dPrefs::magic`] changes, and nothing else.
+    pub fn undo_magic(&mut self, old: &View3dPrefs) {
+        let o = old.clone();
+        (self.env, self.hdri, self.background, self.look, self.section, self.cut) = (o.env, o.hdri, o.background, o.look, o.section, o.cut);
+        (self.env_yaw_deg, self.env_intensity, self.dim, self.auto_exposure, self.ev_bias, self.ev_manual) = (o.env_yaw_deg, o.env_intensity, o.dim, o.auto_exposure, o.ev_bias, o.ev_manual);
+        (self.particles, self.surfaces, self.lights) = (o.particles, o.surfaces, o.lights);
     }
 
     /// Opens an HDRI file and remembers it.
@@ -1100,6 +1119,21 @@ mod tests {
             let p: View3dPrefs = serde_json::from_str(&format!(r#"{{"look":"{name}"}}"#)).unwrap();
             assert_eq!(p.look, look, "{name}");
         }
+    }
+
+    #[test]
+    fn the_magic_button_is_undone_at_once() {
+        let mut p = View3dPrefs { ev_bias: 1.5, env_yaw_deg: 40.0, section: Section::XRay, lights: vec![Light::default()], ..Default::default() };
+        p.choose_hdri("a.hdr".into());
+        p.surfaces.iron.roughness = 0.9;
+        let before = p.clone();
+        p.magic();
+        assert!(p.lights.len() > 3 && p.env == EnvPreset::Dark && p.hdri.is_none() && !p.auto_exposure);
+        // Settings of their own stay.
+        p.focal_mm = 85.0;
+        p.lights.clear();
+        p.undo_magic(&before);
+        assert_eq!(p, View3dPrefs { focal_mm: 85.0, ..before });
     }
 
     #[test]

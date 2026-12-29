@@ -29,6 +29,8 @@ pub enum EnvPreset {
     BlackSpot,
     /// Black room: warm light on one side, cold on the other.
     BlackTwoTone,
+    /// Black room: the two-colour lights turned as in the films of the web site.
+    Film,
     /// No light at all: only hot walls and flames shine.
     Dark,
     /// Photograph: dark studio, umbrella and spot.
@@ -51,13 +53,14 @@ pub enum EnvPreset {
 
 impl EnvPreset {
     /// All presets, in menu order.
-    pub const ALL: [EnvPreset; 17] = [
+    pub const ALL: [EnvPreset; 18] = [
         EnvPreset::Studio,
         EnvPreset::BlackSoftboxes,
         EnvPreset::BlackRim,
         EnvPreset::BlackNeon,
         EnvPreset::BlackSpot,
         EnvPreset::BlackTwoTone,
+        EnvPreset::Film,
         EnvPreset::Dark,
         EnvPreset::PhotoUmbrella,
         EnvPreset::PhotoReflector,
@@ -82,6 +85,7 @@ impl EnvPreset {
             EnvPreset::BlackNeon => t!("Black – neon tubes"),
             EnvPreset::BlackSpot => t!("Black – spotlight"),
             EnvPreset::BlackTwoTone => t!("Black – two colours"),
+            EnvPreset::Film => t!("Black – film"),
             EnvPreset::Dark => t!("Total black (incandescence only)"),
             EnvPreset::PhotoUmbrella => t!("Photo – black studio, umbrella"),
             EnvPreset::PhotoReflector => t!("Photo – black studio, reflector"),
@@ -97,7 +101,7 @@ impl EnvPreset {
     /// Black rooms are meant to be seen on a pure black background: their faint fill light
     /// only serves the shaded sides of the metals.
     pub fn black_background(self) -> bool {
-        matches!(self, EnvPreset::BlackSoftboxes | EnvPreset::BlackRim | EnvPreset::BlackNeon | EnvPreset::BlackSpot | EnvPreset::BlackTwoTone | EnvPreset::Dark)
+        matches!(self, EnvPreset::BlackSoftboxes | EnvPreset::BlackRim | EnvPreset::BlackNeon | EnvPreset::BlackSpot | EnvPreset::BlackTwoTone | EnvPreset::Film | EnvPreset::Dark)
     }
 
     /// Exposure correction, EV (positive brightens): the incident meter assumes a matt subject,
@@ -106,7 +110,7 @@ impl EnvPreset {
         match self {
             EnvPreset::Studio | EnvPreset::Overcast | EnvPreset::DarkCell | EnvPreset::Dark | EnvPreset::BlackSpot => 0.0,
             EnvPreset::BlackRim | EnvPreset::PhotoUmbrella | EnvPreset::PhotoReflector | EnvPreset::PhotoSingleLamp => 1.5,
-            EnvPreset::BlackSoftboxes | EnvPreset::BlackTwoTone | EnvPreset::BlackNeon | EnvPreset::PhotoCanopy | EnvPreset::PhotoMachineShop => 1.0,
+            EnvPreset::BlackSoftboxes | EnvPreset::BlackTwoTone | EnvPreset::Film | EnvPreset::BlackNeon | EnvPreset::PhotoCanopy | EnvPreset::PhotoMachineShop => 1.0,
             EnvPreset::PhotoWhiteStudio | EnvPreset::PhotoStrips | EnvPreset::PhotoGarage => 0.7,
         }
     }
@@ -131,6 +135,9 @@ impl EnvPreset {
         }
     }
 }
+
+/// Turn of the two-colour lights in the films, rad.
+pub(crate) const FILM_YAW: f32 = 92.0 * PI / 180.0;
 
 /// An equirectangular radiance map.
 #[derive(Debug, Clone, PartialEq)]
@@ -209,7 +216,7 @@ impl EnvMap {
             for i in 0..w {
                 let d = texel_dir(i, j, w, h);
                 let elev = d.z.clamp(-1.0, 1.0).asin();
-                let phi = d.y.atan2(d.x).rem_euclid(TAU);
+                let phi = (d.y.atan2(d.x) - if p == EnvPreset::Film { FILM_YAW } else { 0.0 }).rem_euclid(TAU);
                 let c = match p {
                     EnvPreset::Studio => {
                         // Grey room (albedo ≈ 0.4) lit by the panels, E ≈ 1.3·10³ lx: L = ρE/π ≈ 165.
@@ -253,7 +260,7 @@ impl EnvMap {
                         let v = 60_000.0 * softbox(phi, elev, 0.55, 0.85, 0.075, 0.075) + 500.0 * softbox(phi, elev, 3.6, 0.4, 0.6, 0.45) + fill(elev, 90.0);
                         [v, v * 0.95, v * 0.88]
                     }
-                    EnvPreset::BlackTwoTone => {
+                    EnvPreset::BlackTwoTone | EnvPreset::Film => {
                         let warm = 3200.0 * softbox(phi, elev, 0.1, 0.35, 0.45, 0.60);
                         let cold = 2600.0 * softbox(phi, elev, 2.4, 0.35, 0.45, 0.60) + 1200.0 * softbox(phi, elev, 4.4, 0.6, 0.30, 0.60);
                         let top = 700.0 * softbox(phi, elev, 1.2, 1.3, 1.0, 0.20) + fill(elev, 80.0);
