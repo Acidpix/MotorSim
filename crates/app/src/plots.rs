@@ -69,7 +69,7 @@ pub fn pv(ui: &mut egui::Ui, trace: &[TracePoint], current: Option<(f64, f64)>) 
         if log { [v.max(1e-9).log10(), p.max(1e-9).log10()] } else { [v, p] }
     };
     let pts: Vec<[f64; 2]> = trace.iter().map(|t| map(t.v, t.p)).collect();
-    let mut plot = Plot::new("pv_plot")
+    let mut plot = Plot::new("pv_plot").grid_color(crate::theme::edge())
         .y_axis_min_width(42.0)
         .height(ui.available_height().max(180.0))
         .x_axis_label("V (cm³)")
@@ -106,7 +106,7 @@ pub fn p_theta(ui: &mut egui::Ui, trace: &[TracePoint], current_angle: Option<f6
     let p: Vec<[f64; 2]> = trace.iter().map(|t| [t.angle_deg, t.p / 1e5]).collect();
     let xb: Vec<[f64; 2]> = trace.iter().map(|t| [t.angle_deg, t.x_b]).collect();
     let link = ui.scope_id().with("ptheta_link");
-    Plot::new("ptheta_p")
+    Plot::new("ptheta_p").grid_color(crate::theme::edge())
         .y_axis_min_width(42.0)
         .height(total * 0.62)
         .x_axis_label(t!("° ATDC"))
@@ -120,7 +120,7 @@ pub fn p_theta(ui: &mut egui::Ui, trace: &[TracePoint], current_angle: Option<f6
                 pui.vline(VLine::new("angle", a).color(RED));
             }
         });
-    Plot::new("ptheta_xb")
+    Plot::new("ptheta_xb").grid_color(crate::theme::edge())
         .y_axis_min_width(42.0)
         .height(total * 0.3)
         .x_axis_label(t!("° ATDC"))
@@ -147,7 +147,7 @@ pub fn charge_motion(ui: &mut egui::Ui, trace: &[TracePoint]) {
     let total = ui.available_height().max(240.0);
     let series = |f: &dyn Fn(&TracePoint) -> f64| -> Vec<[f64; 2]> { trace.iter().map(|t| [t.angle_deg, f(t)]).collect() };
     let link = ui.scope_id().with("motion_link");
-    Plot::new("motion_ratios")
+    Plot::new("motion_ratios").grid_color(crate::theme::edge())
         .y_axis_min_width(42.0)
         .height(total * 0.45)
         .y_axis_label(t!("ratio"))
@@ -157,7 +157,7 @@ pub fn charge_motion(ui: &mut egui::Ui, trace: &[TracePoint]) {
             pui.line(line("tumble", series(&|t| t.tumble_ratio), GREEN));
             pui.line(line("swirl", series(&|t| t.swirl_ratio), RED));
         });
-    Plot::new("motion_turbulence")
+    Plot::new("motion_turbulence").grid_color(crate::theme::edge())
         .y_axis_min_width(42.0)
         .height(total * 0.45)
         .x_axis_label(t!("° ATDC"))
@@ -178,7 +178,7 @@ pub fn flows(ui: &mut egui::Ui, trace: &[TracePoint]) {
         trace.iter().map(|t| [t.angle_deg, f(t)]).collect()
     };
     let link = ui.scope_id().with("flows_link");
-    Plot::new("flows_lift")
+    Plot::new("flows_lift").grid_color(crate::theme::edge())
         .y_axis_min_width(42.0)
         .height(total * 0.45)
         .y_axis_label(t!("valve lift (mm)"))
@@ -188,7 +188,7 @@ pub fn flows(ui: &mut egui::Ui, trace: &[TracePoint]) {
             pui.line(line(t!("intake"), series(&|t| t.lift_intake * 1e3), GREEN));
             pui.line(line(t!("exhaust"), series(&|t| t.lift_exhaust * 1e3), RED));
         });
-    Plot::new("flows_mdot")
+    Plot::new("flows_mdot").grid_color(crate::theme::edge())
         .y_axis_min_width(42.0)
         .height(total * 0.45)
         .x_axis_label(t!("° ATDC"))

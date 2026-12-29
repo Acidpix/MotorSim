@@ -13,7 +13,7 @@ use render3d::{Background, ReconstructionQuality, EnvMap, Fit, Look, Section};
 
 use crate::App;
 use crate::theme::{muted, warn};
-use crate::ui_kit::{row, row_with};
+use crate::ui_kit::{row, row_split, row_with};
 use crate::view3d::{Renderer, View3dPrefs};
 
 /// Quality presets: label, mesh fineness, small hardware, samples per pixel, bounces.
@@ -21,7 +21,7 @@ const QUALITY: [([&str; sim_core::lang::Lang::COUNT], f32, bool, u32, u32); 4] =
 
 /// Row with a button that restores the default value when it was changed.
 fn setting<T: PartialEq + Clone>(ui: &mut egui::Ui, icon: &str, label: &str, value: &mut T, default: &T, add: impl FnOnce(&mut egui::Ui, &mut T)) {
-    row_with(ui, Some(icon), label, |ui| {
+    row_split(ui, Some(icon), label, 0.36, |ui| {
         add(ui, value);
         if value != default && ui.small_button(ic::ARROW_COUNTER_CLOCKWISE).on_hover_text(t!("Default value")).clicked() {
             *value = default.clone();
@@ -222,7 +222,7 @@ impl App {
         let p = &mut self.prefs.view3d;
 
         group(ui, t!("Quality"), |ui| {
-            row_with(ui, Some(ic::SPARKLE), t!("Preset"), |ui| {
+            row_split(ui, Some(ic::SPARKLE), t!("Preset"), 0.36, |ui| {
                 let now = QUALITY.iter().position(|q| p.detail == q.1 && p.visible.details == q.2 && p.max_spp == q.3 && p.bounces == q.4);
                 for (i, q) in QUALITY.iter().enumerate() {
                     if ui.selectable_label(now == Some(i), pick(q.0)).clicked() {

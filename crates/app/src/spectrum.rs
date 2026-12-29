@@ -222,7 +222,7 @@ impl Spectrum {
         });
         let avail = ui.available_height().max(260.0);
         let (lo, hi) = ((F_MIN as f64).log10(), (F_MAX as f64).log10());
-        Plot::new("spectrum_plot")
+        Plot::new("spectrum_plot").grid_color(crate::theme::edge())
             .y_axis_min_width(42.0)
             .height(avail * 0.55)
             .x_axis_label("Hz")

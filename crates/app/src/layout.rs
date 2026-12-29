@@ -339,8 +339,8 @@ impl Workspace {
             ]),
             Workspace::Sound => Row(&[(0.32, Card(&[Pane::Mixer])), (0.68, Card(&[Pane::Spectrum]))]),
             Workspace::Cinema => Row(&[
-                (0.7, Col(&[(0.8, Card(&[Pane::View])), (0.2, Card(&[Pane::Instruments]))])),
-                (0.3, Col(&[(0.55, Card(&[Pane::Cinema])), (0.45, Card(&[Pane::Render3d]))])),
+                (0.66, Col(&[(0.8, Card(&[Pane::View])), (0.2, Card(&[Pane::Instruments]))])),
+                (0.34, Col(&[(0.55, Card(&[Pane::Cinema])), (0.45, Card(&[Pane::Render3d]))])),
             ]),
             Workspace::Library => Row(&[(0.7, Card(&[Pane::Library])), (0.3, Card(&[Pane::LibraryPreview]))]),
             Workspace::Preferences => Card(&[Pane::Preferences]),
@@ -396,7 +396,8 @@ fn body(p: Pane) -> Body {
         Pane::Spectrum => Body::Fill(vec2(300.0, 270.0)),
         Pane::EcuMaps => Body::Fill(vec2(420.0, 260.0)),
         Pane::EcuHistory => Body::Fill(vec2(260.0, 170.0)),
-        Pane::ConfigMenu | Pane::Preferences => Body::Fill(vec2(220.0, 160.0)),
+        Pane::ConfigMenu => Body::Fill(vec2(190.0, 160.0)),
+        Pane::Preferences => Body::Fill(vec2(220.0, 160.0)),
         _ => Body::Scroll,
     }
 }

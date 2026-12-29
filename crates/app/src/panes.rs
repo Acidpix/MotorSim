@@ -15,7 +15,7 @@ use crate::input::Action;
 use egui_phosphor::regular as ic;
 
 use crate::theme::{accent, accent2, bg, good, line, muted, soft, strong, text, warn};
-use crate::ui_kit::{dial, fig, icon_button, instrument, legend_chip, row, row_with, section};
+use crate::ui_kit::{dial, fig, icon_button, instrument, legend_chip, row, row_split, row_with, section};
 use crate::view2d;
 use render3d::scene::Look;
 use crate::{App, plots};
@@ -526,7 +526,7 @@ impl App {
         section(ui, t!("Film rendering"));
         {
             let job = &mut self.prefs.shot.job;
-            row_with(ui, Some(ic::FRAME_CORNERS), t!("Format"), |ui| {
+            row_split(ui, Some(ic::FRAME_CORNERS), t!("Format"), 0.36, |ui| {
                 egui::ComboBox::from_id_salt("film_res").selected_text(format!("{} × {}", job.width, job.height)).show_ui(ui, |ui| {
                     for (w, h) in [(640, 360), (1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)] {
                         if ui.selectable_label(job.width == w && job.height == h, format!("{w} × {h}")).clicked() {
@@ -541,15 +541,16 @@ impl App {
                     }
                 });
             });
-            row_with(ui, Some(ic::CLOCK), t!("Time rate"), |ui| {
+            row_split(ui, Some(ic::CLOCK), t!("Time rate"), 0.36, |ui| {
                 ui.add(crate::ui_kit::slider(&mut job.speed, 0.001..=1.0).logarithmic(true).custom_formatter(|v, _| if (v - 1.0).abs() < 1e-6 { t!("real time").into() } else { tf!("slow motion ×{:.3}", v) }))
                     .on_hover_text(t!("Simulated seconds per second of film. Slow motion is silent: slowing the sound down would be pitch-shifting."));
             });
-            row_with(ui, Some(ic::APERTURE), t!("Shutter"), |ui| {
+            row_split(ui, Some(ic::APERTURE), t!("Shutter"), 0.36, |ui| {
                 ui.add(crate::ui_kit::slider(&mut job.shutter_deg, 0.0..=360.0).suffix("°")).on_hover_text(t!("180°: exposure of half an image period"));
                 ui.add(crate::ui_kit::num_field(&mut job.motion_samples).range(1..=16).suffix(t!(" poses"))).on_hover_text(t!("Poses of the simulation inside the shutter interval (motion blur)"));
             });
-            row_with(ui, Some(ic::SPARKLE), t!("Quality"), |ui| {
+            row_split(ui, Some(ic::SPARKLE), t!("Quality"), 0.36, |ui| {
+                ui.spacing_mut().slider_width = 60.0;
                 ui.add(crate::ui_kit::slider(&mut job.spp, 0..=4096).logarithmic(true).custom_formatter(|v, _| if v < 0.5 { t!("real time (fast)").into() } else { tf!("{v:.0} samples/pixel") }));
                 ui.add(crate::ui_kit::num_field(&mut job.bounces).range(1..=16).suffix(t!(" bounces")));
             });
@@ -909,7 +910,7 @@ impl App {
         let h = ui.available_height();
         let link = ui.scope_id().with("bench_rpm_axis");
         let one = |c: Color32, name: &'static str, v: Vec<[f64; 2]>| Line::new(name, PlotPoints::from(v)).color(c).width(2.0_f32);
-        Plot::new("curves")
+        Plot::new("curves").grid_color(crate::theme::edge())
             .height(h * 0.6)
             .link_axis(link, [true, false])
             .show_axes([false, true])
@@ -921,7 +922,7 @@ impl App {
                 pl.line(one(accent(), t!("Power (kW)"), power));
                 pl.line(one(accent2(), t!("Torque (N·m)"), torque));
             });
-        Plot::new("bsfc")
+        Plot::new("bsfc").grid_color(crate::theme::edge())
             .height(h * 0.4 - 2.0)
             .link_axis(link, [true, false])
             .custom_y_axes(vec![AxisHints::new_y().min_thickness(Y_AXIS_W), AxisHints::new_y().min_thickness(Y_AXIS_W).placement(HPlacement::Right).formatter(|_, _| String::new())])
@@ -948,7 +949,7 @@ impl App {
         let h = ui.available_height();
         ui.horizontal(|ui| {
             ui.allocate_ui(egui::vec2(plot_w, h), |ui| {
-                Plot::new("realtime").x_axis_label(t!("Time (s)")).y_axis_min_width(Y_AXIS_W).show(ui, |pl| {
+                Plot::new("realtime").grid_color(crate::theme::edge()).x_axis_label(t!("Time (s)")).y_axis_min_width(Y_AXIS_W).show(ui, |pl| {
                     for (k, (name, col, f)) in series[..shown].iter().enumerate() {
                         if self.rt_series[k] {
                             let pts: Vec<[f64; 2]> = self.history.iter().map(|s| [s.t - t_end, f(s)]).collect();

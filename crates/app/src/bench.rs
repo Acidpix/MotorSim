@@ -295,7 +295,7 @@ pub fn points_to_csv(points: &[BenchPoint]) -> String {
 }
 
 fn curve(ui: &mut egui::Ui, id: &str, ylabel: &str, series: &[(&str, egui::Color32, Vec<[f64; 2]>)]) {
-    Plot::new(id.to_string())
+    Plot::new(id.to_string()).grid_color(crate::theme::edge())
         .y_axis_min_width(42.0)
         .height(190.0)
         .x_axis_label(t!("rpm"))

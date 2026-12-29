@@ -406,7 +406,7 @@ impl App {
         let link = ui.scope_id().with("lambda time");
         let many = self.ecu_ui.past.len() > 1;
         let name = |s: &str, k: usize| if many { format!("{s} {}", k + 1) } else { s.to_string() };
-        let plot = |id: &str, height: f32| Plot::new(id.to_string()).height(height).link_axis(link, [true, false]).legend(egui_plot::Legend::default()).y_axis_min_width(42.0).allow_scroll(false);
+        let plot = |id: &str, height: f32| Plot::new(id.to_string()).grid_color(crate::theme::edge()).height(height).link_axis(link, [true, false]).legend(egui_plot::Legend::default()).y_axis_min_width(42.0).allow_scroll(false);
         plot("lambda", h * 0.56).include_y(0.95).include_y(1.05).show(ui, |pl| {
             for (k, h) in self.ecu_ui.past.iter().enumerate() {
                 if k == 0 {
