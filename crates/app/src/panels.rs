@@ -66,7 +66,7 @@ impl App {
         }
     }
 
-    /// Control strip shown under every workspace: driver controls (start, pause, stop, throttle,
+    /// Control strip shown under every workspace: driver controls (start, pause, throttle,
     /// starter, ignition, speed hold) and time control (slow motion, steps, rewind).
     pub(crate) fn control_strip(&mut self, ui: &mut egui::Ui) {
         use crate::load_pane::LoadMode;
@@ -92,7 +92,7 @@ impl App {
             ui.spacing_mut().item_spacing.x = 5.0;
             ui.spacing_mut().button_padding.x = 7.0;
             // Driver.
-            let (go, halt) = (crate::theme::good(), crate::theme::bad());
+            let go = crate::theme::good();
             let running = ignition && rpm > 300.0 && !paused;
             if color_button(ui, ic::PLAY, t!("Start engine"), t!("Starts the engine on its own: ignition, starter up to 1000 rpm, back to real time"), go, running).clicked() {
                 self.slow_on = false;
@@ -105,9 +105,6 @@ impl App {
             }
             if color_button(ui, ic::PAUSE, t!("Pause"), t!("Freezes the simulation, or resumes it"), accent(), paused).clicked() {
                 self.do_action(crate::input::Action::Pause);
-            }
-            if color_button(ui, ic::STOP, t!("Stop"), t!("Switches the ignition off: the engine stops"), halt, !ignition).clicked() {
-                self.send(ModelCommand::Ignition(false));
             }
             sep(ui);
             // Starter motor: held like a key, lit while it cranks.
