@@ -125,7 +125,7 @@ impl Sort {
     fn value(self, c: &EngineConfig) -> String {
         match self {
             Sort::Layout => title(c),
-            Sort::Name => c.name.clone(),
+            Sort::Name => display_name(&c.name),
             Sort::Displacement => size(c),
             Sort::Bore => format!("{:.1} mm", c.kin.bore.si() * 1e3),
             Sort::Stroke => format!("{:.1} mm", c.kin.stroke.si() * 1e3),
@@ -523,7 +523,7 @@ impl Library {
             }
             let mut all = file_name(&e.path).to_lowercase();
             if let Ok(c) = &e.cfg {
-                all += &format!(" {} {} {}", title(c), c.name, tags(c).iter().map(|t| t.0.as_str()).collect::<Vec<_>>().join(" ")).to_lowercase();
+                all += &format!(" {} {} {}", title(c), display_name(&c.name), tags(c).iter().map(|t| t.0.as_str()).collect::<Vec<_>>().join(" ")).to_lowercase();
             }
             words.iter().all(|w| all.contains(w))
         };
@@ -760,18 +760,35 @@ fn volute(p: &Painter, c: Pos2, r: f32) {
     p.circle_stroke(c, 0.3 * r, Stroke::new(1.2_f32, blueprint::hot_ink()));
 }
 
-/// What a preset name adds to the architecture and the size: the part after its first comma, if any.
-fn details(name: &str) -> &str {
-    let d = name.split_once(',').map_or(name, |x| x.1);
-    d.trim().trim_end_matches("(generic)").trim_end()
+/// The name to show for an engine: those of the shipped engines are translated, also in front of what a
+/// conversion adds to them.
+pub fn display_name(name: &str) -> String {
+    let (base, rest) = name.split_at(name.find(" → ").unwrap_or(name.len()));
+    let base = match base {
+        "500 cc single" => t!("500 cc single"),
+        "500 cc single, carburettor" => t!("500 cc single, carburettor"),
+        "500 cc diesel single" => t!("500 cc diesel single"),
+        "125 cc racing two-stroke" => t!("125 cc racing two-stroke"),
+        "1.0 L parallel twin" => t!("1.0 L parallel twin"),
+        "1.0 L V-twin" => t!("1.0 L V-twin"),
+        "1.0 L flat-twin" => t!("1.0 L flat-twin"),
+        "1.5 L three-cylinder" => t!("1.5 L three-cylinder"),
+        "2.0 L four-cylinder" => t!("2.0 L four-cylinder"),
+        "2.0 L turbo four-cylinder" => t!("2.0 L turbo four-cylinder"),
+        "2.0 L flat-four" => t!("2.0 L flat-four"),
+        "3.0 L straight-six" => t!("3.0 L straight-six"),
+        "3.0 L V6" => t!("3.0 L V6"),
+        "4.0 L V8" => t!("4.0 L V8"),
+        "6.0 L V12" => t!("6.0 L V12"),
+        other => other,
+    };
+    format!("{base}{rest}")
 }
 
 /// Title and second line of an entry.
 fn names(e: &Entry) -> (String, String) {
     match &e.cfg {
-        // The user knows an engine by the name they gave it.
-        Ok(c) if e.mine => (c.name.clone(), title(c)),
-        Ok(c) => (title(c), details(&c.name).to_string()),
+        Ok(c) => (display_name(&c.name), title(c)),
         Err(m) => (file_name(&e.path), m.clone()),
     }
 }
@@ -1248,7 +1265,7 @@ impl App {
                 _ => r.min.y,
             };
             if ui.input(|i| i.pointer.hover_pos()).is_some_and(|q| q.y > caption) {
-                resp.on_hover_text(e.cfg.as_ref().map_or_else(|m| m, |c| &c.name));
+                resp.on_hover_text(e.cfg.as_ref().map_or_else(|m| m.clone(), |c| display_name(&c.name)));
             }
         }
     }
@@ -1282,7 +1299,7 @@ impl App {
         }
         ui.add_space(6.0);
         let mine = entry.is_some_and(|e| e.mine);
-        let (first, second) = if mine { (cfg.name.clone(), title(cfg)) } else { (title(cfg), cfg.name.clone()) };
+        let (first, second) = (display_name(&cfg.name), title(cfg));
         ui.add(egui::Label::new(RichText::new(first).font(strong(20.0)).color(text())).wrap());
         ui.add(egui::Label::new(RichText::new(second).color(soft())).wrap());
         let (mut open, mut favourite, mut save, mut save_as, mut delete) = (false, false, false, false, false);
@@ -1540,7 +1557,7 @@ mod tests {
         let _alone = LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         lang::set(Lang::Fr);
         for (file, want) in [
-            ("single_cylinder_4t_si", "Monocylindre"),
+            ("single_cylinder_4t_si_ducts", "Monocylindre"),
             ("inline2_4t_si", "Bicylindre en ligne"),
             ("v2_4t_si", "Bicylindre en V 90°"),
             ("flat2_4t_si", "Flat-twin"),
@@ -1559,7 +1576,7 @@ mod tests {
         lang::set(Lang::Fr);
         let mut lib = Library::default();
         lib.load();
-        assert!(lib.entries.len() >= 17);
+        assert!(lib.entries.len() >= 15);
         for e in &lib.entries {
             assert!(e.cfg.is_ok(), "{}: {:?}", e.path, e.cfg.as_ref().err());
         }
@@ -1572,7 +1589,7 @@ mod tests {
                 assert_eq!(files(&lib, LibraryPrefs { sort: s, descending, ..p }).len(), all.len());
             }
         }
-        assert_eq!(files(&lib, LibraryPrefs { sort: Sort::Displacement, descending: true, ..p })[0], "v24_4t_si.toml");
+        assert_eq!(files(&lib, LibraryPrefs { sort: Sort::Displacement, descending: true, ..p })[0], "v12_4t_si.toml");
         lib.filter.toggle(Facet::Layout, 3);
         assert_eq!(files(&lib, p), ["flat2_4t_si.toml", "flat4_4t_si.toml"]);
         // Two values of a facet add up, two facets restrict each other.
@@ -1693,12 +1710,12 @@ mod tests {
         assert_eq!(app.throttle, throttle);
         click(&ctx, &mut app, 5.0, "v2_4t_si.toml");
         click(&ctx, &mut app, 5.1, "v2_4t_si.toml");
-        assert!(app.cfg.name.starts_with("V2"), "{}", app.cfg.name);
+        assert!(app.cfg.name.starts_with("1.0 L V-twin"), "{}", app.cfg.name);
         assert_eq!(app.library.current, app.library.selected);
         // Enter opens the selection.
         click(&ctx, &mut app, 8.0, "inline2_4t_si.toml");
         frame(&ctx, &mut app, 9.0, vec![key(Key::Enter, true)]);
-        assert!(app.cfg.name.starts_with("Inline-2"), "{}", app.cfg.name);
+        assert!(app.cfg.name.starts_with("1.0 L parallel"), "{}", app.cfg.name);
     }
 
     /// A menu stays open while several values are ticked, and the page follows.

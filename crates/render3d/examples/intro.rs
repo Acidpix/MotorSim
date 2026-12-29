@@ -195,7 +195,7 @@ impl Shot {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let preset = format!("{}/../../presets/single_cylinder_4t_si.toml", env!("CARGO_MANIFEST_DIR"));
+    let preset = format!("{}/../../validation/reference/single_cylinder_4t_si.toml", env!("CARGO_MANIFEST_DIR"));
     let mut engine = Engine::new(EngineConfig::load(&preset).expect("preset"), 2500.0 * std::f64::consts::TAU / 60.0).expect("engine");
     let records = record(&mut engine);
     let mut scene = EngineScene::with_detail(&engine.geometry(), render3d::parts::Detail(2.0));

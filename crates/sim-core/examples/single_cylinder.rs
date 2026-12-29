@@ -77,7 +77,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let quick = args.iter().any(|a| a == "--quick");
     let path = args.iter().skip(1).find(|a| !a.starts_with("--")).cloned().unwrap_or_else(|| {
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/single_cylinder_4t_si.toml").to_string()
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../validation/reference/single_cylinder_4t_si.toml").to_string()
     });
     let cfg = EngineConfig::load(&path).expect("preset");
     std::fs::create_dir_all("out").ok();

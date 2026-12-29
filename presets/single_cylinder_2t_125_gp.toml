@@ -3,7 +3,7 @@
 # cylinder, port and inlet data from Fig. 5.3 (column "125GP"), tuned exhaust from Fig. 5.4(b).
 # Values not given by Blair are marked "illustrative".
 
-name = "Single-cylinder 2T SI 125 cc, piston-port inlet, expansion chamber (Blair 125 Grand Prix)"
+name = "125 cc racing two-stroke"
 
 [engine]
 cycle = "two_stroke"

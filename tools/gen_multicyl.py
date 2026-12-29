@@ -151,41 +151,41 @@ def generate(path, n, bank_angle, name, title, flywheel, starter_torque, order=N
 # Flywheel and starter scale with the engine (typical, to verify).
 ENGINES = {
     "inline2_4t_si": dict(
-        n=2, bank_angle=None, arrangement="inline", name="Inline-2 4T SI 1.0 L 8V, 360 deg crank (generic)",
+        n=2, bank_angle=None, arrangement="inline", name="1.0 L parallel twin",
         title="Generic inline twin, 1.0 L, 8 valves.", flywheel=0.09, starter_torque=250, throttle=50, front=45, idle=0.045,
         order_note="# Pistons together (360 deg crank): even firing every 360 deg."),
     "inline3_4t_si": dict(
-        n=3, bank_angle=None, arrangement="inline", name="Inline-3 4T SI 1.5 L 12V (generic)",
+        n=3, bank_angle=None, arrangement="inline", name="1.5 L three-cylinder",
         title="Generic inline triple, 1.5 L, 12 valves.", flywheel=0.12, starter_torque=275, throttle=55, front=50, idle=0.055,
         order=[1, 3, 2], order_note="# Crank pins at 120 deg: even firing every 240 deg."),
     "inline6_4t_si": dict(
-        n=6, bank_angle=None, arrangement="inline", name="Inline-6 4T SI 3.0 L 24V (generic)",
+        n=6, bank_angle=None, arrangement="inline", name="3.0 L straight-six",
         title="Generic inline six, 3.0 L, 24 valves.", flywheel=0.20, starter_torque=375, throttle=70, front=60, idle=0.065,
         order=[1, 5, 3, 6, 2, 4], order_note="# Usual inline-6 order, even firing every 120 deg."),
     "v2_4t_si": dict(
-        n=2, bank_angle=90, name="V2 90 deg 4T SI 1.0 L 8V, common crank pin (generic)",
+        n=2, bank_angle=90, name="1.0 L V-twin",
         title="Generic 90 deg V-twin, 1.0 L, 8 valves.", flywheel=0.09, starter_torque=250, throttle=42, front=45, idle=0.04,
         angles=[0, 450], order_note="# Both rods on one crank pin: uneven firing, 450 then 270 deg."),
     "v6_4t_si": dict(
-        n=6, bank_angle=60, name="V6 60 deg 4T SI 3.0 L 24V (generic)",
+        n=6, bank_angle=60, name="3.0 L V6",
         title="Generic 60 deg V6, 3.0 L, 24 valves.", flywheel=0.20, starter_torque=375, throttle=55, front=50, idle=0.055,
         order_note="# Even firing every 120 deg in numbering order (odd cylinders on the left bank); pins of a pair 60 deg apart."),
     "flat2_4t_si": dict(
-        n=2, bank_angle=None, arrangement="flat", name="Flat-2 4T SI 1.0 L 8V, boxer (generic)",
+        n=2, bank_angle=None, arrangement="flat", name="1.0 L flat-twin",
         title="Generic flat twin (boxer), 1.0 L, 8 valves.", flywheel=0.09, starter_torque=250, throttle=42, front=45, idle=0.04,
         order_note="# Boxer: opposed crank pins, both pistons at top dead centre together; even firing every 360 deg."),
     "flat4_4t_si": dict(
-        n=4, bank_angle=None, arrangement="flat", name="Flat-4 4T SI 2.0 L 16V, boxer (generic)",
+        n=4, bank_angle=None, arrangement="flat", name="2.0 L flat-four",
         title="Generic flat four (boxer), 2.0 L, 16 valves.", flywheel=0.15, starter_torque=300, throttle=50, front=45, idle=0.045,
         order=[1, 3, 2, 4], order_note="# Boxer: the pistons of a facing pair (1-2, 3-4) reach top dead centre together; even firing every 180 deg."),
     "v8_4t_si": dict(
-        n=8, bank_angle=90, name="V8 4T SI 4.0 L 32V (generic)", title="Generic V8, 4.0 L, 32 valves.", flywheel=0.25, starter_torque=450,
+        n=8, bank_angle=90, name="4.0 L V8", title="Generic V8, 4.0 L, 32 valves.", flywheel=0.25, starter_torque=450,
         order=[1, 2, 7, 5, 6, 3, 4, 8],
         order_note="# Cross-plane crank: even firing every 90 deg, pins shared by facing cylinders (odd ones on the left bank).\n"
                    "# Mirror image of the usual 1-8-4-3-6-5-7-2, for a crankshaft that goes from the odd bank to the even one."),
     "v12_4t_si": dict(
-        n=12, bank_angle=60, name="V12 4T SI 6.0 L 48V (generic)", title="Generic V12, 6.0 L, 48 valves.", flywheel=0.35, starter_torque=600),
-    "v24_4t_si": dict(
+        n=12, bank_angle=60, name="6.0 L V12", title="Generic V12, 6.0 L, 48 valves.", flywheel=0.35, starter_torque=600),
+    "../validation/reference/v24_4t_si": dict(
         n=24, bank_angle=60, name="V24 4T SI 12.0 L 96V (generic)", title="Generic V24, 12.0 L, 96 valves (large-engine scaling test).",
         flywheel=0.8, starter_torque=1200),
 }

@@ -3,7 +3,7 @@ use criterion::{criterion_group, criterion_main, Criterion};
 use sim_core::engine::{EngineConfig, Engine};
 use sim_core::units::AngularVelocity;
 
-const PRESET: &str = include_str!("../../../presets/single_cylinder_4t_si.toml");
+const PRESET: &str = include_str!("../../../validation/reference/single_cylinder_4t_si.toml");
 
 fn engine_step(c: &mut Criterion) {
     let cfg = EngineConfig::from_toml(PRESET).unwrap();

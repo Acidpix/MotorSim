@@ -925,7 +925,7 @@ impl App {
                     ui.label(grey(p.clone()));
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add(egui::Label::new(grey(self.cfg.name.clone())).truncate());
+                    ui.add(egui::Label::new(grey(library::display_name(&self.cfg.name))).truncate());
                 });
             });
         });

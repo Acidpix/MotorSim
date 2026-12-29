@@ -25,7 +25,7 @@ fn a_saved_engine_comes_back_identical() {
     all.push(modified());
     // Fuel with properties of its own.
     all.push(EngineConfig::load(concat!(env!("CARGO_MANIFEST_DIR"), "/../../validation/epa_inline4_2.0l_di/engine.toml")).unwrap());
-    assert!(all.len() > 17);
+    assert!(all.len() >= 17);
     for c in all {
         let back = EngineConfig::from_toml(&c.to_saved().unwrap()).unwrap_or_else(|e| panic!("{}: {e}", c.name));
         assert_eq!(format!("{back:?}"), format!("{c:?}"));

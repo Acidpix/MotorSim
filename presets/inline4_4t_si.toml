@@ -3,7 +3,7 @@
 # air filter, 4-2-1 exhaust manifold, absorptive straight-through silencer, liquid cooling with an
 # electric fan. Not a specific product. Crank angles: 0 deg = firing TDC of cylinder 1.
 
-name = "Inline-4 4T SI 2.0 L 16V, 4-2-1 + silencer (generic)"
+name = "2.0 L four-cylinder"
 
 [engine]
 cylinders = 4

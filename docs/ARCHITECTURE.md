@@ -666,7 +666,7 @@ effectif 25 à 35 %, liquide 15 à 30 %, échappement 30 à 45 %.
 `wiebe.rs`, `knock.rs`), `thermal/` (réseau, matériaux, parois moteur, liquide, huile), `heat/woschni.rs`,
 `friction/chen_flynn.rs`, `flow/` (`orifice.rs`, `valve.rs`), `crank.rs`, `load.rs`, `preset.rs`, `params/` ;
 `crates/sim-core/tests/*.rs` ; `crates/sim-core/benches/cylinder.rs` ;
-`crates/sim-core/examples/single_cylinder.rs` ; `presets/single_cylinder_4t_si.toml` ; squelettes compilables de
+`crates/sim-core/examples/single_cylinder.rs` ; `validation/reference/single_cylinder_4t_si.toml` ; squelettes compilables de
 `sim-audio` et `app` ; `.github/workflows/ci.yml`.
 
 **Résultat montré** : sortie de `cargo run --release -p sim-core --example single_cylinder` :
@@ -2563,7 +2563,7 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
 - Le film (210 images JPEG 1920 × 1080, `crates/app/assets/intro/intro.bin`) est pré-calculé au path tracer par
   `cargo run --release -p render3d --example intro` : piston, bielle, soupapes, ressorts et arbres à cames vus
   en contre-plongée, de la fermeture de l'admission à la détente, 122° après le PMH (768 échantillons par pixel, obturateur de 90°, f/8, caméra fixe sans recul). Le mouvement est celui de la simulation
-  (`single_cylinder_4t_si`) ; l'éclairage de la combustion est une mise en scène (lampes hors champ, flamme et
+  (`validation/reference/single_cylinder_4t_si`) ; l'éclairage de la combustion est une mise en scène (lampes hors champ, flamme et
   suie atténuées). `-- stills <préfixe>` rend quelques images fixes pour le réglage.
 - Absent des captures `PISTONFORGE_SHOT`, sauf avec `PISTONFORGE_SHOT_SPLASH`.
 

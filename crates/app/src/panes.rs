@@ -316,7 +316,7 @@ impl App {
             ui.add_space(6.0);
             ui.vertical(|ui| {
                 ui.add_space(4.0);
-                ui.add(egui::Label::new(RichText::new(&self.cfg.name).font(strong(15.5)).color(text())).wrap());
+                ui.add(egui::Label::new(RichText::new(crate::library::display_name(&self.cfg.name)).font(strong(15.5)).color(text())).wrap());
             });
         });
         ui.add_space(4.0);

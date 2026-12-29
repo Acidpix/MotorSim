@@ -1366,7 +1366,7 @@ mod tests {
             assert!(get(&c, "valves.intake_angle").is_none() && set(&mut c, "valves.intake_angle", deg(10.0)).is_err());
         }
         // Preset keys: one per side over the common one.
-        let text = include_str!("../../../presets/single_cylinder_4t_si.toml").replace("roof_angle =", "exhaust_valve_angle = \"14 deg\"\nroof_angle =");
+        let text = include_str!("../../../validation/reference/single_cylinder_4t_si.toml").replace("roof_angle =", "exhaust_valve_angle = \"14 deg\"\nroof_angle =");
         let c = EngineConfig::from_toml(&text).unwrap();
         assert!((get(&c, "valves.intake_angle").unwrap() - deg(18.0)).abs() < 1e-12);
         assert!((get(&c, "valves.exhaust_angle").unwrap() - deg(14.0)).abs() < 1e-12);
