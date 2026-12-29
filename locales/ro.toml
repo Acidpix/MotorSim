@@ -1622,3 +1622,4 @@
 "Face area of the element. Larger: less pressure lost." = "Suprafața frontală a elementului. Mai mare: mai puțină presiune pierdută."
 "Air filter after {n}: pressure drop" = "Filtru de aer după {n}: cădere de presiune"
 "Pressure lost across the element at its rated flow: a clogged filter loses more." = "Presiunea pierdută prin element la debitul nominal: un filtru înfundat pierde mai mult."
+"the engine already has ducts" = "motorul are deja conducte"

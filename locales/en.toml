@@ -1622,3 +1622,4 @@
 "Face area of the element. Larger: less pressure lost." = "Face area of the element. Larger: less pressure lost."
 "Air filter after {n}: pressure drop" = "Air filter after {n}: pressure drop"
 "Pressure lost across the element at its rated flow: a clogged filter loses more." = "Pressure lost across the element at its rated flow: a clogged filter loses more."
+"the engine already has ducts" = "the engine already has ducts"

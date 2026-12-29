@@ -1622,3 +1622,4 @@
 "Face area of the element. Larger: less pressure lost." = "Anströmfläche des Elements. Größer: weniger Druckverlust."
 "Air filter after {n}: pressure drop" = "Luftfilter nach {n}: Druckverlust"
 "Pressure lost across the element at its rated flow: a clogged filter loses more." = "Druckverlust über das Element beim Nenndurchfluss: ein verstopfter Filter verliert mehr."
+"the engine already has ducts" = "der Motor hat bereits Rohre"

@@ -1622,3 +1622,4 @@
 "Face area of the element. Larger: less pressure lost." = "Frontoppervlak van het element. Groter: minder drukverlies."
 "Air filter after {n}: pressure drop" = "Luchtfilter na {n}: drukval"
 "Pressure lost across the element at its rated flow: a clogged filter loses more." = "Drukverlies over het element bij het nominale debiet: een vervuild filter verliest meer."
+"the engine already has ducts" = "de motor heeft al kanalen"

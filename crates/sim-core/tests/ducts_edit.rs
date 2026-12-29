@@ -255,3 +255,23 @@ fn an_added_turbocharger_boosts() {
         assert!(charged.0 > 1.2 * natural.0 && charged.1 > 1.25 && charged.1 < 2.4, "{name}: {natural:?} {charged:?}");
     }
 }
+
+/// An engine with reservoirs gets ducts, and runs with them.
+#[test]
+fn ducts_are_created_for_an_engine_without() {
+    let base = EngineConfig::load(format!("{PRESETS}/single_cylinder_4t_si.toml")).or_else(|_| EngineConfig::load(format!("{PRESETS}/reference/single_cylinder_4t_si.toml"))).unwrap();
+    assert!(base.ducts.is_none());
+    let mut four = base.clone();
+    conversion::set_cylinders(&mut four, 4, sim_core::engine::config::Arrangement::Inline).unwrap();
+    for c0 in [base, four] {
+        let mut c = c0.clone();
+        conversion::create_ducts(&mut c).unwrap();
+        let d = c.ducts.clone().unwrap();
+        d.validate(c.cylinders.len()).unwrap();
+        assert!(conversion::create_ducts(&mut c).is_err());
+        runs(&c0, d);
+        let imep = full_load(&c);
+        println!("{} cylinders: imep {imep:.1} bar with the created ducts", c.cylinders.len());
+        assert!(imep > 7.0 && imep < 16.0, "{imep}");
+    }
+}

@@ -226,47 +226,7 @@ fn resize(cfg: &mut EngineConfig, bore: f64, stroke: f64) -> Result<(), String> 
     }
 
     if let Some(d) = &mut cfg.ducts {
-        // Bounded: very short or very long pipes leave what the references were checked on.
-        let kl = ks.clamp(0.6, 1.6);
-        for p in &mut d.pipes {
-            p.length *= kl;
-            // At least four cells in the shortened pipes.
-            p.dx = p.dx.min(p.length / 4.0);
-            p.d_left *= kb;
-            p.d_right *= kb;
-        }
-        for v in &mut d.volumes {
-            v.volume *= kv;
-            v.heat_conductance *= kb * kb;
-        }
-        for f in &mut d.perforates {
-            f.range = (f.range.0 * kl, f.range.1 * kl);
-        }
-        for l in &mut d.links {
-            match l {
-                DuctLink::Throttle { bore, shaft_diameter, .. } => {
-                    *bore *= kb;
-                    *shaft_diameter *= kb;
-                }
-                DuctLink::Orifice { diameter, .. } | DuctLink::Valve { diameter, .. } => *diameter *= kb,
-                DuctLink::Filter { filter, .. } => {
-                    filter.area *= kb * kb;
-                    filter.rated_flow *= kb * kb;
-                }
-                _ => {}
-            }
-        }
-        // Similar turbocharger at the same tip speeds, for a flow that follows the piston area.
-        for t in &mut d.turbos {
-            t.compressor.tip_diameter *= kb;
-            t.compressor.exit_width *= kb;
-            t.compressor.inducer_diameter *= kb;
-            t.turbine.tip_diameter *= kb;
-            t.turbine.nozzle_area *= kb * kb;
-            t.inertia *= kb.powi(5);
-            t.bearing *= kb.powi(4);
-            t.initial_speed /= kb;
-        }
+        scale_ducts(d, kb, ks);
     }
 
     if crate::ecu::has_ignition(cfg) {
@@ -278,4 +238,51 @@ fn resize(cfg: &mut EngineConfig, bore: f64, stroke: f64) -> Result<(), String> 
         cfg.ecu.sensor_pipes = sensor_pipes;
     }
     Ok(())
+}
+
+/// Ducts of an engine for another one whose bore is `kb` times and stroke `ks` times theirs: sections follow the
+/// bore, lengths the stroke, volumes the displacement.
+pub(super) fn scale_ducts(d: &mut super::ducts::DuctSystem, kb: f64, ks: f64) {
+    let kv = kb * kb * ks;
+    // Bounded: very short or very long pipes leave what the references were checked on.
+    let kl = ks.clamp(0.6, 1.6);
+    for p in &mut d.pipes {
+        p.length *= kl;
+        // At least four cells in the shortened pipes.
+        p.dx = p.dx.min(p.length / 4.0);
+        p.d_left *= kb;
+        p.d_right *= kb;
+    }
+    for v in &mut d.volumes {
+        v.volume *= kv;
+        v.heat_conductance *= kb * kb;
+    }
+    for f in &mut d.perforates {
+        f.range = (f.range.0 * kl, f.range.1 * kl);
+    }
+    for l in &mut d.links {
+        match l {
+            DuctLink::Throttle { bore, shaft_diameter, .. } => {
+                *bore *= kb;
+                *shaft_diameter *= kb;
+            }
+            DuctLink::Orifice { diameter, .. } | DuctLink::Valve { diameter, .. } => *diameter *= kb,
+            DuctLink::Filter { filter, .. } => {
+                filter.area *= kb * kb;
+                filter.rated_flow *= kb * kb;
+            }
+            _ => {}
+        }
+    }
+    // Similar turbocharger at the same tip speeds, for a flow that follows the piston area.
+    for t in &mut d.turbos {
+        t.compressor.tip_diameter *= kb;
+        t.compressor.exit_width *= kb;
+        t.compressor.inducer_diameter *= kb;
+        t.turbine.tip_diameter *= kb;
+        t.turbine.nozzle_area *= kb * kb;
+        t.inertia *= kb.powi(5);
+        t.bearing *= kb.powi(4);
+        t.initial_speed /= kb;
+    }
 }

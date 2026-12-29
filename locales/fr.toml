@@ -1622,3 +1622,4 @@
 "Face area of the element. Larger: less pressure lost." = "Surface frontale de l'élément. Plus grande : moins de pression perdue."
 "Air filter after {n}: pressure drop" = "Filtre à air après {n} : perte de charge"
 "Pressure lost across the element at its rated flow: a clogged filter loses more." = "Pression perdue à travers l'élément au débit nominal : un filtre encrassé en perd davantage."
+"the engine already has ducts" = "le moteur a déjà des conduits"

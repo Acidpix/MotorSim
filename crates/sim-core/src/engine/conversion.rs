@@ -6,6 +6,7 @@
 
 use super::config::{Arrangement, CombustionKind, EngineConfig, place_cylinders};
 use super::ducts::{DuctLink, DuctSystem};
+use super::ducts::edit::Joint;
 use super::ducts::resize::{Cylinders, port_key};
 use crate::ecu::sensor::{IntakeTap, intake_tap};
 use crate::ecu::{EcuConfig, LoadAxis, convert_to_injection};
@@ -49,6 +50,46 @@ fn short_name(a: Arrangement, n: usize) -> String {
 fn rename(cfg: &mut EngineConfig) {
     let base = cfg.name.split(" → ").next().unwrap_or_default().to_string();
     cfg.name = format!("{base} → {} · {}", short_name(cfg.arrangement, cfg.cylinders.len()), cfg.fuel.name);
+}
+
+/// Ducted singles the network of an engine without ducts comes from.
+const DUCTED: [&str; 2] = [include_str!("../../../../presets/single_cylinder_4t_si_ducts.toml"), include_str!("../../../../presets/single_cylinder_2t_125_gp.toml")];
+
+/// Gives an engine whose valves open onto reservoirs a complete intake and exhaust, sized for it: those of a ducted
+/// single of the same cycle, scaled to its bore and stroke, then given its cylinders. A diesel gets no throttle.
+pub fn create_ducts(cfg: &mut EngineConfig) -> Result<(), String> {
+    if cfg.ducts.is_some() {
+        return Err(t!("the engine already has ducts").into());
+    }
+    let source = EngineConfig::from_toml(DUCTED[usize::from(cfg.two_stroke.is_some())]).map_err(|e| e.to_string())?;
+    let mut d = source.ducts.clone().expect("ducted preset");
+    super::create::scale_ducts(&mut d, cfg.kin.bore.si() / source.kin.bore.si(), cfg.kin.stroke.si() / source.kin.stroke.si());
+    let n = cfg.cylinders.len();
+    if n > 1 {
+        let share = if cfg.two_stroke.is_some() { [0.5; 2] } else { [cfg.intake_law.duration.si(), cfg.exhaust_law.duration.si()].map(|a| a / cfg.cycle_angle()) };
+        let to = Cylinders { old: &source.cylinders, new: &cfg.cylinders, displacement: cfg.kin.displacement(), open_share: share, two_stroke: cfg.two_stroke.is_some() };
+        d = d.with_cylinders(&to).map_err(|e| e.to_string())?.ducts;
+    }
+    if cfg.combustion == CombustionKind::Diesel {
+        let throttles: Vec<_> = d.links.iter().filter_map(|l| if let DuctLink::Throttle { a, .. } = l { Some(d.pipes[a.pipe].name.clone()) } else { None }).collect();
+        for name in throttles {
+            let p = d.links.iter().find_map(|l| match l {
+                DuctLink::Throttle { a, .. } if d.pipes[a.pipe].name == name => Some(*a),
+                _ => None,
+            });
+            if let Some(p) = p {
+                d.set_joint(p, Joint::Plain, n).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    let mut c = cfg.clone();
+    c.ducts = Some(d);
+    if c.idle_throttle <= 0.0 && c.combustion != CombustionKind::Diesel {
+        c.idle_throttle = source.idle_throttle;
+    }
+    estimate_maps(&mut c);
+    *cfg = c;
+    Ok(())
 }
 
 /// Turbocharged preset the parts of an added turbocharger come from.
