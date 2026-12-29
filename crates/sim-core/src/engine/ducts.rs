@@ -54,6 +54,7 @@
 //! absorbent_thickness = "25 mm"
 //! ```
 
+pub mod edit;
 pub mod resize;
 
 use crate::{t, tf};

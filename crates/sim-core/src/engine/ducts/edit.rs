@@ -1,0 +1,284 @@
+//! Editing a duct network one element at a time (architecture §40).
+//!
+//! The network is pipes and volumes joined by links. Between two pipe ends stands a *joint*: a plain one, or an
+//! element ([`Joint`]). Tubes are added and removed beside a joint; the element of a joint is changed in place.
+//! Every operation works on a copy and keeps it only if the whole network is still valid: all or nothing.
+
+use super::{DuctLink, DuctOwner, DuctPipe, DuctSystem, DuctVolume, End, PortRef, Sense, ValveKind, invalid, reach};
+use crate::network::AirFilter;
+use crate::preset::PresetError;
+use crate::{t, tf};
+
+/// Length of an added tube, m.
+const TUBE: f64 = 0.1;
+/// Volume of an added chamber, m³.
+const CHAMBER: f64 = 1.0e-3;
+
+/// What stands between two pipe ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Joint {
+    /// The two pipes joined end to end.
+    Plain,
+    /// Butterfly throttle.
+    Throttle,
+    /// Air filter element.
+    Filter,
+    /// Fixed restriction.
+    Restriction,
+    /// Volume the two pipes open into.
+    Chamber,
+}
+
+/// What closes the far end of a branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ending {
+    /// Open to the atmosphere (inlet or outlet).
+    Mouth,
+    /// Closed.
+    Plug,
+}
+
+fn refused(msg: impl Into<String>) -> PresetError {
+    invalid("link", msg)
+}
+
+fn other(end: End) -> End {
+    if end == End::Left { End::Right } else { End::Left }
+}
+
+impl DuctSystem {
+    /// Whether the exhaust gas of a cylinder reaches pipe `pipe`.
+    pub fn is_exhaust(&self, pipe: usize) -> bool {
+        let flow = self.adjacency(false);
+        self.links.iter().any(|l| matches!(l, DuctLink::Valves { kind: ValveKind::Exhaust, port, .. } if reach(&flow, port.pipe).contains(&pipe)))
+    }
+
+    /// Diameter of a pipe end, m.
+    pub fn diameter(&self, p: PortRef) -> f64 {
+        let q = &self.pipes[p.pipe];
+        if p.end == End::Left { q.d_left } else { q.d_right }
+    }
+
+    /// Index of the link using pipe end `p`.
+    pub fn link_of(&self, p: PortRef) -> Option<usize> {
+        self.links.iter().position(|l| Self::link_ports(l).contains(&p))
+    }
+
+    /// The joint at pipe end `p`: what it is, and the pipe end on its other side. `None` where pipe end `p` does
+    /// not meet exactly one other pipe end (mouth, valves, branching, turbocharger…).
+    pub fn joint_at(&self, p: PortRef) -> Option<(Joint, PortRef)> {
+        let pick = |a: PortRef, b: PortRef| if a == p { b } else { a };
+        match &self.links[self.link_of(p)?] {
+            DuctLink::Junction { ports } if ports.len() == 2 => Some((Joint::Plain, pick(ports[0], ports[1]))),
+            DuctLink::Throttle { a, b, .. } => Some((Joint::Throttle, pick(*a, *b))),
+            DuctLink::Filter { a, b, .. } => Some((Joint::Filter, pick(*a, *b))),
+            DuctLink::Orifice { a, b, .. } => Some((Joint::Restriction, pick(*a, *b))),
+            DuctLink::Volume { volume, .. } => {
+                let ports: Vec<PortRef> = self.links.iter().filter_map(|l| if let DuctLink::Volume { volume: v, port, .. } = l { (v == volume).then_some(*port) } else { None }).collect();
+                let holds = self.perforates.iter().any(|f| f.target == super::PerforateTarget::Volume(*volume))
+                    || self.links.iter().any(|l| matches!(l, DuctLink::Valve { sense, reference, .. } if *sense == Sense::Volume(*volume) || *reference == Some(Sense::Volume(*volume))));
+                (ports.len() == 2 && !holds).then(|| (Joint::Chamber, pick(ports[0], ports[1])))
+            }
+            _ => None,
+        }
+    }
+
+    /// Runs `f` on a copy and keeps it only if the network is still valid.
+    fn edit<T>(&mut self, cylinders: usize, f: impl FnOnce(&mut Self) -> Result<T, PresetError>) -> Result<T, PresetError> {
+        let mut s = self.clone();
+        let out = f(&mut s)?;
+        s.validate(cylinders)?;
+        *self = s;
+        Ok(out)
+    }
+
+    /// Changes the element of the joint at `p`: adds it (plain joint before), removes it ([`Joint::Plain`]) or
+    /// replaces it. A chamber stays upstream of nothing: it simply takes the place of the joint.
+    pub fn set_joint(&mut self, p: PortRef, to: Joint, cylinders: usize) -> Result<(), PresetError> {
+        self.edit(cylinders, |s| {
+            let (from, q) = s.joint_at(p).ok_or_else(|| refused(tf!("'{}' does not meet a single other pipe there: nothing can stand between them", s.pipes[p.pipe].name)))?;
+            if from == to {
+                return Ok(());
+            }
+            if matches!(to, Joint::Throttle | Joint::Filter) && s.is_exhaust(p.pipe) {
+                return Err(refused(t!("a throttle or an air filter belongs to the intake, not to the exhaust")));
+            }
+            // Upstream first, as the link was written.
+            let (mut a, mut b) = (p, q);
+            let li = s.link_of(p).expect("joint");
+            if let DuctLink::Throttle { a: x, b: y, .. } | DuctLink::Filter { a: x, b: y, .. } | DuctLink::Orifice { a: x, b: y, .. } = &s.links[li] {
+                (a, b) = (*x, *y);
+            }
+            if let DuctLink::Volume { volume, .. } = s.links[li] {
+                s.links.retain(|l| !matches!(l, DuctLink::Volume { volume: v, .. } if *v == volume));
+                s.remove_volume(volume);
+            } else {
+                s.links.remove(li);
+            }
+            let d = s.diameter(a).min(s.diameter(b));
+            match to {
+                Joint::Plain => s.links.push(DuctLink::Junction { ports: vec![a, b] }),
+                // Proportions of the presets: 8 mm shaft in a 40 mm bore; 5 to 10° closed (Heywood 1988 §7.2.1).
+                Joint::Throttle => s.links.push(DuctLink::Throttle { a, b, bore: d, shaft_diameter: 0.2 * d, closed_angle: 8f64.to_radians() }),
+                // Panel filter of the presets.
+                Joint::Filter => s.links.push(DuctLink::Filter { a, b, filter: AirFilter { area: 0.03, rated_flow: 0.1, rated_dp: 2500.0, linear_share: 0.5, enabled: true } }),
+                Joint::Restriction => s.links.push(DuctLink::Orifice { a, b, diameter: 0.7 * d, cd: 0.61 }),
+                Joint::Chamber => {
+                    let name = s.free_name("chamber");
+                    let temperature = s.pipes[a.pipe].initial_temperature;
+                    let v = s.volumes.len();
+                    s.volumes.push(DuctVolume { name, volume: CHAMBER, initial_temperature: temperature, heat_conductance: 0.0 });
+                    s.links.push(DuctLink::Volume { volume: v, port: a, loss: 0.0 });
+                    s.links.push(DuctLink::Volume { volume: v, port: b, loss: 0.0 });
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// A tube like the one of pipe end `p`, straight, at the diameter of that end.
+    fn new_tube(&mut self, p: PortRef) -> usize {
+        let src = self.pipes[p.pipe].clone();
+        let d = self.diameter(p);
+        let name = self.free_name("tube");
+        // At least four cells: a two-cell pipe is unstable under boost.
+        self.pipes.push(DuctPipe { name, length: TUBE, d_left: d, d_right: d, dx: src.dx.min(TUBE / 4.0), head_port: None, ..src });
+        self.pipes.len() - 1
+    }
+
+    /// Puts a straight tube at pipe end `p`, between it and whatever it met. Returns its index.
+    pub fn insert_tube(&mut self, p: PortRef, cylinders: usize) -> Result<usize, PresetError> {
+        self.edit(cylinders, |s| {
+            let li = s.link_of(p).ok_or_else(|| refused(t!("a pipe end is open")))?;
+            if matches!(s.links[li], DuctLink::Valves { .. }) {
+                return Err(refused(tf!("nothing goes between the valves and '{}'", s.pipes[p.pipe].name)));
+            }
+            let n = s.new_tube(p);
+            let far = PortRef { pipe: n, end: other(p.end) };
+            for q in Self::link_ports_mut(&mut s.links[li]) {
+                if *q == p {
+                    *q = far;
+                }
+            }
+            s.links.push(DuctLink::Junction { ports: vec![p, PortRef { pipe: n, end: p.end }] });
+            Ok(n)
+        })
+    }
+
+    /// Removes a tube that has a plain joint on one side at least; its neighbour takes its place.
+    pub fn remove_tube(&mut self, pipe: usize, cylinders: usize) -> Result<(), PresetError> {
+        self.edit(cylinders, |s| {
+            let p = &s.pipes[pipe];
+            let name = p.name.clone();
+            if p.head_port.is_some() {
+                return Err(refused(tf!("'{name}' is a port of the cylinder head: it cannot be removed")));
+            }
+            if s.perforates.iter().any(|f| f.pipe == pipe || f.target == super::PerforateTarget::Pipe(pipe)) {
+                return Err(refused(tf!("'{name}' is a silencer: remove it with the silencer tools")));
+            }
+            s.remove_pipe(pipe)
+        })
+    }
+
+    /// Changes what closes a pipe end that is a mouth or a plug.
+    pub fn set_ending(&mut self, p: PortRef, to: Ending, cylinders: usize) -> Result<(), PresetError> {
+        self.edit(cylinders, |s| {
+            let li = s.link_of(p).filter(|&i| matches!(s.links[i], DuctLink::Open { .. } | DuctLink::Closed { .. }));
+            let li = li.ok_or_else(|| refused(tf!("'{}' has neither an inlet, an outlet nor a plug there", s.pipes[p.pipe].name)))?;
+            s.links[li] = s.ending(p, to);
+            Ok(())
+        })
+    }
+
+    fn ending(&self, port: PortRef, what: Ending) -> DuctLink {
+        match what {
+            Ending::Plug => DuctLink::Closed { port },
+            Ending::Mouth => {
+                let exhaust = self.is_exhaust(port.pipe);
+                // Beside another mouth of the same side, so that it is heard from a sensible place.
+                let position = self.links.iter().find_map(|l| if let DuctLink::Open { port, position, .. } = l { (self.is_exhaust(port.pipe) == exhaust).then_some(*position) } else { None });
+                DuctLink::Open { port, end_correction: true, track: if exhaust { "exhaust" } else { "intake" }.into(), position: position.unwrap_or([if exhaust { -1.0 } else { 0.5 }, 0.0, 0.3]), outside: Default::default() }
+            }
+        }
+    }
+
+    /// Adds a side branch at pipe end `p` (a joint, a branching or a volume): a tube ending in a mouth or a plug.
+    pub fn add_branch(&mut self, p: PortRef, what: Ending, cylinders: usize) -> Result<usize, PresetError> {
+        self.edit(cylinders, |s| {
+            let li = s.link_of(p).ok_or_else(|| refused(t!("a pipe end is open")))?;
+            if !matches!(s.links[li], DuctLink::Junction { .. } | DuctLink::Volume { .. }) {
+                return Err(refused(t!("a branch can only start from a joint or a volume")));
+            }
+            let n = s.new_tube(p);
+            let start = PortRef { pipe: n, end: End::Left };
+            match &mut s.links[li] {
+                DuctLink::Junction { ports } => ports.push(start),
+                DuctLink::Volume { volume, .. } => {
+                    let volume = *volume;
+                    s.links.push(DuctLink::Volume { volume, port: start, loss: 0.0 });
+                }
+                _ => unreachable!("checked above"),
+            }
+            let end = s.ending(PortRef { pipe: n, end: End::Right }, what);
+            s.links.push(end);
+            Ok(n)
+        })
+    }
+
+    /// Moves pipe end `p` to the joint, branching or volume at pipe end `to`.
+    pub fn reconnect(&mut self, p: PortRef, to: PortRef, cylinders: usize) -> Result<(), PresetError> {
+        self.edit(cylinders, |s| {
+            let (from, at) = (s.link_of(p), s.link_of(to));
+            let (Some(from), Some(at)) = (from, at) else { return Err(refused(t!("a pipe end is open"))) };
+            if from == at {
+                return Err(refused(t!("these two ends are already connected")));
+            }
+            if !matches!(s.links[at], DuctLink::Junction { .. } | DuctLink::Volume { .. }) {
+                return Err(refused(t!("a pipe can only be connected to a joint or a volume")));
+            }
+            match &mut s.links[at] {
+                DuctLink::Junction { ports } => ports.push(p),
+                DuctLink::Volume { volume, .. } => {
+                    let volume = *volume;
+                    s.links.push(DuctLink::Volume { volume, port: p, loss: 0.0 });
+                }
+                _ => unreachable!("checked above"),
+            }
+            // Leaves what it was connected to.
+            match &mut s.links[from] {
+                DuctLink::Junction { ports } if ports.len() > 2 => ports.retain(|q| *q != p),
+                DuctLink::Volume { .. } | DuctLink::Open { .. } | DuctLink::Closed { .. } => {
+                    s.links.remove(from);
+                }
+                _ => return Err(refused(tf!("disconnecting '{}' would leave the other pipe free", s.pipes[p.pipe].name))),
+            }
+            Ok(())
+        })
+    }
+
+    /// Pipes playing the same part as `pipe` for the other cylinders, itself first ([`DuctSystem::ownership`]).
+    pub fn siblings(&self, pipe: usize, cylinders: usize) -> Vec<usize> {
+        let own = self.ownership(cylinders);
+        let mut out = vec![pipe];
+        if let DuctOwner::Cylinder { role, .. } = own.pipes[pipe] {
+            out.extend((0..self.pipes.len()).filter(|&i| i != pipe && matches!(own.pipes[i], DuctOwner::Cylinder { role: r, .. } if r == role)));
+        }
+        out
+    }
+
+    /// Applies an edit at pipe end `p`, or with `all` at the matching end of every cylinder's pipe. All or none.
+    pub fn for_each_cylinder(&mut self, p: PortRef, all: bool, cylinders: usize, f: impl Fn(&mut Self, PortRef) -> Result<(), PresetError>) -> Result<(), PresetError> {
+        // Named before anything changes: indices and roles move with the edits.
+        let pipes = if all { self.siblings(p.pipe, cylinders) } else { vec![p.pipe] };
+        let names: Vec<String> = pipes.iter().map(|&i| self.pipes[i].name.clone()).collect();
+        let mut s = self.clone();
+        for name in names {
+            // A pipe already gone with an earlier edit needs nothing.
+            if let Some(pipe) = s.pipes.iter().position(|q| q.name == name) {
+                f(&mut s, PortRef { pipe, end: p.end })?;
+            }
+        }
+        *self = s;
+        Ok(())
+    }
+}
