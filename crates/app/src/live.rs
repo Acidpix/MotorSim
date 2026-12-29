@@ -1,5 +1,5 @@
-//! Engines of the library in motion (architecture §33.5): the one under the pointer turns on itself while its
-//! crankshaft runs, drawn by the graphics card at every frame. The picture starts from the still drawing of
+//! Engines of the library in motion (architecture §33.5): the selected one and the one under the pointer turn on
+//! themselves while their crankshafts run, drawn by the graphics card at every frame. The picture starts from the still drawing of
 //! [`crate::iso`] and comes back to it.
 
 use std::collections::{HashMap, VecDeque};
@@ -202,7 +202,7 @@ fn smooth(x: f32) -> f32 {
     x * x * (3.0 - 2.0 * x)
 }
 
-/// Moves an engine on by `dt` seconds: up to speed while hovered, otherwise back to its first position.
+/// Moves an engine on by `dt` seconds: up to speed while active, otherwise back to its first position.
 fn advance(show: &mut Show, hovered: bool, dt: f32) {
     (show.amount, show.yaw, show.crank) = step(show.amount, show.yaw, show.crank, hovered, dt);
 }

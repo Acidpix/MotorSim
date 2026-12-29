@@ -657,8 +657,8 @@ fn badge(p: &Painter, at: Pos2) -> f32 {
 struct Art<'a> {
     drawings: &'a Drawings,
     live: Option<&'a mut Live>,
-    /// The engine is under the pointer: it glows and turns.
-    hovered: bool,
+    /// The engine is selected or under the pointer: it glows and turns.
+    active: bool,
     /// In the preview, not in the list.
     preview: bool,
 }
@@ -684,11 +684,11 @@ fn lit() -> Color32 {
     if paper().intensity() < 0.5 { Color32::WHITE } else { Color32::BLACK }
 }
 
-/// Light around an engine under the pointer, `glow` from 0 to 1: a halo on the paper, and the outline of the
+/// Light around a selected engine or one under the pointer, `glow` from 0 to 1: a halo on the paper, and the outline of the
 /// picture spread around it.
 fn halo(p: &Painter, texture: egui::TextureId, r: Rect, glow: f32) {
     // Ink spread on light paper soon looks like a smudge.
-    let glow = glow * if paper().intensity() < 0.5 { 0.75 } else { 0.35 };
+    let glow = glow * if paper().intensity() < 0.5 { 0.5 } else { 0.24 };
     let (c, radius) = (r.center(), 0.62 * r.height());
     let mut disc = egui::Mesh::default();
     disc.colored_vertex(c, lit().gamma_multiply(0.30 * glow));
@@ -731,9 +731,9 @@ fn picture(p: &Painter, r: Rect, e: &Entry, art: &mut Art, large: bool) {
             let best = iso::SIZES.iter().position(|s| s.0[0] as f32 >= 0.85 * px).unwrap_or(iso::SIZES.len() - 1);
             let at = Rect::from_center_size(room.center(), size);
             let pixels = [size.x, size.y].map(|v| (v * p.pixels_per_point()).round().clamp(1.0, 1600.0) as u32);
-            let moving = art.live.as_mut().and_then(|l| l.show(p.ctx(), &e.id, cfg, art.preview, art.hovered, pixels));
+            let moving = art.live.as_mut().and_then(|l| l.show(p.ctx(), &e.id, cfg, art.preview, art.active, pixels));
             let texture = moving.unwrap_or(sizes[best].id());
-            let glow = p.ctx().animate_bool_with_time(egui::Id::unique(("library_glow", &e.id, art.preview)), art.hovered, 0.25);
+            let glow = p.ctx().animate_bool_with_time(egui::Id::unique(("library_glow", &e.id, art.preview)), art.active, 0.25);
             if glow > 0.0 {
                 halo(p, texture, at, glow);
             }
@@ -1216,7 +1216,12 @@ impl App {
                 ui.data_mut(|d| d.insert_temp(egui::Id::unique("library_hovered"), file_name(&e.path)));
             }
             let state = State { selected: at == Some(k), current: self.library.current.as_ref() == Some(&e.id), hovered, odd: k % 2 == 1 };
-            let mut art = Art { drawings: &self.library.drawings, live: self.library.live.as_mut(), hovered, preview: false };
+            let active = state.selected || hovered;
+            #[cfg(test)]
+            if active {
+                ui.data_mut(|d| d.get_temp_mut_or_default::<Vec<String>>(egui::Id::unique("library_active")).push(file_name(&e.path)));
+            }
+            let mut art = Art { drawings: &self.library.drawings, live: self.library.live.as_mut(), active, preview: false };
             let star = item(&ui.painter_at(r.expand(1.0)), r, e, &mut art, view, &state);
             let favourite = self.prefs.favorites.contains(&e.path);
             if let Some(c) = star {
@@ -1271,8 +1276,8 @@ impl App {
         let w = ui.available_width();
         let (r, _) = ui.allocate_exact_size(vec2(w, (0.66 * w).clamp(120.0, 380.0)), Sense::hover());
         if let Some(e) = entry {
-            let hovered = ui.rect_contains_pointer(r) || self.library.shot_hover.is_some();
-            picture(ui.painter(), r, e, &mut Art { drawings: &self.library.drawings, live: self.library.live.as_mut(), hovered, preview: true }, true);
+            // Always the selected engine here: it keeps turning.
+            picture(ui.painter(), r, e, &mut Art { drawings: &self.library.drawings, live: self.library.live.as_mut(), active: true, preview: true }, true);
             crate::layout::round_corners(ui.painter(), r, 8.0);
         }
         ui.add_space(6.0);
@@ -1604,7 +1609,7 @@ mod tests {
                     let r = Rect::from_min_size(pos2(20.0, 20.0), vec2(w, h));
                     let st = State { selected: true, current: true, hovered: false, odd: true };
                     let out = ctx.run_ui(Default::default(), |ui| {
-                        item(ui.painter(), r, e, &mut Art { drawings: &Drawings::new(), live: None, hovered: true, preview: false }, view, &st);
+                        item(ui.painter(), r, e, &mut Art { drawings: &Drawings::new(), live: None, active: true, preview: false }, view, &st);
                     });
                     for s in &out.shapes {
                         if let egui::Shape::Text(t) = &s.shape {
@@ -1640,6 +1645,27 @@ mod tests {
             frame(&ctx, &mut app, t + 0.7, vec![egui::Event::PointerMoved(pos2(5.0, 5.0))]);
             frame(&ctx, &mut app, t + 0.8, vec![]);
             assert_eq!(hovered(), None);
+        }
+    }
+
+    /// Without the pointer, the selected engine alone is in motion; it changes with the selection.
+    #[test]
+    fn the_motion_follows_the_selection() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        for t in 0..3 {
+            frame(&ctx, &mut app, 0.1 * t as f64, vec![]);
+        }
+        let id = egui::Id::unique("library_active");
+        let mut t = 1.0;
+        for name in ["inline2_4t_si.toml", "single_cylinder_4t_diesel.toml"] {
+            click(&ctx, &mut app, t, name);
+            frame(&ctx, &mut app, t + 0.1, vec![egui::Event::PointerMoved(pos2(5.0, 5.0))]);
+            ctx.data_mut(|d| d.remove::<Vec<String>>(id));
+            frame(&ctx, &mut app, t + 0.2, vec![]);
+            let active = ctx.data(|d| d.get_temp::<Vec<String>>(id)).unwrap_or_default();
+            assert_eq!(active, [name]);
+            t += 1.0;
         }
     }
 
