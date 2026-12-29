@@ -803,7 +803,9 @@ impl App {
         use egui_phosphor::regular as ic;
         let full = ui.max_rect();
         ui.horizontal_centered(|ui| {
-            ui.label(egui::RichText::new(ic::GEAR_SIX).size(24.0).color(theme::text()));
+            let (mark, _) = ui.allocate_exact_size(egui::vec2(34.0, 21.0), egui::Sense::hover());
+            ui_kit::logo(ui.painter(), mark.left_center(), mark.height(), theme::text());
+            ui.add_space(4.0);
             ui.label(theme::kicker("PistonForge", 13.0, theme::text()));
             ui.label(egui::RichText::new(concat!("v", env!("CARGO_PKG_VERSION"))).size(theme::SMALL).color(theme::muted()));
             ui.add_space(32.0);
@@ -934,6 +936,17 @@ impl eframe::App for App {
     }
 }
 
+/// Icon of the window and of the task bar: the favicon of the web site.
+fn window_icon() -> egui::IconData {
+    match image::load_from_memory_with_format(include_bytes!("../assets/logo/icon.png"), image::ImageFormat::Png) {
+        Ok(i) => {
+            let i = i.into_rgba8();
+            egui::IconData { width: i.width(), height: i.height(), rgba: i.into_raw() }
+        }
+        Err(_) => egui::IconData::default(),
+    }
+}
+
 fn main() -> eframe::Result<()> {
     layout::adopt_former_config();
     // Screenshots leave the preferences of the user as they are.
@@ -951,7 +964,7 @@ fn main() -> eframe::Result<()> {
         std::process::exit(1)
     });
     let mut options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1500.0, 900.0]),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1500.0, 900.0]).with_icon(window_icon()),
         // wgpu (Direct3D 12 / Vulkan / Metal): the default OpenGL backend left the window blank on
         // some Windows drivers.
         renderer: eframe::Renderer::Wgpu,

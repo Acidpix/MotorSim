@@ -1,7 +1,7 @@
 //! Start-up screen (architecture §34.17): the film of `render3d/examples/intro.rs` over black while
 //! the 3D model is built, a loading bar, then a fade to the home page. The film always plays whole.
 
-use eframe::egui::{self, Align2, Rect, Sense, pos2, vec2};
+use eframe::egui::{self, Rect, Sense, pos2, vec2};
 use std::sync::mpsc::{Receiver, sync_channel};
 
 use crate::theme;
@@ -152,9 +152,21 @@ impl Splash {
             let track = Rect::from_min_size(pos2(screen.center().x - 0.5 * width, screen.max.y - 40.0), vec2(width, 3.0));
             p.rect_filled(track, 1.5, theme::edge().gamma_multiply(opacity));
             p.rect_filled(Rect::from_min_size(track.min, vec2(width * self.timeline.bar, track.height())), 1.5, theme::accent().gamma_multiply(opacity));
-            // The version is that of the package: it follows each release by itself.
-            let name = concat!("PistonForge  v", env!("CARGO_PKG_VERSION"));
-            p.text(pos2(screen.center().x, track.max.y + 18.0), Align2::CENTER_CENTER, name, theme::strong(13.0), theme::muted().gamma_multiply(opacity));
+            // Mark and wordmark as at the head of the web site. The version is that of the package: it follows each
+            // release by itself.
+            let name = p.layout_job(theme::kicker("PistonForge", 13.0, theme::data::MARK.gamma_multiply(opacity)));
+            let version = p.layout_no_wrap(concat!("v", env!("CARGO_PKG_VERSION")).into(), theme::font(theme::SMALL), theme::data::VIEW_WAITING.gamma_multiply(opacity));
+            const MARK_H: f32 = 17.0;
+            let mark_w = MARK_H * 240.0 / 147.0;
+            let line = mark_w + 12.0 + name.size().x + 10.0 + version.size().x;
+            let (x, y) = (screen.center().x - 0.5 * line, track.max.y + 20.0);
+            crate::ui_kit::logo(&p, pos2(x, y), MARK_H, theme::data::MARK.gamma_multiply(opacity));
+            let mut x = x + mark_w + 12.0;
+            for g in [name, version] {
+                let w = g.size().x;
+                p.galley(pos2(x, y - 0.5 * g.size().y), g, theme::data::MARK);
+                x += w + 10.0;
+            }
         });
         ctx.request_repaint();
         over

@@ -35,6 +35,34 @@ pub fn slider<Num: egui::emath::Numeric>(value: &mut Num, range: std::ops::Range
     egui::Slider::new(value, range).update_while_editing(false).custom_parser(parse_number)
 }
 
+/// The mark of the web site (its `logo.svg`, rendered white on transparent).
+static LOGO: &[u8] = include_bytes!("../assets/logo/logo.png");
+
+/// Width of the mark for a height of 1.
+const LOGO_ASPECT: f32 = 240.0 / 147.0;
+
+/// Draws the mark of `height` points in `color`, its left centre at `at`. Returns its width. The picture is
+/// reduced to the pixels it covers: scaled by the graphics card from a large one, its thin strokes break up.
+pub fn logo(p: &egui::Painter, at: Pos2, height: f32, color: Color32) -> f32 {
+    let width = height * LOGO_ASPECT;
+    let ctx = p.ctx();
+    let pixels = [width, height].map(|v| (v * ctx.pixels_per_point()).round().max(1.0) as u32);
+    let id = egui::Id::unique(("logo", pixels));
+    let texture = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)).or_else(|| {
+        let large = image::load_from_memory_with_format(LOGO, image::ImageFormat::Png).ok()?.into_rgba8();
+        let small = image::imageops::resize(&large, pixels[0], pixels[1], image::imageops::FilterType::Lanczos3);
+        let image = egui::ColorImage::from_rgba_unmultiplied(pixels.map(|v| v as usize), small.as_raw());
+        let texture = ctx.load_texture("logo", image, egui::TextureOptions::LINEAR);
+        ctx.data_mut(|d| d.insert_temp(id, texture.clone()));
+        Some(texture)
+    });
+    if let Some(t) = texture {
+        let rect = Rect::from_min_size(Pos2::new(at.x, at.y - height / 2.0), egui::vec2(width, height));
+        p.image(t.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), color);
+    }
+    width
+}
+
 /// Height of a table row.
 const ROW_H: f32 = 27.0;
 
