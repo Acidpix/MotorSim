@@ -1037,6 +1037,7 @@
 "cold" = "koud"
 "combustion in the ducts: {}" = "verbranding in de leidingen: {}"
 "common pins" = "gemeenschappelijke tappen"
+"compression" = "compressie"
 "compression ratio must be greater than 1, got {r}" = "compressieverhouding moet groter zijn dan 1, kreeg {r}"
 "compression ratio too high for the chamber shape (clearance volume below roof + bowl − dome volume)" = "compressieverhouding te hoog voor de vorm van de kamer (compressievolume kleiner dan dak + kom − bolvolume)"
 "connecting rod too short: l = {rod} m must exceed crank radius + |pin offset| = {min} m" = "drijfstang te kort: l = {rod} m moet groter zijn dan krukstraal + |penverzet| = {min} m"

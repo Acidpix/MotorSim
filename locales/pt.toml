@@ -1037,6 +1037,7 @@
 "cold" = "a frio"
 "combustion in the ducts: {}" = "combustão nas condutas: {}"
 "common pins" = "moentes comuns"
+"compression" = "compressão"
 "compression ratio must be greater than 1, got {r}" = "a taxa de compressão tem de ser superior a 1, recebido {r}"
 "compression ratio too high for the chamber shape (clearance volume below roof + bowl − dome volume)" = "taxa de compressão demasiado elevada para a forma da câmara (volume morto inferior a teto + câmara do pistão − cúpula)"
 "connecting rod too short: l = {rod} m must exceed crank radius + |pin offset| = {min} m" = "biela demasiado curta: l = {rod} m tem de exceder o raio da manivela + |descentramento| = {min} m"

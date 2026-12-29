@@ -1037,6 +1037,7 @@
 "cold" = "na zimno"
 "combustion in the ducts: {}" = "spalanie w przewodach: {}"
 "common pins" = "wspólne czopy"
+"compression" = "sprężanie"
 "compression ratio must be greater than 1, got {r}" = "stopień sprężania musi być większy niż 1, podano {r}"
 "compression ratio too high for the chamber shape (clearance volume below roof + bowl − dome volume)" = "stopień sprężania zbyt wysoki dla kształtu komory (objętość komory sprężania mniejsza niż objętość dach + misa − wypukłość)"
 "connecting rod too short: l = {rod} m must exceed crank radius + |pin offset| = {min} m" = "korbowód zbyt krótki: l = {rod} m musi przekraczać promień korby + |przesunięcie sworznia| = {min} m"

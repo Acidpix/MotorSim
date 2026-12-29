@@ -1037,6 +1037,7 @@
 "cold" = "la rece"
 "combustion in the ducts: {}" = "ardere în conducte: {}"
 "common pins" = "manetoane comune"
+"compression" = "compresie"
 "compression ratio must be greater than 1, got {r}" = "raportul de compresie trebuie să fie mai mare decât 1, primit {r}"
 "compression ratio too high for the chamber shape (clearance volume below roof + bowl − dome volume)" = "raport de compresie prea mare pentru forma camerei (volum mort mai mic decât acoperiș + bol − dom)"
 "connecting rod too short: l = {rod} m must exceed crank radius + |pin offset| = {min} m" = "bielă prea scurtă: l = {rod} m trebuie să depășească raza manivelei + |dezaxarea| = {min} m"

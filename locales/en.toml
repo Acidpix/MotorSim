@@ -1037,6 +1037,7 @@
 "cold" = "cold"
 "combustion in the ducts: {}" = "combustion in the ducts: {}"
 "common pins" = "common pins"
+"compression" = "compression"
 "compression ratio must be greater than 1, got {r}" = "compression ratio must be greater than 1, got {r}"
 "compression ratio too high for the chamber shape (clearance volume below roof + bowl − dome volume)" = "compression ratio too high for the chamber shape (clearance volume below roof + bowl − dome volume)"
 "connecting rod too short: l = {rod} m must exceed crank radius + |pin offset| = {min} m" = "connecting rod too short: l = {rod} m must exceed crank radius + |pin offset| = {min} m"

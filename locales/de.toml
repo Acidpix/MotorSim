@@ -1037,6 +1037,7 @@
 "cold" = "kalt"
 "combustion in the ducts: {}" = "Verbrennung in den Leitungen: {}"
 "common pins" = "gemeinsame Hubzapfen"
+"compression" = "Verdichtung"
 "compression ratio must be greater than 1, got {r}" = "das Verdichtungsverhältnis muss größer als 1 sein, erhalten: {r}"
 "compression ratio too high for the chamber shape (clearance volume below roof + bowl − dome volume)" = "Verdichtungsverhältnis zu hoch für die Brennraumform (Kompressionsvolumen kleiner als Dach + Mulde − Dom)"
 "connecting rod too short: l = {rod} m must exceed crank radius + |pin offset| = {min} m" = "Pleuel zu kurz: l = {rod} m muss größer als Kurbelradius + |Desachsierung| = {min} m sein"

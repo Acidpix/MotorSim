@@ -1037,6 +1037,7 @@
 "cold" = "a freddo"
 "combustion in the ducts: {}" = "combustione nei condotti: {}"
 "common pins" = "perni comuni"
+"compression" = "compressione"
 "compression ratio must be greater than 1, got {r}" = "il rapporto di compressione deve essere maggiore di 1, ricevuto {r}"
 "compression ratio too high for the chamber shape (clearance volume below roof + bowl − dome volume)" = "rapporto di compressione troppo alto per la forma della camera (volume morto inferiore a tetto + ciotola − cupola)"
 "connecting rod too short: l = {rod} m must exceed crank radius + |pin offset| = {min} m" = "biella troppo corta: l = {rod} m deve superare raggio di manovella + |disassamento| = {min} m"

@@ -252,7 +252,7 @@ pub(crate) fn cylinder_strip(ui: &mut egui::Ui, snap: &sim_core::engine::snapsho
         let stroke = if (-360.0..-180.0).contains(&a) {
             t!("intake")
         } else if (-180.0..0.0).contains(&a) {
-            "compression"
+            t!("compression")
         } else if (0.0..180.0).contains(&a) {
             t!("expansion")
         } else {
