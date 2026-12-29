@@ -364,8 +364,8 @@ mod tests {
     fn digits_and_figure_space_have_one_width() {
         let ctx = egui::Context::default();
         fonts(&ctx);
-        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _ = crate::tests::run_ui(&ctx, egui::RawInput::default(), |_| {});
+        let _ = crate::tests::run_ui(&ctx, egui::RawInput::default(), |ui| {
             let ctx = ui.ctx();
             for font in [font(13.5), light(26.0), medium(13.0), strong(26.0)] {
                 let w = |s: &str| ctx.fonts_mut(|f| f.layout_no_wrap(s.into(), font.clone(), Color32::WHITE).size().x);

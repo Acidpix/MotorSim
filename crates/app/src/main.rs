@@ -1003,6 +1003,14 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    /// A frame without a painter. egui asks to clear the textures that are not uploaded (debug builds panic on
+    /// dropping them).
+    pub(crate) fn run_ui(ctx: &egui::Context, input: egui::RawInput, ui: impl FnMut(&mut egui::Ui)) -> egui::FullOutput {
+        let mut out = ctx.run_ui(input, ui);
+        out.textures_delta.clear();
+        out
+    }
+
     use super::*;
 
     #[test]
@@ -1014,13 +1022,13 @@ pub(crate) mod tests {
         for w in Workspace::ALL {
             app.workspace = w;
             for _ in 0..2 {
-                let _ = ctx.run_ui(egui::RawInput::default(), |ui| app.draw(ui));
+                let _ = run_ui(&ctx, egui::RawInput::default(), |ui| app.draw(ui));
                 std::thread::sleep(std::time::Duration::from_millis(30));
             }
         }
         // Every pane draws without panicking.
         for p in layout::Pane::ALL {
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = run_ui(&ctx, egui::RawInput::default(), |ui| {
                 egui::CentralPanel::default().show(ui, |ui| app.pane(ui, p));
             });
         }
@@ -1028,7 +1036,7 @@ pub(crate) mod tests {
         app.workspace = Workspace::Preferences;
         for page in settings::PrefPage::ALL {
             app.pref_page = page;
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| app.draw(ui));
+            let _ = run_ui(&ctx, egui::RawInput::default(), |ui| app.draw(ui));
         }
         // A hot change and a rebuild go through without error.
         app.apply_param("controls.throttle", 0.3);
@@ -1058,7 +1066,7 @@ pub(crate) mod tests {
         let ctx = egui::Context::default();
         let run = |app: &mut App| {
             for _ in 0..10 {
-                let _ = ctx.run_ui(egui::RawInput::default(), |ui| app.draw(ui));
+                let _ = run_ui(&ctx, egui::RawInput::default(), |ui| app.draw(ui));
                 std::thread::sleep(std::time::Duration::from_millis(30));
             }
             app.host.as_ref().expect("engine").runtime.stats().sim_time
@@ -1091,7 +1099,7 @@ pub(crate) mod tests {
         let mut frame = |app: &mut App, events: Vec<egui::Event>| {
             time += 0.05;
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), time: Some(time), events, ..Default::default() };
-            let _ = ctx.run_ui(input, |ui| app.draw(ui));
+            let _ = run_ui(&ctx, input, |ui| app.draw(ui));
         };
         let at = |x: f32, y: f32| egui::pos2(x, y);
         let press = |p, pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
@@ -1159,7 +1167,7 @@ pub(crate) mod tests {
             self.time += 0.05;
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 900.0))), time: Some(self.time), events, ..Default::default() };
             let (app, pane) = (&mut self.app, self.pane);
-            let mut out = self.ctx.run_ui(input, |ui| {
+            let mut out = run_ui(&self.ctx, input, |ui| {
                 egui::CentralPanel::default().show(ui, |ui| app.pane(ui, pane));
             });
             fn placed(s: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
@@ -1292,7 +1300,7 @@ pub(crate) mod tests {
             let mut show = |app: &mut App| {
                 for _ in 0..2 {
                     let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(2600.0, 3000.0))), ..Default::default() };
-                    let out = ctx.run_ui(input, |ui| app.draw(ui));
+                    let out = run_ui(&ctx, input, |ui| app.draw(ui));
                     out.shapes.iter().for_each(|s| texts(&s.shape, &mut left));
                 }
             };
@@ -1365,7 +1373,7 @@ pub(crate) mod tests {
         };
         let frame = |app: &mut App| {
             let t = Instant::now();
-            let out = ctx.run_ui(input(), |ui| app.draw(ui));
+            let out = run_ui(&ctx, input(), |ui| app.draw(ui));
             let _ = ctx.tessellate(out.shapes, out.pixels_per_point);
             t.elapsed().as_secs_f64() * 1e3
         };
@@ -1386,7 +1394,7 @@ pub(crate) mod tests {
             let v: Vec<f64> = (0..30)
                 .map(|_| {
                     let t = Instant::now();
-                    let out = ctx.run_ui(input(), |ui| {
+                    let out = run_ui(&ctx, input(), |ui| {
                         egui::CentralPanel::default().show(ui, |ui| app.pane(ui, p));
                     });
                     let _ = ctx.tessellate(out.shapes, out.pixels_per_point);

@@ -2347,7 +2347,7 @@ mod tests {
 
     fn run(ctx: &egui::Context, cfg: &EngineConfig, g: &str, events: Vec<egui::Event>) -> Option<SheetAction> {
         let mut out = None;
-        let _ = ctx.run_ui(input(events), |ui| {
+        let _ = crate::tests::run_ui(ctx, input(events), |ui| {
             egui::CentralPanel::default().show(ui, |ui| out = sheet(ui, cfg, g, None, 0.4, None));
         });
         out

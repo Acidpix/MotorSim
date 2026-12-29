@@ -1519,7 +1519,7 @@ mod tests {
     /// One frame at time `t` (s).
     fn frame(ctx: &egui::Context, app: &mut App, t: f64, events: Vec<egui::Event>) -> egui::FullOutput {
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1500.0, 900.0))), time: Some(t), events, ..Default::default() };
-        ctx.run_ui(input, |ui| app.draw(ui))
+        crate::tests::run_ui(ctx, input, |ui| app.draw(ui))
     }
 
     fn button(pos: Pos2, pressed: bool) -> egui::Event {
@@ -1600,7 +1600,7 @@ mod tests {
         lang::set(Lang::Fr);
         let ctx = egui::Context::default();
         crate::theme::apply(&ctx, &Default::default());
-        let _ = ctx.run_ui(Default::default(), |_| {});
+        let _ = crate::tests::run_ui(&ctx, Default::default(), |_| {});
         let mut entries = read(&crate::host::presets_dir(), false);
         entries.push(Entry { mine: false, path: "broken.toml".into(), id: PathBuf::new(), cfg: Err("key 'geometry.bore': unit missing, a rather long message".into()) });
         for (view, sizes) in [(View::Tiles, [(236.0, 214.0), (400.0, 214.0)]), (View::SmallTiles, [(132.0, 122.0), (200.0, 122.0)]), (View::List, [(330.0, 60.0), (1000.0, 60.0)]), (View::Table, [(420.0, 30.0), (1000.0, 30.0)])] {
@@ -1608,7 +1608,7 @@ mod tests {
                 for e in &entries {
                     let r = Rect::from_min_size(pos2(20.0, 20.0), vec2(w, h));
                     let st = State { selected: true, current: true, hovered: false, odd: true };
-                    let out = ctx.run_ui(Default::default(), |ui| {
+                    let out = crate::tests::run_ui(&ctx, Default::default(), |ui| {
                         item(ui.painter(), r, e, &mut Art { drawings: &Drawings::new(), live: None, active: true, preview: false }, view, &st);
                     });
                     for s in &out.shapes {
@@ -1630,20 +1630,22 @@ mod tests {
         let hovered = || ctx.data(|d| d.get_temp::<String>(egui::Id::unique("library_hovered")));
         for (k, view) in [View::Tiles, View::SmallTiles, View::List].into_iter().enumerate() {
             app.prefs.library.view = view;
-            let t = k as f64;
+            let t = 10.0 * k as f64;
             for i in 0..3 {
                 frame(&ctx, &mut app, t + 0.1 * i as f64, vec![]);
             }
-            for name in ["inline2_4t_si.toml", "single_cylinder_4t_diesel.toml"] {
+            // egui refuses a clock going backwards: each engine gets its own second.
+            for (n, name) in ["inline2_4t_si.toml", "single_cylinder_4t_diesel.toml"].into_iter().enumerate() {
+                let at = t + 1.0 + n as f64;
                 let r: Rect = ctx.data(|d| d.get_temp(egui::Id::unique(("library_item", name.to_string())))).unwrap();
-                frame(&ctx, &mut app, t + 0.5, vec![egui::Event::PointerMoved(r.min + vec2(40.0, 40.0))]);
-                frame(&ctx, &mut app, t + 0.6, vec![]);
+                frame(&ctx, &mut app, at, vec![egui::Event::PointerMoved(r.min + vec2(40.0, 40.0))]);
+                frame(&ctx, &mut app, at + 0.1, vec![]);
                 assert_eq!(hovered().as_deref(), Some(name), "{view:?}");
             }
             // Out of the list: nothing moves any more.
             ctx.data_mut(|d| d.remove::<String>(egui::Id::unique("library_hovered")));
-            frame(&ctx, &mut app, t + 0.7, vec![egui::Event::PointerMoved(pos2(5.0, 5.0))]);
-            frame(&ctx, &mut app, t + 0.8, vec![]);
+            frame(&ctx, &mut app, t + 3.0, vec![egui::Event::PointerMoved(pos2(5.0, 5.0))]);
+            frame(&ctx, &mut app, t + 3.1, vec![]);
             assert_eq!(hovered(), None);
         }
     }
