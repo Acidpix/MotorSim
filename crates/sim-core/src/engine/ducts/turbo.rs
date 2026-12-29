@@ -159,7 +159,7 @@ impl DuctSystem {
         for (i, &g) in groups.iter().enumerate() {
             let k = f64::from(g.count_ones()) * swept / template_swept;
             let d = k.sqrt();
-            let mut add = |s: &mut DuctSystem, mut p: DuctPipe, name: &str| {
+            let add = |s: &mut DuctSystem, mut p: DuctPipe, name: &str| {
                 p.name = s.free_name(name);
                 (p.d_left, p.d_right, p.cylinder) = (p.d_left * d, p.d_right * d, 0);
                 s.pipes.push(p);

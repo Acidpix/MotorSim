@@ -337,6 +337,8 @@ pub enum SheetAction {
         /// Configuration at the start of the drag.
         base: Option<Arc<EngineConfig>>,
     },
+    /// A change of the duct network, for every cylinder or one.
+    Ducts(crate::duct_edit::DuctCommand, bool),
 }
 
 /// Draws the sheet of a settings category into the remaining space of `ui`. `cylinder` restricts the
@@ -386,13 +388,16 @@ pub fn sheet(ui: &mut egui::Ui, cfg: &EngineConfig, group: &str, hl: Option<High
     let cy = (bounds[2] + bounds[3]) * 0.5;
     let origin = pos2(area.center().x - cx * k, area.center().y + cy * k);
     let sh = Sheet { p: p.clone(), origin, k, hl, t, cfg, specs: specs.clone(), pending: RefCell::default(), hits: Rc::default(), handles: Rc::default() };
+    let mut places = crate::duct_sheet::Places::new();
     if group == "Conduits" {
-        ducts(&sh, area, cfg, cylinder);
+        // Room for the commands at the top.
+        ducts(&sh, area.with_min_y(area.min.y + 48.0), cfg, cylinder, &mut places);
+        crate::duct_sheet::pick(ui, &sh.p, &places);
     } else {
         draw(&sh);
     }
     let shown: Vec<String> = sh.hits.borrow().iter().map(|h| h.id.clone()).chain(sh.handles.borrow().iter().map(|h| h.id.clone())).collect();
-    let missing: Vec<String> = specs.iter().filter(|s| s.group == group && !shown.contains(&s.id) && !s.id.starts_with("plug.")).filter(|_| cylinder.is_none() || group != "Conduits").map(|s| s.id.clone()).collect();
+    let missing: Vec<String> = specs.iter().filter(|s| s.group == group && !shown.contains(&s.id) && !s.id.starts_with("plug.") && !(group == "Conduits" && crate::duct_sheet::in_panel(&s.id))).filter(|_| cylinder.is_none() || group != "Conduits").map(|s| s.id.clone()).collect();
     if missing != listed {
         ui.data_mut(|d| d.insert_temp(list_id, missing));
         ui.ctx().request_repaint();
@@ -416,7 +421,10 @@ pub fn sheet(ui: &mut egui::Ui, cfg: &EngineConfig, group: &str, hl: Option<High
         let m: Vec<(String, Pos2, DragMap)> = sh.handles.borrow().iter().map(|h| (h.id.clone(), h.pos, h.map.clone())).collect();
         d.insert_temp(egui::Id::unique("sheet_maps"), m);
     });
-    let action = edit(ui, &sh, rect, bounds, drag, drag_id);
+    let mut action = edit(ui, &sh, rect, bounds, drag, drag_id);
+    if group == "Conduits" {
+        action = crate::duct_sheet::panel(ui, cfg, rect, &places).or_else(|| crate::duct_sheet::toolbar(ui, cfg, rect)).or(action);
+    }
     crate::layout::round_corners(&p, rect, 8.0);
     action
 }
@@ -2072,7 +2080,7 @@ enum Node {
     Vol(usize),
 }
 
-fn ducts(sh: &Sheet, area: Rect, cfg: &EngineConfig, cylinder: Option<usize>) {
+fn ducts(sh: &Sheet, area: Rect, cfg: &EngineConfig, cylinder: Option<usize>, places: &mut crate::duct_sheet::Places) {
     let Some(d) = &cfg.ducts else {
         sh.p.text(area.center(), Align2::CENTER_CENTER, t!("No duct network: valves connected to reservoirs."), crate::theme::mono(13.0), dim_ink());
         return;
@@ -2214,8 +2222,52 @@ fn ducts(sh: &Sheet, area: Rect, cfg: &EngineConfig, cylinder: Option<usize>) {
             }
         }
     }
+    duct_elements(sh, d, &centres, &layout, places, &half_w);
     sh.p.text(area.left_top() - vec2(0.0, 14.0), Align2::LEFT_TOP, t!("← intake"), crate::theme::mono(11.0), dim_ink());
     sh.p.text(area.right_top() - vec2(0.0, 14.0), Align2::RIGHT_TOP, t!("exhaust →"), crate::theme::mono(11.0), dim_ink());
+}
+
+/// The elements that are not pipes or volumes (throttles, filters, turbochargers, mouths…), and the places that
+/// can be picked.
+fn duct_elements(sh: &Sheet, d: &DuctSystem, centres: &std::collections::HashMap<Node, Pos2>, layout: &[(Node, (i32, usize, usize))], places: &mut crate::duct_sheet::Places, half_w: &dyn Fn(f32) -> f32) {
+    use crate::duct_sheet::Picked;
+    // The bodies first: the markers over them take the click.
+    for (node, _) in layout {
+        let c = centres[node];
+        match node {
+            Node::Pipe(i) => {
+                let w = half_w(d.pipes[*i].length as f32);
+                places.push((Picked::Pipe(d.pipes[*i].name.clone()), Rect::from_center_size(c, vec2(1.6 * w, 16.0))));
+            }
+            Node::Vol(j) => places.push((Picked::Volume(d.volumes[*j].name.clone()), Rect::from_center_size(c, vec2(24.0, 18.0)))),
+        }
+    }
+    for link in &d.links {
+        let ports = DuctSystem::link_ports(link);
+        let Some(&first) = ports.first() else { continue };
+        let Some(&at) = centres.get(&Node::Pipe(first.pipe)) else { continue };
+        let name = d.pipes[first.pipe].name.clone();
+        let other = match link {
+            DuctLink::Volume { volume, .. } => centres.get(&Node::Vol(*volume)),
+            _ => ports.get(1).and_then(|p| centres.get(&Node::Pipe(p.pipe))),
+        };
+        let (pos, what) = match (link, other) {
+            (DuctLink::Open { .. } | DuctLink::Closed { .. }, _) => {
+                // At the far end of the pipe, away from the cylinders.
+                let side = layout.iter().find(|n| n.0 == Node::Pipe(first.pipe)).map_or(1.0, |n| n.1.0 as f32);
+                let pos = at + vec2(side * (half_w(d.pipes[first.pipe].length as f32) + 8.0), 0.0);
+                (pos, Picked::End((name, first.end)))
+            }
+            (DuctLink::Valves { .. }, _) => continue,
+            (DuctLink::Junction { .. }, _) if ports.len() != 2 => continue,
+            (_, Some(&b)) => (at + (b - at) * 0.5, Picked::Joint((name, first.end))),
+            (_, None) => continue,
+        };
+        if !matches!(link, DuctLink::Orifice { .. }) {
+            crate::duct_sheet::marker(&sh.p, pos, link, ink(), paper());
+        }
+        places.push((what, Rect::from_center_size(pos, vec2(18.0, 18.0))));
+    }
 }
 
 /// Other ends reachable from a pipe end through one link, with the name of a fixed restriction on
@@ -2367,7 +2419,7 @@ mod tests {
         for cfg in presets() {
             for g in groups(&cfg) {
                 let found = targets(&cfg, g);
-                for s in params::registry(&cfg).iter().filter(|s| s.group == g) {
+                for s in params::registry(&cfg).iter().filter(|s| s.group == g && !(g == "Conduits" && crate::duct_sheet::in_panel(&s.id))) {
                     // The y of a plug moves with its x handle.
                     let id = if s.id.starts_with("plug.") { s.id.replace(".y", ".x") } else { s.id.clone() };
                     assert!(found.iter().any(|f| f.0 == id), "{}: '{}' cannot be edited on the sheet {g}", cfg.name, s.id);

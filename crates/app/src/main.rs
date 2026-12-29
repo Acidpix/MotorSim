@@ -14,6 +14,8 @@ mod bench;
 mod calibration;
 mod blueprint;
 mod cinema;
+mod duct_edit;
+mod duct_sheet;
 mod dyno_pane;
 mod ecu_pane;
 mod history;
@@ -255,6 +257,8 @@ struct App {
     /// Changes of the engine that can be undone.
     history_cfg: history::History,
     settings_error: Option<String>,
+    /// What the user should know about the last change of the ducts.
+    duct_note: Option<&'static str>,
     rebuild_pending: bool,
     // Bench.
     bench: Option<Bench>,
@@ -337,6 +341,7 @@ impl App {
             auto_start: None,
             history_cfg: history::History::default(),
             settings_error: None,
+            duct_note: None,
             rebuild_pending: false,
             bench: None,
             bench_points: Vec::new(),
@@ -466,6 +471,7 @@ impl App {
                 self.rebuild_pending = false;
                 self.history.clear();
                 self.history_cfg = history::History::default();
+                self.duct_note = None;
                 self.ecu_ui.forget();
                 (self.calibration, self.ecu_msg) = (None, None);
                 self.bench_points.clear();
@@ -722,6 +728,7 @@ impl App {
     /// the engine view, `PISTONFORGE_SHOT_SET=id=value;…` parameters (SI) applied with a rebuild,
     /// `PISTONFORGE_SHOT_LIB=n` the display of the library (0 to 3), `PISTONFORGE_SHOT_HOVER=v2_4t_si.toml`
     /// the engine under the pointer there, `PISTONFORGE_SHOT_SIZE=1000x700` the window size.
+    /// `PISTONFORGE_SHOT_PICK=<pipe>[:left|right]` opens the panel of an element of the ducts.
     /// `PISTONFORGE_SHOT_SPLASH` keeps the start-up screen, left out of the screenshots otherwise.
     fn dev_shot(&mut self, ctx: &egui::Context) {
         let Ok(path) = std::env::var("PISTONFORGE_SHOT") else { return };
@@ -762,6 +769,9 @@ impl App {
                 if let Some(&(_, kind)) = views.iter().find(|x| x.0 == v) {
                     self.view_kind = kind;
                 }
+            }
+            if let Ok(name) = std::env::var("PISTONFORGE_SHOT_PICK") {
+                duct_sheet::select(ctx, &name);
             }
             if std::env::var_os("PISTONFORGE_SHOT_SILENCERS").is_some() {
                 self.duct_tab = settings::DuctTab::Silencers;

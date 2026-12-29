@@ -386,7 +386,7 @@ impl App {
         let own = d.ownership(n_cyl);
         let items: Vec<DuctParam> = all
             .iter()
-            .filter(|s| s.group == DUCTS_GROUP && !s.id.starts_with("silencer."))
+            .filter(|s| s.group == DUCTS_GROUP && !s.id.starts_with("silencer.") && !s.id.ends_with(".diameter_left") && !s.id.ends_with(".diameter_right"))
             .filter_map(|s| {
                 let (kind, rest) = s.id.split_once('.')?;
                 let (name, field) = rest.rsplit_once('.')?;
@@ -652,7 +652,7 @@ fn param_row(ui: &mut egui::Ui, cfg: &sim_core::engine::config::EngineConfig, s:
 }
 
 /// A row editing `si` with the bounds and unit of `s` under a given label.
-fn value_row(ui: &mut egui::Ui, s: &ParamSpec, si: f64, label: &str, tooltip: &str) -> (Option<f64>, bool) {
+pub(crate) fn value_row(ui: &mut egui::Ui, s: &ParamSpec, si: f64, label: &str, tooltip: &str) -> (Option<f64>, bool) {
     if crate::blueprint::is_switch(s) {
         let mut on = si >= 0.5;
         let mut out = None;

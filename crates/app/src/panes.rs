@@ -182,15 +182,55 @@ impl App {
             _ if n > 4 => Some(0),
             _ => None,
         };
+        let sheet = ui.available_rect_before_wrap();
         let action = crate::blueprint::sheet(ui, &self.cfg, group, hl.as_ref().map(|(id, s)| crate::blueprint::Highlight { id, strength: *s }), self.started.elapsed().as_secs_f64(), cylinder);
         match action {
             Some(crate::blueprint::SheetAction::Touch(id)) => self.param_touch = Some((id, std::time::Instant::now())),
+            Some(crate::blueprint::SheetAction::Ducts(cmd, all)) => self.duct_command(&cmd, all),
             Some(crate::blueprint::SheetAction::Set { values, base }) => {
                 self.param_touch = values.first().map(|v| (v.0.clone(), std::time::Instant::now()));
                 let values = values.into_iter().flat_map(|(id, v)| self.same_on_all_cylinders(id).into_iter().map(move |i| (i, v))).collect();
                 self.apply_params(values, base.map(|b| (*b).clone()));
             }
             None => {}
+        }
+        if group == "Conduits" {
+            self.duct_overlay(ui, sheet);
+        }
+    }
+
+    /// Changes the duct network from its drawing; nothing changes when it is refused.
+    pub(crate) fn duct_command(&mut self, cmd: &crate::duct_edit::DuctCommand, all: bool) {
+        let before = self.cfg.clone();
+        let mut trial = self.cfg.clone();
+        trial.throttle = self.throttle;
+        match crate::duct_edit::apply(&mut trial, cmd, all) {
+            Ok(note) => {
+                self.cfg = trial;
+                (self.settings_error, self.duct_note, self.rebuild_pending) = (None, note, true);
+                self.history_cfg.break_gesture();
+                self.history_cfg.record(before, &self.cfg, "ducts");
+                self.history_cfg.break_gesture();
+            }
+            Err(e) => (self.settings_error, self.duct_note) = (Some(e), None),
+        }
+    }
+
+    /// Undo, redo, « Apply » and the last message, over the drawing of the ducts.
+    fn duct_overlay(&mut self, ui: &mut egui::Ui, sheet: egui::Rect) {
+        let corner = egui::Rect::from_min_max(egui::pos2(sheet.max.x - 122.0, sheet.min.y + 12.0), egui::pos2(sheet.max.x - 12.0, sheet.min.y + 36.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(corner), |ui| {
+            ui.horizontal(|ui| {
+                self.history_buttons(ui);
+                if ui.add_enabled(self.rebuild_pending, egui::Button::new(egui_phosphor::regular::ARROWS_CLOCKWISE)).on_hover_text(t!("Rebuilds the engine (cold start) for the settings marked ⟳.")).clicked() {
+                    self.rebuild();
+                }
+            });
+        });
+        let message = self.settings_error.clone().map(|e| (e, crate::theme::bad())).or_else(|| self.duct_note.map(|n| (n.to_string(), crate::theme::accent())));
+        if let Some((text, color)) = message {
+            let line = egui::Rect::from_min_size(sheet.min + egui::vec2(14.0, 58.0), egui::vec2(sheet.width() - 28.0, 36.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(line), |ui| ui.add(egui::Label::new(egui::RichText::new(text).color(color)).wrap()));
         }
     }
 
