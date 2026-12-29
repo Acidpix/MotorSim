@@ -2323,7 +2323,7 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
   - Focale interpolée géométriquement, papillon linéairement.
 - **Départ et arrivée doux** (`Shot::ease`) : vitesse en trapèze sur tout le plan ; caméra, coupe et papillon suivent
   ensemble. 0 pour les plans des anciens fichiers.
-- **Mouvements tout prêts** (`Shot::set_move`) : orbite (13 clés, extrémités prolongées selon la courbure, rayon à 0,3 %
+- **Mouvements tout prêts** (`Shot::set_move`) : orbite (13 clés, refermée sur elle-même, rayon à 0,2 %
   près), travelling avant, travelling latéral. Ce sont des clés ordinaires, à modifier ensuite.
 - **Durée** du plan entier réglable ; position et cible de chaque clé modifiables en chiffres.
 - **Volet « Cinématique »** et espace **Rendu** :

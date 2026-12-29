@@ -238,13 +238,17 @@ impl Shot {
         let mut before = (ext(c0.position, c1.position, c2.position), ext(c0.target, c1.target, c2.target));
         let mut after = (ext(c3.position, c2.position, c1.position), ext(c3.target, c2.target, c1.target));
         if self.round_ends && n > 2 {
-            // The point that continues the curve of the three nearest keys.
+            // A closed turn goes on with the keys of its other end; otherwise, the point that continues the
+            // curve of the three nearest keys.
+            let (first, last) = (k(0), k(n as isize - 1));
+            let closed = first.position.distance(last.position) < 1e-4 && first.target.distance(last.target) < 1e-4;
+            let wrap = |c: Camera| (c.position, c.target);
             let on = |a: Camera, b: Camera, c: Camera| (3.0 * (a.position - b.position) + c.position, 3.0 * (a.target - b.target) + c.target);
             if i == 0 {
-                before = on(c1, c2, c3);
+                before = if closed { wrap(k(n as isize - 2)) } else { on(c1, c2, c3) };
             }
             if i + 2 == n {
-                after = on(c2, c1, c0);
+                after = if closed { wrap(k(1)) } else { on(c2, c1, c0) };
             }
         }
         let pos = catmull_rom(before.0, c1.position, c2.position, after.0, u);
@@ -355,10 +359,10 @@ mod tests {
                 let (va, vb) = (a.position - a.target, b.position - b.target);
                 match m {
                     Move::Orbit => {
-                        assert!((va.length() / d - 1.0).abs() < 3e-3 && (a.position.z - c.position.z).abs() < 1e-4, "{i}: {}", va.length() / d);
+                        assert!((va.length() / d - 1.0).abs() < 2e-3 && (a.position.z - c.position.z).abs() < 1e-4, "{i}: {}", va.length() / d);
                         turned += va.truncate().angle_to(vb.truncate());
                     }
-                    Move::PushIn => assert!(a.target == c.target && vb.length() <= va.length() + 1e-5),
+                    Move::PushIn => assert!(a.target.distance(c.target) < 1e-6 && vb.length() <= va.length() + 1e-5, "{i}: {} {} {}", a.target, va.length(), vb.length()),
                     Move::Slide => assert!((va - (c.position - c.target)).length() < 1e-4),
                 }
             }
