@@ -78,8 +78,9 @@ pub struct FlowPaths {
     /// Displacement of a cylinder, m³.
     displacement: f32,
     nozzle: Option<Nozzle>,
-    /// Outlet of the needle jet of a carburettor: pipe, fraction of its length, place in its section.
-    jet: Option<[f32; 4]>,
+    /// Outlet of the needle jet of each carburettor: pipe, fraction of its length, place in its section; and the
+    /// carburettor it is.
+    jets: Vec<(usize, [f32; 4])>,
     /// Volume of the ducts, m³.
     volume: f32,
 }
@@ -154,9 +155,9 @@ impl FlowPaths {
         Some([k as f32, j as f32 / (NODES - 1) as f32, out * side.dot(normal), out * side.dot(ax.cross(normal))])
     }
 
-    /// Adds the needle jet of a carburettor, that opens at `tip` in the throat.
-    pub(crate) fn with_carburettor(mut self, g: &EngineGeometry, tip: Option<Vec3>) -> FlowPaths {
-        self.jet = g.carburettor.zip(tip).and_then(|(k, tip)| self.place_in(k.outlet.0, tip, 0.8));
+    /// Adds the needle jets of the carburettors, that open at `tips` in the throats.
+    pub(crate) fn with_carburettors(mut self, g: &EngineGeometry, tips: &[Option<Vec3>]) -> FlowPaths {
+        self.jets = g.carburettors.iter().zip(tips).enumerate().filter_map(|(i, (k, tip))| Some((i, self.place_in(k.outlet.0, (*tip)?, 0.8)?))).take(MAX_CYLINDERS).collect();
         self
     }
 
@@ -273,8 +274,8 @@ pub struct FlowFrame {
     /// Last openings of the injector of every cylinder, with the density (kg/m³) and temperature (K) of the gas in front
     /// of it.
     pub sprays: Vec<(Vec<SprayPulse>, f64, f64)>,
-    /// Fuel that leaves the jets of a carburettor, over that of a full cylinder, 1/s.
-    pub jet: f32,
+    /// Fuel that leaves the jets of each carburettor, over that of a full filling of its cylinders, 1/s.
+    pub jets: Vec<f32>,
     /// Data colour of every pipe cell, in the order of `cells`; empty in the real look.
     pub colours: Vec<[f32; 4]>,
     /// Data colours of the unburned and burned zones of every cylinder.
@@ -337,7 +338,7 @@ impl FlowFrame {
                 (c.sprays.iter().copied().filter(|p| p.mass > 0.0).collect(), rho, t)
             })
             .collect();
-        FlowFrame { time: s.time, omega: s.omega as f32, cells, cylinders, motion, lifts, sprays, jet: g.carburettor.map_or(0.0, |k| fin(s.jet_flow / k.full_mass.max(1e-9))), colours: Vec::new(), zones: Vec::new() }
+        FlowFrame { time: s.time, omega: s.omega as f32, cells, cylinders, motion, lifts, sprays, jets: g.carburettors.iter().zip(&s.jet_flows).map(|(k, &m)| fin(m / k.full_mass.max(1e-9))).collect(), colours: Vec::new(), zones: Vec::new() }
     }
 
     /// Gives the particles the data colours of the gas that carries them.
@@ -507,8 +508,8 @@ impl Particles {
             return;
         };
         let nozzle = self.paths.nozzle.as_ref().filter(|n| o.spray && gas.cylinders() > 0 && (o.ducts || n.ports.is_empty()));
-        let jet = self.paths.jet.filter(|_| o.spray && o.ducts);
-        self.total = self.count + if nozzle.is_some() || jet.is_some() { self.count / 5 } else { 0 };
+        let jets: &[(usize, [f32; 4])] = if o.spray && o.ducts { &self.paths.jets } else { &[] };
+        self.total = self.count + if nozzle.is_some() || !jets.is_empty() { self.count / 5 } else { 0 };
         if self.count == 0 {
             self.time = None;
             return;
@@ -574,11 +575,13 @@ impl Particles {
                 }
             }
         }
-        if let Some(j) = jet {
-            e = [self.total as f32, 1.0, 0.0, o.life.clamp(0.1, 6.0) * rev];
+        if !jets.is_empty() {
+            e = [self.total as f32, jets.len() as f32, 0.0, o.life.clamp(0.1, 6.0) * rev];
             at[0][3] = 3.0;
-            port[0] = j;
-            spray[0][1][0] = flow.jet;
+            for (n, &(k, place)) in jets.iter().enumerate() {
+                port[n] = place;
+                spray[n][1][0] = flow.jets.get(k).copied().unwrap_or(0.0);
+            }
         }
         at[1][3] = self.paths.volume;
         let u = FlowUniform {

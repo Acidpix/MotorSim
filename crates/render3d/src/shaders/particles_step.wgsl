@@ -470,11 +470,13 @@ fn torn(i: u32, p0: Particle, dt: f32) -> Particle {
     let reach = 0.05 + 0.08 * own;
     var time = dt;
     if (p.vel.w <= 0.0) {
-        if (rand() >= 0.5 * dt * F.spray[1].x) {
+        // The droplets are shared between the carburettors.
+        let k = i % max(u32(F.e.y), 1u);
+        if (rand() >= 0.5 * dt * F.spray[4u * k + 1u].x) {
             return hidden(p);
         }
         time = dt * rand();
-        p.q = vec4<f32>(F.port[0].y, F.port[0].zw, F.port[0].x);
+        p.q = vec4<f32>(F.port[k].y, F.port[k].zw, F.port[k].x);
         p.aux = vec4<f32>(disc() * 0.8, 0.0, 0.0);
     }
     let pi = min(u32(p.q.w), max(u32(F.a.w), 1u) - 1u);

@@ -307,6 +307,23 @@ impl DuctSystem {
 }
 
 impl DuctSystem {
+    /// The cylinders each throttle feeds (link, one bit each): those whose intake reaches its downstream side
+    /// without crossing another throttle.
+    pub fn throttle_service(&self, cylinders: usize) -> Vec<(usize, u64)> {
+        let mut open = self.clone();
+        open.links.retain(|l| !matches!(l, DuctLink::Throttle { .. }));
+        let flow = open.adjacency(false);
+        let ports: Vec<Vec<usize>> = (0..cylinders.min(64)).map(|c| self.valve_port(c, ValveKind::Intake).map_or(Vec::new(), |p| reach(&flow, p.pipe))).collect();
+        self.links
+            .iter()
+            .enumerate()
+            .filter_map(|(i, l)| {
+                let DuctLink::Throttle { b, .. } = l else { return None };
+                Some((i, ports.iter().enumerate().filter(|(_, r)| r.contains(&b.pipe)).fold(0, |m, (c, _)| m | 1 << c)))
+            })
+            .collect()
+    }
+
     /// Every throttle back to a plain joint.
     fn open_throttles(&mut self) {
         for l in &mut self.links {

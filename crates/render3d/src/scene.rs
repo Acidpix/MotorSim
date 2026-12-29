@@ -618,8 +618,8 @@ pub struct EngineScene {
     stem: Vec<f32>,
     /// Closed spring height and largest lift of each valve, m.
     spring_len: Vec<(f32, f32)>,
-    /// Carburettor: its sizes, its place in the world and its parts.
-    carburettor: Option<(crate::carburettor::Venturi, Mat4, Vec<DrawnPart>)>,
+    /// Each carburettor: its sizes, its place in the world and its parts (`None`: not placed).
+    carburettors: Vec<Option<(crate::carburettor::Venturi, Mat4, Vec<DrawnPart>)>>,
     /// Place of the injector of each cylinder, world frame.
     injectors: Vec<Option<ep::InjectorSite>>,
     /// Heads as closed solids.
@@ -951,7 +951,7 @@ impl EngineScene {
             stem,
             spring_len,
             injectors: Vec::new(),
-            carburettor: None,
+            carburettors: Vec::new(),
             #[cfg(test)]
             solid_heads: Vec::new(),
             boxes: Vec::new(),
@@ -1029,12 +1029,14 @@ impl EngineScene {
         }
         // Parts of the same surface share a mesh, so that hundreds of screws cost one draw.
         let mut merged: Vec<(DuctPart, Mesh)> = Vec::new();
-        // The carburettor is drawn whole, in place of the two pipes of its venturi.
-        scene.place_carburettor(&layout);
+        // A carburettor is drawn whole, in place of the two pipes of its venturi.
+        scene.place_carburettors(&layout);
         let mut bare = layout.clone();
-        if let Some(k) = scene.geometry.carburettor.filter(|_| scene.carburettor.is_some()) {
-            bare.pipes[k.inlet.0] = None;
-            bare.pipes[k.outlet.0] = None;
+        for (k, placed) in scene.geometry.carburettors.iter().zip(&scene.carburettors) {
+            if placed.is_some() {
+                bare.pipes[k.inlet.0] = None;
+                bare.pipes[k.outlet.0] = None;
+            }
         }
         for mut p in parts::build(&scene.geometry, &bare, detail) {
             // A port is the surface of the casting itself.
@@ -1075,15 +1077,18 @@ impl EngineScene {
         scene
     }
 
-    /// Finds where the carburettor stands and adds its meshes.
-    fn place_carburettor(&mut self, layout: &Layout) {
-        let Some(k) = self.geometry.carburettor else { return };
+    /// Finds where the carburettors stand and adds their meshes.
+    fn place_carburettors(&mut self, layout: &Layout) {
+        self.carburettors = self.geometry.carburettors.clone().into_iter().map(|k| self.place_carburettor(layout, k)).collect();
+    }
+
+    fn place_carburettor(&mut self, layout: &Layout, k: sim_core::engine::snapshot::CarburettorGeom) -> Option<(crate::carburettor::Venturi, Mat4, Vec<DrawnPart>)> {
         let ends = |(p, right): (usize, bool)| -> Option<(Vec3, Vec3, [f32; 2], f32)> {
             let (r, g) = (layout.pipes.get(p)?.as_ref()?, self.geometry.pipes.get(p)?);
             let (first, last) = (*r.path.first()?, *r.path.last()?);
             Some(if right { (last, first, [r.d[1], r.d[0]], g.length as f32) } else { (first, last, r.d, g.length as f32) })
         };
-        let (Some(a), Some(b)) = (ends(k.inlet), ends(k.outlet)) else { return };
+        let (a, b) = (ends(k.inlet)?, ends(k.outlet)?);
         let v = crate::carburettor::Venturi { d: [a.2[1], a.2[0], b.2[1]], length: [a.3, b.3], jet: k.main_jet as f32 };
         let along = (b.1 - a.1).normalize_or(Vec3::Y);
         let up = (Vec3::Z - along * along.z).try_normalize().unwrap_or_else(|| along.any_orthonormal_vector());
@@ -1096,7 +1101,7 @@ impl EngineScene {
                 ((self.meshes.len() - 1) as MeshId, p.material, p.motion)
             })
             .collect();
-        self.carburettor = Some((v, frame, parts));
+        Some((v, frame, parts))
     }
 
     /// Sphere of radius 1 that draws a particle in the traced views (see [`crate::beads`]).
@@ -1104,9 +1109,9 @@ impl EngineScene {
         self.ids.bead
     }
 
-    /// Sizes of the carburettor and its place in the world (see [`crate::carburettor`] for its frame).
+    /// Sizes of the first carburettor and its place in the world (see [`crate::carburettor`] for its frame).
     pub fn carburettor(&self) -> Option<(crate::carburettor::Venturi, Mat4)> {
-        self.carburettor.as_ref().map(|c| (c.0, c.1))
+        self.carburettors.iter().flatten().next().map(|c| (c.0, c.1))
     }
 
     /// Finds where the injectors stand and adds their meshes.
@@ -1212,8 +1217,8 @@ impl EngineScene {
             let roof = self.dims.roof_at(self.geometry.roof, tip.x, tip.y);
             ep::InjectorSite { tip: tip.with_z(tip.z.min(roof - 0.0015)), ..i }
         });
-        let jet = self.carburettor.as_ref().map(|(v, frame, _)| frame.transform_point3(Vec3::Z * v.outlet()));
-        FlowPaths::new(&self.geometry, &self.dims, &self.layout).with_injectors(&self.geometry, &self.injectors, chamber).with_carburettor(&self.geometry, jet)
+        let jets: Vec<Option<Vec3>> = self.carburettors.iter().map(|c| c.as_ref().map(|(v, frame, _)| frame.transform_point3(Vec3::Z * v.outlet()))).collect();
+        FlowPaths::new(&self.geometry, &self.dims, &self.layout).with_injectors(&self.geometry, &self.injectors, chamber).with_carburettors(&self.geometry, &jets)
     }
 
     /// Unit normal of the section and the place it goes through before the offset.
@@ -1586,7 +1591,7 @@ impl EngineScene {
                 }
             }
         }
-        if let Some((venturi, frame, parts)) = self.carburettor.as_ref().filter(|_| opt.visible.ducts) {
+        for (venturi, frame, parts) in self.carburettors.iter().flatten().filter(|_| opt.visible.ducts) {
             for &(mesh, material, motion) in parts {
                 let transform = *frame * venturi.pose(motion, snap.throttle as f32);
                 let mut m = material;

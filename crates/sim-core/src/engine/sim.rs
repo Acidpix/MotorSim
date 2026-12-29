@@ -650,14 +650,16 @@ const ADVANCE_LATCH: f64 = 2.0 * PI / 3.0;
 struct FuelState {
     /// Port injection: (pipe, cell) of each cylinder's injector.
     injector_cell: Vec<(usize, usize)>,
-    /// Carburettor: (pipe, cell) of the venturi throat, of the inlet and of the idle port.
-    carb_cells: Option<[(usize, usize); 3]>,
-    /// Liquid film mass per delivery point (one per injector; carburettor: venturi, idle), kg.
+    /// Each carburettor: (pipe, cell) of the venturi throat, of the inlet and of the idle port.
+    carb_cells: Vec<[(usize, usize); 3]>,
+    /// Fuel delivered by each carburettor since construction, kg.
+    carb_delivered: Vec<f64>,
+    /// Liquid film mass per delivery point (one per injector; two per carburettor: venturi, idle), kg.
     film: Vec<f64>,
     /// Throttle at the previous step (accelerator pump).
     prev_throttle: f64,
-    /// Carburettor main and idle jet flows, kg/s (fuel column state).
-    jet_flow: [f64; 2],
+    /// Main and idle jet flows of each carburettor, kg/s (fuel column state).
+    jet_flow: Vec<[f64; 2]>,
     /// Absolute enthalpy of the liquid fuel at its temperature, J/kg.
     h_liquid: f64,
     /// Fuel delivered by the fuel system since construction, kg.
@@ -944,9 +946,11 @@ impl Engine {
                     fuel.injector_cell = (0..n_cyl).map(|c| cell(d.valve_port[c][0], cfg.fuel_system.injector_distance)).collect();
                     fuel.film = vec![0.0; n_cyl];
                 }
-                FuelSystemKind::Carburettor(k) => {
-                    fuel.carb_cells = Some([cell(k.venturi, 0.0), cell(k.inlet, 0.0), cell(k.idle_port, 0.0)]);
-                    fuel.film = vec![0.0; 2];
+                FuelSystemKind::Carburettor(list) => {
+                    fuel.carb_cells = list.iter().map(|k| [cell(k.venturi, 0.0), cell(k.inlet, 0.0), cell(k.idle_port, 0.0)]).collect();
+                    fuel.film = vec![0.0; 2 * list.len()];
+                    fuel.jet_flow = vec![[0.0; 2]; list.len()];
+                    fuel.carb_delivered = vec![0.0; list.len()];
                 }
                 _ => {}
             }
@@ -1820,29 +1824,35 @@ impl Engine {
                     }
                 }
             }
-            FuelSystemKind::Carburettor(k) => {
-                let (Some(d), Some(cells)) = (&self.ducts, self.fuel.carb_cells) else { return };
-                let cs = |(pipe, cell): (usize, usize)| d.pipes[pipe].cell_state(cell);
-                let (throat, inlet, idle) = (cs(cells[0]), cs(cells[1]), cs(cells[2]));
-                // Float bowl vented to the inlet stagnation pressure [S].
-                let p_bowl = inlet.p + 0.5 * inlet.rho * inlet.u * inlet.u;
+            FuelSystemKind::Carburettor(list) => {
+                let Some(d) = &self.ducts else { return };
                 let opening = d.throttle.clamp(0.0, 1.0);
                 let plate = d.idle + (1.0 - d.idle) * opening;
-                let jf = &mut self.fuel.jet_flow;
-                jf[0] = jet_flow_step(jf[0], k.jet_cd, orifice_area(k.main_jet), k.jet_length, rho_f, p_bowl - throat.p, k.float_head, dt);
-                jf[1] = jet_flow_step(jf[1], k.jet_cd, k.idle_area(plate), k.jet_length, rho_f, p_bowl - idle.p, k.float_head, dt);
-                let (main, idle_m) = (jf[0] * dt, jf[1] * dt);
-                let pump = rho_f * k.pump_volume * (opening - self.fuel.prev_throttle).max(0.0);
+                // The accelerator pumps share the throttle linkage.
+                let opened = (opening - self.fuel.prev_throttle).max(0.0);
                 self.fuel.prev_throttle = opening;
-                self.fuel.delivered += main + idle_m + pump;
-                let v0 = fs.film.step(&mut self.fuel.film[0], main + pump, dt);
-                let v1 = fs.film.step(&mut self.fuel.film[1], idle_m, dt);
                 // An alcohol evaporates on the walls downstream (see `GasModel::fuel_h_delivered`): it crosses the
                 // throat as a liquid, without changing the depression that meters it.
-                let main_cell = if self.gas.fuel.boiling_point.is_some() { cells[2] } else { cells[0] };
-                for (cell, v) in [(main_cell, v0), (cells[2], v1)] {
-                    if v > 0.0 {
-                        self.fuel.sources.push((cell.0, cell.1, CellSource::inflow(v / dt, &fuel_only, h)));
+                let downstream = self.gas.fuel.boiling_point.is_some();
+                for (i, (k, cells)) in list.iter().zip(&self.fuel.carb_cells).enumerate() {
+                    let cs = |(pipe, cell): (usize, usize)| d.pipes[pipe].cell_state(cell);
+                    let (throat, inlet, idle) = (cs(cells[0]), cs(cells[1]), cs(cells[2]));
+                    // Float bowl vented to the inlet stagnation pressure [S].
+                    let p_bowl = inlet.p + 0.5 * inlet.rho * inlet.u * inlet.u;
+                    let jf = &mut self.fuel.jet_flow[i];
+                    jf[0] = jet_flow_step(jf[0], k.jet_cd, orifice_area(k.main_jet), k.jet_length, rho_f, p_bowl - throat.p, k.float_head, dt);
+                    jf[1] = jet_flow_step(jf[1], k.jet_cd, k.idle_area(plate), k.jet_length, rho_f, p_bowl - idle.p, k.float_head, dt);
+                    let (main, idle_m) = (jf[0] * dt, jf[1] * dt);
+                    let pump = rho_f * k.pump_volume * opened;
+                    self.fuel.delivered += main + idle_m + pump;
+                    self.fuel.carb_delivered[i] += main + idle_m + pump;
+                    let v0 = fs.film.step(&mut self.fuel.film[2 * i], main + pump, dt);
+                    let v1 = fs.film.step(&mut self.fuel.film[2 * i + 1], idle_m, dt);
+                    let main_cell = if downstream { cells[2] } else { cells[0] };
+                    for (cell, v) in [(main_cell, v0), (cells[2], v1)] {
+                        if v > 0.0 {
+                            self.fuel.sources.push((cell.0, cell.1, CellSource::inflow(v / dt, &fuel_only, h)));
+                        }
                     }
                 }
             }
@@ -1863,9 +1873,19 @@ impl Engine {
         self.fuel.delivered
     }
 
-    /// Fuel that leaves the jets of the carburettor, kg/s.
-    pub fn jet_flow(&self) -> f64 {
-        self.fuel.jet_flow.iter().sum()
+    /// Fuel that leaves the jets of each carburettor, kg/s.
+    pub fn jet_flows(&self) -> Vec<f64> {
+        self.fuel.jet_flow.iter().map(|j| j[0] + j[1]).collect()
+    }
+
+    /// Fuel delivered by carburettor `k` since construction, kg.
+    pub fn carburettor_fuel(&self, k: usize) -> f64 {
+        self.fuel.carb_delivered.get(k).copied().unwrap_or(0.0)
+    }
+
+    /// Air inducted by cylinder `c` over its last cycle, kg.
+    pub fn cylinder_air(&self, c: usize) -> f64 {
+        self.cyl[c].last.map_or(0.0, |l| l.air_mass)
     }
 
     /// Electrical width of the last main injection of cylinder `c`, s.

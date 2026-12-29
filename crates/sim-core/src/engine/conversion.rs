@@ -73,9 +73,11 @@ pub fn set_throttle_layout(cfg: &mut EngineConfig, per_cylinder: bool) -> Result
     if !old.links.iter().any(|l| matches!(l, DuctLink::Throttle { .. })) {
         return Err(t!("the engine has no throttle").into());
     }
-    if matches!(cfg.fuel_system.kind, FuelSystemKind::Carburettor(_)) {
-        return Err(t!("the slide of the carburettor is the throttle of this engine").into());
-    }
+    // Carburettors follow their throttles: off before, one ahead of each new throttle after.
+    let carburetted = matches!(cfg.fuel_system.kind, FuelSystemKind::Carburettor(_));
+    let mut bare = cfg.clone();
+    remove_carburettors(&mut bare)?;
+    let old = bare.ducts.as_ref().ok_or(t!("the engine has no ducts"))?;
     let mut d = old.clone();
     if per_cylinder { d.throttle_per_cylinder(n) } else { d.single_throttle(n) }.map_err(|e| e.to_string())?;
     let target = throttle_area(old, cfg.idle_throttle);
@@ -86,11 +88,18 @@ pub fn set_throttle_layout(cfg: &mut EngineConfig, per_cylinder: bool) -> Result
     }
     let tapped = std::mem::discriminant(&intake_tap(old));
     let redo = tapped != std::mem::discriminant(&intake_tap(&d));
-    let mut c = cfg.clone();
+    let mut c = bare.clone();
     c.idle_throttle = if c.idle_throttle > 0.0 { 0.5 * (lo + hi) } else { 0.0 };
+    if carburetted {
+        c.fuel_system = FuelSystem::premixed(c.fuel_system.fuel_temperature);
+    }
     c.set_ducts(d).map_err(|e| e.to_string())?;
     if redo {
         estimate_maps(&mut c);
+    }
+    if carburetted {
+        c.fuel_system = cfg.fuel_system.clone();
+        carburettor(&mut c)?;
     }
     *cfg = c;
     Ok(redo)
@@ -140,22 +149,29 @@ pub fn set_cylinders(cfg: &mut EngineConfig, n: usize, arrangement: Arrangement)
     };
     let new = place_cylinders(&firing, arrangement, pitch);
     let mut c = cfg.clone();
-    if !same && let Some(d) = &cfg.ducts {
+    // Several carburettors come off the pipes and are fitted again to the new engine.
+    let refit = !same && matches!(&c.fuel_system.kind, FuelSystemKind::Carburettor(list) if list.len() > 1);
+    if refit {
+        remove_carburettors(&mut c)?;
+    }
+    if !same && let Some(d) = &c.ducts.clone() {
         // Two-stroke ports open for about half a turn; only the shared parts depend on it.
         let share = if cfg.two_stroke.is_some() { [0.5; 2] } else { [cfg.intake_law.duration.si(), cfg.exhaust_law.duration.si()].map(|a| a / cfg.cycle_angle()) };
         let r = d
             .with_cylinders(&Cylinders { old, new: &new, displacement: cfg.kin.displacement(), open_share: share, two_stroke: cfg.two_stroke.is_some() })
             .map_err(|e| e.to_string())?;
-        if let FuelSystemKind::Carburettor(k) = &mut c.fuel_system.kind {
-            for p in [&mut k.venturi, &mut k.inlet, &mut k.idle_port] {
-                *p = *r.ports.get(&port_key(*p)).ok_or(t!("only one carburettor for all the cylinders can be simulated"))?;
+        if let FuelSystemKind::Carburettor(list) = &mut c.fuel_system.kind {
+            for k in list {
+                for p in [&mut k.venturi, &mut k.inlet, &mut k.idle_port] {
+                    *p = *r.ports.get(&port_key(*p)).ok_or(t!("the carburettor cannot follow this number of cylinders"))?;
+                }
+                // Jets in proportion to the venturi, then on a test run; pump to the engine.
+                let (area, count) = r.scale[k.venturi.pipe];
+                for d in [&mut k.main_jet, &mut k.idle_jet, &mut k.idle_screw, &mut k.progression.1] {
+                    *d *= area.sqrt();
+                }
+                k.pump_volume *= count;
             }
-            // Jets in proportion to the venturi, then on a test run; pump to the engine.
-            let (area, count) = r.scale[k.venturi.pipe];
-            for d in [&mut k.main_jet, &mut k.idle_jet, &mut k.idle_screw, &mut k.progression.1] {
-                *d *= area.sqrt();
-            }
-            k.pump_volume *= count;
         }
         c.ecu.sensor_pipes.retain(|p| r.ducts.pipes.iter().any(|q| q.name == *p));
         c.ducts = Some(r.ducts);
@@ -166,7 +182,9 @@ pub fn set_cylinders(cfg: &mut EngineConfig, n: usize, arrangement: Arrangement)
     c.starter.stall_torque *= k.max(1.0);
     c.cylinders = new;
     c.arrangement = arrangement;
-    if !same && matches!(c.fuel_system.kind, FuelSystemKind::Carburettor(_)) {
+    if refit {
+        carburettor(&mut c)?;
+    } else if !same && matches!(c.fuel_system.kind, FuelSystemKind::Carburettor(_)) {
         tune_main_jet(&mut c)?;
     }
     rename(&mut c);
@@ -194,9 +212,7 @@ pub fn set_fuel_system(cfg: &mut EngineConfig, kind: usize) -> Result<(), String
         return Err(t!("a diesel engine needs direct injection").into());
     }
     let mut c = cfg.clone();
-    if let (FuelSystemKind::Carburettor(k), Some(d)) = (&cfg.fuel_system.kind, &mut c.ducts) {
-        d.remove_venturi(k.venturi).map_err(|e| e.to_string())?;
-    }
+    remove_carburettors(&mut c)?;
     c.fuel_system = FuelSystem::premixed(cfg.fuel_system.fuel_temperature);
     match kind {
         0 => {}
@@ -254,9 +270,21 @@ fn direct_injection(cfg: &mut EngineConfig) -> Result<(), String> {
     Ok(())
 }
 
-/// One fixed-venturi carburettor ahead of the throttle: venturi sized for 100 m/s at the rev limiter while a cylinder
-/// draws (0.5 to 0.85 bore) **[S]**, float level, jet length and idle circuit of the carburettor preset, the latter in
-/// proportion to the displacement. The main jet is then set on a test run ([`tune_main_jet`]).
+/// Takes the carburettors off the ducts, leaving the fuel system as it is (the caller replaces it).
+fn remove_carburettors(cfg: &mut EngineConfig) -> Result<(), String> {
+    let FuelSystemKind::Carburettor(list) = &cfg.fuel_system.kind else { return Ok(()) };
+    let throats: Vec<_> = list.iter().map(|k| k.venturi).collect();
+    if let Some(d) = &mut cfg.ducts {
+        d.remove_venturis(&throats).map_err(|e| e.to_string())?;
+    }
+    cfg.fuel_system.kind = FuelSystemKind::Premixed;
+    Ok(())
+}
+
+/// A fixed-venturi carburettor ahead of each throttle: venturi sized for 100 m/s at the rev limiter while a
+/// cylinder it feeds draws (0.5 to 0.85 bore) **[S]**, float level, jet length and idle circuit of the carburettor
+/// preset, the latter in proportion to the displacement fed. The main jets are then set on a test run
+/// ([`tune_main_jet`]).
 fn carburettor(cfg: &mut EngineConfig) -> Result<(), String> {
     let n = cfg.cylinders.len();
     let cycle = cfg.cycle_angle();
@@ -265,37 +293,48 @@ fn carburettor(cfg: &mut EngineConfig) -> Result<(), String> {
     if !d.turbos.is_empty() {
         return Err(t!("the carburettor model is not made for a turbocharged engine").into());
     }
-    let bore = d.links.iter().find_map(|l| if let DuctLink::Throttle { bore, .. } = l { Some(*bore) } else { None }).unwrap_or(0.04);
     let top = if cfg.rev_limit.is_finite() { cfg.rev_limit } else { 8000.0 * RPM };
-    let share = (n as f64 * if cfg.two_stroke.is_some() { 0.5 } else { cfg.intake_law.duration.si() / cycle }).min(1.0);
-    let volume_flow = n as f64 * cfg.kin.displacement() * top / cycle;
-    let throat = (4.0 / PI * volume_flow / share / 100.0).sqrt();
-    let [venturi, inlet, idle_port] = d.insert_venturi((throat / bore).clamp(0.5, 0.85), n).map_err(|e| e.to_string())?;
-    let throat = d.pipes[venturi.pipe].d_right;
     // First guess, `C_j A_j √ρ_f = φ/AFR · A_v √ρ_a` (Heywood 1988 §7.2).
     let rho_air = cfg.ambient_pressure / (gas.r(&[1.0, 0.0, 0.0]) * cfg.ambient_temperature);
     let jet_cd = 0.61;
-    let main_jet = throat * (cfg.phi / gas.afr_st / jet_cd).sqrt() * (rho_air / cfg.fuel.rho_liquid).powf(0.25);
-    // Reference: 0.5 L, gasoline.
-    let size = cfg.kin.displacement() * n as f64 / 0.4996e-3;
-    let idle = (size * jet_ratio(&FuelSpec::isooctane(), &cfg.fuel)).sqrt();
-    cfg.fuel_system.kind = FuelSystemKind::Carburettor(Carburettor {
-        venturi,
-        inlet,
-        idle_port,
-        main_jet,
-        idle_jet: 0.40e-3 * idle,
-        idle_screw: 0.11e-3 * idle,
-        progression: (4, 0.22e-3 * idle, 0.05, 0.25),
-        jet_cd,
-        float_head: 2e-3,
-        jet_length: 0.03,
-        pump_volume: 0.5e-6 * size,
-    });
+    let mut list = Vec::new();
+    for (link, fed) in d.throttle_service(n) {
+        let fed = fed.count_ones() as usize;
+        if fed == 0 {
+            continue;
+        }
+        let DuctLink::Throttle { bore, .. } = d.links[link] else { continue };
+        let share = (fed as f64 * if cfg.two_stroke.is_some() { 0.5 } else { cfg.intake_law.duration.si() / cycle }).min(1.0);
+        let volume_flow = fed as f64 * cfg.kin.displacement() * top / cycle;
+        let throat = (4.0 / PI * volume_flow / share / 100.0).sqrt();
+        let [venturi, inlet, idle_port] = d.insert_venturi(link, (throat / bore).clamp(0.5, 0.85), n).map_err(|e| e.to_string())?;
+        let throat = d.pipes[venturi.pipe].d_right;
+        let main_jet = throat * (cfg.phi / gas.afr_st / jet_cd).sqrt() * (rho_air / cfg.fuel.rho_liquid).powf(0.25);
+        // Reference: 0.5 L, gasoline.
+        let size = cfg.kin.displacement() * fed as f64 / 0.4996e-3;
+        let idle = (size * jet_ratio(&FuelSpec::isooctane(), &cfg.fuel)).sqrt();
+        list.push(Carburettor {
+            venturi,
+            inlet,
+            idle_port,
+            main_jet,
+            idle_jet: 0.40e-3 * idle,
+            idle_screw: 0.11e-3 * idle,
+            progression: (4, 0.22e-3 * idle, 0.05, 0.25),
+            jet_cd,
+            float_head: 2e-3,
+            jet_length: 0.03,
+            pump_volume: 0.5e-6 * size,
+        });
+    }
+    if list.is_empty() {
+        return Err(t!("a carburettor needs a throttle").into());
+    }
+    cfg.fuel_system.kind = FuelSystemKind::Carburettor(list);
     tune_main_jet(cfg)
 }
 
-/// Sets the main jet for the wanted equivalence ratio on short runs, wide open at half the rev limiter, as a
+/// Sets each main jet for the wanted equivalence ratio on short runs, wide open at half the rev limiter, as a
 /// carburettor is jetted on a dynamometer. The depression at the throat depends on the intake pulses and on the
 /// evaporation, which no simple formula gives.
 fn tune_main_jet(cfg: &mut EngineConfig) -> Result<(), String> {
@@ -311,20 +350,30 @@ fn tune_main_jet(cfg: &mut EngineConfig) -> Result<(), String> {
         e.load = crate::load::Load::ImposedSpeed { omega };
         let cycle = (cfg.cycle_angle() / omega * super::sim::BASE_RATE).ceil() as usize;
         let run = |e: &mut super::Engine, cycles: usize| (0..cycles * cycle).try_for_each(|_| e.step().map(|_| ())).map_err(|e| e.to_string());
+        let carburettors = e.jet_flows().len();
+        let fed: Vec<u64> = e.geometry().carburettors.iter().map(|k| k.cylinders).collect();
         run(&mut e, 5)?;
-        let fuel0 = e.fuel_delivered();
+        let fuel0: Vec<f64> = (0..carburettors).map(|k| e.carburettor_fuel(k)).collect();
         run(&mut e, 2)?;
-        let fuel = 0.5 * (e.fuel_delivered() - fuel0);
-        let air = e.last_cycle.as_ref().map_or(0.0, |c| c.air_mass);
-        let phi = fuel / air.max(1e-12) * e.gas.afr_st;
-        if !phi.is_finite() || phi <= 0.0 {
-            return Err(t!("the main jet cannot be set: the engine draws no fuel").into());
+        let mut done = true;
+        let mut ratios = Vec::new();
+        for (k, mask) in fed.iter().enumerate() {
+            let fuel = 0.5 * (e.carburettor_fuel(k) - fuel0[k]);
+            let air: f64 = (0..cfg.cylinders.len()).filter(|c| mask >> c & 1 == 1).map(|c| e.cylinder_air(c)).sum();
+            let phi = fuel / air.max(1e-12) * e.gas.afr_st;
+            if !phi.is_finite() || phi <= 0.0 {
+                return Err(t!("the main jet cannot be set: the engine draws no fuel").into());
+            }
+            done &= (phi / cfg.phi - 1.0).abs() < 0.03;
+            ratios.push((cfg.phi / phi).sqrt().clamp(0.5, 2.0));
         }
-        if (phi / cfg.phi - 1.0).abs() < 0.03 {
+        if done {
             break;
         }
-        if let FuelSystemKind::Carburettor(k) = &mut cfg.fuel_system.kind {
-            k.main_jet *= (cfg.phi / phi).sqrt().clamp(0.5, 2.0);
+        if let FuelSystemKind::Carburettor(list) = &mut cfg.fuel_system.kind {
+            for (k, r) in list.iter_mut().zip(ratios) {
+                k.main_jet *= r;
+            }
         }
     }
     Ok(())
@@ -352,10 +401,12 @@ pub fn set_fuel(cfg: &mut EngineConfig, index: usize) -> Result<(), String> {
     } else {
         let mass = GasModel::new(cfg.fuel.clone()).afr_st / GasModel::new(fuel.clone()).afr_st;
         c.fuel_system.injector.static_flow *= mass;
-        if let FuelSystemKind::Carburettor(k) = &mut c.fuel_system.kind {
+        if let FuelSystemKind::Carburettor(list) = &mut c.fuel_system.kind {
             let s = jet_ratio(&cfg.fuel, &fuel).sqrt();
-            for d in [&mut k.main_jet, &mut k.idle_jet, &mut k.idle_screw, &mut k.progression.1] {
-                *d *= s;
+            for k in list {
+                for d in [&mut k.main_jet, &mut k.idle_jet, &mut k.idle_screw, &mut k.progression.1] {
+                    *d *= s;
+                }
             }
         }
         c.octane = fuel.octane;

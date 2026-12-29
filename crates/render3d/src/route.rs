@@ -1662,7 +1662,7 @@ pub fn layout(geom: &EngineGeometry, site: &Site) -> Layout {
                 let item = match &geom.links[li] {
                     // Radius taken by each around the duct, beyond the bore.
                     // The slide of a carburettor is its throttle.
-                    LinkGeom::Throttle { .. } if geom.carburettor.is_some_and(|k| [e.0, next.0].contains(&k.outlet.0)) => None,
+                    LinkGeom::Throttle { .. } if geom.carburettors.iter().any(|k| [e.0, next.0].contains(&k.outlet.0)) => None,
                     LinkGeom::Throttle { .. } => Some((ElementKind::Throttle, 0.45 * d)),
                     LinkGeom::Filter { .. } => Some((ElementKind::Filter, 0.55 * d)),
                     LinkGeom::Orifice { .. } => Some((ElementKind::Orifice, 0.5 * d)),
@@ -1684,7 +1684,7 @@ pub fn layout(geom: &EngineGeometry, site: &Site) -> Layout {
                 }
                 e = next;
             }
-            if let Some(k) = geom.carburettor {
+            for k in &geom.carburettors {
                 let mut s = 0.0;
                 let mut span: Option<(f32, f32)> = None;
                 for &(p, _) in &c.pipes {

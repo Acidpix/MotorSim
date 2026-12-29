@@ -25,8 +25,22 @@ pub enum FuelSystemKind {
     PortInjection,
     /// One injector per cylinder in the combustion chamber.
     DirectInjection,
-    /// Fixed-venturi carburettor.
-    Carburettor(Carburettor),
+    /// Fixed-venturi carburettors, one ahead of each throttle that has one (never empty).
+    Carburettor(#[serde(deserialize_with = "one_or_many")] Vec<Carburettor>),
+}
+
+/// The carburettors of a saved engine: a list, or the single one written by earlier versions.
+fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Carburettor>, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        Many(Vec<Carburettor>),
+        One(Box<Carburettor>),
+    }
+    Ok(match serde::Deserialize::deserialize(d)? {
+        Saved::Many(v) => v,
+        Saved::One(c) => vec![*c],
+    })
 }
 
 /// Injector: a nozzle `ṁ = C_d A √(2 ρ_f Δp)` described by its static flow at a rated pressure
@@ -326,27 +340,53 @@ impl FuelSystem {
         match kind.as_str() {
             "carburettor" => {
                 let d = ducts.ok_or_else(|| need_ducts(t!("a carburettor")))?;
-                let port = |k: &str| -> Result<PortRef, PresetError> { d.port(&t.string(&format!("fuel_system.{k}"))?, &format!("fuel_system.{k}")) };
-                fs.kind = FuelSystemKind::Carburettor(Carburettor {
-                    venturi: port("venturi")?,
-                    inlet: port("inlet")?,
-                    idle_port: port("idle_port")?,
-                    main_jet: t.quantity("fuel_system.main_jet", Dim::Length)?,
-                    idle_jet: t.quantity_or("fuel_system.idle_jet", Dim::Length, 0.0)?,
-                    idle_screw: t.quantity_or("fuel_system.idle_screw", Dim::Length, 0.0)?,
-                    progression: (
-                        t.number_or("fuel_system.progression_holes", 0.0)?.max(0.0) as usize,
-                        t.quantity_or("fuel_system.progression_diameter", Dim::Length, 0.0)?,
-                        t.number_or("fuel_system.progression_from", 0.02)?.clamp(0.0, 1.0),
-                        t.number_or("fuel_system.progression_to", 0.15)?.clamp(0.0, 1.0),
-                    ),
-                    // Sharp-edged orifice value (ISO 5167-2: about 0.6) [SE]; a real jet should be
-                    // rated on a flow bench.
-                    jet_cd: t.number_or("fuel_system.jet_cd", 0.61)?,
-                    float_head: t.quantity_or("fuel_system.float_head", Dim::Length, 0.0)?,
-                    jet_length: t.quantity_or("fuel_system.jet_length", Dim::Length, 0.03)?,
-                    pump_volume: t.quantity_or("fuel_system.pump_volume", Dim::Volume, 0.0)?,
-                });
+                // `[fuel_system]` describes one; several are each a `[[fuel_system.carburettor]]`, which takes the
+                // keys it does not give from `[fuel_system]`.
+                let each = t.tables("fuel_system.carburettor")?;
+                let mut list = Vec::new();
+                for own in if each.is_empty() { vec![None] } else { each.iter().map(Some).collect() } {
+                    let from = |k: &str| -> (&Table, String) {
+                        match own {
+                            Some(o) if o.has(k) => (o, k.to_string()),
+                            _ => (t, format!("fuel_system.{k}")),
+                        }
+                    };
+                    let port = |k: &str| -> Result<PortRef, PresetError> {
+                        let (at, key) = from(k);
+                        d.port(&at.string(&key)?, &key)
+                    };
+                    let length = |k: &str, or: f64| {
+                        let (at, key) = from(k);
+                        at.quantity_or(&key, Dim::Length, or)
+                    };
+                    let number = |k: &str, or: f64| {
+                        let (at, key) = from(k);
+                        at.number_or(&key, or)
+                    };
+                    let (jet_of, jet_key) = from("main_jet");
+                    let (pump_of, pump_key) = from("pump_volume");
+                    list.push(Carburettor {
+                        venturi: port("venturi")?,
+                        inlet: port("inlet")?,
+                        idle_port: port("idle_port")?,
+                        main_jet: jet_of.quantity(&jet_key, Dim::Length)?,
+                        idle_jet: length("idle_jet", 0.0)?,
+                        idle_screw: length("idle_screw", 0.0)?,
+                        progression: (
+                            number("progression_holes", 0.0)?.max(0.0) as usize,
+                            length("progression_diameter", 0.0)?,
+                            number("progression_from", 0.02)?.clamp(0.0, 1.0),
+                            number("progression_to", 0.15)?.clamp(0.0, 1.0),
+                        ),
+                        // Sharp-edged orifice value (ISO 5167-2: about 0.6) [SE]; a real jet should be
+                        // rated on a flow bench.
+                        jet_cd: number("jet_cd", 0.61)?,
+                        float_head: length("float_head", 0.0)?,
+                        jet_length: length("jet_length", 0.03)?,
+                        pump_volume: pump_of.quantity_or(&pump_key, Dim::Volume, 0.0)?,
+                    });
+                }
+                fs.kind = FuelSystemKind::Carburettor(list);
             }
             _ => {
                 let direct = kind == "direct_injection";

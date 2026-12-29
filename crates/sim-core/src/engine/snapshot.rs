@@ -205,8 +205,8 @@ pub struct EngineGeometry {
     pub bowl: Option<(f64, f64)>,
     /// Injector of each cylinder.
     pub injector: Option<InjectorGeom>,
-    /// Carburettor.
-    pub carburettor: Option<CarburettorGeom>,
+    /// Carburettors.
+    pub carburettors: Vec<CarburettorGeom>,
     /// Valves.
     pub valves: Vec<ValveGeom>,
     /// Spark plug positions in the head plane, m.
@@ -272,8 +272,10 @@ pub struct CarburettorGeom {
     pub outlet: (usize, bool),
     /// Diameter of the main jet, m.
     pub main_jet: f64,
-    /// Fuel of a stoichiometric cylinder of air at 1.2 kg/m³, kg.
+    /// Fuel of a stoichiometric filling at 1.2 kg/m³ of the cylinders it feeds, kg.
     pub full_mass: f64,
+    /// The cylinders it feeds, one bit each.
+    pub cylinders: u64,
 }
 
 /// A perforated pipe section and what surrounds it.
@@ -451,8 +453,8 @@ pub struct EngineSnapshot {
     pub volumes: Vec<(f64, f64)>,
     /// Throttle command, 0..1.
     pub throttle: f64,
-    /// Fuel that leaves the jets of the carburettor, kg/s.
-    pub jet_flow: f64,
+    /// Fuel that leaves the jets of each carburettor, kg/s.
+    pub jet_flows: Vec<f64>,
     /// Starter engaged.
     pub starter: bool,
     /// Battery terminal voltage, V.
@@ -509,7 +511,7 @@ impl Engine {
             dome_height: cfg.chamber.dome_top(),
             bowl: cfg.chamber.bowl_dims(),
             injector: self.injector_geometry(),
-            carburettor: self.carburettor_geometry(),
+            carburettors: self.carburettor_geometry(),
             valves: cfg
                 .layout
                 .valves
@@ -622,17 +624,25 @@ impl Engine {
         }
     }
 
-    fn carburettor_geometry(&self) -> Option<CarburettorGeom> {
-        let FuelSystemKind::Carburettor(k) = &self.cfg.fuel_system.kind else { return None };
-        let throat = port(&k.venturi);
-        let outlet = self.ducts.as_ref()?.sys.links.iter().find_map(|l| match l {
-            DuctLink::Junction { ports } if ports.len() == 2 => {
-                let [a, b] = [port(&ports[0]), port(&ports[1])];
-                if a == throat { Some(b) } else if b == throat { Some(a) } else { None }
-            }
-            _ => None,
-        })?;
-        Some(CarburettorGeom { inlet: throat, outlet, main_jet: k.main_jet, full_mass: 1.2 * self.cfg.kin.displacement() / self.stoichiometric_air() })
+    fn carburettor_geometry(&self) -> Vec<CarburettorGeom> {
+        let (FuelSystemKind::Carburettor(list), Some(d)) = (&self.cfg.fuel_system.kind, &self.ducts) else { return Vec::new() };
+        let n = self.cfg.cylinders.len();
+        let service = d.sys.throttle_service(n);
+        let cylinder = 1.2 * self.cfg.kin.displacement() / self.stoichiometric_air();
+        list.iter()
+            .filter_map(|k| {
+                let throat = port(&k.venturi);
+                let outlet = d.sys.links.iter().find_map(|l| match l {
+                    DuctLink::Junction { ports } if ports.len() == 2 => {
+                        let [a, b] = [port(&ports[0]), port(&ports[1])];
+                        if a == throat { Some(b) } else if b == throat { Some(a) } else { None }
+                    }
+                    _ => None,
+                })?;
+                let fed = service.iter().find(|s| matches!(d.sys.links[s.0], DuctLink::Throttle { b, .. } if b == k.idle_port)).map_or(0, |s| s.1);
+                Some(CarburettorGeom { inlet: throat, outlet, main_jet: k.main_jet, full_mass: cylinder * f64::from(fed.count_ones().max(1)), cylinders: fed })
+            })
+            .collect()
     }
 
     fn injector_geometry(&self) -> Option<InjectorGeom> {
@@ -737,7 +747,7 @@ impl Engine {
             pipe_walls: self.ducts.as_ref().map(|d| d.pipes.iter().map(|p| p.wall_temperatures().to_vec()).collect()).unwrap_or_default(),
             volumes: self.ducts.as_ref().map(|d| d.volume_states()).unwrap_or_default(),
             throttle: self.ducts.as_ref().map(|d| d.throttle).unwrap_or(1.0),
-            jet_flow: self.jet_flow(),
+            jet_flows: self.jet_flows(),
             starter: self.starter.engaged,
             battery_voltage: self.starter.terminal_voltage(self.omega()),
             ignition: self.ignition,

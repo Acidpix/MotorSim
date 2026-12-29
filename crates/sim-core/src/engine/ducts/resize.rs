@@ -556,21 +556,21 @@ impl DuctSystem {
         (pp, vp)
     }
 
-    /// Puts a carburettor body (two 50 mm cones around a venturi of `ratio` times the bore) just upstream of the
-    /// only throttle. Returns the ends (venturi throat, inlet, downstream of the plate).
-    pub fn insert_venturi(&mut self, ratio: f64, cylinders: usize) -> Result<[PortRef; 3], PresetError> {
-        let mut plates = self.links.iter().enumerate().filter_map(|(i, l)| if let DuctLink::Throttle { a, b, .. } = l { Some((i, *a, *b)) } else { None });
-        let (Some((li, a, b)), None) = (plates.next(), plates.next()) else {
-            return Err(invalid("fuel_system.type", crate::t!("a carburettor needs an engine with exactly one throttle")));
+    /// Puts a carburettor body (two 50 mm cones around a venturi) just upstream of the throttle of link
+    /// `throttle`, `ratio` times its bore. Returns the ends (venturi throat, inlet, downstream of the plate).
+    pub fn insert_venturi(&mut self, throttle: usize, ratio: f64, cylinders: usize) -> Result<[PortRef; 3], PresetError> {
+        let Some(&DuctLink::Throttle { a, b, .. }) = self.links.get(throttle) else {
+            return Err(invalid("fuel_system.type", crate::t!("a carburettor needs a throttle")));
         };
         let src = self.pipes[a.pipe].clone();
         let d = if a.end == End::Right { src.d_right } else { src.d_left };
         let n = self.pipes.len();
-        for (name, l, r) in [(VENTURI_IN, d, ratio * d), (VENTURI_OUT, ratio * d, d)] {
-            self.pipes.push(DuctPipe { name: name.into(), length: 0.05, d_left: l, d_right: r, dx: 0.0125, head_port: None, ..src.clone() });
+        for (base, l, r) in [(VENTURI_IN, d, ratio * d), (VENTURI_OUT, ratio * d, d)] {
+            let name = self.free_name(base);
+            self.pipes.push(DuctPipe { name, length: 0.05, d_left: l, d_right: r, dx: 0.0125, head_port: None, ..src.clone() });
         }
         let at = |k: usize, end: End| PortRef { pipe: n + k, end };
-        if let DuctLink::Throttle { a, .. } = &mut self.links[li] {
+        if let DuctLink::Throttle { a, .. } = &mut self.links[throttle] {
             *a = at(1, End::Right);
         }
         self.links.push(DuctLink::Junction { ports: vec![a, at(0, End::Left)] });
@@ -579,21 +579,27 @@ impl DuctSystem {
         Ok([at(0, End::Right), at(0, End::Left), b])
     }
 
-    /// Removes the venturi whose throat is the pipe end `throat`: the body added by [`DuctSystem::insert_venturi`]
-    /// goes away, that of a preset becomes a straight tube.
-    pub fn remove_venturi(&mut self, throat: PortRef) -> Result<(), PresetError> {
-        if self.pipes[throat.pipe].name == VENTURI_IN {
-            for name in [VENTURI_OUT, VENTURI_IN] {
-                if let Some(i) = self.pipes.iter().position(|p| p.name == name) {
-                    self.remove_pipe(i)?;
+    /// Removes the venturis whose throats are the pipe ends `throats`: the bodies added by
+    /// [`DuctSystem::insert_venturi`] go away, those of a preset become straight tubes.
+    pub fn remove_venturis(&mut self, throats: &[PortRef]) -> Result<(), PresetError> {
+        // Named before anything goes: indices move with the pipes removed.
+        let mut added = Vec::new();
+        for &throat in throats {
+            let ends = self.link_at(throat).map(|l| Self::link_ports(&self.links[l])).unwrap_or_default();
+            if self.pipes[throat.pipe].name.starts_with(VENTURI_IN) {
+                added.extend(ends.iter().filter(|p| p.pipe != throat.pipe).map(|p| self.pipes[p.pipe].name.clone()));
+                added.push(self.pipes[throat.pipe].name.clone());
+            } else {
+                for p in ends {
+                    let q = &mut self.pipes[p.pipe];
+                    if p.end == End::Right { q.d_right = q.d_left } else { q.d_left = q.d_right }
                 }
             }
-            return Ok(());
         }
-        let ends = self.link_at(throat).map(|l| Self::link_ports(&self.links[l])).unwrap_or_default();
-        for p in ends {
-            let q = &mut self.pipes[p.pipe];
-            if p.end == End::Right { q.d_right = q.d_left } else { q.d_left = q.d_right }
+        for name in added {
+            if let Some(i) = self.pipes.iter().position(|p| p.name == name) {
+                self.remove_pipe(i)?;
+            }
         }
         Ok(())
     }

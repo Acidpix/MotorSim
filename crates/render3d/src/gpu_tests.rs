@@ -1138,7 +1138,7 @@ fn a_single_has_its_carburettor_in_line_and_traced_beads() {
     let mut engine = sim_core::engine::Engine::new(sim_core::engine::EngineConfig::load(path).unwrap(), 300.0).unwrap();
     let g = engine.geometry();
     let scene = EngineScene::new(&g);
-    let k = g.carburettor.unwrap();
+    let k = g.carburettors[0];
     let (a, b) = (scene.layout.pipes[k.inlet.0].as_ref().unwrap(), scene.layout.pipes[k.outlet.0].as_ref().unwrap());
     assert!(a.path.last().unwrap().distance(b.path[0]) < 1e-4);
     // In line with its port, itself a few millimetres off the axis of the bore.

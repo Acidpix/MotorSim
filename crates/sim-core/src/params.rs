@@ -160,7 +160,7 @@ fn architecture(cfg: &EngineConfig) -> Vec<ParamSpec> {
     }
     const F: &str = "Carburant";
     r.push(choice("mixture.fuel", F, t!("Fuel"), &fuel_names(), t!("Changes the heating value, stoichiometric ratio, vaporisation, flame speed and octane number; injectors and jets are resized for the same equivalence ratio. Diesel: the engine becomes a compression-ignition one (ratio 18, bowl piston, direct injection, no plug). Back to another fuel: spark ignition, ratio 10.5.")));
-    r.push(choice("fuel_system.type", F, t!("Fuel system"), &[t!("premixed charge"), t!("port injection"), t!("direct injection"), t!("carburettor")], t!("Premixed charge: ideal mixture from the air inlet on. Port injection: one injector per intake port. Direct: in the cylinder, at 100 bar during the intake stroke. Carburettor: venturi and jets ahead of the throttle (a single throttle, no turbo). The parts are sized for this engine.")));
+    r.push(choice("fuel_system.type", F, t!("Fuel system"), &[t!("premixed charge"), t!("port injection"), t!("direct injection"), t!("carburettor")], t!("Premixed charge: ideal mixture from the air inlet on. Port injection: one injector per intake port. Direct: in the cylinder, at 100 bar during the intake stroke. Carburettor: venturi and jets ahead of each throttle (no turbo). The parts are sized for this engine.")));
     r
 }
 
@@ -305,6 +305,16 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
         r.push(p("fuel_system.idle_screw", "Carburant", t!("Mixture screw (effective diameter)"), "mm", 1e3, 0.0, 1.5e-3, Hot, t!("Effective area of the idle orifice set by the mixture screw.")));
         r.push(p("fuel_system.float_head", "Carburant", t!("Height above the float bowl"), "mm", 1e3, 0.0, 20e-3, Hot, t!("Height of the jet outlet above the fuel level of the bowl: priming depression ρ g h.")));
         r.push(p("fuel_system.pump_volume", "Carburant", t!("Accelerator pump"), "cm³", 1e6, 0.0, 20e-6, Hot, t!("Volume injected for a full opening of the throttle (proportional to the opening).")));
+    }
+    if let K::Carburettor(list) = &fs.kind
+        && list.len() > 1
+    {
+        // The settings above are for all of them at once; these are for one.
+        for k in 1..=list.len() {
+            r.push(p(&format!("carburettor.{k}.main_jet"), "Carburant", &tf!("Carburettor {k}: main jet"), "mm", 1e3, 0.3e-3, 8e-3, Hot, t!("Diameter of the main jet (opens at the venturi throat). Larger: richer at medium and high load.")));
+            r.push(p(&format!("carburettor.{k}.idle_jet"), "Carburant", &tf!("Carburettor {k}: idle jet"), "mm", 1e3, 0.0, 3e-3, Hot, t!("Feeds the idle circuit and the progression holes (0 = no idle circuit).")));
+            r.push(p(&format!("carburettor.{k}.idle_screw"), "Carburant", &tf!("Carburettor {k}: mixture screw"), "mm", 1e3, 0.0, 1.5e-3, Hot, t!("Effective area of the idle orifice set by the mixture screw.")));
+        }
     }
     if matches!(fs.kind, K::PortInjection | K::DirectInjection) {
         let direct = matches!(fs.kind, K::DirectInjection);
@@ -477,7 +487,7 @@ pub fn get(cfg: &EngineConfig, id: &str) -> Option<f64> {
         "diesel.premixed_duration" => cfg.diesel.premixed_duration,
         "diesel.mixing_constant" => cfg.diesel.mixing,
         "mixture.duct_combustion" => f64::from(u8::from(cfg.duct_combustion)),
-        id if id.starts_with("fuel_system.") => fuel_get(cfg, id)?,
+        id if id.starts_with("fuel_system.") || id.starts_with("carburettor.") => fuel_get(cfg, id)?,
         "two_stroke.crankcase_compression_ratio" => {
             let ts = cfg.two_stroke.as_ref()?;
             (ts.crankcase.v_min + cfg.kin.displacement()) / ts.crankcase.v_min
@@ -567,11 +577,28 @@ fn port_kind(id: &str) -> Option<crate::twostroke::PortKind> {
     })
 }
 
+/// Splits `carburettor.<k>.<field>` (k from 1).
+fn one_carburettor(id: &str) -> Option<(usize, &str)> {
+    let (k, field) = id.strip_prefix("carburettor.")?.split_once('.')?;
+    Some((k.parse::<usize>().ok()?.checked_sub(1)?, field))
+}
+
 /// Fuel-system parameter (SI), if it applies to the configuration's fuel system.
 fn fuel_get(cfg: &EngineConfig, id: &str) -> Option<f64> {
     use crate::fuel::FuelSystemKind as K;
     let fs = &cfg.fuel_system;
-    let carb = if let K::Carburettor(k) = &fs.kind { Some(k) } else { None };
+    let carbs = if let K::Carburettor(list) = &fs.kind { Some(list) } else { None };
+    if let Some((k, field)) = one_carburettor(id) {
+        let k = carbs?.get(k)?;
+        return Some(match field {
+            "main_jet" => k.main_jet,
+            "idle_jet" => k.idle_jet,
+            "idle_screw" => k.idle_screw,
+            _ => return None,
+        });
+    }
+    // The first stands for all.
+    let carb = carbs.and_then(|l| l.first());
     Some(match id {
         "fuel_system.main_jet" => carb?.main_jet,
         "fuel_system.idle_jet" => carb?.idle_jet,
@@ -598,9 +625,20 @@ fn fuel_set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
     use crate::fuel::FuelSystemKind as K;
     let rho = cfg.fuel.rho_liquid;
     let fs = &mut cfg.fuel_system;
+    if let Some((k, field)) = one_carburettor(id) {
+        let K::Carburettor(list) = &mut fs.kind else { return Err(tf!("'{id}' needs a carburettor")) };
+        let k = list.get_mut(k).ok_or_else(|| tf!("unknown parameter '{id}'"))?;
+        match field {
+            "main_jet" => k.main_jet = v.max(0.0),
+            "idle_jet" => k.idle_jet = v.max(0.0),
+            "idle_screw" => k.idle_screw = v.max(0.0),
+            _ => return Err(tf!("unknown parameter '{id}'")),
+        }
+        return Ok(());
+    }
     let mut carb = |f: &mut dyn FnMut(&mut crate::fuel::Carburettor)| match &mut fs.kind {
-        K::Carburettor(k) => {
-            f(k);
+        K::Carburettor(list) => {
+            list.iter_mut().for_each(f);
             Ok(())
         }
         _ => Err(tf!("'{id}' needs a carburettor")),
@@ -778,7 +816,7 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
         "diesel.premixed_duration" => cfg.diesel.premixed_duration = v.max(1e-3),
         "diesel.mixing_constant" => cfg.diesel.mixing = v.max(0.0),
         "mixture.duct_combustion" => cfg.duct_combustion = v >= 0.5,
-        id if id.starts_with("fuel_system.") => fuel_set(cfg, id, v)?,
+        id if id.starts_with("fuel_system.") || id.starts_with("carburettor.") => fuel_set(cfg, id, v)?,
         "two_stroke.crankcase_compression_ratio" => {
             let kin = cfg.kin;
             let ts = cfg.two_stroke.as_mut().ok_or(t!("not a two-stroke engine"))?;

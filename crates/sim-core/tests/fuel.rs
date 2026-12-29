@@ -98,7 +98,8 @@ fn port_injection_holds_the_target_and_cools_the_charge() {
 #[cfg_attr(debug_assertions, ignore)]
 fn too_lean_a_carburettor_misfires() {
     let mut cfg = preset("single_cylinder_4t_si_carb.toml");
-    if let sim_core::fuel::FuelSystemKind::Carburettor(k) = &mut cfg.fuel_system.kind {
+    if let sim_core::fuel::FuelSystemKind::Carburettor(list) = &mut cfg.fuel_system.kind {
+        let k = &mut list[0];
         k.main_jet = 0.8e-3;
     }
     let mut e = Engine::new(cfg, rpm(4000.0)).unwrap();

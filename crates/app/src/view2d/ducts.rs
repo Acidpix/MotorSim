@@ -368,9 +368,9 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
         let dir = if p.exhaust { 1.0 } else { -1.0 };
         band(&painter, pos2(cx + dir * cyl_w / 2.0, at.y), half * 0.8, col, at, half, col);
     }
-    // The carburettor stands over the joint of its two pipes; its slide is the throttle.
+    // A carburettor stands over the joint of its two pipes; its slide is the throttle.
     let placed_pipe = |i: usize| net.placed.iter().position(|p| p.node == Node::Pipe(i));
-    let carb = geom.carburettor.and_then(|k| Some((k, fuel_parts::venturi(geom)?, placed_pipe(k.inlet.0)?, placed_pipe(k.outlet.0)?)));
+    let carbs: Vec<_> = geom.carburettors.iter().enumerate().filter_map(|(i, k)| Some((i, *k, fuel_parts::venturi(geom, k)?, placed_pipe(k.inlet.0)?, placed_pipe(k.outlet.0)?))).collect();
     // Elements.
     for (p, r) in net.placed.iter().zip(&boxes) {
         let r = *r;
@@ -423,7 +423,7 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
                     (c.iter().map(|x| x.p).sum::<f64>() / n, c.iter().map(|x| x.t).sum::<f64>() / n)
                 });
                 tip = Some(tf!("{}: {:.0} mm × Ø {:.0} mm{}", g.name, g.length * 1e3, g.d_left.max(g.d_right) * 1e3, describe(state)));
-                if !carb.is_some_and(|x| [x.0.inlet.0, x.0.outlet.0].contains(&i)) {
+                if !carbs.iter().any(|x| [x.1.inlet.0, x.1.outlet.0].contains(&i)) {
                     name = Some(&g.name);
                 }
             }
@@ -437,7 +437,7 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
             Node::Link(k) => {
                 let c = r.center();
                 match &geom.links[k] {
-                    LinkGeom::Throttle { a, b } if carb.is_some_and(|x| [a.0, b.0].contains(&x.0.outlet.0)) => {
+                    LinkGeom::Throttle { a, b } if carbs.iter().any(|x| [a.0, b.0].contains(&x.1.outlet.0)) => {
                         // Plain duct: the throttle is the slide of the carburettor.
                         let end = |port: Port| {
                             let g = &geom.pipes[port.0];
@@ -510,22 +510,23 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
             }
         }
     }
-    if let Some((k, v, a, b)) = carb {
+    for &(i, k, v, a, b) in &carbs {
         let at_throat = pos2(0.5 * (boxes[a].max.x + boxes[b].min.x), boxes[b].center().y);
         // As wide as the pipes are thick, unless that does not fit in its row.
         let scale = (thick(v.d[1] as f64) / v.d[1]).min(0.45 * row_h / fuel_parts::HEIGHT.1).max(0.1);
         let at = |x: f32, y: f32| at_throat + vec2(x, -y) * scale;
         let n = |i: usize| geom.pipes[i].n_cells.max(1);
+        let flow = snap.jet_flows.get(i).copied().unwrap_or(0.0);
         let state = CarburettorState {
             opening: finite(snap.throttle, 1.0) as f32,
-            flow: finite(snap.jet_flow / k.full_mass.max(1e-9), 0.0).max(0.0) as f32,
+            flow: finite(flow / k.full_mass.max(1e-9), 0.0).max(0.0) as f32,
             time: finite(snap.time, 0.0),
             gas: [cell(k.inlet.0, if k.inlet.1 { n(k.inlet.0) - 1 } else { 0 }), cell(k.outlet.0, if k.outlet.1 { n(k.outlet.0) - 1 } else { 0 })],
         };
         fuel_parts::carburettor(&painter, &v, &state, &at);
         let area = Rect::from_two_pos(at(-fuel_parts::HALF_LENGTH, fuel_parts::HEIGHT.0), at(fuel_parts::HALF_LENGTH, -fuel_parts::HEIGHT.1));
         painter.text(pos2(area.center().x, area.max.y + 1.0), Align2::CENTER_TOP, t!("carburettor"), crate::theme::font(10.0), NAME);
-        ui.interact(area, resp.id.with("carburettor"), Sense::hover()).on_hover_text(tf!("Slide carburettor\nslide open at {:.0} % · main jet {:.2} mm · fuel {:.2} g/s", state.opening.clamp(0.0, 1.0) * 100.0, k.main_jet * 1e3, finite(snap.jet_flow, 0.0) * 1e3));
+        ui.interact(area, resp.id.with(("carburettor", i)), Sense::hover()).on_hover_text(tf!("Slide carburettor\nslide open at {:.0} % · main jet {:.2} mm · fuel {:.2} g/s", state.opening.clamp(0.0, 1.0) * 100.0, k.main_jet * 1e3, finite(flow, 0.0) * 1e3));
     }
     // Injectors: on the intake pipe of each cylinder, or in its chamber (drawn with the cylinder below).
     if let Some(InjectorPlace::Port(distance)) = geom.injector.map(|i| i.place) {

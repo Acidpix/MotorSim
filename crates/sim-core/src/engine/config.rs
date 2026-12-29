@@ -741,10 +741,19 @@ impl EngineConfig {
     /// Replaces the duct network by an edited one. Pipes are matched by name: the carburettor keeps
     /// its pipes when others were removed before them.
     pub fn set_ducts(&mut self, ducts: super::ducts::DuctSystem) -> Result<(), PresetError> {
-        if let (crate::fuel::FuelSystemKind::Carburettor(k), Some(old)) = (&mut self.fuel_system.kind, &self.ducts) {
-            for p in [&mut k.venturi, &mut k.inlet, &mut k.idle_port] {
-                let name = &old.pipes[p.pipe].name;
-                p.pipe = ducts.pipes.iter().position(|q| q.name == *name).ok_or_else(|| PresetError::Invalid { key: "pipe".into(), msg: tf!("the carburettor needs '{name}'") })?;
+        if let (crate::fuel::FuelSystemKind::Carburettor(list), Some(old)) = (&mut self.fuel_system.kind, &self.ducts) {
+            for k in list {
+                for p in [&mut k.venturi, &mut k.inlet, &mut k.idle_port] {
+                    let name = &old.pipes[p.pipe].name;
+                    let needed = || PresetError::Invalid { key: "pipe".into(), msg: tf!("the carburettor needs '{name}'") };
+                    p.pipe = ducts.pipes.iter().position(|q| q.name == *name).ok_or_else(needed)?;
+                }
+                // Its slide stays just downstream of its venturi.
+                let slide = |l: &super::ducts::DuctLink| matches!(l, super::ducts::DuctLink::Throttle { b, .. } if *b == k.idle_port);
+                if !ducts.links.iter().any(slide) {
+                    let name = &ducts.pipes[k.idle_port.pipe].name;
+                    return Err(PresetError::Invalid { key: "pipe".into(), msg: tf!("the carburettor needs its slide before '{name}'") });
+                }
             }
         }
         self.ecu.sensor_pipes.retain(|p| ducts.pipes.iter().any(|q| q.name == *p));

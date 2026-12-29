@@ -33,7 +33,11 @@ pub const WALL: f32 = 0.0045;
 /// section then opens it with the cylinder. The airbox and what it breathes through follow. Other engines, and intakes of
 /// another shape, keep their layout.
 pub fn stand_in_line(layout: &mut Layout, g: &EngineGeometry) {
-    let Some(k) = g.carburettor.filter(|k| g.cylinders.len() == 1 && k.inlet.1 && !k.outlet.1) else { return };
+    let [k] = g.carburettors.as_slice() else { return };
+    let k = *k;
+    if g.cylinders.len() != 1 || !k.inlet.1 || k.outlet.1 {
+        return;
+    }
     // The pipes from the carburettor to the head, all joined end to end.
     let mut line = vec![k.outlet.0, k.inlet.0];
     while !layout.pipes[line[0]].as_ref().is_some_and(|p| p.head_port) {

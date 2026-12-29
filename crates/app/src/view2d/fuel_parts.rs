@@ -3,6 +3,7 @@
 //! The carburettor has the sizes of the 3D one ([`render3d::carburettor`]), seen from the side.
 
 use eframe::egui::{Color32, Painter, Pos2, Shape, Stroke, Vec2};
+use sim_core::engine::snapshot::CarburettorGeom;
 use render3d::carburettor::{BARREL, NOZZLE, Venturi, WALL};
 use sim_core::engine::snapshot::EngineGeometry;
 
@@ -20,9 +21,8 @@ pub const HALF_LENGTH: f32 = 0.040;
 /// Highest and lowest points over and under the axis of the bore, cable included, m.
 pub const HEIGHT: (f32, f32) = (0.096, 0.072);
 
-/// The venturi of the carburettor of an engine.
-pub fn venturi(geom: &EngineGeometry) -> Option<Venturi> {
-    let k = geom.carburettor?;
+/// The venturi of carburettor `k` of an engine.
+pub fn venturi(geom: &EngineGeometry, k: &CarburettorGeom) -> Option<Venturi> {
     let (a, b) = (geom.pipes.get(k.inlet.0)?, geom.pipes.get(k.outlet.0)?);
     let ends = |right: bool, l: f64, r: f64| if right { (r as f32, l as f32) } else { (l as f32, r as f32) };
     let (throat, inlet) = ends(k.inlet.1, a.d_left, a.d_right);

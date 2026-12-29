@@ -39,7 +39,9 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
     let port_high = port_low + 0.17 * b;
     let port_mid = 0.5 * (port_low + port_high);
     // The carburettor is drawn a little smaller than the engine, on a short duct.
-    let carb = fuel_parts::venturi(geom);
+    // The one that feeds the cylinder shown.
+    let fed = geom.carburettors.iter().enumerate().find(|(_, k)| k.cylinders >> snap.focus.min(63) & 1 == 1);
+    let carb = fed.and_then(|(_, k)| fuel_parts::venturi(geom, k));
     let carb_scale = 0.75;
     let carb_x = -(0.95 * b + 0.15 * b + (carb_scale * fuel_parts::HALF_LENGTH) as f64);
     // Port injector: distance from the intake valve.
@@ -157,7 +159,7 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
     }
 
     // Slide carburettor on the intake, with the duct that joins it to the port.
-    if let (Some(v), Some(k)) = (carb, geom.carburettor) {
+    if let (Some(v), Some((i, k))) = (carb, fed) {
         let gas = |pipe: usize| {
             let cells = snap.pipes.get(pipe).filter(|c| !c.is_empty());
             cells.map_or(crate::theme::data::INTAKE_PORT, |c| {
@@ -168,7 +170,7 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
         };
         let state = CarburettorState {
             opening: finite(snap.throttle, 1.0) as f32,
-            flow: finite(snap.jet_flow / k.full_mass.max(1e-9), 0.0).max(0.0) as f32,
+            flow: finite(snap.jet_flows.get(i).copied().unwrap_or(0.0) / k.full_mass.max(1e-9), 0.0).max(0.0) as f32,
             time: finite(snap.time, 0.0),
             gas: [gas(k.inlet.0), gas(k.outlet.0)],
         };

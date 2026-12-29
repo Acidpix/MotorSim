@@ -231,7 +231,7 @@ fn uneven_twins_run() {
 
 #[test]
 fn impossible_changes_are_refused_and_change_nothing() {
-    for (name, id, v) in [("inline4_4t_si_turbo", "fuel_system.type", 3.0), ("v8_4t_si", "fuel_system.type", 3.0), ("single_cylinder_4t_si", "fuel_system.type", 1.0), ("single_cylinder_2t_125_gp", "mixture.fuel", 4.0), ("single_cylinder_2t_125_gp", "fuel_system.type", 2.0), ("single_cylinder_4t_si", "engine.arrangement", 1.0)] {
+    for (name, id, v) in [("inline4_4t_si_turbo", "fuel_system.type", 3.0), ("single_cylinder_4t_si", "fuel_system.type", 1.0), ("single_cylinder_2t_125_gp", "mixture.fuel", 4.0), ("single_cylinder_2t_125_gp", "fuel_system.type", 2.0), ("single_cylinder_4t_si", "engine.arrangement", 1.0)] {
         let c0 = preset(name);
         let mut c = c0.clone();
         let e = set(&mut c, id, v).unwrap_err();
