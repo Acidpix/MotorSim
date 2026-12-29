@@ -158,6 +158,13 @@ fn throttles_go_to_each_cylinder_and_back() {
         let mut c = c0.clone();
         conversion::set_throttle_layout(&mut c, true).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(throttles(&c), n, "{name}");
+        // Written from the upstream side.
+        let d = c.ducts.as_ref().unwrap();
+        for l in &d.links {
+            if let DuctLink::Throttle { a, b, .. } = l {
+                assert!(d.from_intake_valves(a.pipe) > d.from_intake_valves(b.pipe), "{name}: {a:?} {b:?}");
+            }
+        }
         // Same air through the released throttles.
         let area = |c: &EngineConfig| conversion::throttle_area(c.ducts.as_ref().unwrap(), c.idle_throttle);
         assert!((area(&c) / area(&c0) - 1.0).abs() < 0.02, "{name}: idle area {}", area(&c) / area(&c0));

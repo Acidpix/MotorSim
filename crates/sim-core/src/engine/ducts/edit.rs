@@ -53,6 +53,25 @@ impl DuctSystem {
         self.links.iter().any(|l| matches!(l, DuctLink::Valves { kind: ValveKind::Exhaust, port, .. } if reach(&flow, port.pipe).contains(&pipe)))
     }
 
+    /// Elements between the nearest intake valves and pipe `pipe`, along the gas.
+    pub fn from_intake_valves(&self, pipe: usize) -> usize {
+        let flow = self.adjacency(false);
+        let mut depth = vec![usize::MAX; flow.len()];
+        let mut front: Vec<usize> = self.links.iter().filter_map(|l| if let DuctLink::Valves { kind: ValveKind::Intake, port, .. } = l { Some(port.pipe) } else { None }).collect();
+        front.iter().for_each(|&n| depth[n] = 0);
+        let mut i = 0;
+        while i < front.len() {
+            for &m in &flow[front[i]] {
+                if depth[m] == usize::MAX {
+                    depth[m] = depth[front[i]] + 1;
+                    front.push(m);
+                }
+            }
+            i += 1;
+        }
+        depth[pipe]
+    }
+
     /// Diameter of a pipe end, m.
     pub fn diameter(&self, p: PortRef) -> f64 {
         let q = &self.pipes[p.pipe];
@@ -114,6 +133,10 @@ impl DuctSystem {
                 s.remove_volume(volume);
             } else {
                 s.links.remove(li);
+            }
+            // A throttle and a filter are written from the upstream side, the one farther from the intake valves.
+            if matches!(to, Joint::Throttle | Joint::Filter) && s.from_intake_valves(a.pipe) < s.from_intake_valves(b.pipe) {
+                (a, b) = (b, a);
             }
             let d = s.diameter(a).min(s.diameter(b));
             match to {
