@@ -1155,6 +1155,7 @@ pub(crate) mod tests {
             (Some(egui::Key::Escape), "900", 6100.0),
             (Some(egui::Key::Enter), "99000", 20000.0),
             (Some(egui::Key::Enter), "12", 500.0),
+            (Some(egui::Key::Enter), "1234,5", 1234.5),
         ] {
             let before = t.app.conv_rpm;
             t.click(&format!("{before:.0}"));
