@@ -33,6 +33,7 @@ mod spectrum;
 mod splash;
 mod tabs;
 mod theme;
+mod timeline;
 mod ui_kit;
 mod view2d;
 mod view3d;
@@ -291,8 +292,9 @@ struct App {
     cinema_undo: Option<render3d::cinema::Shot>,
     /// Settings of the 3D view before the Magic button.
     magic_undo: Option<Box<view3d::View3dPrefs>>,
-    /// A light was moved in the 3D view: saved once the mouse is released.
-    lights_dragged: bool,
+    /// A light or a keyframe was moved: saved once the mouse is released.
+    prefs_dragged: bool,
+    timeline: timeline::Timeline,
 }
 
 impl App {
@@ -370,7 +372,8 @@ impl App {
             cinema_key: None,
             cinema_undo: None,
             magic_undo: None,
-            lights_dragged: false,
+            prefs_dragged: false,
+            timeline: Default::default(),
         };
         app.start_host();
         app

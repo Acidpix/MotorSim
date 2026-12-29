@@ -840,7 +840,13 @@ impl View3d {
             self.follow = None;
         }
         // The handles first: they take the drag from the camera.
-        let marks = if prefs.light_handles && !preview && !prefs.lights.is_empty() { self.lights.show(ui, rect, cam, stage, &prefs.lights, resp.contains_pointer() && !self.dragging_cut) } else { Vec::new() };
+        // Lights are arranged in the rendering workspace: elsewhere they only light.
+        let marks = if photo && prefs.light_handles && !preview && !prefs.lights.is_empty() {
+            self.lights.show(ui, rect, cam, stage, &prefs.lights, resp.contains_pointer() && !self.dragging_cut)
+        } else {
+            self.lights.release();
+            Vec::new()
+        };
         let handle = (prefs.cut_handle && !self.lights.busy() && prefs.section.is_cut()).then(|| cut_handle(ui, rect, scene, &opts, &cam, snap.focus, &mut self.dragging_cut, &mut self.dragged_cut)).flatten();
         let palette = AppPalette(color_by);
         let settings = prefs.render_settings(self.lux, stage);

@@ -185,9 +185,30 @@ impl Shot {
         (self.ease, self.round_ends) = (EASE, m == Move::Orbit);
     }
 
+    /// Film time at which the shot reaches the time `t` of its keys: the inverse of [`Shot::key_time`].
+    pub fn film_time(&self, t: f32) -> f32 {
+        let (Some(a), Some(b)) = (self.keys.first(), self.keys.last()) else { return t };
+        let (e, d) = (self.ease.clamp(0.0, 0.5), b.t - a.t);
+        if e <= 0.0 || d <= 0.0 || t <= a.t || t >= b.t {
+            return t;
+        }
+        let y = (t - a.t) / d;
+        let v = 1.0 / (1.0 - e);
+        // Way covered at the end of the gentle start.
+        let ramp = 0.5 * v * e;
+        let x = if y < ramp {
+            (2.0 * e * y / v).sqrt()
+        } else if y > 1.0 - ramp {
+            1.0 - (2.0 * e * (1.0 - y) / v).sqrt()
+        } else {
+            y / v + 0.5 * e
+        };
+        a.t + d * x
+    }
+
     /// Time on the keys at film time `t`: the speed rises evenly over the first `ease` of the shot
     /// and falls likewise at its end.
-    fn eased(&self, t: f32) -> f32 {
+    pub fn key_time(&self, t: f32) -> f32 {
         let (Some(a), Some(b)) = (self.keys.first(), self.keys.last()) else { return t };
         let (e, d) = (self.ease.clamp(0.0, 0.5), b.t - a.t);
         if e <= 0.0 || d <= 0.0 || t <= a.t || t >= b.t {
@@ -207,7 +228,7 @@ impl Shot {
 
     /// Segment index and local parameter at film time `t`.
     fn locate(&self, t: f32) -> Option<(usize, f32)> {
-        let t = self.eased(t);
+        let t = self.key_time(t);
         let n = self.keys.len();
         if n == 0 {
             return None;
@@ -339,6 +360,10 @@ mod tests {
         for i in 0..400 {
             let t = 1.0 + i as f32 * 0.01;
             assert!(x(&s, t + 0.01) >= x(&s, t) - 1e-6 && (speed(t + 0.02) - speed(t)).abs() < 0.06, "{t}");
+        }
+        for i in 0..=60 {
+            let t = 0.1 * i as f32;
+            assert!((s.key_time(s.film_time(t)) - t).abs() < 1e-4, "{t}");
         }
         s.set_duration(10.0);
         assert_eq!((s.keys[0].t, s.duration()), (2.0, 10.0));

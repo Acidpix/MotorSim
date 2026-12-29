@@ -73,7 +73,7 @@ impl App {
                     Group::Display => word(ui, t!("Real"), 13.5) + word(ui, t!("Data"), 13.5) + 40.0 + 2.0 * GAP + buttons(5),
                     Group::Renderer => buttons(if self.workspace == Workspace::Cinema { 3 } else { 2 }),
                     // A word, then the way back and the handles of the lights.
-                    Group::Studio => word(ui, t!("Magic button"), 13.5) + 30.0 + (GAP + BUTTON_W) * (usize::from(self.magic_undo.is_some()) + usize::from(!self.prefs.view3d.lights.is_empty())) as f32,
+                    Group::Studio => word(ui, t!("Magic button"), 13.5) + 30.0 + (GAP + BUTTON_W) * (usize::from(self.magic_undo.is_some()) + usize::from(self.workspace == Workspace::Cinema && !self.prefs.view3d.lights.is_empty())) as f32,
                     Group::Cylinder => buttons(cylinders),
                     Group::View => unreachable!(),
                 };
@@ -241,6 +241,7 @@ impl App {
     }
 
     fn studio_tools(&mut self, ui: &mut egui::Ui) {
+        let studio = self.workspace == Workspace::Cinema;
         let p = &mut self.prefs.view3d;
         if text_button(ui, t!("Magic button"), t!("The look of the films on the web site: black background, a section across the engine, lit particles, and real lights, warm and cold, that you can move and change. Undone in one click."), false).clicked() {
             self.magic_undo = Some(Box::new(p.clone()));
@@ -251,7 +252,7 @@ impl App {
         {
             p.undo_magic(&old);
         }
-        if !p.lights.is_empty() && icon_button(ui, ic::LIGHTBULB, t!("Handles of the lights (settings: 3D lights)"), p.light_handles).clicked() {
+        if studio && !p.lights.is_empty() && icon_button(ui, ic::LIGHTBULB, t!("Handles of the lights (settings: 3D lights)"), p.light_handles).clicked() {
             p.light_handles = !p.light_handles;
         }
     }

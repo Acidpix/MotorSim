@@ -2255,7 +2255,7 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
 - **Vue rapide** : irradiance vectorielle du polygone (Lambert ; horizon de Hill et Heitz 2016) et lobe gaussien projeté sur
   le plan de la lumière. **Sans ombres.**
 - **Exposition** : `Meter` mesure l'environnement et les lumières ensemble.
-- **Poignées** (`app/src/lights.rs`) : centre, flèches des axes, bout du rayon, coin.
+- **Poignées** (`app/src/lights.rs`), dans l'espace Rendu seulement : centre, flèches des axes, bout du rayon, coin.
 - **Validation** : éclairement au sol à 1,3 % de la quadrature pour quatre faces ; même résultat en matériel et en logiciel ;
   la pénombre s'élargit avec la taille.
 
@@ -2325,12 +2325,12 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
   ensemble. 0 pour les plans des anciens fichiers.
 - **Mouvements tout prêts** (`Shot::set_move`) : orbite (13 clés, refermée sur elle-même, rayon à 0,2 %
   près), travelling avant, travelling latéral. Ce sont des clés ordinaires, à modifier ensuite.
-- **Durée** du plan entier réglable ; position et cible de chaque clé modifiables en chiffres.
-- **Volet « Cinématique »** et espace **Rendu** :
-  - ajout de la vue courante comme image clé ;
-  - tableau éditable (temps, focale, ouverture, papillon), voir ou remplacer une clé ;
-  - aperçu (la caméra de la vue 3D suit le plan) et curseur du temps du film ;
-  - plans enregistrés en JSON et conservés dans les préférences.
+- **Timeline** (`app/src/timeline.rs`, sous la vue 3D de l'espace **Rendu**) : lecture, boucle, durée, mouvements tout prêts ;
+  curseur, clés et départ/arrivée doux à la souris. Une clé s'ajoute au curseur avec la vue courante ; sur une clé
+  existante, elle la met à jour. Une clé est dessinée à l'instant où le film l'atteint (`Shot::film_time`, inverse de
+  `Shot::key_time`), donc sous le curseur même avec un départ doux.
+- **Volet « Cinématique »** : réglages de la clé sélectionnée (focale, ouverture, position, cible, papillon), plans
+  enregistrés en JSON et conservés dans les préférences, rendu du film.
 - **Rendu hors ligne** (`app/src/cinema.rs`, fil dédié) :
   - Le runtime fournit une **copie du modèle en cours** (`Runtime::clone_model`, message traité entre deux
     pas) : le film part de l'état réel du moteur (régime, températures).

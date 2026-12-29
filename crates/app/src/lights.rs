@@ -146,6 +146,11 @@ impl Handles {
         self.held.is_some()
     }
 
+    /// Lets go of what the mouse holds, when the handles are not shown.
+    pub fn release(&mut self) {
+        self.held = None;
+    }
+
     /// Reads the mouse, and returns the drawing of the lights and of the handles of the selected one.
     pub fn show(&mut self, ui: &egui::Ui, rect: Rect, camera: Camera, stage: Stage, lights: &[Light], over: bool) -> Vec<Drawn> {
         if self.selected.is_some_and(|k| k >= lights.len()) {
