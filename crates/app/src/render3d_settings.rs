@@ -141,7 +141,7 @@ fn background(ui: &mut egui::Ui, p: &mut View3dPrefs, def: &View3dPrefs, thumbs:
                 }
             });
             setting(ui, ic::ARROWS_CLOCKWISE, t!("Rotation"), &mut p.decor_yaw_deg, &def.decor_yaw_deg, |ui, v| {
-                ui.add(egui::Slider::new(v, 0.0..=360.0).suffix("°")).on_hover_text(t!("Turns the scenery without moving the lights"));
+                ui.add(crate::ui_kit::slider(v, 0.0..=360.0).suffix("°")).on_hover_text(t!("Turns the scenery without moving the lights"));
             });
         }
         Background::Picture => {
@@ -177,7 +177,7 @@ fn background(ui: &mut egui::Ui, p: &mut View3dPrefs, def: &View3dPrefs, thumbs:
     }
     if matches!(p.background, Background::Decor | Background::Picture) {
         setting(ui, ic::SUN, t!("Brightness"), &mut p.backdrop_gain, &def.backdrop_gain, |ui, v| {
-            ui.add(egui::Slider::new(v, 0.05..=5.0).logarithmic(true)).on_hover_text(t!("Background only. It does not change with the exposure of the engine."));
+            ui.add(crate::ui_kit::slider(v, 0.05..=5.0).logarithmic(true)).on_hover_text(t!("Background only. It does not change with the exposure of the engine."));
         });
     }
     let blur = match p.background {
@@ -188,7 +188,7 @@ fn background(ui: &mut egui::Ui, p: &mut View3dPrefs, def: &View3dPrefs, thumbs:
     };
     if let Some((v, d)) = blur {
         setting(ui, ic::DROP_HALF, t!("Blur"), v, d, |ui, v| {
-            ui.add(egui::Slider::new(v, 0.0..=1.0)).on_hover_text(t!("Background only: reflections stay sharp"));
+            ui.add(crate::ui_kit::slider(v, 0.0..=1.0)).on_hover_text(t!("Background only: reflections stay sharp"));
         });
     }
 }
@@ -268,17 +268,17 @@ impl App {
             if p.hdri.is_some() {
                 setting(ui, ic::SLIDERS_HORIZONTAL, t!("Luminance for 1.0"), &mut p.hdri_scale, &def.hdri_scale, |ui, v| {
                     let speed = *v * 0.01;
-                    ui.add(egui::DragValue::new(v).range(0.01..=1.0e6).speed(speed).suffix(" cd/m²")).on_hover_text(t!("An HDRI is calibrated only if its author says so: this value sets the luminance of a pixel of value 1."));
+                    ui.add(crate::ui_kit::num_field(v).range(0.01..=1.0e6).speed(speed).suffix(" cd/m²")).on_hover_text(t!("An HDRI is calibrated only if its author says so: this value sets the luminance of a pixel of value 1."));
                 });
             }
             if let Some(e) = &env_error {
                 ui.colored_label(warn(), e);
             }
             setting(ui, ic::ARROWS_CLOCKWISE, t!("Rotation"), &mut p.env_yaw_deg, &def.env_yaw_deg, |ui, v| {
-                ui.add(egui::Slider::new(v, 0.0..=360.0).suffix("°")).on_hover_text(t!("Turns the lights around the engine"));
+                ui.add(crate::ui_kit::slider(v, 0.0..=360.0).suffix("°")).on_hover_text(t!("Turns the lights around the engine"));
             });
             setting(ui, ic::LIGHTBULB, t!("Intensity"), &mut p.env_intensity, &def.env_intensity, |ui, v| {
-                ui.add(egui::Slider::new(v, 0.01..=10.0).logarithmic(true)).on_hover_text(t!("Multiplies the lights. With metered exposure the image does not get brighter: incandescence looks stronger when the intensity goes down."));
+                ui.add(crate::ui_kit::slider(v, 0.01..=10.0).logarithmic(true)).on_hover_text(t!("Multiplies the lights. With metered exposure the image does not get brighter: incandescence looks stronger when the intensity goes down."));
             });
         });
 
@@ -291,11 +291,11 @@ impl App {
             });
             if p.auto_exposure {
                 setting(ui, ic::PLUS, t!("Compensation"), &mut p.ev_bias, &def.ev_bias, |ui, v| {
-                    ui.add(egui::Slider::new(v, -6.0..=8.0).step_by(0.5).suffix(t!(" EV")));
+                    ui.add(crate::ui_kit::slider(v, -6.0..=8.0).step_by(0.5).suffix(t!(" EV")));
                 });
             } else {
                 setting(ui, ic::APERTURE, "EV100", &mut p.ev_manual, &def.ev_manual, |ui, v| {
-                    ui.add(egui::Slider::new(v, -2.0..=18.0).step_by(0.25));
+                    ui.add(crate::ui_kit::slider(v, -2.0..=18.0).step_by(0.25));
                 });
             }
             if let Some(m) = env_lux {
@@ -327,7 +327,7 @@ impl App {
                     ui.checkbox(v, t!("cylinders and inside of the open ducts"));
                 });
                 setting(ui, ic::DROP_HALF, t!("Colour opacity"), &mut p.colour_opacity, &def.colour_opacity, |ui, v| {
-                    ui.add(egui::Slider::new(v, 0.0..=1.0)).on_hover_text(t!("In the cylinders and the transparent ducts (set in Section)"));
+                    ui.add(crate::ui_kit::slider(v, 0.0..=1.0)).on_hover_text(t!("In the cylinders and the transparent ducts (set in Section)"));
                 });
                 setting(ui, ic::FLAME, t!("Flame fronts"), &mut p.flame, &def.flame, |ui, v| {
                     ui.checkbox(v, t!("spheres around the plugs"));
@@ -345,16 +345,16 @@ impl App {
                 let (c, d) = (&mut p.cut, &def.cut);
                 setting(ui, ic::ARROWS_HORIZONTAL, t!("Position"), &mut c.offset, &d.offset, |ui, v| {
                     let mut mm = *v * 1000.0;
-                    if ui.add(egui::Slider::new(&mut mm, -600.0..=600.0).suffix(" mm")).on_hover_text(t!("Along the normal of the plane. Also set with the mouse, with the orange handle of the view.")).changed() {
+                    if ui.add(crate::ui_kit::slider(&mut mm, -600.0..=600.0).suffix(" mm")).on_hover_text(t!("Along the normal of the plane. Also set with the mouse, with the orange handle of the view.")).changed() {
                         *v = mm / 1000.0;
                     }
                 });
                 if p.section == Section::Free {
                     setting(ui, ic::ARROWS_CLOCKWISE, t!("Azimuth"), &mut c.yaw_deg, &d.yaw_deg, |ui, v| {
-                        ui.add(egui::Slider::new(v, -180.0..=180.0).suffix("°")).on_hover_text(t!("Direction of the normal: 0° towards the front of the engine, 90° sideways"));
+                        ui.add(crate::ui_kit::slider(v, -180.0..=180.0).suffix("°")).on_hover_text(t!("Direction of the normal: 0° towards the front of the engine, 90° sideways"));
                     });
                     setting(ui, ic::ANGLE, t!("Tilt"), &mut c.pitch_deg, &d.pitch_deg, |ui, v| {
-                        ui.add(egui::Slider::new(v, -90.0..=90.0).suffix("°"));
+                        ui.add(crate::ui_kit::slider(v, -90.0..=90.0).suffix("°"));
                     });
                 }
                 if p.section == Section::Transverse {
@@ -399,10 +399,10 @@ impl App {
                 });
                 if c.hatch {
                     setting(ui, ic::CIRCLE_HALF, t!("Hatching contrast"), &mut p.surfaces.hatch, &def.surfaces.hatch, |ui, v| {
-                        ui.add(egui::Slider::new(v, 0.0..=1.0));
+                        ui.add(crate::ui_kit::slider(v, 0.0..=1.0));
                     });
                     setting(ui, ic::ARROWS_OUT_LINE_HORIZONTAL, t!("Hatching spacing"), &mut p.surfaces.hatch_size, &def.surfaces.hatch_size, |ui, v| {
-                        ui.add(egui::Slider::new(v, 0.3..=4.0).logarithmic(true).prefix("× "));
+                        ui.add(crate::ui_kit::slider(v, 0.3..=4.0).logarithmic(true).prefix("× "));
                     });
                 }
                 setting(ui, ic::HAND_GRABBING, t!("Handle"), &mut p.cut_handle, &def.cut_handle, |ui, v| {
@@ -433,7 +433,7 @@ impl App {
                 let d = *get(&mut std);
                 setting(ui, icon, label, get(&mut p.surfaces), &d, |ui, v| {
                     colour(ui, &mut v.colour).on_hover_text(what);
-                    ui.add(egui::Slider::new(&mut v.roughness, 0.02..=1.0).text(t!("roughness"))).on_hover_text(t!("0: mirror, 1: matt"));
+                    ui.add(crate::ui_kit::slider(&mut v.roughness, 0.02..=1.0).text(t!("roughness"))).on_hover_text(t!("0: mirror, 1: matt"));
                     let mut metal = v.metallic > 0.5;
                     if ui.checkbox(&mut metal, t!("metal")).changed() {
                         v.metallic = f32::from(metal);
@@ -441,17 +441,17 @@ impl App {
                 });
             }
             setting(ui, ic::GRAINS, t!("Surface finish"), &mut p.surfaces.grain, &def.surfaces.grain, |ui, v| {
-                ui.add(egui::Slider::new(v, 0.0..=2.0).prefix("× ")).on_hover_text(t!("Grain, honing scratches and machining marks (real look)"));
+                ui.add(crate::ui_kit::slider(v, 0.0..=2.0).prefix("× ")).on_hover_text(t!("Grain, honing scratches and machining marks (real look)"));
             });
             let (g, d) = (&mut p.surfaces.glass, &def.surfaces.glass);
             setting(ui, ic::DROP_HALF, t!("Glass opacity"), &mut g.opacity, &d.opacity, |ui, v| {
-                ui.add(egui::Slider::new(v, 0.0..=0.8)).on_hover_text(t!("Transparent ducts and X-ray housings, fast view"));
+                ui.add(crate::ui_kit::slider(v, 0.0..=0.8)).on_hover_text(t!("Transparent ducts and X-ray housings, fast view"));
             });
             setting(ui, ic::CIRCLE_DASHED, t!("Glass rim"), &mut g.rim, &d.rim, |ui, v| {
-                ui.add(egui::Slider::new(v, 0.0..=1.0)).on_hover_text(t!("Brightness of the edges seen at an angle, fast view"));
+                ui.add(crate::ui_kit::slider(v, 0.0..=1.0)).on_hover_text(t!("Brightness of the edges seen at an angle, fast view"));
             });
             setting(ui, ic::DIAMOND, t!("Refractive index"), &mut g.ior, &d.ior, |ui, v| {
-                ui.add(egui::Slider::new(v, 1.0..=2.4)).on_hover_text(t!("Ray-traced views. 1.0: no deviation; 1.5: glass; 2.4: diamond"));
+                ui.add(crate::ui_kit::slider(v, 1.0..=2.4)).on_hover_text(t!("Ray-traced views. 1.0: no deviation; 1.5: glass; 2.4: diamond"));
             });
             setting(ui, ic::EYEDROPPER, t!("Glass tint"), &mut g.tint, &d.tint, |ui, v| {
                 colour(ui, v).on_hover_text(t!("Light transmitted by each wall, ray-traced views"));
@@ -468,16 +468,16 @@ impl App {
                 ui.checkbox(&mut m.exhaust, t!("exhaust"));
             });
             setting(ui, ic::FLAME, t!("Flame brightness"), &mut m.flame, &d.flame, |ui, v| {
-                ui.add(egui::Slider::new(v, 0.0..=5.0)).on_hover_text(t!("Blue glow of the flame front (illustrative)"));
+                ui.add(crate::ui_kit::slider(v, 0.0..=5.0)).on_hover_text(t!("Blue glow of the flame front (illustrative)"));
             });
             setting(ui, ic::WAVES, t!("Wrinkling"), &mut m.wrinkle, &d.wrinkle, |ui, v| {
-                ui.add(egui::Slider::new(v, 0.0..=3.0)).on_hover_text(t!("Relief of the front around the simulated flame radius (illustrative; 0: exact sphere)"));
+                ui.add(crate::ui_kit::slider(v, 0.0..=3.0)).on_hover_text(t!("Relief of the front around the simulated flame radius (illustrative; 0: exact sphere)"));
             });
             setting(ui, ic::SUN, t!("Soot emissivity"), &mut m.soot, &d.soot, |ui, v| {
-                ui.add(egui::Slider::new(v, 0.0..=0.2).logarithmic(true).smallest_positive(1e-4).suffix(" /m")).on_hover_text(t!("Black-body share of the burned gas, per metre crossed, at its simulated temperature. The value is illustrative."));
+                ui.add(crate::ui_kit::slider(v, 0.0..=0.2).logarithmic(true).smallest_positive(1e-4).suffix(" /m")).on_hover_text(t!("Black-body share of the burned gas, per metre crossed, at its simulated temperature. The value is illustrative."));
             });
             setting(ui, ic::STACK, t!("Computation steps"), &mut m.steps, &d.steps, |ui, v| {
-                ui.add(egui::Slider::new(v, 8..=96).suffix(t!(" steps")));
+                ui.add(crate::ui_kit::slider(v, 8..=96).suffix(t!(" steps")));
             });
         });
 
@@ -491,19 +491,19 @@ impl App {
                     ui.checkbox(v, t!("solid and lit, coloured by temperature")).on_hover_text(t!("Fresh gas is blue, hot gas red and fuel golden, so that the air is seen too. Without it: faint trails."));
                 });
                 setting(ui, ic::HASH, t!("Number"), &mut q.count, &d.count, |ui, v| {
-                    ui.add(egui::Slider::new(v, 1000..=render3d::particles::MAX_PARTICLES).logarithmic(true));
+                    ui.add(crate::ui_kit::slider(v, 1000..=render3d::particles::MAX_PARTICLES).logarithmic(true));
                 });
                 setting(ui, ic::CIRCLE, t!("Size"), &mut q.size_mm, &d.size_mm, |ui, v| {
-                    ui.add(egui::Slider::new(v, 0.1..=3.0).logarithmic(true).suffix(" mm"));
+                    ui.add(crate::ui_kit::slider(v, 0.1..=3.0).logarithmic(true).suffix(" mm"));
                 });
                 setting(ui, ic::CLOCK, t!("Lifetime"), &mut q.life, &d.life, |ui, v| {
-                    ui.add(egui::Slider::new(v, 0.5..=40.0).logarithmic(true).suffix(t!(" turns")));
+                    ui.add(crate::ui_kit::slider(v, 0.5..=40.0).logarithmic(true).suffix(t!(" turns")));
                 });
                 setting(ui, ic::WAVES, t!("Turbulence"), &mut q.turbulence, &d.turbulence, |ui, v| {
-                    ui.add(egui::Slider::new(v, 0.0..=4.0)).on_hover_text(t!("Mixing by the eddies in the cylinder (1: the simulated turbulence) and in the ducts (illustrative). Swirl and tumble are always the simulated ones."));
+                    ui.add(crate::ui_kit::slider(v, 0.0..=4.0)).on_hover_text(t!("Mixing by the eddies in the cylinder (1: the simulated turbulence) and in the ducts (illustrative). Swirl and tumble are always the simulated ones."));
                 });
                 setting(ui, ic::WIND, t!("Trails"), &mut q.trail, &d.trail, |ui, v| {
-                    ui.add(egui::Slider::new(v, 0.0..=4.0)).on_hover_text(t!("Length, as a share of the way covered between two images. In real time the gas is too fast to follow: use slow motion."));
+                    ui.add(crate::ui_kit::slider(v, 0.0..=4.0)).on_hover_text(t!("Length, as a share of the way covered between two images. In real time the gas is too fast to follow: use slow motion."));
                 });
                 row_with(ui, Some(ic::EYE), t!("Where"), |ui| {
                     ui.checkbox(&mut q.cylinders, t!("cylinders"));
@@ -527,7 +527,7 @@ impl App {
                 // Rebuilt when the slider is released, not at every step of the drag.
                 let id = ui.scope_id().with("detail drag");
                 let mut x = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(*v);
-                let r = ui.add(egui::Slider::new(&mut x, 0.4..=2.0).step_by(0.1)).on_hover_text(t!("Mesh of the ducts and volumes; the simulation is not affected"));
+                let r = ui.add(crate::ui_kit::slider(&mut x, 0.4..=2.0).step_by(0.1)).on_hover_text(t!("Mesh of the ducts and volumes; the simulation is not affected"));
                 if r.dragged() {
                     ui.data_mut(|d| {
                         d.insert_temp(id, x);
@@ -543,7 +543,7 @@ impl App {
 
         group(ui, t!("Camera"), |ui| {
             setting(ui, ic::CAMERA, t!("Focal length"), &mut p.focal_mm, &def.focal_mm, |ui, v| {
-                ui.add(egui::Slider::new(v, 14.0..=200.0).logarithmic(true).suffix(" mm"));
+                ui.add(crate::ui_kit::slider(v, 14.0..=200.0).logarithmic(true).suffix(" mm"));
                 if ui.button(tf!("{} Frame", ic::FRAME_CORNERS)).clicked() {
                     reframe = true;
                 }
@@ -554,7 +554,7 @@ impl App {
                     *v = if dof { 4.0 } else { 0.0 };
                 }
                 if dof {
-                    ui.add(egui::Slider::new(v, 1.4..=22.0).logarithmic(true).prefix("f/")).on_hover_text(t!("Pupil of diameter f/N, focused on the centre of the orbit (photorealistic rendering)"));
+                    ui.add(crate::ui_kit::slider(v, 1.4..=22.0).logarithmic(true).prefix("f/")).on_hover_text(t!("Pupil of diameter f/N, focused on the centre of the orbit (photorealistic rendering)"));
                 }
             });
         });
@@ -593,10 +593,10 @@ impl App {
                     }
                 });
                 setting(ui, ic::IMAGES, t!("Samples"), &mut p.rt_samples, &def.rt_samples, |ui, v| {
-                    ui.add(egui::Slider::new(v, 1..=8).suffix(t!(" /traced pixel")));
+                    ui.add(crate::ui_kit::slider(v, 1..=8).suffix(t!(" /traced pixel")));
                 });
                 setting(ui, ic::ARROWS_OUT, t!("Bounces"), &mut p.rt_bounces, &def.rt_bounces, |ui, v| {
-                    ui.add(egui::Slider::new(v, 1..=12));
+                    ui.add(crate::ui_kit::slider(v, 1..=12));
                 });
                 // Nothing rather than zero where the card does not measure.
                 if let Some(Ok((s, t))) = &live_info
@@ -618,10 +618,10 @@ impl App {
                     ui.checkbox(&mut p.freeze, t!("freeze: the pose stops and the image refines"));
                 });
                 setting(ui, ic::IMAGES, t!("Samples"), &mut p.max_spp, &def.max_spp, |ui, v| {
-                    ui.add(egui::Slider::new(v, 16..=16384).logarithmic(true).suffix(" /pixel"));
+                    ui.add(crate::ui_kit::slider(v, 16..=16384).logarithmic(true).suffix(" /pixel"));
                 });
                 setting(ui, ic::ARROWS_OUT, t!("Bounces"), &mut p.bounces, &def.bounces, |ui, v| {
-                    ui.add(egui::Slider::new(v, 1..=16));
+                    ui.add(crate::ui_kit::slider(v, 1..=16));
                 });
                 row_with(ui, Some(ic::FLOPPY_DISK), t!("Image"), |ui| {
                     if ui.button(tf!("{} Save as PNG…", ic::DOWNLOAD_SIMPLE)).clicked() {

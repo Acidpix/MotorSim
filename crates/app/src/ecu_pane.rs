@@ -336,7 +336,7 @@ impl App {
                 let m = which.of_mut(&mut e);
                 let at = m.index(b.from[0].min(m.loads().len() - 1), b.from[1].min(m.speeds().len() - 1));
                 let mut v = m.values()[at] * k;
-                if ui.add(egui::DragValue::new(&mut v).range(bounds[0]..=bounds[1]).speed(step * 0.2).fixed_decimals(prec)).on_hover_text(t!("Value of the selected cells. A number can also be typed in the map, then Enter.")).changed() {
+                if ui.add(crate::ui_kit::num_field(&mut v).range(bounds[0]..=bounds[1]).speed(step * 0.2).fixed_decimals(prec)).on_hover_text(t!("Value of the selected cells. A number can also be typed in the map, then Enter.")).changed() {
                     change(m, &b, si, |_| v / k);
                 }
                 if icon_button(ui, ic::MINUS, t!("Decrease (− key)"), false).clicked() {
@@ -552,12 +552,20 @@ fn grid(ui: &mut egui::Ui, rect: Rect, st: &mut EcuUi, which: Which, e: &mut Ecu
             *v = [v[0].min(nr - 1), v[1].min(nc - 1)];
         }
     }
+    // A typed value goes to the cells it was typed in, before a click selects others.
+    let commit = |st: &mut EcuUi, e: &mut EcuConfig| {
+        if let (Some(v), Some(b)) = (st.typing.take().and_then(|s| s.parse::<f64>().ok()), st.select) {
+            change(which.of_mut(e), &b, si, |_| v / k);
+        }
+    };
+    if ui.input(|i| i.pointer.any_pressed()) {
+        commit(st, e);
+    }
     if let Some(q) = resp.interact_pointer_pos() {
         if ui.input(|i| i.pointer.primary_pressed()) {
             let c = hit(q);
             let extend = ui.input(|i| i.modifiers.shift);
             st.select = Some(Block { from: st.select.filter(|_| extend).map_or(c, |b| b.from), to: c });
-            (st.typing, st.axis) = (None, None);
             resp.request_focus();
         } else if resp.dragged()
             && let Some(b) = &mut st.select
@@ -568,7 +576,10 @@ fn grid(ui: &mut egui::Ui, rect: Rect, st: &mut EcuUi, which: Which, e: &mut Ecu
     // A click elsewhere gives the keyboard back to the engine controls.
     if ui.input(|i| i.pointer.any_pressed()) && !resp.is_pointer_button_down_on() {
         resp.surrender_focus();
-        st.typing = None;
+    }
+    // Tab, like a click elsewhere, ends the typing.
+    if !resp.has_focus() {
+        commit(st, e);
     }
     let mut undo = None;
     if resp.has_focus() {
@@ -594,11 +605,7 @@ fn grid(ui: &mut egui::Ui, rect: Rect, st: &mut EcuUi, which: Which, e: &mut Ecu
                         let q = [(b.to[0] as i32 + d[0]).clamp(0, nr as i32 - 1) as usize, (b.to[1] as i32 + d[1]).clamp(0, nc as i32 - 1) as usize];
                         Some(Block { from: if modifiers.shift { b.from } else { q }, to: q })
                     };
-                    let mut enter = |st: &mut EcuUi| {
-                        if let Some(v) = st.typing.take().and_then(|s| s.parse::<f64>().ok()) {
-                            change(which.of_mut(e), &b, si, |_| v / k);
-                        }
-                    };
+                    let mut enter = |st: &mut EcuUi| commit(st, e);
                     match key {
                         Key::Enter => enter(st),
                         Key::Escape if st.typing.is_some() => st.typing = None,
@@ -654,7 +661,8 @@ fn grid(ui: &mut egui::Ui, rect: Rect, st: &mut EcuUi, which: Which, e: &mut Ecu
                 let edit = ui.put(q.shrink(1.0), egui::TextEdit::singleline(s).align(Align2::CENTER_CENTER).margin(vec2(1.0, 1.0)));
                 if edit.lost_focus() {
                     let mut v = axis.to_vec();
-                    if let Ok(x) = s.replace(',', ".").parse::<f64>() {
+                    let given_up = ui.input(|i| i.key_pressed(Key::Escape));
+                    if let Some(x) = s.replace(',', ".").parse::<f64>().ok().filter(|_| !given_up) {
                         v[i] = x / k;
                         v.sort_by(f64::total_cmp);
                         axes = Some(if speed { (v, e.ve.loads().to_vec()) } else { (e.ve.speeds().to_vec(), v) });

@@ -1060,6 +1060,133 @@ pub(crate) mod tests {
         let z = egui::Event::Key { key: egui::Key::Z, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
         frame(&mut app, vec![z]);
         assert_eq!(app.cfg.ecu, before);
+        // A click elsewhere takes what is typed, in the cells it was typed in.
+        for k in ["5", "0"] {
+            frame(&mut app, vec![egui::Event::Text(k.into())]);
+        }
+        assert_eq!(app.cfg.ecu, before);
+        let elsewhere = at(600.0, 290.0);
+        frame(&mut app, vec![egui::Event::PointerMoved(elsewhere), press(elsewhere, true)]);
+        frame(&mut app, vec![press(elsewhere, false)]);
+        // The arrows above left one cell selected.
+        assert_eq!(app.cfg.ecu.ve.values().iter().filter(|v| (**v - 0.50).abs() < 1e-9).count(), 1);
+    }
+
+    /// A headless interface: frames of one pane, clicks on a text and keys.
+    struct Typist {
+        ctx: egui::Context,
+        app: App,
+        pane: layout::Pane,
+        time: f64,
+    }
+
+    impl Typist {
+        fn new(pane: layout::Pane) -> Typist {
+            let cfg = host::load_config(concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/inline4_4t_si.toml")).unwrap();
+            let mut t = Typist { ctx: egui::Context::default(), app: App::new(cfg, false), pane, time: 0.0 };
+            t.app.settings_filter = Some("Géométrie");
+            for _ in 0..3 {
+                t.frame(vec![]);
+            }
+            t
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> Vec<(String, egui::Pos2)> {
+            self.time += 0.05;
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 900.0))), time: Some(self.time), events, ..Default::default() };
+            let (app, pane) = (&mut self.app, self.pane);
+            let mut out = self.ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| app.pane(ui, pane));
+            });
+            fn placed(s: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+                match s {
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| placed(s, out)),
+                    egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.visual_bounding_rect().center())),
+                    _ => {}
+                }
+            }
+            let mut texts = Vec::new();
+            out.shapes.iter().for_each(|s| placed(&s.shape, &mut texts));
+            out.textures_delta.clear();
+            texts
+        }
+
+        fn click_at(&mut self, p: egui::Pos2) {
+            let press = |pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            self.frame(vec![egui::Event::PointerMoved(p)]);
+            self.frame(vec![press(true)]);
+            self.frame(vec![press(false)]);
+            self.frame(vec![]);
+        }
+
+        /// Clicks on the text that starts with `start`.
+        fn click(&mut self, start: &str) {
+            let texts = self.frame(vec![]);
+            let p = texts.iter().find(|t| t.0.starts_with(start)).unwrap_or_else(|| panic!("no '{start}' in {texts:?}")).1;
+            self.click_at(p);
+        }
+
+        /// One character per frame, as on a keyboard.
+        fn type_text(&mut self, s: &str) {
+            for c in s.chars() {
+                self.frame(vec![egui::Event::Text(c.into())]);
+            }
+        }
+
+        fn key(&mut self, key: egui::Key) {
+            for pressed in [true, false] {
+                self.frame(vec![egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() }]);
+            }
+            self.frame(vec![]);
+        }
+    }
+
+    /// A number is typed in one go: nothing changes before Enter, Tab or a click elsewhere, Escape gives it
+    /// up, and the bounds apply to the whole number only.
+    #[test]
+    fn a_number_field_takes_its_value_when_the_typing_ends() {
+        let _alone = LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut t = Typist::new(layout::Pane::Convergence);
+        t.app.conv_rpm = 3000.0;
+        for (end, typed, want) in [
+            (Some(egui::Key::Enter), "12500", 12500.0),
+            (Some(egui::Key::Tab), "4200", 4200.0),
+            (None, "6100", 6100.0),
+            (Some(egui::Key::Escape), "900", 6100.0),
+            (Some(egui::Key::Enter), "99000", 20000.0),
+            (Some(egui::Key::Enter), "12", 500.0),
+        ] {
+            let before = t.app.conv_rpm;
+            t.click(&format!("{before:.0}"));
+            t.type_text(typed);
+            assert_eq!(t.app.conv_rpm, before, "{typed}: taken while typing");
+            match end {
+                Some(k) => t.key(k),
+                None => t.click_at(egui::pos2(880.0, 880.0)),
+            }
+            assert_eq!(t.app.conv_rpm, want, "{typed} then {end:?}");
+        }
+    }
+
+    /// The same in the settings, where the first digit of a bore is not a bore the engine can have.
+    #[test]
+    fn a_setting_takes_a_number_typed_in_one_go() {
+        let _alone = LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut t = Typist::new(layout::Pane::ConfigMenu);
+        let bore = |t: &Typist| 1e3 * t.app.cfg.kin.bore.si();
+        let before = bore(&t);
+        t.click(&format!("{before:.0}"));
+        t.type_text("90");
+        assert_eq!(bore(&t), before, "taken while typing");
+        assert!(t.app.settings_error.is_none(), "{:?}", t.app.settings_error);
+        t.key(egui::Key::Enter);
+        assert!((bore(&t) - 90.0).abs() < 1e-9, "bore {} ({:?})", bore(&t), t.app.settings_error);
+        // A refused value shows a message above: the field reached with Tab keeps the keyboard.
+        t.click("90");
+        t.type_text("20");
+        t.key(egui::Key::Tab);
+        assert!(t.app.settings_error.is_some(), "a bore of 20 mm does not fit this head");
+        assert!(t.ctx.egui_wants_keyboard_input(), "the next field lost the keyboard");
     }
 
     /// Held by the tests that change the language or depend on it: it is one for the process.

@@ -18,6 +18,18 @@ pub fn fig(v: f64, width: usize, prec: usize) -> String {
     format!("{v:>width$.prec$}").replace(' ', "\u{2007}")
 }
 
+/// Number field: typed freely, taken on Enter, Tab or a click elsewhere, given up on Escape; the bounds apply to
+/// the whole number, not while it is typed. Dragging acts at once. Every number field of the interface is made
+/// with this or with [`slider`].
+pub fn num_field<Num: egui::emath::Numeric>(value: &mut Num) -> egui::DragValue<'_> {
+    egui::DragValue::new(value).update_while_editing(false)
+}
+
+/// Slider whose number is typed like that of [`num_field`].
+pub fn slider<Num: egui::emath::Numeric>(value: &mut Num, range: std::ops::RangeInclusive<Num>) -> egui::Slider<'_> {
+    egui::Slider::new(value, range).update_while_editing(false)
+}
+
 /// Height of a table row.
 const ROW_H: f32 = 27.0;
 

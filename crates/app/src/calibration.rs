@@ -200,7 +200,7 @@ impl App {
             if o.advance {
                 let mut deg = o.knock_margin.to_degrees();
                 row_with(ui, Some(ic::SHIELD), t!("Knock margin"), |ui| {
-                    if ui.add(egui::DragValue::new(&mut deg).range(0.0..=10.0).speed(0.05).suffix("°").fixed_decimals(1)).changed() {
+                    if ui.add(crate::ui_kit::num_field(&mut deg).range(0.0..=10.0).speed(0.05).suffix("°").fixed_decimals(1)).changed() {
                         o.knock_margin = deg.to_radians();
                     }
                 })

@@ -474,7 +474,7 @@ impl App {
         let dur = self.prefs.shot.duration();
         if dur > 0.0 {
             let mut t = self.cinema_t.min(dur);
-            if ui.add(egui::Slider::new(&mut t, 0.0..=dur).suffix(" s").text(t!("film time"))).changed() {
+            if ui.add(crate::ui_kit::slider(&mut t, 0.0..=dur).suffix(" s").text(t!("film time"))).changed() {
                 self.cinema_t = t;
                 self.cinema_play = None;
                 goto = self.prefs.shot.camera_at(t);
@@ -488,11 +488,11 @@ impl App {
             }
             ui.end_row();
             for (i, k) in self.prefs.shot.keys.iter_mut().enumerate() {
-                ui.add(egui::DragValue::new(&mut k.t).range(0.0..=3600.0).speed(0.05).suffix(" s"));
-                ui.add(egui::DragValue::new(&mut k.camera.focal_mm).range(10.0..=300.0).speed(0.5).suffix(" mm"));
-                ui.add(egui::DragValue::new(&mut k.camera.f_number).range(0.0..=32.0).speed(0.1).prefix("f/")).on_hover_text(t!("0: no depth-of-field blur"));
+                ui.add(crate::ui_kit::num_field(&mut k.t).range(0.0..=3600.0).speed(0.05).suffix(" s"));
+                ui.add(crate::ui_kit::num_field(&mut k.camera.focal_mm).range(10.0..=300.0).speed(0.5).suffix(" mm"));
+                ui.add(crate::ui_kit::num_field(&mut k.camera.f_number).range(0.0..=32.0).speed(0.1).prefix("f/")).on_hover_text(t!("0: no depth-of-field blur"));
                 let mut pct = k.throttle * 100.0;
-                if ui.add(egui::DragValue::new(&mut pct).range(0.0..=100.0).speed(0.5).suffix(" %")).changed() {
+                if ui.add(crate::ui_kit::num_field(&mut pct).range(0.0..=100.0).speed(0.5).suffix(" %")).changed() {
                     k.throttle = pct / 100.0;
                 }
                 ui.horizontal(|ui| {
@@ -542,16 +542,16 @@ impl App {
                 });
             });
             row_with(ui, Some(ic::CLOCK), t!("Time rate"), |ui| {
-                ui.add(egui::Slider::new(&mut job.speed, 0.001..=1.0).logarithmic(true).custom_formatter(|v, _| if (v - 1.0).abs() < 1e-6 { t!("real time").into() } else { tf!("slow motion ×{:.3}", v) }))
+                ui.add(crate::ui_kit::slider(&mut job.speed, 0.001..=1.0).logarithmic(true).custom_formatter(|v, _| if (v - 1.0).abs() < 1e-6 { t!("real time").into() } else { tf!("slow motion ×{:.3}", v) }))
                     .on_hover_text(t!("Simulated seconds per second of film. Slow motion is silent: slowing the sound down would be pitch-shifting."));
             });
             row_with(ui, Some(ic::APERTURE), t!("Shutter"), |ui| {
-                ui.add(egui::Slider::new(&mut job.shutter_deg, 0.0..=360.0).suffix("°")).on_hover_text(t!("180°: exposure of half an image period"));
-                ui.add(egui::DragValue::new(&mut job.motion_samples).range(1..=16).suffix(t!(" poses"))).on_hover_text(t!("Poses of the simulation inside the shutter interval (motion blur)"));
+                ui.add(crate::ui_kit::slider(&mut job.shutter_deg, 0.0..=360.0).suffix("°")).on_hover_text(t!("180°: exposure of half an image period"));
+                ui.add(crate::ui_kit::num_field(&mut job.motion_samples).range(1..=16).suffix(t!(" poses"))).on_hover_text(t!("Poses of the simulation inside the shutter interval (motion blur)"));
             });
             row_with(ui, Some(ic::SPARKLE), t!("Quality"), |ui| {
-                ui.add(egui::Slider::new(&mut job.spp, 0..=4096).logarithmic(true).custom_formatter(|v, _| if v < 0.5 { t!("real time (fast)").into() } else { tf!("{v:.0} samples/pixel") }));
-                ui.add(egui::DragValue::new(&mut job.bounces).range(1..=16).suffix(t!(" bounces")));
+                ui.add(crate::ui_kit::slider(&mut job.spp, 0..=4096).logarithmic(true).custom_formatter(|v, _| if v < 0.5 { t!("real time (fast)").into() } else { tf!("{v:.0} samples/pixel") }));
+                ui.add(crate::ui_kit::num_field(&mut job.bounces).range(1..=16).suffix(t!(" bounces")));
             });
             row_with(ui, Some(ic::FOLDER_OPEN), t!("Folder"), |ui| {
                 let shown = if job.folder.is_empty() { t!("(temporary folder)").to_string() } else { job.folder.clone() };
@@ -817,7 +817,7 @@ impl App {
         let mut change = None;
         row_with(ui, Some(ic::THERMOMETER_SIMPLE), t!("Air temp."), |ui| {
             let mut t = self.cfg.ambient_temperature - K_ABS;
-            if ui.add(egui::DragValue::new(&mut t).range(-40.0..=50.0).speed(0.5).suffix(" °C")).changed() {
+            if ui.add(crate::ui_kit::num_field(&mut t).range(-40.0..=50.0).speed(0.5).suffix(" °C")).changed() {
                 change = Some(t + K_ABS);
             }
         });
@@ -1014,7 +1014,7 @@ impl App {
             .is_some_and(crate::bench::ConvergenceJob::is_running);
         ui.horizontal(|ui| {
             ui.label(t!("Speed"));
-            ui.add(egui::DragValue::new(&mut self.conv_rpm).range(500.0..=20000.0).speed(50.0).suffix(t!(" rpm")));
+            ui.add(crate::ui_kit::num_field(&mut self.conv_rpm).range(500.0..=20000.0).speed(50.0).suffix(t!(" rpm")));
             if running {
                 ui.spinner();
                 if ui.button(t!("Cancel")).clicked() {
@@ -1089,12 +1089,12 @@ impl App {
         section(ui, t!("Throttle"));
         let b = &mut self.input.bindings;
         ui.add(
-            egui::Slider::new(&mut b.rise_per_s, 0.1..=10.0)
+            crate::ui_kit::slider(&mut b.rise_per_s, 0.1..=10.0)
                 .logarithmic(true)
                 .text(t!("opening (/s)")),
         );
         ui.add(
-            egui::Slider::new(&mut b.fall_per_s, 0.1..=10.0)
+            crate::ui_kit::slider(&mut b.fall_per_s, 0.1..=10.0)
                 .logarithmic(true)
                 .text(t!("closing (/s)")),
         );
@@ -1118,8 +1118,8 @@ impl App {
                     .text(tf!("position read: {} %", fig(raw * 100.0, 3, 0))),
             );
         }
-        ui.add(egui::Slider::new(&mut b.dead_zone, 0.0..=0.4).text(t!("dead zone")));
-        ui.add(egui::Slider::new(&mut b.curve, 0.3..=4.0).text(t!("curve (exponent)")));
+        ui.add(crate::ui_kit::slider(&mut b.dead_zone, 0.0..=0.4).text(t!("dead zone")));
+        ui.add(crate::ui_kit::slider(&mut b.curve, 0.3..=4.0).text(t!("curve (exponent)")));
         ui.horizontal(|ui| {
             if ui.button(t!("Save the profile")).clicked() {
                 self.banner = self

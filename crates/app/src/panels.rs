@@ -128,7 +128,7 @@ impl App {
             small(ui, t!("Throttle"));
             let mut thr = self.throttle * 100.0;
             ui.spacing_mut().slider_width = 50.0;
-            if ui.add(egui::Slider::new(&mut thr, 0.0..=100.0).suffix(" %").fixed_decimals(0).custom_formatter(|v, _| fig(v, 3, 0)).custom_parser(parse_padded)).changed() {
+            if ui.add(crate::ui_kit::slider(&mut thr, 0.0..=100.0).suffix(" %").fixed_decimals(0).custom_formatter(|v, _| fig(v, 3, 0)).custom_parser(parse_padded)).changed() {
                 self.throttle = thr / 100.0;
                 self.cfg.throttle = self.throttle;
                 self.send(ModelCommand::Throttle(self.throttle));
@@ -138,7 +138,7 @@ impl App {
             if hold_changed {
                 self.load.mode = if on { LoadMode::Hold } else { LoadMode::Free };
             }
-            let target = egui::DragValue::new(&mut self.load.hold_rpm).range(100.0..=20000.0).speed(10.0).suffix(t!(" rpm"));
+            let target = crate::ui_kit::num_field(&mut self.load.hold_rpm).range(100.0..=20000.0).speed(10.0).suffix(t!(" rpm"));
             hold_changed |= ui.add(target.custom_formatter(|v, _| fig(v, 5, 0)).custom_parser(parse_padded)).changed() && on;
             if hold_changed {
                 self.send_load();
@@ -153,7 +153,7 @@ impl App {
             ui.spacing_mut().slider_width = 60.0;
             // The slider shows how many times slower than reality.
             let mut div = 1.0 / self.slow_k();
-            let slider = egui::Slider::new(&mut div, 2.0..=1e5).logarithmic(true).show_value(false);
+            let slider = crate::ui_kit::slider(&mut div, 2.0..=1e5).logarithmic(true).show_value(false);
             if ui.add(slider).on_hover_text(t!("From 2 times to 100,000 times slower than reality")).changed() {
                 self.slow_exp = -two_digits(div).log10();
                 changed |= self.slow_on;

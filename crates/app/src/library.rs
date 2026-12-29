@@ -1335,7 +1335,7 @@ fn new_engine_fields(ui: &mut egui::Ui, spec: &mut NewEngine) {
         });
         ui.end_row();
         ui.label(t!("Number of cylinders"));
-        ui.add(egui::DragValue::new(&mut spec.cylinders).range(1..=24).speed(0.05));
+        ui.add(crate::ui_kit::num_field(&mut spec.cylinders).range(1..=24).speed(0.05));
         ui.end_row();
         // Two banks need pairs.
         let paired = spec.cylinders % 2 == 0;
@@ -1358,7 +1358,7 @@ fn new_engine_fields(ui: &mut egui::Ui, spec: &mut NewEngine) {
         for (label, value, range) in [(t!("Bore"), &mut spec.bore, create::BORE_RANGE), (t!("Stroke"), &mut spec.stroke, create::STROKE_RANGE)] {
             ui.label(label);
             let mut mm = *value * 1e3;
-            if ui.add(egui::DragValue::new(&mut mm).range(range.0 * 1e3..=range.1 * 1e3).speed(0.2).max_decimals(1).suffix(" mm")).changed() {
+            if ui.add(crate::ui_kit::num_field(&mut mm).range(range.0 * 1e3..=range.1 * 1e3).speed(0.2).max_decimals(1).suffix(" mm")).changed() {
                 *value = mm / 1e3;
             }
             ui.end_row();

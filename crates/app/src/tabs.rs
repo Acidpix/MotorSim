@@ -57,11 +57,11 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             let (a, b, c) = &mut self.bench_rpm;
             ui.label(t!("From"));
-            ui.add(egui::DragValue::new(a).range(500.0..=20000.0).speed(50.0).suffix(t!(" rpm")));
+            ui.add(crate::ui_kit::num_field(a).range(500.0..=20000.0).speed(50.0).suffix(t!(" rpm")));
             ui.label(t!("to"));
-            ui.add(egui::DragValue::new(b).range(500.0..=20000.0).speed(50.0).suffix(t!(" rpm")));
+            ui.add(crate::ui_kit::num_field(b).range(500.0..=20000.0).speed(50.0).suffix(t!(" rpm")));
             ui.label(t!("step"));
-            ui.add(egui::DragValue::new(c).range(50.0..=5000.0).speed(10.0).suffix(t!(" rpm")));
+            ui.add(crate::ui_kit::num_field(c).range(50.0..=5000.0).speed(10.0).suffix(t!(" rpm")));
             ui.checkbox(&mut self.bench_best_advance, t!("optimal advance"));
             ui.checkbox(&mut self.bench_precision, t!("precision mode (slow)"))
                 .on_hover_text(t!("Every point is computed with the precision profile (192 kHz, cells × 0.5, walls at 0.1 ms), about 16 times longer."));
@@ -111,7 +111,7 @@ impl App {
             let running = self.conv.as_ref().is_some_and(ConvergenceJob::is_running);
             ui.horizontal(|ui| {
                 ui.label(t!("Speed"));
-                ui.add(egui::DragValue::new(&mut self.conv_rpm).range(500.0..=20000.0).speed(50.0).suffix(t!(" rpm")));
+                ui.add(crate::ui_kit::num_field(&mut self.conv_rpm).range(500.0..=20000.0).speed(50.0).suffix(t!(" rpm")));
                 if running {
                     ui.spinner();
                     if ui.button(t!("Cancel")).clicked() {
@@ -166,7 +166,7 @@ impl App {
                 ));
             }
             if ui
-                .add(egui::Slider::new(&mut self.master, 0.0..=2.0).text(t!("Master volume")))
+                .add(crate::ui_kit::slider(&mut self.master, 0.0..=2.0).text(t!("Master volume")))
                 .changed()
             {
                 h.runtime.set_master_gain(self.master);
@@ -184,7 +184,7 @@ impl App {
                 };
                 ui.horizontal(|ui| {
                     ui.label(format!("{name:<12}"));
-                    if ui.add(egui::Slider::new(g, 0.0..=2.0)).changed() {
+                    if ui.add(crate::ui_kit::slider(g, 0.0..=2.0)).changed() {
                         h.runtime.set_track_gain(i, *g);
                     }
                     if ui.toggle_value(m, t!("Mute")).changed() {

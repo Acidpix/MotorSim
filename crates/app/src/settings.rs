@@ -709,12 +709,14 @@ fn value_row(ui: &mut egui::Ui, s: &ParamSpec, si: f64, label: &str, tooltip: &s
     let row = crate::ui_kit::row_split(ui, None, &label, 0.6, |ui| {
         let w = ui.available_width().min(150.0);
         let drag = if s.integer {
-            egui::DragValue::new(&mut d).range(lo..=hi).speed(0.1).fixed_decimals(0)
+            crate::ui_kit::num_field(&mut d).range(lo..=hi).speed(0.1).fixed_decimals(0)
         } else {
-            egui::DragValue::new(&mut d).range(lo..=hi).speed(((hi - lo) / 400.0).max(1e-9)).max_decimals(3)
+            crate::ui_kit::num_field(&mut d).range(lo..=hi).speed(((hi - lo) / 400.0).max(1e-9)).max_decimals(3)
         }
         .suffix(if s.unit.is_empty() { String::new() } else { format!(" {}", s.unit) });
-        let resp = ui.add_sized([w, 22.0], drag).on_hover_text(tf!("{tooltip}\nRange: {lo:.3} to {hi:.3} {}", s.unit));
+        // An identity of its own: a line added above (a refusal) must not take the focus from the field.
+        let own = egui::UiBuilder::new().scope_id(egui::Id::unique(("param_field", &s.id)));
+        let resp = ui.scope_builder(own, |ui| ui.add_sized([w, 22.0], drag)).inner.on_hover_text(tf!("{tooltip}\nRange: {lo:.3} to {hi:.3} {}", s.unit));
         active = resp.hovered() || resp.dragged() || resp.has_focus();
         if resp.changed() {
             out = Some(s.clamp(s.from_display(d)));

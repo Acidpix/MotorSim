@@ -265,7 +265,7 @@ impl App {
             LoadMode::Brake => {
                 wide(ui);
                 let max = (1.2 * strong_torque(&self.cfg)).ceil();
-                changed |= ui.add(egui::Slider::new(&mut l.brake_torque, 0.0..=max).fixed_decimals(0).suffix(" N·m")).on_hover_text(t!("Resisting torque at the crankshaft")).changed();
+                changed |= ui.add(crate::ui_kit::slider(&mut l.brake_torque, 0.0..=max).fixed_decimals(0).suffix(" N·m")).on_hover_text(t!("Resisting torque at the crankshaft")).changed();
                 ui.add_space(4.0);
                 two(ui, (ic::SPEEDOMETER, t!("Absorbed torque"), fig(torque, 4, 0), "N·m"), (ic::LIGHTNING, t!("Absorbed power"), fig(torque * omega / 1e3, 5, 1), "kW"));
                 ui.small(RichText::new(t!("If the engine gives less than this torque, it slows down and stalls.")).color(muted()));
@@ -274,7 +274,7 @@ impl App {
                 wide(ui);
                 let max = (1.1 * top_speed(&self.cfg) * RPM / 500.0).ceil() * 500.0;
                 let max = max.max(l.hold_rpm);
-                changed |= ui.add(egui::Slider::new(&mut l.hold_rpm, 100.0..=max).fixed_decimals(0).suffix(t!(" rpm"))).on_hover_text(t!("Speed held by the dyno")).changed();
+                changed |= ui.add(crate::ui_kit::slider(&mut l.hold_rpm, 100.0..=max).fixed_decimals(0).suffix(t!(" rpm"))).on_hover_text(t!("Speed held by the dyno")).changed();
                 ui.add_space(4.0);
                 let f = |v: Option<f64>, w, p| fig(v.unwrap_or(f64::NAN), w, p);
                 two(ui, (ic::SPEEDOMETER, t!("Measured torque"), f(last.map(|l| l.0), 5, 1), "N·m"), (ic::LIGHTNING, t!("Measured power"), f(last.map(|l| l.1), 5, 1), "kW"));
@@ -303,7 +303,7 @@ impl App {
                 ui.add_space(2.0);
                 row_with(ui, Some(ic::TRIANGLE), t!("Slope"), |ui| {
                     ui.spacing_mut().slider_width = (ui.available_width() - 62.0).max(40.0);
-                    changed |= ui.add(egui::Slider::new(&mut l.slope, -15.0..=30.0).fixed_decimals(0).suffix(" %")).changed();
+                    changed |= ui.add(crate::ui_kit::slider(&mut l.slope, -15.0..=30.0).fixed_decimals(0).suffix(" %")).changed();
                 });
                 row_with(ui, Some(ic::CAR_PROFILE), t!("Vehicle"), |ui| {
                     egui::ComboBox::from_id_salt("vehicle_class").width(ui.available_width() - 8.0).selected_text(pick(CLASSES[l.class].name)).show_ui(ui, |ui| {
@@ -317,7 +317,7 @@ impl App {
                 })
                 .on_hover_text(t!("Orders of magnitude for each category, not a real model."));
                 let mut field = |ui: &mut egui::Ui, icon, key, v: &mut f64, range, speed, prec, unit: &str| {
-                    row_with(ui, Some(icon), key, |ui| changed |= ui.add(egui::DragValue::new(v).range(range).speed(speed).fixed_decimals(prec).suffix(unit)).changed());
+                    row_with(ui, Some(icon), key, |ui| changed |= ui.add(crate::ui_kit::num_field(v).range(range).speed(speed).fixed_decimals(prec).suffix(unit)).changed());
                 };
                 field(ui, ic::BARBELL, t!("Mass"), &mut l.mass, 50.0..=40_000.0, 5.0, 0, " kg");
                 field(ui, ic::WIND, t!("Drag Cd·A"), &mut l.cd_area, 0.05..=12.0, 0.005, 2, " m²");
