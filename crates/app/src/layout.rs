@@ -378,6 +378,9 @@ pub fn adopt_former_config() {
 
 /// Rule between two cards: they touch, as the cells of the web site.
 const GAP: f32 = 1.0;
+/// Space around detached cards, and radius of their corners.
+const DETACHED_GAP: f32 = 8.0;
+const DETACHED_RADIUS: f32 = 12.0;
 /// Height of a card's title row.
 const TITLE_H: f32 = 34.0;
 
@@ -418,7 +421,10 @@ impl App {
         let rect = ui.available_rect_before_wrap();
         ui.allocate_rect(rect, Sense::hover());
         // Shows between the cards.
-        ui.painter().rect_filled(rect, 0.0, line());
+        // Detached cards stand on the page, away from its edges.
+        let detached = self.prefs.detached_cards;
+        ui.painter().rect_filled(rect, 0.0, if detached { theme::bg() } else { line() });
+        let rect = if detached { rect.shrink(DETACHED_GAP) } else { rect };
         // Each preset of the home workspace keeps its own open tabs.
         let home = (self.workspace == Workspace::Home).then_some(self.prefs.home);
         let id = egui::Id::unique(("cards", self.workspace.label(), home.map(HomePreset::label)));
@@ -457,7 +463,8 @@ impl App {
             Node::Col(c) => (c, false),
         };
         let total: f32 = children.iter().map(|c| c.0).sum();
-        let len = if row { rect.width() } else { rect.height() } - GAP * (children.len() as f32 - 1.0);
+        let gap = if self.prefs.detached_cards { DETACHED_GAP } else { GAP };
+        let len = if row { rect.width() } else { rect.height() } - gap * (children.len() as f32 - 1.0);
         let mut at = if row { rect.min.x } else { rect.min.y };
         for (i, (share, child)) in children.iter().enumerate() {
             let l = (len * share / total).max(1.0);
@@ -465,12 +472,16 @@ impl App {
             let (a, b) = (at.round(), (at + l).round());
             let r = if row { Rect::from_min_max(pos2(a, rect.min.y), pos2(b, rect.max.y)) } else { Rect::from_min_max(pos2(rect.min.x, a), pos2(rect.max.x, b)) };
             self.node(ui, r, *child, id.with(i));
-            at += l + GAP;
+            at += l + gap;
         }
     }
 
     fn card(&mut self, ui: &mut egui::Ui, rect: Rect, panes: &'static [Pane], id: egui::Id) {
-        ui.painter().rect_filled(rect, 0.0, card());
+        if self.prefs.detached_cards {
+            ui.painter().rect(rect, DETACHED_RADIUS, card(), Stroke::new(1.0_f32, line()), egui::StrokeKind::Inside);
+        } else {
+            ui.painter().rect_filled(rect, 0.0, card());
+        }
         let mut sel = ui.data(|d| d.get_temp::<usize>(id)).unwrap_or(self.shot_tab).min(panes.len() - 1);
         // Title row: one title, or tabs.
         let title = Rect::from_min_size(rect.min, vec2(rect.width(), TITLE_H));
