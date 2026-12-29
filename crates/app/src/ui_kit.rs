@@ -259,6 +259,8 @@ pub fn instrument(ui: &mut egui::Ui, label: &str, value: &str, unit: &str, level
     let p = ui.painter_at(r);
     let x = r.center().x;
     p.text(Pos2::new(x, r.min.y + 11.0), Align2::CENTER_CENTER, label, font(12.0), muted());
+    // Centred: the padding of `fig`, on the left only, would push the digits to the right.
+    let value = value.trim_start_matches('\u{2007}');
     p.text(Pos2::new(x, r.min.y + 38.0), Align2::CENTER_CENTER, value, light(29.0), text());
     p.text(Pos2::new(x, r.min.y + 61.0), Align2::CENTER_CENTER, unit, font(12.0), muted());
     if let Some(l) = level {
