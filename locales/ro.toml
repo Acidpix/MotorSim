@@ -1,3 +1,5 @@
+"Above {cut:.0} rpm this engine is no longer at full load: spark or fuel is cut." = "Peste {cut:.0} rot/min acest motor nu mai este la sarcină maximă: aprinderea sau injecția este întreruptă."
+"No settled value, left out of the curves: {list} rpm." = "Fără valoare stabilizată, excluse din curbe: {list} rot/min."
 "Slide carburettor\nslide open at {:.0} % · main jet {:.2} mm · fuel {:.2} g/s" = "Carburator cu sertar\nsertar deschis {:.0} % · jiclor principal {:.2} mm · combustibil {:.2} g/s"
 "slide {}" = "sertar {}"
 "slide {rest}" = "sertar {rest}"

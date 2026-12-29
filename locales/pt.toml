@@ -1,3 +1,5 @@
+"Above {cut:.0} rpm this engine is no longer at full load: spark or fuel is cut." = "Acima de {cut:.0} rpm este motor já não está em plena carga: a ignição ou a injeção é cortada."
+"No settled value, left out of the curves: {list} rpm." = "Sem valor estabilizado, fora das curvas: {list} rpm."
 "Slide carburettor\nslide open at {:.0} % · main jet {:.2} mm · fuel {:.2} g/s" = "Carburador de guilhotina\nguilhotina aberta a {:.0} % · gicleur principal {:.2} mm · combustível {:.2} g/s"
 "slide {}" = "guilhotina {}"
 "slide {rest}" = "guilhotina {rest}"

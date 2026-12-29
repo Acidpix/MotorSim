@@ -1,9 +1,9 @@
 //! Automatic calibration on a virtual bench: the engine is held at each speed of the maps while the throttle
 //! goes through the loads; the volumetric efficiency is measured, and the best spark advance searched.
 
-use crate::t;
 use super::{EcuConfig, LoadAxis, has_injection};
 use crate::engine::config::ThermalStart;
+use crate::engine::dyno::{PIPE_WALLS_FASTER, SHAFT_LIGHTER, settle};
 use crate::engine::sim::SimError;
 use crate::engine::{CycleResult, Engine, EngineConfig};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,41 +40,9 @@ struct Point {
     ve: f64,
 }
 
-/// How much lighter the turbocharger shafts are during a calibration.
-const SHAFT_LIGHTER: f64 = 15.0;
-
-/// How much faster the duct walls follow the gas during a calibration (minutes otherwise): they reach the temperatures of
-/// each point, which set the density of the air drawn.
-const PIPE_WALLS_FASTER: f64 = 3000.0;
-
-/// Relative change between cycles below which a point is settled.
-const TOL: f64 = 0.004;
-
 /// Most cycles for a new throttle position to settle, and for a change of fuel or advance, which acts at once.
 const MOVE: usize = 40;
 const TRIM: usize = 8;
-
-/// Runs until torque, air and turbocharger speeds settle, `most` cycles at most.
-fn settle(e: &mut Engine, most: usize) -> Result<CycleResult, SimError> {
-    let shaft = |e: &Engine| e.ducts.as_ref().map_or(0.0, |d| d.turbos.iter().map(|t| t.omega).sum::<f64>());
-    let mut calm = 0;
-    e.run_cycles(1)?;
-    let (mut last, mut w) = (e.last_cycle.clone(), shaft(e));
-    for _ in 0..most {
-        e.run_cycles(1)?;
-        let (r, w1) = (e.last_cycle.clone(), shaft(e));
-        if let (Some(a), Some(b)) = (&last, &r) {
-            let near = |x: f64, y: f64, scale: f64| (x - y).abs() <= TOL * scale.max(1e-12);
-            let still = near(a.air_mass, b.air_mass, b.air_mass) && near(a.imep, b.imep, b.imep.abs().max(0.5e5)) && (w1 - w).abs() <= TOL * w1.max(1.0);
-            calm = if still { calm + 1 } else { 0 };
-        }
-        (last, w) = (r, w1);
-        if calm >= 2 {
-            break;
-        }
-    }
-    last.ok_or_else(|| SimError::Config(t!("no completed cycle").into()))
-}
 
 /// Calibrates the column `speed` (index) of the maps of `cfg`, on a warm engine. `done` is called after every
 /// operating point. `None` if cancelled.
@@ -120,11 +88,11 @@ pub fn column(cfg: &EngineConfig, speed: usize, opt: &Options, cancel: &AtomicBo
         }
         // The walls take the temperatures of this load, not those of the one before.
         warm(e, 1)?;
-        let mut r = settle(e, MOVE)?;
+        let mut r = settle(e, MOVE)?.0;
         if has_injection(&e.cfg) {
             let ve = measure(e, &r).clamp(0.05, 3.0);
             e.cfg.ecu.ve.values_mut().fill(ve);
-            r = settle(e, TRIM)?;
+            r = settle(e, TRIM)?.0;
         }
         done();
         Ok(Point { load: e.ecu.load(&base), throttle, ve: measure(e, &r) })
@@ -262,7 +230,7 @@ fn best_advance(e: &mut Engine, guess: f64, margin: f64, cancel: &AtomicBool) ->
             return Ok((s.1, s.2));
         }
         e.cfg.ecu.advance.values_mut().fill(origin + k as f64 * step);
-        let r = settle(e, TRIM)?;
+        let r = settle(e, TRIM)?.0;
         let s = (r.imep, r.knock_angle.is_some());
         seen.push((k, s.0, s.1));
         Ok(s)
@@ -309,6 +277,6 @@ fn best_advance(e: &mut Engine, guess: f64, margin: f64, cancel: &AtomicBool) ->
         best -= margin;
     }
     e.cfg.ecu.advance.values_mut().fill(best);
-    settle(e, TRIM)?;
+    settle(e, TRIM)?.0;
     Ok(Some((best, knock)))
 }

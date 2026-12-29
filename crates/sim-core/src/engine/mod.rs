@@ -6,6 +6,7 @@ pub mod convergence;
 pub mod create;
 pub mod duct_runtime;
 pub mod ducts;
+pub mod dyno;
 pub mod firing;
 pub mod sim;
 pub mod snapshot;

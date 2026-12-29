@@ -102,6 +102,14 @@ impl App {
         if let Some(m) = &self.bench_msg {
             ui.label(m);
         }
+        let cut = sim_core::engine::dyno::top_speed(&self.cfg) * 60.0 / std::f64::consts::TAU;
+        if self.bench_rpm.0.max(self.bench_rpm.1) > cut.ceil() {
+            ui.colored_label(crate::theme::warn(), tf!("Above {cut:.0} rpm this engine is no longer at full load: spark or fuel is cut."));
+        }
+        if let Some(bn) = self.bench.as_ref().filter(|b| !b.unsettled().is_empty()) {
+            let list = bn.unsettled().iter().map(|r| format!("{r:.0}")).collect::<Vec<_>>().join(", ");
+            ui.colored_label(crate::theme::warn(), tf!("No settled value, left out of the curves: {list} rpm."));
+        }
         bench::bench_plots(ui, &self.bench_points);
         ui.separator();
         egui::CollapsingHeader::new(t!("Convergence study (discretisation error)")).default_open(false).show(ui, |ui| {

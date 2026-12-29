@@ -1,3 +1,5 @@
+"Above {cut:.0} rpm this engine is no longer at full load: spark or fuel is cut." = "Boven {cut:.0} tpm draait deze motor niet meer op vollast: ontsteking of inspuiting is onderbroken."
+"No settled value, left out of the curves: {list} rpm." = "Geen stabiele waarde, niet in de curven: {list} tpm."
 "Slide carburettor\nslide open at {:.0} % · main jet {:.2} mm · fuel {:.2} g/s" = "Schuifcarburateur\nschuif {:.0} % open · hoofdsproeier {:.2} mm · brandstof {:.2} g/s"
 "slide {}" = "schuif {}"
 "slide {rest}" = "schuif {rest}"

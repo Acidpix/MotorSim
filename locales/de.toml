@@ -1,3 +1,5 @@
+"Above {cut:.0} rpm this engine is no longer at full load: spark or fuel is cut." = "Über {cut:.0} 1/min läuft dieser Motor nicht mehr unter Volllast: Zündung oder Einspritzung ist abgeschaltet."
+"No settled value, left out of the curves: {list} rpm." = "Kein eingeschwungener Wert, nicht in den Kurven: {list} 1/min."
 "Slide carburettor\nslide open at {:.0} % · main jet {:.2} mm · fuel {:.2} g/s" = "Schiebervergaser\nSchieber zu {:.0} % offen · Hauptdüse {:.2} mm · Kraftstoff {:.2} g/s"
 "slide {}" = "Schieber {}"
 "slide {rest}" = "Schieber {rest}"

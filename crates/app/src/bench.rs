@@ -10,7 +10,8 @@ use eframe::egui;
 use egui_plot::{Legend, Line, Plot, PlotPoints, Points};
 use sim_core::engine::config::PRECISION;
 use sim_core::engine::convergence::{study, Level, Study};
-use sim_core::engine::{CycleResult, EngineConfig, Engine, ThermalStart};
+use sim_core::engine::dyno::{self, speed_range};
+use sim_core::engine::{CycleResult, EngineConfig};
 use sim_core::units::AngularVelocity;
 
 use crate::plots::{BLUE, GREEN, ORANGE, PURPLE, RED};
@@ -29,26 +30,34 @@ pub struct BenchPoint {
 /// Bench running on a background thread.
 pub struct Bench {
     points: Vec<BenchPoint>,
-    rx: Option<mpsc::Receiver<BenchPoint>>,
+    /// Speeds whose point failed or did not settle, rpm: told, never drawn as a value.
+    unsettled: Vec<f64>,
+    rx: Option<mpsc::Receiver<(f64, Option<BenchPoint>)>>,
     cancel: Arc<AtomicBool>,
     done: Arc<AtomicUsize>,
     total: usize,
     thread: Option<JoinHandle<()>>,
 }
 
-const CONV_TOL: f64 = 0.005;
-const CONV_MAX_CYCLES: usize = 30;
+/// Range of a sweep suited to an engine, rpm: from, to, step. It stops below the speed where spark or fuel is cut.
+pub fn default_range(cfg: &EngineConfig) -> (f64, f64, f64) {
+    let rpm = 60.0 / std::f64::consts::TAU;
+    let (lo, hi) = speed_range(cfg);
+    let step = if (hi - lo) * rpm < 3000.0 { 250.0 } else { 500.0 };
+    ((lo * rpm / step - 1e-6).ceil() * step, ((hi * rpm - 1.0) / step).floor() * step, step)
+}
 
-fn converge(e: &mut Engine) -> Option<CycleResult> {
-    e.run_until_converged(CONV_TOL, CONV_MAX_CYCLES).ok().flatten()
+/// Settled cycle, if the engine runs and does settle.
+fn converge(b: &mut dyno::Bench) -> Option<CycleResult> {
+    b.settle().ok().filter(|(_, settled)| *settled).map(|(r, _)| r)
 }
 
 /// Knock-limited best advance (degrees BTDC) by hot parameter changes on a warm engine: coarse
 /// scan 4..44 degrees in 4 degree steps, then refinement at +-2 degrees; best BMEP without knock.
-fn search_best_advance(e: &mut Engine, cancel: &AtomicBool) -> Option<(f64, CycleResult)> {
+fn search_best_advance(e: &mut dyno::Bench, cancel: &AtomicBool) -> Option<(f64, CycleResult)> {
     let mut best: Option<(f64, CycleResult)> = None;
-    let eval = |e: &mut Engine, adv: f64, best: &mut Option<(f64, CycleResult)>| {
-        e.cfg.advance = adv.to_radians();
+    let eval = |e: &mut dyno::Bench, adv: f64, best: &mut Option<(f64, CycleResult)>| {
+        e.engine.cfg.advance = adv.to_radians();
         if let Some(r) = converge(e) {
             let better = best.as_ref().is_none_or(|(_, b)| r.bmep > b.bmep);
             if r.knock_angle.is_none() && better {
@@ -78,11 +87,8 @@ fn search_best_advance(e: &mut Engine, cancel: &AtomicBool) -> Option<(f64, Cycl
 }
 
 fn run_point(cfg: &EngineConfig, rpm: f64, best_advance: bool, cancel: &AtomicBool) -> Option<BenchPoint> {
-    let mut cfg = cfg.clone();
-    cfg.thermal_start = ThermalStart::Warm;
     let fixed_advance = cfg.advance;
-    let mut e = Engine::new(cfg, AngularVelocity::from_rpm(rpm).si()).ok()?;
-    e.warm_up(2).ok()?;
+    let mut e = dyno::Bench::new(cfg, AngularVelocity::from_rpm(rpm).si()).ok()?;
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
@@ -94,12 +100,12 @@ fn run_point(cfg: &EngineConfig, rpm: f64, best_advance: bool, cancel: &AtomicBo
                 if cancel.load(Ordering::Relaxed) {
                     return None;
                 }
-                e.cfg.advance = 4f64.to_radians();
+                e.engine.cfg.advance = 4f64.to_radians();
                 (4.0, converge(&mut e)?)
             }
         }
     } else {
-        e.cfg.advance = fixed_advance;
+        e.engine.cfg.advance = fixed_advance;
         (fixed_advance.to_degrees(), converge(&mut e)?)
     };
     Some(BenchPoint { rpm, advance_deg, result })
@@ -121,26 +127,33 @@ impl Bench {
                     if c2.load(Ordering::Relaxed) {
                         break;
                     }
-                    if let Some(p) = run_point(&cfg, rpm, best_advance, &c2) {
-                        if tx.send(p).is_err() {
-                            break;
-                        }
+                    let p = run_point(&cfg, rpm, best_advance, &c2);
+                    if c2.load(Ordering::Relaxed) || tx.send((rpm, p)).is_err() {
+                        break;
                     }
                     d2.fetch_add(1, Ordering::Relaxed);
                 }
             })
             .ok();
-        Bench { points: Vec::new(), rx: Some(rx), cancel, done, total, thread }
+        Bench { points: Vec::new(), unsettled: Vec::new(), rx: Some(rx), cancel, done, total, thread }
     }
 
     /// Collects finished points; returns all points so far.
     pub fn poll(&mut self) -> &[BenchPoint] {
         if let Some(rx) = &self.rx {
-            while let Ok(p) = rx.try_recv() {
-                self.points.push(p);
+            while let Ok((rpm, p)) = rx.try_recv() {
+                match p {
+                    Some(p) => self.points.push(p),
+                    None => self.unsettled.push(rpm),
+                }
             }
         }
         &self.points
+    }
+
+    /// Speeds without a value, rpm: the engine did not settle or could not run.
+    pub fn unsettled(&self) -> &[f64] {
+        &self.unsettled
     }
 
     /// Progress 0..1.
@@ -340,6 +353,7 @@ mod tests {
         fn start_with_points(points: Vec<BenchPoint>) -> Self {
             Bench {
                 points,
+                unsettled: Vec::new(),
                 rx: None,
                 cancel: Arc::default(),
                 done: Arc::default(),
@@ -383,6 +397,16 @@ mod tests {
         }
     }
 
+    /// Every engine of the library: the default sweep stays below the cut of spark or fuel.
+    #[test]
+    fn default_range_suits_every_preset() {
+        for f in std::fs::read_dir(crate::host::presets_dir()).unwrap() {
+            let cfg = crate::host::load_config(&f.unwrap().path().to_string_lossy()).unwrap();
+            let (lo, hi, step) = default_range(&cfg);
+            assert!(lo >= 1000.0 && hi >= lo + 4.0 * step && hi < dyno::top_speed(&cfg) * 60.0 / std::f64::consts::TAU, "{lo} {hi} {step}");
+        }
+    }
+
     #[test]
     fn csv_round_trip() {
         let pts = vec![synthetic(3000.0, None), synthetic(4000.0, Some(12.5))];
@@ -416,10 +440,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "runs real engine cycles (about a minute in release)"]
+    #[cfg_attr(debug_assertions, ignore = "runs real engine cycles")]
     fn tiny_bench_run() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/single_cylinder_4t_si.toml");
-        let cfg = EngineConfig::load(path).expect("preset");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/single_cylinder_4t_si_ducts.toml");
+        // As the interface has it just after opening: pedal released. The bench is at full load all the same.
+        let cfg = crate::host::load_config(path).expect("preset");
+        assert_eq!(cfg.throttle, 0.0);
         let mut b = Bench::start(cfg, vec![3000.0], false);
         let t0 = std::time::Instant::now();
         while b.is_running() && t0.elapsed().as_secs() < 300 {

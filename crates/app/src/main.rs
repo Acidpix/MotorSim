@@ -287,6 +287,7 @@ struct App {
 impl App {
     fn new(cfg: EngineConfig, use_audio: bool) -> Self {
         let load = load_pane::LoadState::new(&cfg);
+        let bench_rpm = bench::default_range(&cfg);
         let mut app = App {
             throttle: cfg.throttle,
             cfg,
@@ -332,7 +333,7 @@ impl App {
             rebuild_pending: false,
             bench: None,
             bench_points: Vec::new(),
-            bench_rpm: (1500.0, 6500.0, 500.0),
+            bench_rpm,
             bench_best_advance: false,
             bench_precision: false,
             bench_msg: None,
@@ -457,6 +458,7 @@ impl App {
                 (self.calibration, self.ecu_msg) = (None, None);
                 self.bench_points.clear();
                 self.bench = None;
+                self.bench_rpm = bench::default_range(&self.cfg);
                 self.library.opened(path, self.ctx.as_ref());
                 self.start_host();
             }
