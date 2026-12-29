@@ -3091,12 +3091,13 @@ WebBook (enthalpies, chaleurs massiques, ajustées à 0,25 % près) et fiches IC
 
 - Mélange préparé, injection indirecte (dimensionnement du §36.3), injection directe (100 bar, début à 420°, cylindre
   plein en un demi-tour au limiteur [S]), carburateur.
-- **Carburateur** : deux cônes devant l'unique papillon, venturi pour 100 m/s au limiteur [S]. Le gicleur est réglé sur
-  trois essais courts au plus, papillon ouvert à mi-régime : la dépression au col, quelques centaines de pascals,
-  dépend trop des pulsations et du maillage pour une formule. Le changement prend environ une seconde. La richesse
-  dérive aux autres régimes, comme sur le préréglage à carburateur (1,14 à 3000 tr/min et 1,29 à 4000).
-- Refusé : carburateur avec un turbo ou deux papillons ; injection directe sur un deux temps, car la quantité suivrait
-  l'air aspiré, dont une bonne part repart au balayage.
+- **Carburateurs** : un devant chaque papillon (§40.3), deux cônes et un venturi pour 100 m/s au limiteur [S], selon les
+  cylindres qu'il alimente. Les gicleurs sont réglés sur trois essais courts au plus, papillon ouvert à mi-régime, chacun
+  sur l'air et le carburant de ses cylindres : la dépression au col, quelques centaines de pascals, dépend trop des
+  pulsations et du maillage pour une formule. Le changement prend environ une seconde. La richesse dérive aux autres
+  régimes, comme sur le préréglage à carburateur (1,14 à 3000 tr/min et 1,29 à 4000).
+- Refusé : carburateur avec un turbo ; injection directe sur un deux temps, car la quantité suivrait l'air aspiré, dont
+  une bonne part repart au balayage.
 
 ### 37.4 Interface
 
@@ -3486,3 +3487,61 @@ masses, filtres), qui ne sont pas des constantes physiques.
 - **Gaz recyclés** : la vanne est mesurée, pas le débit. Leur part est déduite, point par point, de l'air mesuré et imposée à
   l'entrée. L'air n'est donc plus un résultat pour ces points ; la consommation et l'échappement le restent.
 - **Angles de combustion** du diesel : ils étaient rapportés au carburant déjà injecté, ils le sont maintenant au total du cycle.
+
+## 40. Réseau d'admission et d'échappement, édition sur la planche
+
+Demande du 29/12/2026. Le réseau (`DuctSystem`) était déjà un graphe lu tel quel par la simulation : tubes et volumes,
+réunis par des liaisons (bouche, bouchon, raccord, papillon, filtre, restriction, soupapes, compresseur, turbine, soupape
+de décharge). Il est complété, sans second format.
+
+### 40.1 Validation (`engine/ducts.rs`)
+
+- `check_structure` : ce que le calcul exige (chaque extrémité de tube reliée une fois, soupapes de chaque cylindre).
+- `check_circuit` : cotes positives, aucun volume ni élément à l'écart, de l'air à chaque admission, une sortie à chaque
+  échappement. Chaque message nomme l'élément ou le cylindre et dit quoi faire.
+- Un préréglage et une modification passent les deux. Un moteur enregistré s'ouvre dès que la structure tient ; le reste
+  est signalé à l'écran.
+
+### 40.2 Opérations (`engine/ducts/edit.rs`)
+
+- Entre deux extrémités de tube se trouve un **raccord** : simple, papillon, filtre, restriction ou chambre. On l'ajoute,
+  le retire ou le remplace ; on ajoute et retire des tubes à côté ; on ouvre ou bouche une extrémité, on ajoute un piquage,
+  on déplace une extrémité.
+- Tout ou rien : l'opération travaille sur une copie et n'est gardée que si le réseau reste valide.
+- « Tous les cylindres » applique la même opération à l'élément de même rôle de chaque cylindre (`ownership`).
+
+### 40.3 Papillons et carburateurs
+
+- Un papillon par cylindre (juste avant la culasse) ou un seul avant le plénum. La butée de ralenti garde la même section
+  d'air (`Cd · aire`). Sans plénum derrière le papillon, la charge des cartes est le papillon : elles sont réestimées.
+- Un carburateur par papillon, qui suit les papillons quand leur disposition change. `FuelSystemKind::Carburettor` porte
+  une liste ; un moteur enregistré avec un seul carburateur se relit. Un préréglage en décrit plusieurs avec des
+  `[[fuel_system.carburettor]]`, qui reprennent de `[fuel_system]` les clés qu'ils n'ont pas.
+
+### 40.4 Turbos (`engine/ducts/turbo.rs`)
+
+- Pièces du préréglage turbo (compresseur, échangeur, décharge, turbine, wastegate), à l'échelle de la cylindrée que
+  chaque turbo dessert : sections en `k`, diamètres en `√k`, inertie en `√k⁵`.
+- La turbine se pose où les gaz de ses cylindres sont réunis, le compresseur sur le passage de tout l'air, avant les
+  papillons. Deux turbos : un par rangée, en parallèle. Des échappements séparés par rangée en demandent deux.
+- Le rapport volumétrique ne change pas (risque de cliquetis, signalé). Injecteurs en proportion de la suralimentation,
+  cartes réestimées. Retirer un turbo rend le réseau d'avant.
+- Ajouté à un 4 cylindres et à un V8 à 4000 tr/min : rapport de pression 1,85 à 1,88, PMI de 13,8 à 23,8 bar et de 12,9 à
+  22,6 (cliquetis coupé, `tests/ducts_edit.rs`).
+
+### 40.5 Moteurs sans conduits, annulation, planche
+
+- Un moteur à réservoirs reste tel quel ; « Créer le réseau » lui donne les conduits d'un monocylindre de son cycle, à ses
+  cotes et à son nombre de cylindres.
+- **Annuler / rétablir** (`app/src/history.rs`) : toute la configuration, 100 étapes, un geste par étape (Ctrl+Z, Ctrl+Y).
+  Le papillon reste où il est ; les cartes du calculateur aussi, sauf si l'étape les avait faites. Elles gardent leur
+  propre annulation dans l'espace Calculateur.
+- **Planche « Conduits »** (`app/src/duct_sheet.rs`) : un clic sur un élément ouvre ses réglages et ce qu'on peut en
+  faire ; un choix impossible est grisé avec sa raison. En haut : dispositions de papillons, turbos, annuler, rétablir,
+  appliquer. Les diamètres des deux bouts, le papillon et le filtre se règlent dans ce panneau.
+
+### 40.6 Limites
+
+Tous les papillons suivent la même commande. Pas de carburateur sur un moteur turbo, ni de turbos étagés. Retirer le turbo
+enlève tous les turbos. Les places des pièces ajoutées en 3D sont inventées, comme les autres **[S]**.
+
