@@ -210,6 +210,11 @@ fn a_picture_and_a_decor_stand_behind_the_engine() {
             raster.render(&gpu, size, &cam, &crate::scene::Frame::default(), &set).read(&gpu).unwrap()
         }
     };
+    // The software traversal too ends on a scene with nothing in it.
+    let mut soft = crate::pathtrace::PathTracer::with_backend(&gpu, false);
+    soft.set_meshes(&gpu, &[crate::mesh::Mesh::cylinder(8)]);
+    soft.set_frames(&gpu, &[crate::scene::Frame::default()]);
+    soft.render(&gpu, [16, 16], &cam, &Default::default(), 1).read(&gpu).unwrap();
     let near = |a: &[u8], b: &[u8]| a.iter().zip(b).take(3).all(|(x, y)| x.abs_diff(*y) <= 3);
     for traced in [false, true] {
         let v = shoot(Background::Picture, Fit::Cover, 5.0, traced, size);
