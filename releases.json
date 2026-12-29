@@ -1,5 +1,37 @@
 [
   {
+    "version": "0.5.0",
+    "date": "2026-12-29",
+    "en": {
+      "summary": "A new look close to the web site, and a power curve on the dyno.",
+      "added": [
+        "Dyno: one load panel with an automatic power curve over the speeds, and a convergence study at full load",
+        "Two home presets, Visualisation and Simulation, and the logo of the web site"
+      ],
+      "improved": [
+        "Interface: colours, typefaces and bottom bar follow the web site",
+        "Number fields accept a decimal comma and can be typed freely",
+        "Spark plug and direct injector jump to the free place nearest to the pointer",
+        "Valve timing wheel: texts no longer overlap",
+        "Start-up film: the camera no longer pulls back as the piston comes down, and the moving parts are sharper"
+      ]
+    },
+    "fr": {
+      "summary": "Une interface proche du site, et une courbe de puissance au banc.",
+      "added": [
+        "Banc : un seul panneau de charge avec une courbe de puissance automatique sur les régimes, et une étude de convergence à pleine charge",
+        "Deux préconfigurations d'accueil, Visualisation et Simulation, et le logo du site"
+      ],
+      "improved": [
+        "Interface : couleurs, typographies et barre du bas reprennent celles du site",
+        "Les champs numériques acceptent la virgule décimale et se saisissent librement",
+        "Bougie et injecteur direct sautent à la place libre la plus proche du pointeur",
+        "Diagramme de distribution : les textes ne se chevauchent plus",
+        "Film d'ouverture : la caméra ne recule plus à la descente du piston, et les pièces en mouvement sont plus nettes"
+      ]
+    }
+  },
+  {
     "version": "0.4.0",
     "date": "2026-12-28",
     "en": {
