@@ -380,6 +380,10 @@ impl App {
             }
             Err(e) => self.banner = Some(tf!("The engine cannot start: {e}")),
         }
+        // A saved engine opens even when its circuit makes no sense: say what to correct.
+        if let Some(e) = self.cfg.ducts.as_ref().and_then(|d| d.check_circuit(self.cfg.cylinders.len()).err()) {
+            self.banner.get_or_insert_with(|| e.to_string());
+        }
         self.throttle = self.cfg.throttle;
         self.load.restart();
         self.send_load();

@@ -382,6 +382,11 @@ impl EngineConfig {
                     c.flame_constant = ZIMONT_CONSTANT;
                 }
             }
+            // What the runtime cannot compute is refused here; the rest is reported by the application, the engine
+            // still opens.
+            if let Some(d) = &c.ducts {
+                d.check_structure(c.cylinders.len())?;
+            }
             // Saved before the injector was positionable: a direct-injection engine gets one now.
             c.fit_injector();
             return Ok(c);

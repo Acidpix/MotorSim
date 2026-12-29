@@ -370,6 +370,23 @@ fn invalid(key: &str, msg: impl Into<String>) -> PresetError {
     PresetError::Invalid { key: key.into(), msg: msg.into() }
 }
 
+/// Nodes reached from `start`, itself included, nearest first.
+fn reach(adj: &[Vec<usize>], start: usize) -> Vec<usize> {
+    let mut seen = vec![false; adj.len()];
+    seen[start] = true;
+    let mut out = vec![start];
+    let mut i = 0;
+    while i < out.len() {
+        for &m in &adj[out[i]] {
+            if !std::mem::replace(&mut seen[m], true) {
+                out.push(m);
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
 /// 1-based `cylinder` key (default 1) converted to a 0-based index.
 fn cylinder_index(t: &Table, key: &str, cylinders: usize) -> Result<usize, PresetError> {
     let c = t.number_or("cylinder", 1.0)?;
@@ -689,26 +706,62 @@ impl DuctSystem {
         }
     }
 
-    /// Checks that every pipe end is used exactly once, that each valve kind of each cylinder has
-    /// exactly one port and that pipe names are unique.
+    /// Checks that the network can be computed ([`DuctSystem::check_structure`]) and that it is a sensible engine
+    /// ([`DuctSystem::check_circuit`]). The messages name the element or the cylinder and say what to do.
     pub fn validate(&self, cylinders: usize) -> Result<(), PresetError> {
+        self.check_structure(cylinders)?;
+        self.check_circuit(cylinders)
+    }
+
+    /// What the runtime needs: unique pipe names, references to existing elements, every pipe end used exactly
+    /// once and one pipe end for each valve kind of each cylinder.
+    pub fn check_structure(&self, cylinders: usize) -> Result<(), PresetError> {
         for (i, p) in self.pipes.iter().enumerate() {
             if self.pipes[..i].iter().any(|q| q.name == p.name) {
                 return Err(invalid("pipe", tf!("duplicate pipe name '{}'", p.name)));
             }
         }
-        let mut used = vec![[0usize; 2]; self.pipes.len()];
+        let missing = || invalid("link", t!("a link refers to an element that does not exist"));
+        let (np, nv) = (self.pipes.len(), self.volumes.len());
+        let mut used = vec![[0usize; 2]; np];
         for l in &self.links {
             for p in Self::link_ports(l) {
-                used[p.pipe][(p.end == End::Right) as usize] += 1;
+                used.get_mut(p.pipe).ok_or_else(missing)?[(p.end == End::Right) as usize] += 1;
+            }
+            let sensed = |s: &Sense| match s {
+                Sense::Port(p) => p.pipe < np,
+                Sense::Volume(v) => *v < nv,
+            };
+            let found = match l {
+                DuctLink::Volume { volume, .. } => *volume < nv,
+                DuctLink::Compressor { turbo, .. } | DuctLink::Turbine { turbo, .. } => *turbo < self.turbos.len(),
+                DuctLink::Valve { sense, reference, .. } => sensed(sense) && reference.as_ref().is_none_or(sensed),
+                _ => true,
+            };
+            if !found {
+                return Err(missing());
+            }
+        }
+        for f in &self.perforates {
+            let target = match f.target {
+                PerforateTarget::Volume(v) => v < nv,
+                PerforateTarget::Pipe(q) => q < np,
+            };
+            if f.pipe >= np || !target {
+                return Err(missing());
             }
         }
         for (i, u) in used.iter().enumerate() {
-            for (e, n) in u.iter().enumerate() {
-                if *n != 1 {
-                    let end = if e == 0 { "left" } else { "right" };
-                    return Err(invalid("link", tf!("pipe end '{}:{end}' is used by {n} links (exactly one required)", self.pipes[i].name)));
+            for (e, &n) in u.iter().enumerate() {
+                if n == 1 {
+                    continue;
                 }
+                let name = &self.pipes[i].name;
+                let end = if e == 0 { t!("left") } else { t!("right") };
+                return Err(invalid("link", match n {
+                    0 => tf!("the {end} end of '{name}' is free: connect it to another element or to an inlet or outlet, or close it"),
+                    _ => tf!("the {end} end of '{name}' is connected {n} times: keep only one connection"),
+                }));
             }
         }
         for c in 0..cylinders {
@@ -718,12 +771,111 @@ impl DuctSystem {
                     .iter()
                     .filter(|l| matches!(l, DuctLink::Valves { kind: k, cylinder, .. } if *k == kind && *cylinder == c))
                     .count();
-                if n != 1 {
-                    return Err(invalid("link", tf!("{kind:?} valves of cylinder {} must open onto exactly one pipe end (found {n})", c + 1)));
+                if n == 1 {
+                    continue;
                 }
+                let k = c + 1;
+                return Err(invalid("link", match (kind, n) {
+                    (ValveKind::Intake, 0) => tf!("cylinder {k} has no intake duct: connect its intake valves to a pipe end"),
+                    (ValveKind::Exhaust, 0) => tf!("cylinder {k} has no exhaust duct: connect its exhaust valves to a pipe end"),
+                    (ValveKind::Intake, _) => tf!("the intake valves of cylinder {k} open onto {n} pipe ends: keep only one"),
+                    (ValveKind::Exhaust, _) => tf!("the exhaust valves of cylinder {k} open onto {n} pipe ends: keep only one"),
+                }));
             }
         }
         Ok(())
+    }
+
+    /// What makes an engine of the network: positive sizes, no element left aside, air for every intake and a way
+    /// out for every exhaust. Call after [`DuctSystem::check_structure`].
+    pub fn check_circuit(&self, cylinders: usize) -> Result<(), PresetError> {
+        for p in &self.pipes {
+            let name = &p.name;
+            if !(p.length > 0.0 && p.d_left > 0.0 && p.d_right > 0.0) {
+                return Err(invalid("pipe", tf!("'{name}': length and diameters must be positive")));
+            }
+        }
+        let np = self.pipes.len();
+        for (i, v) in self.volumes.iter().enumerate() {
+            let name = &v.name;
+            if self.volumes[..i].iter().any(|w| w.name == v.name) {
+                return Err(invalid("volume", tf!("two volumes are named '{name}': rename one")));
+            }
+            if v.volume.is_nan() || v.volume <= 0.0 {
+                return Err(invalid("volume", tf!("'{name}': the volume must be positive")));
+            }
+            let used = self.links.iter().any(|l| matches!(l, DuctLink::Volume { volume, .. } if *volume == i)) || self.perforates.iter().any(|f| f.target == PerforateTarget::Volume(i));
+            if !used {
+                return Err(invalid("volume", tf!("volume '{name}' has no pipe: connect one to it or remove it")));
+            }
+        }
+        // Every element belongs to the circuit of a cylinder.
+        let all = self.adjacency(true);
+        let mut seen = vec![false; np + self.volumes.len()];
+        for l in &self.links {
+            if let DuctLink::Valves { cylinder, port, .. } = l
+                && *cylinder < cylinders
+            {
+                for n in reach(&all, port.pipe) {
+                    seen[n] = true;
+                }
+            }
+        }
+        if let Some(n) = seen.iter().position(|s| !s) {
+            let name = if n < np { &self.pipes[n].name } else { &self.volumes[n - np].name };
+            return Err(invalid("link", tf!("'{name}' is connected to no cylinder: connect it to the circuit or remove it")));
+        }
+        // Gas goes through the ducts, not through a wastegate or a blow-off valve.
+        let flow = self.adjacency(false);
+        let mouth: Vec<usize> = self.links.iter().filter_map(|l| if let DuctLink::Open { port, .. } = l { Some(port.pipe) } else { None }).collect();
+        for c in 0..cylinders {
+            for kind in [ValveKind::Intake, ValveKind::Exhaust] {
+                let Some(port) = self.valve_port(c, kind) else { continue };
+                let path = reach(&flow, port.pipe);
+                if path.iter().any(|n| mouth.contains(n)) {
+                    continue;
+                }
+                // The far end of the dead branch.
+                let pipe = &self.pipes[path.into_iter().rfind(|&n| n < np).unwrap_or(port.pipe)].name;
+                let k = c + 1;
+                return Err(invalid("link", match kind {
+                    ValveKind::Intake => tf!("cylinder {k} gets no air: connect '{pipe}' to the plenum or to an air inlet"),
+                    ValveKind::Exhaust => tf!("the exhaust of cylinder {k} has no way out: connect '{pipe}' to the collector or to an outlet"),
+                }));
+            }
+        }
+        Ok(())
+    }
+
+    /// Neighbours of every pipe and volume (volumes numbered after the pipes). `all`: including what joins
+    /// elements without the engine's gas flowing that way (wastegate, blow-off valve, perforated wall).
+    fn adjacency(&self, all: bool) -> Vec<Vec<usize>> {
+        let np = self.pipes.len();
+        let mut adj = vec![Vec::new(); np + self.volumes.len()];
+        let mut join = |a: usize, b: usize| {
+            if a != b {
+                adj[a].push(b);
+                adj[b].push(a);
+            }
+        };
+        for l in &self.links {
+            match l {
+                DuctLink::Volume { volume, port, .. } => join(port.pipe, np + volume),
+                DuctLink::Valve { .. } if !all => {}
+                _ => {
+                    let p = Self::link_ports(l);
+                    for (k, a) in p.iter().enumerate() {
+                        p[k + 1..].iter().for_each(|b| join(a.pipe, b.pipe));
+                    }
+                }
+            }
+        }
+        if all {
+            for f in &self.perforates {
+                join(f.pipe, match f.target { PerforateTarget::Volume(v) => np + v, PerforateTarget::Pipe(q) => q });
+            }
+        }
+        adj
     }
 
     /// Exhaust pipes that can carry a silencer, in flow order from the valves, with their downstream
@@ -1093,9 +1245,20 @@ length = "500 mm"
 diameter_left = "30 mm"
 diameter_right = "40 mm"
 heat = "50 W/m2K"
+[[pipe]]
+name = "s"
+length = "100 mm"
+diameter = "50 mm"
 [[volume]]
 name = "box"
 volume = "5 L"
+[[link]]
+type = "open"
+port = "s:left"
+[[link]]
+type = "volume"
+volume = "box"
+port = "s:right"
 [[link]]
 type = "valves"
 kind = "intake"
@@ -1117,10 +1280,10 @@ port = "b:right"
     fn parses_and_validates_a_graph() {
         let t = Table::parse(DOC).unwrap();
         let s = DuctSystem::from_table(&t, 298.0, 1).unwrap().unwrap();
-        assert_eq!(s.pipes.len(), 2);
+        assert_eq!(s.pipes.len(), 3);
         assert_eq!(s.pipes[1].heat, DuctHeat::Constant(50.0));
         assert!((s.volumes[0].volume - 5e-3).abs() < 1e-12);
-        assert_eq!(s.links.len(), 4);
+        assert_eq!(s.links.len(), 6);
     }
 
     #[test]
@@ -1128,6 +1291,35 @@ port = "b:right"
         let doc = DOC.replace("[[link]]\ntype = \"open\"\nport = \"b:right\"\n", "");
         let t = Table::parse(&doc).unwrap();
         assert!(DuctSystem::from_table(&t, 298.0, 1).is_err());
+    }
+
+    /// A network that cannot make an engine is refused, naming what to correct.
+    #[test]
+    fn invalid_circuits_are_refused_with_what_to_correct() {
+        let good = DuctSystem::from_table(&Table::parse(DOC).unwrap(), 298.0, 1).unwrap().unwrap();
+        let check = |edit: &dyn Fn(&mut DuctSystem), words: &[&str]| {
+            let mut d = good.clone();
+            edit(&mut d);
+            let e = d.validate(1).expect_err("refused").to_string();
+            assert!(words.iter().all(|w| e.contains(w)), "{e}");
+        };
+        let plug = |d: &mut DuctSystem, pipe: &str| {
+            let k = d.pipes.iter().position(|p| p.name == pipe).unwrap();
+            let l = d.links.iter().position(|l| matches!(l, DuctLink::Open { port, .. } if port.pipe == k)).unwrap();
+            d.links[l] = DuctLink::Closed { port: DuctSystem::link_ports(&d.links[l])[0] };
+        };
+        // A mouth replaced by a plug: no air in, no way out.
+        check(&|d| plug(d, "s"), &["cylinder 1", "air", "'s'"]);
+        check(&|d| plug(d, "b"), &["cylinder 1", "'b'"]);
+        check(&|d| {
+            let mut p = d.pipes[0].clone();
+            p.name = "lost".into();
+            d.pipes.push(p);
+            d.links.push(DuctLink::Closed { port: PortRef { pipe: 3, end: End::Left } });
+            d.links.push(DuctLink::Closed { port: PortRef { pipe: 3, end: End::Right } });
+        }, &["'lost'"]);
+        check(&|d| d.volumes.push(DuctVolume { name: "empty".into(), ..d.volumes[0].clone() }), &["'empty'"]);
+        check(&|d| d.pipes[1].length = 0.0, &["'b'"]);
     }
 
     #[test]

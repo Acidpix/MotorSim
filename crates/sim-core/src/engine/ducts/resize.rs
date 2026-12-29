@@ -67,7 +67,7 @@ fn unsupported(what: &str) -> PresetError {
 }
 
 impl DuctSystem {
-    fn valve_port(&self, cylinder: usize, kind: ValveKind) -> Option<PortRef> {
+    pub(super) fn valve_port(&self, cylinder: usize, kind: ValveKind) -> Option<PortRef> {
         self.links.iter().find_map(|l| match l {
             DuctLink::Valves { cylinder: c, kind: k, port } if *c == cylinder && *k == kind => Some(*port),
             _ => None,
