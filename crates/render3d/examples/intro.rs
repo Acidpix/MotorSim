@@ -19,6 +19,8 @@ const SIZE: [u32; 2] = [1920, 1080];
 const FRAMES: usize = 210;
 /// Samples per pixel of one image.
 const SPP: u32 = 768;
+/// Image at which the camera is aimed (its height stays the same for the whole film).
+const CAMERA_REFERENCE: f64 = 170.0;
 /// Poses inside the shutter interval.
 const POSES: usize = 4;
 
@@ -136,8 +138,10 @@ impl Shot {
     /// middle of what lies between the skirt and the camshafts stays in the middle of the image.
     fn camera(&self, image: f64) -> Camera {
         let d = &self.scene.dims;
-        let crown = self.crown(angle_at(image));
         let u = (image / (FRAMES - 1) as f64) as f32;
+        // Fixed for the whole film: the height of the crown at the reference image, so that the
+        // piston moves in the picture as it does in the engine, the camera does not follow it.
+        let crown = self.crown(angle_at(CAMERA_REFERENCE));
         let target = Vec3::new(0.0, d.e, d.deck + 0.3 * d.b + 0.5 * (crown - d.deck));
         let orbit = Orbit { target, yaw: 30f32.to_radians(), pitch: -22f32.to_radians(), distance: (11.2 - 2.2 * (1.4 * u).min(1.0)) * d.b, focal_mm: 85.0 };
         Camera { f_number: 8.0, ..orbit.camera() }
