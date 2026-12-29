@@ -23,7 +23,8 @@
 use crate::{t, tf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::config::{snap_rate, EngineConfig, ThermalStart};
+use super::config::{snap_rate, EngineConfig};
+use super::dyno::full_load;
 use super::sim::{CycleResult, Engine, Numerics};
 use crate::units::AngularVelocity;
 
@@ -93,7 +94,8 @@ pub fn richardson(f1: f64, f2: f64, f3: f64) -> (Option<f64>, Option<f64>, Optio
 }
 
 /// Runs the study at `rpm` with `finest` as the finest level; the other levels coarsen it by
-/// [`RATIO`] twice. Each level runs on a clone of `cfg` from a warm thermal state, converges its
+/// [`RATIO`] twice. Each level runs on a clone of `cfg` at full load (whatever
+/// the pedal of `cfg`) from a warm thermal state, converges its
 /// cycle to `tol` (relative change of IMEP and trapped mass, at most `max_cycles`) and reports the
 /// mean of the converged cycle. `cancel` stops between levels and cycles.
 ///
@@ -122,14 +124,13 @@ pub fn study(cfg: &EngineConfig, rpm: f64, finest: Level, tol: f64, max_cycles: 
             return Err(t!("cancelled").into());
         }
         let t0 = std::time::Instant::now();
-        let mut c = cfg.clone();
+        let mut c = full_load(cfg);
         c.rate_multiplier = l.rate_multiplier;
         c.double_precision = true;
         c.multirate = false;
         // Random cycles would hide the discretisation error.
         c.cyclic_variability = 0.0;
         c.cell_scale = l.cell_scale;
-        c.thermal_start = ThermalStart::Warm;
         let mut e = Engine::new(c, AngularVelocity::from_rpm(rpm).si()).map_err(|e| e.to_string())?;
         e.warm_up(2).map_err(|e| e.to_string())?;
         e.reset_numerics();

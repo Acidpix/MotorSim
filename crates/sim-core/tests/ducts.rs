@@ -207,7 +207,10 @@ fn precision_profile_and_convergence_study() {
     let n = e.numerics();
     assert!(n.steps > 0 && n.cfl_substeps == 0 && n.burn_limited == 0 && n.outflow_limited == 0, "{n:?}");
 
-    let s = study(&cfg(), 4000.0, Level { rate_multiplier: c.rate_multiplier, cell_scale: c.cell_scale }, 1e-3, 40, None).unwrap();
+    // Full load even with the pedal released, as the interface has it.
+    let released = EngineConfig { throttle: 0.0, ..cfg() };
+    let s = study(&released, 4000.0, Level { rate_multiplier: c.rate_multiplier, cell_scale: c.cell_scale }, 1e-3, 40, None).unwrap();
+    assert!(s.results.iter().all(|r| r.torque > 20.0), "{:?}", s.results.iter().map(|r| r.torque).collect::<Vec<_>>());
     for name in ["IMEP", "Volumetric efficiency"] {
         let est = s.estimates.iter().find(|q| q.name == name).unwrap();
         let spread = (est.values[0] - est.values[1]).abs() / est.values[0].abs();
