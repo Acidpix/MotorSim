@@ -2,7 +2,7 @@
 # Reference preset of milestone 2 (milestone-1 engine + 1D intake and exhaust ducts). Dimensions are typical of large-bore single-cylinder motorcycle
 # engines (not a specific product). Crank angles: 0 deg = firing TDC, cycle = 720 deg.
 
-name = "Single-cylinder 4T SI 500 cc 4V, airbox + open exhaust (generic)"
+name = "500 cc single"
 
 [geometry]
 bore = "86 mm"

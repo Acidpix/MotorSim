@@ -666,7 +666,7 @@ effectif 25 à 35 %, liquide 15 à 30 %, échappement 30 à 45 %.
 `wiebe.rs`, `knock.rs`), `thermal/` (réseau, matériaux, parois moteur, liquide, huile), `heat/woschni.rs`,
 `friction/chen_flynn.rs`, `flow/` (`orifice.rs`, `valve.rs`), `crank.rs`, `load.rs`, `preset.rs`, `params/` ;
 `crates/sim-core/tests/*.rs` ; `crates/sim-core/benches/cylinder.rs` ;
-`crates/sim-core/examples/single_cylinder.rs` ; `presets/single_cylinder_4t_si.toml` ; squelettes compilables de
+`crates/sim-core/examples/single_cylinder.rs` ; `validation/reference/single_cylinder_4t_si.toml` ; squelettes compilables de
 `sim-audio` et `app` ; `.github/workflows/ci.yml`.
 
 **Résultat montré** : sortie de `cargo run --release -p sim-core --example single_cylinder` :
@@ -2242,6 +2242,28 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
 - **HDRI personnelle** `.hdr` ou `.exr` (crate `image`) : une HDRI n'est en général pas calibrée, donc un
   facteur réglable fixe la luminance d'un pixel de valeur 1.
 
+### 34.3 bis Lumières 3D
+
+- **`render3d::lights`** : jusqu'à 16 faces lumineuses, rectangles ou ellipses, qui éclairent d'un seul côté (émetteur
+  lambertien). `Light` est rangé **par rapport au moteur** (`Stage` : centre et demi-diagonale du bloc), donc un même
+  ensemble convient à tous les moteurs. Le flux est rangé par rayon carré : l'éclairement ne dépend pas de la taille du
+  moteur. L'interface affiche des cm et des lm réels pour le moteur à l'écran.
+- **Flux constant** : L = Φ / (π A m), m étant la moyenne de l'estompage des bords. Agrandir une lumière adoucit les ombres
+  sans changer l'éclairement.
+- **Path tracers** (photo, RTX, films) : une lumière tirée par rebond, au poids L A / (d² + A), un point uniforme sur sa face,
+  MIS avec le BSDF. Forme et taille se voient dans les reflets et dans la pénombre. Les lumières n'arrêtent aucun rayon.
+- **Vue rapide** : irradiance vectorielle du polygone (Lambert ; horizon de Hill et Heitz 2016) et lobe gaussien projeté sur
+  le plan de la lumière. **Sans ombres.**
+- **Exposition** : `Meter` mesure l'environnement et les lumières ensemble.
+- **Poignées** (`app/src/lights.rs`), dans l'espace Rendu seulement : centre, flèches des axes, bout du rayon, coin.
+- **Validation** : éclairement au sol à 1,3 % de la quadrature pour quatre faces ; même résultat en matériel et en logiciel ;
+  la pénombre s'élargit avec la taille.
+
+- **Magic button** (barre de la vue 3D, groupe « Studio ») : le style des films, dont l'environnement (`EnvPreset::Film`,
+  bicolore tourné de 92°, aussi dans la liste) est remplacé par les cinq lumières de `lights::film`. L'exposition est fixée,
+  pour qu'une lumière changée ne modifie pas les autres. `undo_magic` ne reprend que les réglages touchés. Un test compare
+  les deux images (couleur moyenne à 20 % près) ; `MAGIC_LOOK=<préfixe>` les enregistre.
+
 ### 34.4 R1 — vue temps réel (réalisée)
 
 - Pixellisation MSAA ×4 vers une cible linéaire `Rgba16Float`, puis tone mapping vers `Rgba8UnormSrgb`.
@@ -2299,11 +2321,16 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
   - Positions et cibles sur des splines de Catmull-Rom centripètes (Barry et Goldman 1988 ; Yuksel et al.
     2011 : ni rebroussement ni boucle dans un segment).
   - Focale interpolée géométriquement, papillon linéairement.
-- **Volet « Cinématique »** et espace **Rendu** :
-  - ajout de la vue courante comme image clé ;
-  - tableau éditable (temps, focale, ouverture, papillon), voir ou remplacer une clé ;
-  - aperçu (la caméra de la vue 3D suit le plan) et curseur du temps du film ;
-  - plans enregistrés en JSON et conservés dans les préférences.
+- **Départ et arrivée doux** (`Shot::ease`) : vitesse en trapèze sur tout le plan ; caméra, coupe et papillon suivent
+  ensemble. 0 pour les plans des anciens fichiers.
+- **Mouvements tout prêts** (`Shot::set_move`) : orbite (13 clés, refermée sur elle-même, rayon à 0,2 %
+  près), travelling avant, travelling latéral. Ce sont des clés ordinaires, à modifier ensuite.
+- **Timeline** (`app/src/timeline.rs`, sous la vue 3D de l'espace **Rendu**) : lecture, boucle, durée, mouvements tout prêts ;
+  curseur, clés et départ/arrivée doux à la souris. Une clé s'ajoute au curseur avec la vue courante ; sur une clé
+  existante, elle la met à jour. Une clé est dessinée à l'instant où le film l'atteint (`Shot::film_time`, inverse de
+  `Shot::key_time`), donc sous le curseur même avec un départ doux.
+- **Volet « Cinématique »** : réglages de la clé sélectionnée (focale, ouverture, position, cible, papillon), plans
+  enregistrés en JSON et conservés dans les préférences, rendu du film.
 - **Rendu hors ligne** (`app/src/cinema.rs`, fil dédié) :
   - Le runtime fournit une **copie du modèle en cours** (`Runtime::clone_model`, message traité entre deux
     pas) : le film part de l'état réel du moteur (régime, températures).
@@ -2562,8 +2589,8 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
   dure plus, la dernière image reste (abandon 20 s après la fin du film).
 - Le film (210 images JPEG 1920 × 1080, `crates/app/assets/intro/intro.bin`) est pré-calculé au path tracer par
   `cargo run --release -p render3d --example intro` : piston, bielle, soupapes, ressorts et arbres à cames vus
-  en contre-plongée, de la fermeture de l'admission à la détente, 122° après le PMH (2048 échantillons par pixel). Le mouvement est celui de la simulation
-  (`single_cylinder_4t_si`) ; l'éclairage de la combustion est une mise en scène (lampes hors champ, flamme et
+  en contre-plongée, de la fermeture de l'admission à la détente, 122° après le PMH (768 échantillons par pixel, obturateur de 90°, f/8, caméra fixe sans recul). Le mouvement est celui de la simulation
+  (`validation/reference/single_cylinder_4t_si`) ; l'éclairage de la combustion est une mise en scène (lampes hors champ, flamme et
   suie atténuées). `-- stills <préfixe>` rend quelques images fixes pour le réglage.
 - Absent des captures `PISTONFORGE_SHOT`, sauf avec `PISTONFORGE_SHOT_SPLASH`.
 

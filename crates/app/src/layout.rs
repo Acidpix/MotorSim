@@ -72,6 +72,8 @@ pub enum Pane {
     Render3d,
     /// Camera shots and offline rendering.
     Cinema,
+    /// Keyframes of the camera shot over time.
+    Timeline,
     /// Head seen from above (valves, plugs, flame fronts).
     HeadTop,
     /// Valve timing diagram.
@@ -93,7 +95,7 @@ pub enum Pane {
 impl Pane {
     /// Every pane (checks).
     #[cfg(test)]
-    pub const ALL: [Pane; 32] = [
+    pub const ALL: [Pane; 33] = [
         Pane::EngineSheet,
         Pane::ConfigMenu,
         Pane::View,
@@ -118,6 +120,7 @@ impl Pane {
         Pane::Blueprint,
         Pane::Render3d,
         Pane::Cinema,
+        Pane::Timeline,
         Pane::HeadTop,
         Pane::Timing,
         Pane::DuctsWaves,
@@ -156,6 +159,7 @@ impl Pane {
             Pane::Blueprint => ic::BLUEPRINT,
             Pane::Render3d => ic::APERTURE,
             Pane::Cinema => ic::FILM_SLATE,
+            Pane::Timeline => ic::FILM_STRIP,
             Pane::HeadTop => ic::CIRCLES_FOUR,
             Pane::Timing => ic::CLOCK_CLOCKWISE,
             Pane::DuctsWaves => ic::PIPE,
@@ -194,6 +198,7 @@ impl Pane {
             Pane::Blueprint => t!("Technical sheet"),
             Pane::Render3d => t!("3D rendering"),
             Pane::Cinema => t!("Cinematics"),
+            Pane::Timeline => t!("Timeline"),
             Pane::HeadTop => t!("Cylinder head (top)"),
             Pane::Timing => t!("Valve timing"),
             Pane::DuctsWaves => t!("Ducts and waves"),
@@ -339,7 +344,7 @@ impl Workspace {
             ]),
             Workspace::Sound => Row(&[(0.32, Card(&[Pane::Mixer])), (0.68, Card(&[Pane::Spectrum]))]),
             Workspace::Cinema => Row(&[
-                (0.66, Col(&[(0.8, Card(&[Pane::View])), (0.2, Card(&[Pane::Instruments]))])),
+                (0.66, Col(&[(0.78, Card(&[Pane::View])), (0.22, Card(&[Pane::Timeline, Pane::Instruments]))])),
                 (0.34, Col(&[(0.55, Card(&[Pane::Cinema])), (0.45, Card(&[Pane::Render3d]))])),
             ]),
             Workspace::Library => Row(&[(0.7, Card(&[Pane::Library])), (0.3, Card(&[Pane::LibraryPreview]))]),
@@ -387,6 +392,7 @@ enum Body {
 fn body(p: Pane) -> Body {
     match p {
         Pane::View => Body::Fill(vec2(300.0, 200.0)),
+        Pane::Timeline => Body::Fill(vec2(420.0, 104.0)),
         Pane::Blueprint => Body::Fill(vec2(420.0, 300.0)),
         Pane::Library => Body::Fill(vec2(330.0, 220.0)),
         Pane::HeadTop => Body::Fill(vec2(130.0, 130.0)),

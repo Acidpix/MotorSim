@@ -45,7 +45,7 @@ fn each<T: Sync>(cases: &[T], f: impl Fn(&T) + Sync) {
 
 #[test]
 fn every_cylinder_count_gives_a_complete_network() {
-    for name in ["single_cylinder_4t_si", "single_cylinder_4t_si_ducts", "single_cylinder_4t_si_carb", "single_cylinder_4t_diesel", "single_cylinder_2t_125_gp", "inline4_4t_si", "inline4_4t_si_turbo", "v8_4t_si", "v12_4t_si", "inline2_4t_si", "inline3_4t_si", "inline6_4t_si", "v2_4t_si", "v6_4t_si", "flat2_4t_si", "flat4_4t_si"] {
+    for name in ["../validation/reference/single_cylinder_4t_si", "single_cylinder_4t_si_ducts", "single_cylinder_4t_si_carb", "single_cylinder_4t_diesel", "single_cylinder_2t_125_gp", "inline4_4t_si", "inline4_4t_si_turbo", "v8_4t_si", "v12_4t_si", "inline2_4t_si", "inline3_4t_si", "inline6_4t_si", "v2_4t_si", "v6_4t_si", "flat2_4t_si", "flat4_4t_si"] {
         let c0 = preset(name);
         for n in 1..=16 {
             let mut c = c0.clone();
@@ -134,7 +134,7 @@ fn fuels_and_fuel_systems_run_at_the_right_mixture() {
             cases.push(("single_cylinder_4t_si_carb", 0, Some(k)));
         }
     }
-    cases.extend([("inline4_4t_si", 1, Some(3)), ("inline4_4t_si_turbo", 1, Some(2)), ("inline4_4t_si_turbo", 4, None), ("single_cylinder_4t_diesel", 0, None), ("single_cylinder_2t_125_gp", 2, Some(1)), ("single_cylinder_4t_si", 1, Some(2))]);
+    cases.extend([("inline4_4t_si", 1, Some(3)), ("inline4_4t_si_turbo", 1, Some(2)), ("inline4_4t_si_turbo", 4, None), ("single_cylinder_4t_diesel", 0, None), ("single_cylinder_2t_125_gp", 2, Some(1)), ("../validation/reference/single_cylinder_4t_si", 1, Some(2))]);
     each(&cases, |&(name, fuel, kind)| {
         let mut c = preset(name);
         set(&mut c, "mixture.fuel", fuel as f64).unwrap();
@@ -231,7 +231,7 @@ fn uneven_twins_run() {
 
 #[test]
 fn impossible_changes_are_refused_and_change_nothing() {
-    for (name, id, v) in [("inline4_4t_si_turbo", "fuel_system.type", 3.0), ("single_cylinder_4t_si", "fuel_system.type", 1.0), ("single_cylinder_2t_125_gp", "mixture.fuel", 4.0), ("single_cylinder_2t_125_gp", "fuel_system.type", 2.0), ("single_cylinder_4t_si", "engine.arrangement", 1.0)] {
+    for (name, id, v) in [("inline4_4t_si_turbo", "fuel_system.type", 3.0), ("../validation/reference/single_cylinder_4t_si", "fuel_system.type", 1.0), ("single_cylinder_2t_125_gp", "mixture.fuel", 4.0), ("single_cylinder_2t_125_gp", "fuel_system.type", 2.0), ("../validation/reference/single_cylinder_4t_si", "engine.arrangement", 1.0)] {
         let c0 = preset(name);
         let mut c = c0.clone();
         let e = set(&mut c, id, v).unwrap_err();

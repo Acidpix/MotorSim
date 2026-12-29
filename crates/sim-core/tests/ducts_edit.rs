@@ -259,7 +259,7 @@ fn an_added_turbocharger_boosts() {
 /// An engine with reservoirs gets ducts, and runs with them.
 #[test]
 fn ducts_are_created_for_an_engine_without() {
-    let base = EngineConfig::load(format!("{PRESETS}/single_cylinder_4t_si.toml")).or_else(|_| EngineConfig::load(format!("{PRESETS}/reference/single_cylinder_4t_si.toml"))).unwrap();
+    let base = EngineConfig::load(format!("{PRESETS}/../validation/reference/single_cylinder_4t_si.toml")).unwrap();
     assert!(base.ducts.is_none());
     let mut four = base.clone();
     conversion::set_cylinders(&mut four, 4, sim_core::engine::config::Arrangement::Inline).unwrap();

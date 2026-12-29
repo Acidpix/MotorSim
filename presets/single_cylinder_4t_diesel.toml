@@ -2,7 +2,7 @@
 # cylinder, 0.5 L, common-rail injection, bowl-in-piston chamber. Values without a source are marked
 # "illustrative"; ranges from Heywood 1988 where quoted (architecture §15).
 
-name = "Single-cylinder 4T diesel 500 cc DI, naturally aspirated (generic)"
+name = "500 cc diesel single"
 
 [geometry]
 bore = "86 mm"

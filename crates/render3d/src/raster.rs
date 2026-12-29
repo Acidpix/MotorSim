@@ -58,11 +58,13 @@ pub struct RenderSettings {
     pub backdrop_gain: f32,
     /// Framing of a picture.
     pub fit: Fit,
+    /// Lights placed around the engine, besides the environment.
+    pub lights: crate::lights::Lights,
 }
 
 impl Default for RenderSettings {
     fn default() -> Self {
-        RenderSettings { ev100: 9.0, env_intensity: 1.0, env_yaw: 0.0, background: Background::Environment, background_blur: 0.0, decor_yaw: 0.0, backdrop_gain: 1.0, fit: Fit::Cover }
+        RenderSettings { ev100: 9.0, env_intensity: 1.0, env_yaw: 0.0, background: Background::Environment, background_blur: 0.0, decor_yaw: 0.0, backdrop_gain: 1.0, fit: Fit::Cover, lights: Default::default() }
     }
 }
 
@@ -151,6 +153,7 @@ struct Globals {
     params: [f32; 4],
     viewport: [f32; 4],
     background: [[f32; 4]; 3],
+    lights: [crate::lights::AreaLight; crate::lights::MAX_LIGHTS],
 }
 
 #[repr(C)]
@@ -201,7 +204,7 @@ impl RasterRenderer {
     /// Builds the pipelines.
     pub fn new(gpu: &Gpu) -> RasterRenderer {
         let d = &gpu.device;
-        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("raster"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shaders/gas.wgsl"), include_str!("shaders/surface.wgsl"), include_str!("shaders/backdrop.wgsl"), include_str!("shaders/raster.wgsl")).into()) });
+        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("raster"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shaders/gas.wgsl"), include_str!("shaders/surface.wgsl"), include_str!("shaders/backdrop.wgsl"), include_str!("shaders/lights.wgsl"), include_str!("shaders/raster.wgsl")).into()) });
         let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("raster globals"),
             entries: &[
@@ -443,8 +446,9 @@ impl RasterRenderer {
             camera: camera.position.extend(1.0).to_array(),
             plane: frame.plane.map(|p| p.to_array()).unwrap_or([0.0; 4]),
             params: [if frame.plane.is_some() { 1.0 } else { 0.0 }, settings.env_intensity, settings.env_yaw, (env.mips.saturating_sub(1)) as f32],
-            viewport: [size[0] as f32, size[1] as f32, frame.rim, 0.0],
+            viewport: [size[0] as f32, size[1] as f32, frame.rim, settings.lights.count() as f32],
             background: settings.background_uniform(size, camera.vfov(), self.backdrop.size()),
+            lights: settings.lights.list,
         };
         gpu.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
 

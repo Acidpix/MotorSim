@@ -24,6 +24,7 @@ mod input;
 mod iso;
 mod layout;
 mod library;
+mod lights;
 mod live;
 mod load_pane;
 mod panels;
@@ -35,6 +36,7 @@ mod spectrum;
 mod splash;
 mod tabs;
 mod theme;
+mod timeline;
 mod ui_kit;
 mod view2d;
 mod view3d;
@@ -291,6 +293,15 @@ struct App {
     cinema_play: Option<(Instant, f32)>,
     cinema_task: Option<cinema::RenderTask>,
     cinema_msg: Option<String>,
+    /// Keyframe whose place is being edited.
+    cinema_key: Option<usize>,
+    /// Shot before the last ready-made move.
+    cinema_undo: Option<render3d::cinema::Shot>,
+    /// Settings of the 3D view before the Magic button.
+    magic_undo: Option<Box<view3d::View3dPrefs>>,
+    /// A light or a keyframe was moved: saved once the mouse is released.
+    prefs_dragged: bool,
+    timeline: timeline::Timeline,
 }
 
 impl App {
@@ -367,6 +378,11 @@ impl App {
             cinema_play: None,
             cinema_task: None,
             cinema_msg: None,
+            cinema_key: None,
+            cinema_undo: None,
+            magic_undo: None,
+            prefs_dragged: false,
+            timeline: Default::default(),
         };
         app.start_host();
         app
@@ -813,6 +829,15 @@ impl App {
                     self.send_load();
                 }
             }
+            // `PISTONFORGE_SHOT_MAGIC`: as after the Magic button, its first light selected.
+            if std::env::var_os("PISTONFORGE_SHOT_MAGIC").is_some() {
+                self.magic_undo = Some(Box::new(self.prefs.view3d.clone()));
+                self.prefs.view3d.magic();
+                if let Some(v) = &mut self.view3d {
+                    v.lights.selected = Some(0);
+                    v.frame_lights(&self.prefs.view3d.lights);
+                }
+            }
             if std::env::var_os("PISTONFORGE_SHOT_METAL").is_some() {
                 self.prefs.view3d.look = render3d::Look::Real;
             }
@@ -945,7 +970,7 @@ impl App {
                     ui.label(grey(p.clone()));
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add(egui::Label::new(grey(self.cfg.name.clone())).truncate());
+                    ui.add(egui::Label::new(grey(library::display_name(&self.cfg.name))).truncate());
                 });
             });
         });

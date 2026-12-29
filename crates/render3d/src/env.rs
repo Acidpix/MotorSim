@@ -29,6 +29,8 @@ pub enum EnvPreset {
     BlackSpot,
     /// Black room: warm light on one side, cold on the other.
     BlackTwoTone,
+    /// Black room: the two-colour lights turned as in the films of the web site.
+    Film,
     /// No light at all: only hot walls and flames shine.
     Dark,
     /// Photograph: dark studio, umbrella and spot.
@@ -51,13 +53,14 @@ pub enum EnvPreset {
 
 impl EnvPreset {
     /// All presets, in menu order.
-    pub const ALL: [EnvPreset; 17] = [
+    pub const ALL: [EnvPreset; 18] = [
         EnvPreset::Studio,
         EnvPreset::BlackSoftboxes,
         EnvPreset::BlackRim,
         EnvPreset::BlackNeon,
         EnvPreset::BlackSpot,
         EnvPreset::BlackTwoTone,
+        EnvPreset::Film,
         EnvPreset::Dark,
         EnvPreset::PhotoUmbrella,
         EnvPreset::PhotoReflector,
@@ -82,6 +85,7 @@ impl EnvPreset {
             EnvPreset::BlackNeon => t!("Black – neon tubes"),
             EnvPreset::BlackSpot => t!("Black – spotlight"),
             EnvPreset::BlackTwoTone => t!("Black – two colours"),
+            EnvPreset::Film => t!("Black – film"),
             EnvPreset::Dark => t!("Total black (incandescence only)"),
             EnvPreset::PhotoUmbrella => t!("Photo – black studio, umbrella"),
             EnvPreset::PhotoReflector => t!("Photo – black studio, reflector"),
@@ -97,7 +101,7 @@ impl EnvPreset {
     /// Black rooms are meant to be seen on a pure black background: their faint fill light
     /// only serves the shaded sides of the metals.
     pub fn black_background(self) -> bool {
-        matches!(self, EnvPreset::BlackSoftboxes | EnvPreset::BlackRim | EnvPreset::BlackNeon | EnvPreset::BlackSpot | EnvPreset::BlackTwoTone | EnvPreset::Dark)
+        matches!(self, EnvPreset::BlackSoftboxes | EnvPreset::BlackRim | EnvPreset::BlackNeon | EnvPreset::BlackSpot | EnvPreset::BlackTwoTone | EnvPreset::Film | EnvPreset::Dark)
     }
 
     /// Exposure correction, EV (positive brightens): the incident meter assumes a matt subject,
@@ -106,7 +110,7 @@ impl EnvPreset {
         match self {
             EnvPreset::Studio | EnvPreset::Overcast | EnvPreset::DarkCell | EnvPreset::Dark | EnvPreset::BlackSpot => 0.0,
             EnvPreset::BlackRim | EnvPreset::PhotoUmbrella | EnvPreset::PhotoReflector | EnvPreset::PhotoSingleLamp => 1.5,
-            EnvPreset::BlackSoftboxes | EnvPreset::BlackTwoTone | EnvPreset::BlackNeon | EnvPreset::PhotoCanopy | EnvPreset::PhotoMachineShop => 1.0,
+            EnvPreset::BlackSoftboxes | EnvPreset::BlackTwoTone | EnvPreset::Film | EnvPreset::BlackNeon | EnvPreset::PhotoCanopy | EnvPreset::PhotoMachineShop => 1.0,
             EnvPreset::PhotoWhiteStudio | EnvPreset::PhotoStrips | EnvPreset::PhotoGarage => 0.7,
         }
     }
@@ -132,6 +136,9 @@ impl EnvPreset {
     }
 }
 
+/// Turn of the two-colour lights in the films, rad.
+pub(crate) const FILM_YAW: f32 = 92.0 * PI / 180.0;
+
 /// An equirectangular radiance map.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnvMap {
@@ -141,6 +148,27 @@ pub struct EnvMap {
     pub height: u32,
     /// Row-major texels, linear sRGB in cd/m² units.
     pub texels: Vec<[f32; 3]>,
+}
+
+/// Light of an environment summed over patches of the sphere, for metering it with other lights.
+#[derive(Debug, Clone, Default)]
+pub struct Meter {
+    /// Direction × illuminance, lux.
+    patch: Vec<glam::Vec3>,
+}
+
+impl Meter {
+    const W: u32 = 32;
+    const H: u32 = 16;
+
+    /// Illuminance on a surface facing the brightest side, lux: the environment turned by `yaw` (rad)
+    /// and multiplied by `gain`, with other lights (direction they come from × illuminance).
+    pub fn read(&self, yaw: f32, gain: f32, lights: &[glam::Vec3]) -> f32 {
+        let turn = glam::Quat::from_rotation_z(yaw);
+        let all: Vec<glam::Vec3> = self.patch.iter().map(|v| turn * *v * gain).chain(lights.iter().copied()).collect();
+        let faces = (0..Self::W * Self::H).map(|k| turn * texel_dir(k % Self::W, k / Self::W, Self::W, Self::H)).chain(lights.iter().map(|v| v.normalize_or_zero()));
+        faces.map(|n| all.iter().map(|v| v.dot(n).max(0.0)).sum()).fold(0.0, f32::max)
+    }
 }
 
 /// Direction of the centre of texel `(i, j)`.
@@ -188,7 +216,7 @@ impl EnvMap {
             for i in 0..w {
                 let d = texel_dir(i, j, w, h);
                 let elev = d.z.clamp(-1.0, 1.0).asin();
-                let phi = d.y.atan2(d.x).rem_euclid(TAU);
+                let phi = (d.y.atan2(d.x) - if p == EnvPreset::Film { FILM_YAW } else { 0.0 }).rem_euclid(TAU);
                 let c = match p {
                     EnvPreset::Studio => {
                         // Grey room (albedo ≈ 0.4) lit by the panels, E ≈ 1.3·10³ lx: L = ρE/π ≈ 165.
@@ -232,7 +260,7 @@ impl EnvMap {
                         let v = 60_000.0 * softbox(phi, elev, 0.55, 0.85, 0.075, 0.075) + 500.0 * softbox(phi, elev, 3.6, 0.4, 0.6, 0.45) + fill(elev, 90.0);
                         [v, v * 0.95, v * 0.88]
                     }
-                    EnvPreset::BlackTwoTone => {
+                    EnvPreset::BlackTwoTone | EnvPreset::Film => {
                         let warm = 3200.0 * softbox(phi, elev, 0.1, 0.35, 0.45, 0.60);
                         let cold = 2600.0 * softbox(phi, elev, 2.4, 0.35, 0.45, 0.60) + 1200.0 * softbox(phi, elev, 4.4, 0.6, 0.30, 0.60);
                         let top = 700.0 * softbox(phi, elev, 1.2, 1.3, 1.0, 0.20) + fill(elev, 80.0);
@@ -344,25 +372,21 @@ impl EnvMap {
     /// Illuminance on a surface facing the brightest side, lux: what an incident-light meter
     /// turned towards the lights reads, whatever the darkness of the rest of the room.
     pub fn incident_illuminance(&self) -> f32 {
-        // Light summed over 32 × 16 patches of the sphere.
-        const W: u32 = 32;
-        const H: u32 = 16;
-        let mut patch = vec![(glam::Vec3::ZERO, 0.0f32); (W * H) as usize];
+        self.meter().read(0.0, 1.0, &[])
+    }
+
+    /// What an incident-light meter needs to know of this environment.
+    pub fn meter(&self) -> Meter {
+        let mut patch = vec![glam::Vec3::ZERO; (Meter::W * Meter::H) as usize];
         let dw = (TAU / self.width as f32) * (PI / self.height as f32);
         for j in 0..self.height {
             let k = self.row_weight(j) * dw;
             for i in 0..self.width {
                 let l = crate::blackbody::luminance(self.texels[(j * self.width + i) as usize]) * k;
-                let p = &mut patch[(j * H / self.height * W + i * W / self.width) as usize];
-                p.0 += texel_dir(i, j, self.width, self.height) * l;
-                p.1 += l;
+                patch[(j * Meter::H / self.height * Meter::W + i * Meter::W / self.width) as usize] += texel_dir(i, j, self.width, self.height) * l;
             }
         }
-        let mut best = 0.0f32;
-        for n in patch.iter().enumerate().map(|(k, _)| texel_dir(k as u32 % W, k as u32 / W, W, H)) {
-            best = best.max(patch.iter().map(|(v, _)| v.dot(n).max(0.0)).sum());
-        }
-        best
+        Meter { patch }
     }
 
     /// Mip chain (box filter), finest first, as RGBA half floats ready for upload.

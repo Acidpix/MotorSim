@@ -286,7 +286,7 @@ fn premixed_engines_are_converted_to_injection() {
     let refused = |n: &str| convert_to_injection(&mut preset(n)).unwrap_err();
     assert_eq!(refused("single_cylinder_4t_diesel"), NoConversion::NotSpark);
     assert_eq!(refused("single_cylinder_4t_si_carb"), NoConversion::Carburettor);
-    assert_eq!(refused("single_cylinder_4t_si"), NoConversion::NoDucts);
+    assert_eq!(refused("../validation/reference/single_cylinder_4t_si"), NoConversion::NoDucts);
     assert_eq!(refused("inline4_4t_si"), NoConversion::Injected);
 }
 

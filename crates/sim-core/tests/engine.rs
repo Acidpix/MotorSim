@@ -9,7 +9,7 @@ use sim_core::thermo::mixture::fractions;
 use sim_core::thermo::species::P_REF;
 use sim_core::units::AngularVelocity;
 
-const PRESET: &str = include_str!("../../../presets/single_cylinder_4t_si.toml");
+const PRESET: &str = include_str!("../../../validation/reference/single_cylinder_4t_si.toml");
 
 fn cfg() -> EngineConfig {
     let mut c = EngineConfig::from_toml(PRESET).unwrap();

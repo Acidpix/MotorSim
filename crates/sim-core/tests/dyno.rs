@@ -81,7 +81,7 @@ fn ranges_stop_where_the_fuel_or_spark_is_cut() {
     assert_eq!(rpm("inline4_4t_si"), (1360.0, 6800.0));
     assert_eq!(rpm("single_cylinder_4t_diesel"), (1000.0, 3600.0)); // governor
     assert_eq!(rpm("single_cylinder_2t_125_gp"), (6500.0, 13_000.0));
-    assert_eq!(rpm("single_cylinder_4t_si"), (1000.0, 5000.0)); // no limiter
+    assert_eq!(rpm("../validation/reference/single_cylinder_4t_si"), (1000.0, 5000.0)); // no limiter
     assert_eq!(full_load(&preset("inline4_4t_si")).throttle, 1.0);
 }
 

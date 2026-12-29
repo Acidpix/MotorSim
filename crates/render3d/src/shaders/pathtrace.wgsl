@@ -3,6 +3,7 @@
 // Light transport: unidirectional path tracing with next-event estimation of the environment
 // (importance-sampled, M. Pharr, W. Jakob, G. Humphreys, PBRT 3rd ed. §14.2.4) combined with BSDF
 // sampling by multiple importance sampling, power heuristic (E. Veach, PhD thesis, 1997, §9.2).
+// The area lights are sampled on their surface and combined with it in the same way.
 // Emissive surfaces (black-body walls) are found by BSDF sampling only.
 // BSDF: Lambert + GGX microfacets (B. Walter et al., EGSR 2007) with separable Smith shadowing,
 // sampled by visible normals (E. Heitz, "Sampling the GGX distribution of visible normals", JCGT
@@ -59,7 +60,7 @@ struct Params {
     info: vec4<u32>,
     // max bounces, plane active, env width, env height
     opts: vec4<u32>,
-    // env intensity, env yaw, mean of the sampled function, unused
+    // env intensity, env yaw, mean of the sampled function, area lights
     envp: vec4<f32>,
     // per motion slice: TLAS root
     slices: array<vec4<u32>, 16>,
@@ -68,6 +69,7 @@ struct Params {
     bg1: vec4<f32>,
     // place, gain and mip level of a decor or picture (backdrop.wgsl)
     bg2: vec4<f32>,
+    lights: array<AreaLight, 16>,
 };
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -171,6 +173,34 @@ fn env_sample(u1: f32, u2: f32) -> vec4<f32> {
     let st = sin(theta);
     let d = vec3<f32>(cos(phi) * st, sin(phi) * st, cos(theta));
     return vec4<f32>(d, env_pdf(d));
+}
+
+// --- area lights -----------------------------------------------------------------------------
+
+// Weight of a light in the choice of the one to sample from `p`: about what it sends there. All of a
+// flat face is on the same side of `p`.
+fn light_weight(k: u32, p: vec3<f32>) -> f32 {
+    let L = P.lights[k];
+    let d = p - L.centre.xyz;
+    if (dot(d, L.fwd.xyz) <= 0.0) {
+        return 0.0;
+    }
+    let a = light_area(L);
+    return (lum(L.radiance.rgb) + 1e-9) * a / (dot(d, d) + a);
+}
+
+fn light_weights(p: vec3<f32>) -> f32 {
+    var sum = 0.0;
+    for (var k = 0u; k < u32(P.envp.w); k += 1u) {
+        sum += light_weight(k, p);
+    }
+    return sum;
+}
+
+// Solid-angle density of the sampling of light `k` from `p`, at the distance `t` along `rd`.
+fn light_pdf(k: u32, p: vec3<f32>, rd: vec3<f32>, t: f32) -> f32 {
+    let L = P.lights[k];
+    return light_weight(k, p) / max(light_weights(p), 1e-30) * t * t / (light_area(L) * max(-dot(rd, L.fwd.xyz), 1e-6));
 }
 
 // --- BSDF ------------------------------------------------------------------------------------
@@ -298,6 +328,8 @@ fn path(ro0: vec3<f32>, rd0: vec3<f32>, ndc: vec2<f32>, slice: u32) -> vec3<f32>
     // The ray still comes straight from the camera (through glass at most).
     var direct = true;
     var last_pdf = 1.0;
+    // Last scattering vertex: the ray may go through films since.
+    var from_p = ro0;
     var depth = 0u;
     var passes = 0u;
     loop {
@@ -314,6 +346,21 @@ fn path(ro0: vec3<f32>, rd0: vec3<f32>, ndc: vec2<f32>, slice: u32) -> vec3<f32>
                 let m = cyl_march(k, ro, rd, span, rand());
                 radiance += thr * m.e;
                 thr *= m.t;
+            }
+        }
+        // Lights on the way.
+        for (var k = 0u; k < u32(P.envp.w); k += 1u) {
+            if (direct && P.lights[k].fwd.w < 0.5) {
+                continue;
+            }
+            let e = light_hit(P.lights[k], ro, rd);
+            if (e.w > 0.0 && e.w < h.t) {
+                var w = 1.0;
+                if (!specular) {
+                    let pl = light_pdf(k, from_p, rd, dot(ro + rd * e.w - from_p, rd));
+                    w = last_pdf * last_pdf / (last_pdf * last_pdf + pl * pl);
+                }
+                radiance += thr * e.rgb * w;
             }
         }
         if (h.inst == NONE) {
@@ -469,16 +516,49 @@ fn path(ro0: vec3<f32>, rd0: vec3<f32>, ndc: vec2<f32>, slice: u32) -> vec3<f32>
         }
 
         let po = p + ng * eps;
-        // Next-event estimation of the environment.
+        // Next-event estimation of the environment, unless it is black.
         let es = env_sample(rand(), rand());
         let l = es.xyz;
-        if (es.w > 0.0 && dot(ns, l) > 0.0 && dot(ng, l) > 0.0) {
+        if (P.envp.z * P.envp.x > 1e-4 && es.w > 0.0 && dot(ns, l) > 0.0 && dot(ng, l) > 0.0) {
             let fb = bsdf_eval(s, ns, v, l);
             if (fb.w > 0.0) {
                 let sh = trace(po, l, INF, slice, true);
                 if (sh.inst == NONE) {
                     let wgt = es.w * es.w / (es.w * es.w + fb.w * fb.w);
                     radiance += thr * fb.rgb * dot(ns, l) * env_radiance(l) * wgt / es.w;
+                }
+            }
+        }
+        // Next-event estimation of one of the lights.
+        let sum = light_weights(po);
+        if (sum > 0.0) {
+            var x = rand() * sum;
+            var pick = NONE;
+            for (var k = 0u; k < u32(P.envp.w); k += 1u) {
+                let w = light_weight(k, po);
+                if (w > 0.0) {
+                    pick = k;
+                    x -= w;
+                    if (x <= 0.0) {
+                        break;
+                    }
+                }
+            }
+            let L = P.lights[pick];
+            var q = 2.0 * vec2<f32>(rand(), rand()) - 1.0;
+            if (L.centre.w > 0.5) {
+                let r = sqrt(0.5 * (q.x + 1.0));
+                q = r * vec2<f32>(cos(PI * q.y), sin(PI * q.y));
+            }
+            let to = L.centre.xyz + L.right.xyz * (q.x * L.right.w) + L.up.xyz * (q.y * L.up.w) - po;
+            let dist = length(to);
+            let ld = to / max(dist, 1e-9);
+            if (dot(ns, ld) > 0.0 && dot(ng, ld) > 0.0) {
+                let fl = bsdf_eval(s, ns, v, ld);
+                let pl = light_pdf(pick, po, ld, dist);
+                if (fl.w > 0.0 && trace(po, ld, dist, slice, true).inst == NONE) {
+                    let e = L.radiance.rgb * light_profile(q, L.centre.w > 0.5, L.radiance.w);
+                    radiance += thr * fl.rgb * dot(ns, ld) * e * (pl / (pl * pl + fl.w * fl.w));
                 }
             }
         }
@@ -492,6 +572,7 @@ fn path(ro0: vec3<f32>, rd0: vec3<f32>, ndc: vec2<f32>, slice: u32) -> vec3<f32>
         last_pdf = fb.w;
         specular = false;
         direct = false;
+        from_p = po;
         ro = po;
         rd = nl;
         // Russian roulette after three bounces.

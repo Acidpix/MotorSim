@@ -1165,3 +1165,106 @@ fn a_single_has_its_carburettor_in_line_and_traced_beads() {
         }
     }
 }
+
+/// Radiance of a horizontal matt floor at the points `at` under one light, in the path tracer (software,
+/// hardware) and the raster view; `ball`: a sphere of 5 cm hides the light from the origin.
+fn lit_floor(gpu: &Gpu, light: crate::lights::Light, ball: bool, at: &[f32]) -> Vec<Vec<f32>> {
+    use crate::env::{EnvMap, EnvPreset};
+    use crate::scene::{Frame, Instance, Material};
+    let stage = crate::lights::Stage { centre: glam::Vec3::ZERO, radius: 1.0 };
+    let lights = crate::lights::Lights::new(&[light], stage, 1.0);
+    let set = RenderSettings { ev100: 6.0, background: crate::Background::Black, lights, ..Default::default() };
+    let meshes = vec![crate::mesh::Mesh::sphere(96, 48)];
+    let mut white = Material::dielectric([1.0; 3], 1.0);
+    white.base = [0.5; 3];
+    let inst = |t| Instance { mesh: 0, transform: t, material: white, clip: None, cells: None, bore: [0.0; 2] };
+    // The floor: a sphere flattened into a wide disc whose top is at z = 0.
+    let mut instances = vec![inst(glam::Mat4::from_translation(glam::Vec3::new(0.0, 0.0, -1e-3)) * glam::Mat4::from_scale(glam::Vec3::new(20.0, 20.0, 1e-3)))];
+    if ball {
+        instances.push(inst(glam::Mat4::from_translation(glam::Vec3::new(0.0, 0.0, 0.4)) * glam::Mat4::from_scale(glam::Vec3::splat(0.05))));
+    }
+    let frame = Frame { instances, ..Default::default() };
+    let dark = EnvMap::preset(EnvPreset::Dark, 64);
+    let mut out = Vec::new();
+    // From the side, under the ball.
+    let cam = |x: f32| crate::camera::Camera { position: glam::Vec3::new(x, -0.5, 0.25), target: glam::Vec3::new(x, 0.0, 0.0), focal_mm: 600.0, f_number: 0.0, focus: 0.0 };
+    let mean = |px: Vec<[f32; 3]>| px.iter().map(|c| crate::blackbody::luminance(*c)).sum::<f32>() / px.len() as f32;
+    for hw in [false, true] {
+        if hw && !gpu.ray_query {
+            continue;
+        }
+        let mut pt = crate::pathtrace::PathTracer::with_backend(gpu, hw);
+        pt.set_meshes(gpu, &meshes);
+        pt.set_environment(gpu, &dark);
+        pt.set_frames(gpu, std::slice::from_ref(&frame));
+        // One bounce: no light from the floor to the ball and back.
+        let s = crate::pathtrace::TraceSettings { render: set, max_bounces: 1 };
+        out.push(at.iter().map(|&x| {
+            pt.reset();
+            pt.render(gpu, [32, 32], &cam(x), &s, 256);
+            mean(pt.read_radiance(gpu).unwrap())
+        }).collect());
+    }
+    let mut r = RasterRenderer::new(gpu);
+    r.set_meshes(gpu, &meshes);
+    r.set_environment(crate::gpu::EnvTexture::new(gpu, &dark));
+    out.push(at.iter().map(|&x| r.render(gpu, [32, 32], &cam(x), &frame, &set).read(gpu).unwrap()[(16 * 32 + 16) * 4] as f32).collect());
+    out
+}
+
+/// The light a floor receives from a face straight above it: E = Φ/(π A) ∫ dA cos²/d², and the matt surface
+/// sends back ρE/π.
+#[test]
+fn area_lights_give_the_light_of_their_flux() {
+    use crate::lights::{Light, Shape};
+    let Some(gpu) = device() else { return };
+    let mut seen = Vec::new();
+    for (shape, size) in [(Shape::Square, 0.1f32), (Shape::Round, 0.1), (Shape::Square, 1.0), (Shape::Round, 1.0)] {
+        let l = Light { shape, size: [size; 2], position: glam::Vec3::Z, pitch_deg: -90.0, power: 1000.0, softness: 0.0, tint: crate::lights::Tint::Colour([1.0; 3]), ..Light::default() };
+        // By quadrature over the face, at a distance of 1.
+        let n = 200;
+        let (mut s, mut inside) = (0.0, 0.0);
+        for i in 0..n * n {
+            let (x, y) = (((i % n) as f32 + 0.5) / n as f32 - 0.5, ((i / n) as f32 + 0.5) / n as f32 - 0.5);
+            if shape == Shape::Square || x.hypot(y) < 0.5 {
+                inside += 1.0;
+                s += 1.0 / (1.0 + (x * x + y * y) * size * size).powi(2);
+            }
+        }
+        let e = l.power / std::f32::consts::PI * s / inside;
+        let expect = 0.5 * e / std::f32::consts::PI;
+        let got = lit_floor(&gpu, l, false, &[0.0]);
+        println!("{shape:?} {size}: expected {expect}, {got:?}");
+        for g in &got[..got.len() - 1] {
+            // The clear coat adds a little and takes a little from the matt layer.
+            assert!((g[0] / expect - 1.0).abs() < 0.08, "{shape:?} {size}: {} vs {expect}", g[0]);
+        }
+        seen.push(got.last().unwrap()[0]);
+    }
+    // The fast view: as bright as the traced one to the eye, whatever the shape.
+    assert!((seen[0] - seen[1]).abs() < 4.0 && (seen[2] - seen[3]).abs() < 6.0, "{seen:?}");
+}
+
+/// The larger the light, the softer the shadow; the same in software and on the RT cores.
+#[test]
+fn shadows_soften_with_the_size_of_the_light() {
+    use crate::lights::{Light, Shape};
+    let Some(gpu) = device() else { return };
+    let at = [0.0, 0.1, 0.5];
+    for shape in [Shape::Square, Shape::Round] {
+        let mut depth = Vec::new();
+        for size in [0.02, 0.6] {
+            let l = Light { shape, size: [size; 2], position: glam::Vec3::Z, pitch_deg: -90.0, power: 1000.0, softness: 0.0, ..Light::default() };
+            let got = lit_floor(&gpu, l, true, &at);
+            println!("{shape:?} {size}: {got:?}");
+            let traced = &got[..got.len() - 1];
+            for t in traced {
+                assert!((t[1] / traced[0][1] - 1.0).abs() < 0.08);
+            }
+            depth.push([traced[0][0] / traced[0][2], traced[0][1] / traced[0][2]]);
+        }
+        // Small light: black below the ball, full light 10 cm away. Large light: neither.
+        assert!(depth[0][0] < 0.02 && depth[0][1] > 1.0, "{depth:?}");
+        assert!(depth[1][0] > 0.3 && depth[1][1] < depth[0][1], "{depth:?}");
+    }
+}

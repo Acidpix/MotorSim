@@ -198,7 +198,9 @@ impl App {
     pub(crate) fn pane_render3d(&mut self, ui: &mut egui::Ui) {
         let before = self.prefs.view3d.clone();
         let def = View3dPrefs::default();
-        let env_lux = self.view3d.as_ref().map(|v| v.env_lux());
+        let lux = self.view3d.as_ref().map(|v| v.lux());
+        let studio_view = self.view3d.as_ref().and_then(|v| Some((v.stage()?, v.orbit_camera(&self.prefs.view3d))));
+        let mut frame_lights = false;
         let env_error = self.view3d.as_ref().and_then(|v| v.env_error.clone());
         let backdrop_error = self.view3d.as_ref().and_then(|v| v.backdrop_error.clone());
         let mut reframe = false;
@@ -218,6 +220,9 @@ impl App {
         };
         // What the buttons of the section side set: the side facing the camera, the one now kept.
         let opposite = self.view3d.as_ref().map_or((CutSide::Normal, CutSide::Opposite), |v| (v.facing_side(self.prefs.view3d.section, &self.prefs.view3d.cut), v.opposite_side(&self.prefs.view3d.cut)));
+        // Without the view, lights are set for an engine of ordinary size.
+        let mut unused = crate::lights::Handles::default();
+        let handles = self.view3d.as_mut().map_or(&mut unused, |v| &mut v.lights);
         let thumbs = &mut self.env_thumbs;
         let p = &mut self.prefs.view3d;
 
@@ -282,6 +287,11 @@ impl App {
             });
         });
 
+        group(ui, t!("3D lights"), |ui| {
+            let (stage, camera) = studio_view.unwrap_or((render3d::Stage { centre: Default::default(), radius: 0.3 }, Default::default()));
+            crate::lights::settings(ui, p, stage, &camera, handles, &mut frame_lights);
+        });
+
         group(ui, t!("Background"), |ui| background(ui, p, &def, thumbs, backdrop_error.as_deref()));
 
         group(ui, t!("Exposure"), |ui| {
@@ -298,17 +308,12 @@ impl App {
                     ui.add(crate::ui_kit::slider(v, -2.0..=18.0).step_by(0.25));
                 });
             }
-            if let Some(m) = env_lux {
+            if let Some(m) = lux {
                 row(ui, Some(ic::LIGHTBULB), t!("EV100 used"), &format!("{:.1}", p.ev100(m)), Some(&tf!("illuminance {m:.0} lx")));
             }
         });
 
         group(ui, t!("Colours"), |ui| {
-            row_with(ui, Some(ic::FILM_STRIP), t!("Ready-made look"), |ui| {
-                if ui.button(t!("Film")).on_hover_text(t!("Black background, a warm and a cold light, dark castings, a section across the engine and lit particles: the look of the films on the web site.")).clicked() {
-                    p.film_look();
-                }
-            });
             setting(ui, ic::PAINT_BRUSH, t!("Look"), &mut p.look, &def.look, |ui, v| {
                 ui.selectable_value(v, Look::Real, t!("Real")).on_hover_text(t!("What a camera would see: bare materials, hot parts glowing, blue flame and fuel droplets. Air and burned gas are invisible, unless the particles are lit beads."));
                 ui.selectable_value(v, Look::Data, t!("Data")).on_hover_text(t!("False colours of the simulated values, with their scale"));
@@ -653,6 +658,9 @@ impl App {
         }
         if let Some((n, t)) = self.view3d.as_ref().and_then(|v| v.progress) {
             ui.colored_label(muted(), tf!("{n} / {t} samples per pixel"));
+        }
+        if frame_lights && let Some(v) = &mut self.view3d {
+            v.frame_lights(&self.prefs.view3d.lights);
         }
         if reframe && let Some(v) = &mut self.view3d {
             v.reframe();

@@ -27,6 +27,7 @@ enum Group {
     Display,
     Colours,
     Renderer,
+    Studio,
     Cylinder,
 }
 
@@ -38,6 +39,7 @@ impl Group {
             Group::Display => t!("Display"),
             Group::Colours => t!("Colours"),
             Group::Renderer => t!("Renderer"),
+            Group::Studio => t!("Studio"),
             Group::Cylinder => t!("Cylinder"),
         }
     }
@@ -50,7 +52,7 @@ impl App {
         let cylinders = self.telemetry.as_ref().map_or(0, |t| t.snapshot.cylinders.len());
         let mut groups = vec![Group::View];
         if in_3d {
-            groups.extend([Group::Section, Group::Display, Group::Colours, Group::Renderer]);
+            groups.extend([Group::Section, Group::Display, Group::Colours, Group::Renderer, Group::Studio]);
         } else if !matches!(self.view_kind, ViewKind::Head | ViewKind::Wheel) {
             groups.push(Group::Colours);
         }
@@ -70,6 +72,8 @@ impl App {
                     // Two words, then five icons.
                     Group::Display => word(ui, t!("Real"), 13.5) + word(ui, t!("Data"), 13.5) + 40.0 + 2.0 * GAP + buttons(5),
                     Group::Renderer => buttons(if self.workspace == Workspace::Cinema { 3 } else { 2 }),
+                    // A word, then the way back and the handles of the lights.
+                    Group::Studio => word(ui, t!("Magic button"), 13.5) + 30.0 + (GAP + BUTTON_W) * (usize::from(self.magic_undo.is_some()) + usize::from(self.workspace == Workspace::Cinema && !self.prefs.view3d.lights.is_empty())) as f32,
                     Group::Cylinder => buttons(cylinders),
                     Group::View => unreachable!(),
                 };
@@ -120,6 +124,7 @@ impl App {
             Group::Display => self.display_tools(ui),
             Group::Colours => self.colour_tools(ui),
             Group::Renderer => self.renderer_tools(ui),
+            Group::Studio => self.studio_tools(ui),
             Group::Cylinder => self.cylinder_tools(ui),
         }
     }
@@ -232,6 +237,23 @@ impl App {
             if (studio || r != Renderer::Photo) && icon_button(ui, icon, tip, selected).clicked() {
                 p.renderer = r;
             }
+        }
+    }
+
+    fn studio_tools(&mut self, ui: &mut egui::Ui) {
+        let studio = self.workspace == Workspace::Cinema;
+        let p = &mut self.prefs.view3d;
+        if text_button(ui, t!("Magic button"), t!("The look of the films on the web site: black background, a section across the engine, lit particles, and real lights, warm and cold, that you can move and change. Undone in one click."), false).clicked() {
+            self.magic_undo = Some(Box::new(p.clone()));
+            p.magic();
+        }
+        if self.magic_undo.is_some() && icon_button(ui, ic::ARROW_COUNTER_CLOCKWISE, t!("Undo the Magic button: the light, colours and section from before"), false).clicked()
+            && let Some(old) = self.magic_undo.take()
+        {
+            p.undo_magic(&old);
+        }
+        if studio && !p.lights.is_empty() && icon_button(ui, ic::LIGHTBULB, t!("Handles of the lights (settings: 3D lights)"), p.light_handles).clicked() {
+            p.light_handles = !p.light_handles;
         }
     }
 

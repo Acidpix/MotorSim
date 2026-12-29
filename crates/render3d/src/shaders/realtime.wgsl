@@ -63,16 +63,23 @@ fn realtime(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(out_tex, px, vec4<f32>(sum / f32(n), 1.0));
     let th = P.lens.z;
     if (!guide.found) {
+        // A light seen by the camera moves with the world, whatever the background does.
+        var seen = -1.0;
+        for (var k = 0u; k < u32(P.envp.w); k += 1u) {
+            if (P.lights[k].fwd.w > 0.5) {
+                seen = max(seen, light_hit(P.lights[k], ro, rd).w);
+            }
+        }
         textureStore(g_diffuse, px, vec4<f32>(0.5, 0.5, 0.5, 1.0));
         textureStore(g_specular, px, vec4<f32>(0.0));
         textureStore(g_normal, px, vec4<f32>(0.0));
         textureStore(g_depth, px, vec4<f32>(1000.0, 0.0, 0.0, 0.0));
         textureStore(g_hit, px, vec4<f32>(65504.0, 0.0, 0.0, 0.0));
         let now = to_pixel(rd, P.cam_right.xyz, P.cam_up.xyz, P.cam_fwd.xyz, th, P.lens.w);
-        let was = to_pixel(rd, R.right.xyz, R.up.xyz, R.fwd.xyz, R.b.x, R.b.y);
+        let was = to_pixel(select(rd, ro + rd * seen - R.pos.xyz, seen > 0.0), R.right.xyz, R.up.xyz, R.fwd.xyz, R.b.x, R.b.y);
         // A background tied to the screen does not move.
         let still = P.bg0.w > 0.5 && !(P.bg0.w > 1.5 && P.bg0.w < 2.5);
-        textureStore(g_motion, px, vec4<f32>(select(was - now, vec2<f32>(0.0), still), 0.0, 0.0));
+        textureStore(g_motion, px, vec4<f32>(select(was - now, vec2<f32>(0.0), still && seen <= 0.0), 0.0, 0.0));
         return;
     }
     let s = guide.s;
@@ -90,7 +97,14 @@ fn realtime(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(g_depth, px, vec4<f32>(dot(guide.p - ro, P.cam_fwd.xyz), 0.0, 0.0, 0.0));
     // Distance seen in the mirror direction, without noise.
     let m = trace(guide.p + guide.n * 1e-4, reflect(rd, guide.n), INF, 0u, false);
-    textureStore(g_hit, px, vec4<f32>(select(65504.0, m.t, m.inst != NONE), 0.0, 0.0, 0.0));
+    var seen = select(65504.0, m.t, m.inst != NONE);
+    for (var k = 0u; k < u32(P.envp.w); k += 1u) {
+        let t = light_hit(P.lights[k], guide.p + guide.n * 1e-4, reflect(rd, guide.n)).w;
+        if (t > 0.0) {
+            seen = min(seen, t);
+        }
+    }
+    textureStore(g_hit, px, vec4<f32>(seen, 0.0, 0.0, 0.0));
     let M = motion[guide.inst];
     var old = vec3<f32>(dot(M.r0.xyz, guide.p) + M.r0.w, dot(M.r1.xyz, guide.p) + M.r1.w, dot(M.r2.xyz, guide.p) + M.r2.w);
     if (guide.cap) {
