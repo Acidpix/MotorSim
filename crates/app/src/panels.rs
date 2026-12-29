@@ -131,7 +131,7 @@ impl App {
                 self.send(ModelCommand::Throttle(self.throttle));
             }
             let mut on = self.load.mode == LoadMode::Hold;
-            let mut hold_changed = ui.checkbox(&mut on, t!("Speed")).on_hover_text(t!("Ticked: the dyno holds this speed. See the “Engine load” card for a brake or a vehicle.")).changed();
+            let mut hold_changed = ui.checkbox(&mut on, t!("Speed")).on_hover_text(t!("Ticked: the dyno holds this speed. See the “Engine load” card (Home, Simulation) for a brake or a vehicle.")).changed();
             if hold_changed {
                 self.load.mode = if on { LoadMode::Hold } else { LoadMode::Free };
             }

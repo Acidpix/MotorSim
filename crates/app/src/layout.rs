@@ -206,6 +206,37 @@ impl Pane {
     }
 }
 
+/// Arrangement of the home workspace, chosen at its top. It changes what is shown only: the engine and its
+/// settings are those of the application.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum HomePreset {
+    /// Overview: the engine, its views and its settings.
+    #[default]
+    Visualisation,
+    /// Driving the running engine and its load, with its gauges.
+    Simulation,
+}
+
+impl HomePreset {
+    pub const ALL: [HomePreset; 2] = [HomePreset::Visualisation, HomePreset::Simulation];
+
+    /// What the preset shows.
+    pub fn tooltip(self) -> &'static str {
+        match self {
+            HomePreset::Visualisation => t!("The engine, its views and its settings"),
+            HomePreset::Simulation => t!("Drive the engine and its load, with its dials and temperatures"),
+        }
+    }
+
+    /// Label of the selector.
+    pub fn label(self) -> &'static str {
+        match self {
+            HomePreset::Visualisation => t!("Visualisation"),
+            HomePreset::Simulation => t!("Simulation"),
+        }
+    }
+}
+
 /// A workspace of the top bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Workspace {
@@ -215,8 +246,6 @@ pub enum Workspace {
     Config,
     /// Control unit: maps and lambda loop.
     Ecu,
-    /// Observing the running engine.
-    Simulation,
     /// Cycle analysis and bench.
     Analysis,
     /// Sound.
@@ -231,11 +260,10 @@ pub enum Workspace {
 
 impl Workspace {
     /// In top-bar order.
-    pub const ALL: [Workspace; 9] = [
+    pub const ALL: [Workspace; 8] = [
         Workspace::Home,
         Workspace::Config,
         Workspace::Ecu,
-        Workspace::Simulation,
         Workspace::Analysis,
         Workspace::Sound,
         Workspace::Cinema,
@@ -249,7 +277,6 @@ impl Workspace {
             Workspace::Home => t!("Home"),
             Workspace::Config => t!("Configuration"),
             Workspace::Ecu => t!("Control unit"),
-            Workspace::Simulation => t!("Simulation"),
             Workspace::Analysis => t!("Analysis"),
             Workspace::Sound => t!("Sound"),
             Workspace::Library => t!("Library"),
@@ -265,7 +292,6 @@ impl Workspace {
             Workspace::Home => ic::HOUSE,
             Workspace::Config => ic::WRENCH,
             Workspace::Ecu => ic::CIRCUITRY,
-            Workspace::Simulation => ic::CLOCK,
             Workspace::Analysis => ic::CHART_LINE_UP,
             Workspace::Sound => ic::SPEAKER_HIGH,
             Workspace::Library => ic::BOOKS,
@@ -274,23 +300,28 @@ impl Workspace {
         }
     }
 
-    /// Arrangement of the cards.
-    pub fn layout(self) -> Node {
+    /// Arrangement of the cards. `home` is the preset of the home workspace; the others have one only.
+    pub fn layout(self, home: HomePreset) -> Node {
         use Node::{Card, Col, Row};
         match self {
+            // The history is long: it runs under the view and the load.
+            Workspace::Home if home == HomePreset::Simulation => Row(&[
+                (0.72, Col(&[(0.68, Row(&[(0.74, Card(&[Pane::View])), (0.26, Card(&[Pane::Load]))])), (0.32, Card(&[Pane::RealTime]))])),
+                (0.28, Col(&[(0.26, Card(&[Pane::Dials])), (0.46, Card(&[Pane::Thermal])), (0.28, Card(&[Pane::Cylinders]))])),
+            ]),
             // Square views (head, timing) stacked beside the engine view; long views (ducts, bench,
             // history) across the bottom.
             Workspace::Home => Col(&[
                 (
                     0.71,
                     Row(&[
-                        (0.175, Col(&[(0.44, Card(&[Pane::EngineSheet, Pane::Load, Pane::Conditions])), (0.56, Card(&[Pane::Instruments]))])),
+                        (0.175, Col(&[(0.44, Card(&[Pane::EngineSheet, Pane::Conditions])), (0.56, Card(&[Pane::Instruments]))])),
                         (0.415, Card(&[Pane::View])),
                         (0.18, Col(&[(0.5, Card(&[Pane::HeadTop])), (0.5, Card(&[Pane::Timing]))])),
                         (0.23, Card(&[Pane::ConfigMenu])),
                     ]),
                 ),
-                (0.29, Row(&[(0.55, Card(&[Pane::DuctsWaves])), (0.45, Card(&[Pane::RealTime, Pane::BenchSummary]))])),
+                (0.29, Row(&[(0.55, Card(&[Pane::DuctsWaves])), (0.45, Card(&[Pane::RealTime]))])),
             ]),
             // The engine stays in sight beside the sheet: the effect of each change shows at once.
             Workspace::Config => Row(&[
@@ -301,11 +332,6 @@ impl Workspace {
             Workspace::Ecu => Row(&[
                 (0.72, Col(&[(0.66, Card(&[Pane::EcuMaps])), (0.34, Card(&[Pane::EcuHistory]))])),
                 (0.28, Col(&[(0.62, Card(&[Pane::EcuControl])), (0.38, Card(&[Pane::EcuTools, Pane::Load]))])),
-            ]),
-            // The history is long: it runs under the view and the load.
-            Workspace::Simulation => Row(&[
-                (0.72, Col(&[(0.68, Row(&[(0.74, Card(&[Pane::View])), (0.26, Card(&[Pane::Load]))])), (0.32, Card(&[Pane::RealTime]))])),
-                (0.28, Col(&[(0.26, Card(&[Pane::Dials])), (0.46, Card(&[Pane::Thermal])), (0.28, Card(&[Pane::Cylinders]))])),
             ]),
             Workspace::Analysis => Col(&[
                 (0.5, Row(&[(0.5, Card(&[Pane::PV])), (0.5, Card(&[Pane::PTheta, Pane::Flows, Pane::ChargeMotion]))])),
@@ -378,10 +404,36 @@ fn body(p: Pane) -> Body {
 impl App {
     /// Shows the cards of the current workspace.
     pub(crate) fn cards(&mut self, ui: &mut egui::Ui) {
+        if self.workspace == Workspace::Home {
+            self.home_selector(ui);
+        }
         let rect = ui.available_rect_before_wrap();
         ui.allocate_rect(rect, Sense::hover());
-        let id = egui::Id::unique(("cards", self.workspace.label()));
-        self.node(ui, rect, self.workspace.layout(), id);
+        // Each preset of the home workspace keeps its own open tabs.
+        let home = (self.workspace == Workspace::Home).then_some(self.prefs.home);
+        let id = egui::Id::unique(("cards", self.workspace.label(), home.map(HomePreset::label)));
+        self.node(ui, rect, self.workspace.layout(self.prefs.home), id);
+    }
+
+    /// The two presets of the home workspace, side by side above its cards.
+    fn home_selector(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for preset in HomePreset::ALL {
+                if crate::ui_kit::text_button(ui, preset.label(), preset.tooltip(), self.prefs.home == preset).clicked() {
+                    self.show_home(preset);
+                }
+            }
+        });
+        ui.add_space(2.0);
+    }
+
+    /// Shows a preset of the home workspace and remembers it.
+    pub(crate) fn show_home(&mut self, preset: HomePreset) {
+        if self.prefs.home != preset {
+            self.prefs.home = preset;
+            let _ = self.prefs.save();
+        }
     }
 
     fn node(&mut self, ui: &mut egui::Ui, rect: Rect, node: Node, id: egui::Id) {
@@ -498,10 +550,28 @@ mod tests {
     fn every_pane_is_reachable() {
         let mut found = Vec::new();
         for w in Workspace::ALL {
-            check(w.layout(), &mut found);
+            for home in HomePreset::ALL {
+                check(w.layout(home), &mut found);
+            }
         }
         for p in Pane::ALL {
             assert!(found.contains(&p), "{p:?} is in no workspace");
         }
+    }
+
+    #[test]
+    fn home_presets_hold_their_panes() {
+        let panes = |home| {
+            let mut found = Vec::new();
+            check(Workspace::Home.layout(home), &mut found);
+            found
+        };
+        // Everything the former Simulation tab showed.
+        let drive = panes(HomePreset::Simulation);
+        for p in [Pane::View, Pane::Load, Pane::RealTime, Pane::Dials, Pane::Thermal, Pane::Cylinders] {
+            assert!(drive.contains(&p), "{p:?} is missing from the Simulation preset");
+        }
+        let watch = panes(HomePreset::Visualisation);
+        assert!(!watch.contains(&Pane::Load) && !watch.contains(&Pane::BenchSummary));
     }
 }

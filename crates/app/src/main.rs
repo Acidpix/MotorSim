@@ -47,6 +47,9 @@ use view2d::ViewOptions;
 /// Small user preferences kept between sessions.
 #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 struct Prefs {
+    /// Preset of the home workspace.
+    #[serde(default)]
+    home: layout::HomePreset,
     /// Favourite preset files.
     favorites: Vec<String>,
     /// Tachometer of the instruments drawn as a needle dial instead of digits.
@@ -663,7 +666,7 @@ impl App {
 
     /// Development screenshots for interface checks: `PISTONFORGE_SHOT=<file.png>` saves the window
     /// after `PISTONFORGE_SHOT_FRAMES` frames (default 150) and quits. `PISTONFORGE_SHOT_WS` selects the
-    /// workspace by its label, `PISTONFORGE_SHOT_GROUP` the settings category, `PISTONFORGE_SHOT_TAB=n` the
+    /// workspace by its label, `PISTONFORGE_SHOT_HOME` the preset of the home one, `PISTONFORGE_SHOT_GROUP` the settings category, `PISTONFORGE_SHOT_TAB=n` the
     /// tab shown by the cards (0 first), `PISTONFORGE_SHOT_VIEW=<3d|cross|head|wheel|ducts|all>`
     /// the engine view, `PISTONFORGE_SHOT_SET=id=value;…` parameters (SI) applied with a rebuild,
     /// `PISTONFORGE_SHOT_LIB=n` the display of the library (0 to 3), `PISTONFORGE_SHOT_HOVER=v2_4t_si.toml`
@@ -676,6 +679,12 @@ impl App {
             if let Ok(ws) = std::env::var("PISTONFORGE_SHOT_WS") {
                 if let Some(w) = Workspace::ALL.iter().find(|w| w.label() == ws) {
                     self.workspace = *w;
+                }
+            }
+            if let Ok(h) = std::env::var("PISTONFORGE_SHOT_HOME") {
+                // Not `show_home`: a screenshot leaves the preferences as they are.
+                if let Some(&p) = layout::HomePreset::ALL.iter().find(|p| p.label() == h) {
+                    self.prefs.home = p;
                 }
             }
             if let Ok(g) = std::env::var("PISTONFORGE_SHOT_PAGE") {
@@ -1012,6 +1021,34 @@ pub(crate) mod tests {
             assert!((fs * h.dt - 1.0).abs() < 1e-9, "renderer {fs} Hz, model dt {}", h.dt);
         }
     }
+    /// Changing the preset of the home workspace only changes what is shown: the same engine goes on running,
+    /// with its settings.
+    #[test]
+    fn a_home_preset_keeps_the_engine_and_its_settings() {
+        let mut app = App::new(host::load_config(&host::default_preset()).expect("preset"), false);
+        app.apply_param("controls.throttle", 0.3);
+        app.load.hold_rpm = 2345.0;
+        let ctx = egui::Context::default();
+        let run = |app: &mut App| {
+            for _ in 0..10 {
+                let _ = ctx.run_ui(egui::RawInput::default(), |ui| app.draw(ui));
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+            app.host.as_ref().expect("engine").runtime.stats().sim_time
+        };
+        let mut before = run(&mut app);
+        let cfg = format!("{:?}", app.cfg);
+        for preset in [layout::HomePreset::Simulation, layout::HomePreset::Visualisation] {
+            // Not `show_home`, which saves the preferences of the user running the tests.
+            app.prefs.home = preset;
+            let after = run(&mut app);
+            assert!(after > before, "the engine started again: {before} then {after}");
+            before = after;
+            assert_eq!(format!("{:?}", app.cfg), cfg);
+            assert_eq!((app.throttle, app.load.hold_rpm), (0.3, 2345.0));
+        }
+    }
+
     /// CPU cost of one interface frame (layout + tessellation, no GPU) for each workspace and each
     /// pane on the four-cylinder preset, with the simulation running in real time. Measurement,
     /// not a check: `cargo test --release -p app ui_frame_cost -- --ignored --nocapture`.
@@ -1253,6 +1290,9 @@ pub(crate) mod tests {
                 show(&mut app);
             }
             app.workspace = Workspace::Home;
+            app.prefs.home = layout::HomePreset::Simulation;
+            show(&mut app);
+            app.prefs.home = layout::HomePreset::Visualisation;
             for k in [ViewKind::Scene3d, ViewKind::Cross, ViewKind::Head, ViewKind::Wheel, ViewKind::Ducts, ViewKind::All] {
                 app.view_kind = k;
                 show(&mut app);
