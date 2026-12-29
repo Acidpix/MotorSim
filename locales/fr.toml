@@ -1594,3 +1594,7 @@
 "these two ends are already connected" = "ces deux extrémités sont déjà reliées"
 "a pipe can only be connected to a joint or a volume" = "un conduit ne peut se raccorder qu'à un raccord ou à un volume"
 "disconnecting '{}' would leave the other pipe free" = "débrancher « {} » laisserait l'autre conduit libre"
+"the cylinders share no intake where a single throttle could go: connect them to a plenum first" = "les cylindres n'ont pas d'admission commune où placer un papillon unique : reliez-les d'abord à un plénum"
+"the engine has no ducts" = "le moteur n'a pas de conduits"
+"the engine has no throttle" = "le moteur n'a pas de papillon"
+"the slide of the carburettor is the throttle of this engine" = "le boisseau du carburateur est le papillon de ce moteur"

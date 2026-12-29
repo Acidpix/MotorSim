@@ -1594,3 +1594,7 @@
 "these two ends are already connected" = "aceste două capete sunt deja conectate"
 "a pipe can only be connected to a joint or a volume" = "o conductă poate fi conectată doar la o îmbinare sau la un volum"
 "disconnecting '{}' would leave the other pipe free" = "deconectarea „{}” ar lăsa cealaltă conductă liberă"
+"the cylinders share no intake where a single throttle could go: connect them to a plenum first" = "cilindrii nu au o admisie comună unde să stea o singură clapetă: conectați-i mai întâi la un plenum"
+"the engine has no ducts" = "motorul nu are conducte"
+"the engine has no throttle" = "motorul nu are clapetă de accelerație"
+"the slide of the carburettor is the throttle of this engine" = "sertarul carburatorului este clapeta de accelerație a acestui motor"

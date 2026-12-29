@@ -1594,3 +1594,7 @@
 "these two ends are already connected" = "te dwa końce są już połączone"
 "a pipe can only be connected to a joint or a volume" = "rurę można podłączyć tylko do połączenia lub objętości"
 "disconnecting '{}' would leave the other pipe free" = "odłączenie „{}” zostawiłoby drugą rurę wolną"
+"the cylinders share no intake where a single throttle could go: connect them to a plenum first" = "cylindry nie mają wspólnego dolotu na jedną przepustnicę: najpierw połącz je z kolektorem dolotowym"
+"the engine has no ducts" = "silnik nie ma przewodów"
+"the engine has no throttle" = "silnik nie ma przepustnicy"
+"the slide of the carburettor is the throttle of this engine" = "przepustnicą tego silnika jest suwak gaźnika"

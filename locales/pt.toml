@@ -1594,3 +1594,7 @@
 "these two ends are already connected" = "estas duas extremidades já estão ligadas"
 "a pipe can only be connected to a joint or a volume" = "um tubo só pode ser ligado a uma união ou a um volume"
 "disconnecting '{}' would leave the other pipe free" = "desligar «{}» deixaria o outro tubo livre"
+"the cylinders share no intake where a single throttle could go: connect them to a plenum first" = "os cilindros não partilham uma admissão onde colocar uma única borboleta: ligue-os primeiro a um plenum"
+"the engine has no ducts" = "o motor não tem condutas"
+"the engine has no throttle" = "o motor não tem borboleta"
+"the slide of the carburettor is the throttle of this engine" = "a guilhotina do carburador é a borboleta deste motor"

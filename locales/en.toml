@@ -1594,3 +1594,7 @@
 "these two ends are already connected" = "these two ends are already connected"
 "a pipe can only be connected to a joint or a volume" = "a pipe can only be connected to a joint or a volume"
 "disconnecting '{}' would leave the other pipe free" = "disconnecting '{}' would leave the other pipe free"
+"the cylinders share no intake where a single throttle could go: connect them to a plenum first" = "the cylinders share no intake where a single throttle could go: connect them to a plenum first"
+"the engine has no ducts" = "the engine has no ducts"
+"the engine has no throttle" = "the engine has no throttle"
+"the slide of the carburettor is the throttle of this engine" = "the slide of the carburettor is the throttle of this engine"

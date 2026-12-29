@@ -2,7 +2,7 @@
 
 use sim_core::engine::ducts::edit::{Ending, Joint};
 use sim_core::engine::ducts::{DuctLink, DuctSystem, PortRef};
-use sim_core::engine::{Engine, EngineConfig};
+use sim_core::engine::{Engine, EngineConfig, conversion};
 use sim_core::flow::face::End;
 
 const PRESETS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets");
@@ -133,4 +133,66 @@ fn edits_that_would_break_the_engine_are_refused() {
     let other = [End::Left, End::Right].map(|end| PortRef { pipe: at(&d, "intake_port2"), end }).into_iter().find(|p| d.joint_at(*p).is_some()).unwrap();
     assert!(d.reconnect(joint, other, n).is_err());
     assert_eq!(d, d0);
+}
+
+fn throttles(c: &EngineConfig) -> usize {
+    c.ducts.as_ref().unwrap().links.iter().filter(|l| matches!(l, DuctLink::Throttle { .. })).count()
+}
+
+/// Wide open at 3000 rpm: mean indicated pressure of the last cycle, bar.
+fn full_load(c: &EngineConfig) -> f64 {
+    let omega = 3000.0 * std::f64::consts::TAU / 60.0;
+    let mut c = c.clone();
+    c.throttle = 1.0;
+    let mut e = Engine::new(c, omega).unwrap();
+    e.load = sim_core::load::Load::ImposedSpeed { omega };
+    e.warm_up(6).unwrap();
+    e.last_cycle.as_ref().unwrap().imep / 1e5
+}
+
+#[test]
+fn throttles_go_to_each_cylinder_and_back() {
+    for name in ["inline4_4t_si", "v8_4t_si", "inline4_4t_si_turbo", "inline2_4t_si"] {
+        let c0 = EngineConfig::load(format!("{PRESETS}/{name}.toml")).unwrap();
+        let (n, before) = (c0.cylinders.len(), throttles(&c0));
+        let mut c = c0.clone();
+        conversion::set_throttle_layout(&mut c, true).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(throttles(&c), n, "{name}");
+        // Same air through the released throttles.
+        let area = |c: &EngineConfig| conversion::throttle_area(c.ducts.as_ref().unwrap(), c.idle_throttle);
+        assert!((area(&c) / area(&c0) - 1.0).abs() < 0.02, "{name}: idle area {}", area(&c) / area(&c0));
+        let each = full_load(&c);
+        conversion::set_throttle_layout(&mut c, false).unwrap_or_else(|e| panic!("{name} back: {e}"));
+        assert_eq!(throttles(&c), before, "{name}");
+        let (first, back) = (full_load(&c0), full_load(&c));
+        println!("{name}: imep {first:.2} bar, {each:.2} with a throttle per cylinder, {back:.2} back");
+        assert!((each / first - 1.0).abs() < 0.2 && (back / first - 1.0).abs() < 0.05, "{name}: {first} {each} {back}");
+    }
+}
+
+/// Cold start on the starter and idle on the stop screw, with a throttle per cylinder.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn starts_and_idles_with_a_throttle_per_cylinder() {
+    let rpm = std::f64::consts::TAU / 60.0;
+    let idle = |per_cylinder: bool| {
+        let mut c = EngineConfig::load(format!("{PRESETS}/inline4_4t_si.toml")).unwrap();
+        if per_cylinder {
+            conversion::set_throttle_layout(&mut c, true).unwrap();
+        }
+        c.throttle = 0.0;
+        let mut e = Engine::new(c, 0.0).unwrap();
+        e.load = sim_core::load::Load::Free;
+        e.starter.engaged = true;
+        for _ in 0..(3.0 / e.dt()) as usize {
+            e.step().unwrap();
+            if e.omega() > 1000.0 * rpm {
+                e.starter.engaged = false;
+            }
+        }
+        e.omega() / rpm
+    };
+    let (single, each) = (idle(false), idle(true));
+    println!("idle {single:.0} rpm, {each:.0} with a throttle per cylinder");
+    assert!(each > 600.0 && each < 2500.0, "{each}");
 }

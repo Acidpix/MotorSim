@@ -282,3 +282,112 @@ impl DuctSystem {
         Ok(())
     }
 }
+
+impl DuctSystem {
+    /// Every throttle back to a plain joint.
+    fn open_throttles(&mut self) {
+        for l in &mut self.links {
+            if let DuctLink::Throttle { a, b, .. } = *l {
+                *l = DuctLink::Junction { ports: vec![a, b] };
+            }
+        }
+    }
+
+    /// The end of the pipe at the other side of `p`.
+    fn across(p: PortRef) -> PortRef {
+        PortRef { pipe: p.pipe, end: other(p.end) }
+    }
+
+    /// Puts a throttle at pipe end `p`, on a tube added there if nothing can stand at it.
+    fn throttle_at(&mut self, p: PortRef, cylinders: usize) -> Result<(), PresetError> {
+        if !matches!(self.joint_at(p), Some((Joint::Plain, _))) {
+            self.insert_tube(p, cylinders)?;
+        }
+        self.set_joint(p, Joint::Throttle, cylinders)
+    }
+
+    /// One throttle for each cylinder, just upstream of its port, in place of those there are.
+    pub fn throttle_per_cylinder(&mut self, cylinders: usize) -> Result<(), PresetError> {
+        self.edit(cylinders, |s| {
+            s.open_throttles();
+            let own = s.ownership(cylinders);
+            let mine = |pipe: usize, c: usize| matches!(own.pipes[pipe], DuctOwner::Cylinder { cylinder, .. } if cylinder == c);
+            let mut places = Vec::new();
+            for c in 0..cylinders {
+                // Out of the head along the pipes of this cylinder alone.
+                let mut at = Self::across(s.valve_port(c, ValveKind::Intake).ok_or_else(|| refused(t!("a pipe end is open")))?);
+                while s.pipes[at.pipe].head_port.is_some() {
+                    match s.joint_at(at) {
+                        Some((Joint::Plain, next)) if mine(next.pipe, c) => at = Self::across(next),
+                        _ => break,
+                    }
+                }
+                places.push(s.pipes[at.pipe].name.clone());
+                // Kept by name: indices move with the tubes added.
+                places.push(if at.end == End::Left { "left".into() } else { "right".into() });
+            }
+            for place in places.chunks(2) {
+                let pipe = s.pipes.iter().position(|p| p.name == place[0]).expect("kept pipe");
+                let end = if place[1] == "left" { End::Left } else { End::Right };
+                s.throttle_at(PortRef { pipe, end }, cylinders)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// One throttle upstream of what the cylinders share (the plenum), in place of those there are. Cylinders
+    /// that share separate intakes (one per bank) get one each.
+    pub fn single_throttle(&mut self, cylinders: usize) -> Result<(), PresetError> {
+        if cylinders == 1 {
+            return if self.links.iter().any(|l| matches!(l, DuctLink::Throttle { .. })) { Ok(()) } else { self.throttle_per_cylinder(1) };
+        }
+        self.edit(cylinders, |s| {
+            s.open_throttles();
+            let own = s.ownership(cylinders);
+            let shared_pipe = |i: usize| own.pipes[i] == DuctOwner::Shared;
+            // Pipes by which the gas enters what is shared, by name.
+            let mut inlets: Vec<(String, End)> = Vec::new();
+            for c in 0..cylinders {
+                let mut at = Self::across(s.valve_port(c, ValveKind::Intake).ok_or_else(|| refused(t!("a pipe end is open")))?);
+                let none = || refused(t!("the cylinders share no intake where a single throttle could go: connect them to a plenum first"));
+                let entry = loop {
+                    if shared_pipe(at.pipe) {
+                        break vec![at];
+                    }
+                    let li = s.link_of(at).ok_or_else(none)?;
+                    match &s.links[li] {
+                        DuctLink::Junction { ports } => {
+                            let next = *ports.iter().find(|q| **q != at && ports.len() == 2).or_else(|| ports.iter().find(|q| shared_pipe(q.pipe))).ok_or_else(none)?;
+                            at = Self::across(next);
+                        }
+                        DuctLink::Filter { a, b, .. } => at = Self::across(if *a == at { *b } else { *a }),
+                        DuctLink::Volume { volume, .. } => {
+                            let others: Vec<PortRef> = s.links.iter().filter_map(|l| if let DuctLink::Volume { volume: v, port, .. } = l { (v == volume && *port != at).then_some(*port) } else { None }).collect();
+                            if own.volumes[*volume] == DuctOwner::Shared {
+                                // The inlets of the plenum: the pipes that lead to no cylinder.
+                                break others.into_iter().filter(|p| shared_pipe(p.pipe)).map(Self::across).collect();
+                            }
+                            match others.as_slice() {
+                                [one] => at = Self::across(*one),
+                                _ => return Err(none()),
+                            }
+                        }
+                        _ => return Err(none()),
+                    }
+                };
+                for p in entry {
+                    // `p` is the far end of the shared pipe: the throttle goes there.
+                    let place = (s.pipes[p.pipe].name.clone(), p.end);
+                    if !inlets.contains(&place) {
+                        inlets.push(place);
+                    }
+                }
+            }
+            for (name, end) in inlets {
+                let pipe = s.pipes.iter().position(|p| p.name == name).expect("kept pipe");
+                s.throttle_at(PortRef { pipe, end }, cylinders)?;
+            }
+            Ok(())
+        })
+    }
+}

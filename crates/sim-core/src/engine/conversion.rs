@@ -5,12 +5,14 @@
 //! configuration as it was.
 
 use super::config::{Arrangement, CombustionKind, EngineConfig, place_cylinders};
-use super::ducts::DuctLink;
+use super::ducts::{DuctLink, DuctSystem};
 use super::ducts::resize::{Cylinders, port_key};
+use crate::ecu::sensor::{IntakeTap, intake_tap};
 use crate::ecu::{EcuConfig, LoadAxis, convert_to_injection};
 use crate::fuel::{Carburettor, FuelSystem, FuelSystemKind, Injector, QuantityControl};
 use crate::head::chamber::{PistonCrown, RoofShape};
 use crate::kinematics::SliderCrank;
+use crate::network::Throttle;
 use crate::thermo::mixture::{FuelSpec, GasModel};
 use crate::units::{Angle, Length};
 use crate::{t, tf};
@@ -47,6 +49,62 @@ fn short_name(a: Arrangement, n: usize) -> String {
 fn rename(cfg: &mut EngineConfig) {
     let base = cfg.name.split(" → ").next().unwrap_or_default().to_string();
     cfg.name = format!("{base} → {} · {}", short_name(cfg.arrangement, cfg.cylinders.len()), cfg.fuel.name);
+}
+
+/// Effective air area of all the throttles at the plate opening `x` (0 closed, 1 wide open), m².
+pub fn throttle_area(d: &DuctSystem, x: f64) -> f64 {
+    d.links
+        .iter()
+        .filter_map(|l| {
+            let DuctLink::Throttle { bore, shaft_diameter, closed_angle, .. } = l else { return None };
+            let t = Throttle { bore: *bore, shaft_diameter: *shaft_diameter, closed_angle: *closed_angle };
+            let opening = t.closed_angle + x * (PI / 2.0 - t.closed_angle);
+            Some(t.cd(opening) * t.area(opening))
+        })
+        .sum()
+}
+
+/// Gives the engine one throttle per cylinder (`per_cylinder`) or a single one before the plenum. The idle stop
+/// keeps the same air. Returns whether the maps of the control unit had to be estimated again (the intake pressure
+/// is no longer read at the same kind of place).
+pub fn set_throttle_layout(cfg: &mut EngineConfig, per_cylinder: bool) -> Result<bool, String> {
+    let n = cfg.cylinders.len();
+    let old = cfg.ducts.as_ref().ok_or(t!("the engine has no ducts"))?;
+    if !old.links.iter().any(|l| matches!(l, DuctLink::Throttle { .. })) {
+        return Err(t!("the engine has no throttle").into());
+    }
+    if matches!(cfg.fuel_system.kind, FuelSystemKind::Carburettor(_)) {
+        return Err(t!("the slide of the carburettor is the throttle of this engine").into());
+    }
+    let mut d = old.clone();
+    if per_cylinder { d.throttle_per_cylinder(n) } else { d.single_throttle(n) }.map_err(|e| e.to_string())?;
+    let target = throttle_area(old, cfg.idle_throttle);
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..40 {
+        let mid = 0.5 * (lo + hi);
+        if throttle_area(&d, mid) < target { lo = mid } else { hi = mid }
+    }
+    let tapped = std::mem::discriminant(&intake_tap(old));
+    let redo = tapped != std::mem::discriminant(&intake_tap(&d));
+    let mut c = cfg.clone();
+    c.idle_throttle = if c.idle_throttle > 0.0 { 0.5 * (lo + hi) } else { 0.0 };
+    c.set_ducts(d).map_err(|e| e.to_string())?;
+    if redo {
+        estimate_maps(&mut c);
+    }
+    *cfg = c;
+    Ok(redo)
+}
+
+/// Fresh maps for a changed intake: the throttle on their axis without a plenum, the pressure with one.
+pub(crate) fn estimate_maps(cfg: &mut EngineConfig) {
+    if !crate::ecu::has_ignition(cfg) {
+        return;
+    }
+    let plenum = cfg.ducts.as_ref().is_none_or(|d| !matches!(intake_tap(d), IntakeTap::Pipes(_)));
+    let (enabled, sensor_pipes) = (cfg.ecu.enabled, std::mem::take(&mut cfg.ecu.sensor_pipes));
+    cfg.ecu = EcuConfig::estimate(cfg, if plenum { LoadAxis::Pressure } else { LoadAxis::Throttle });
+    (cfg.ecu.enabled, cfg.ecu.sensor_pipes) = (enabled, sensor_pipes);
 }
 
 /// Changes the number of cylinders, their arrangement, or both; the cylinders fire at even intervals.

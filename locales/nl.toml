@@ -1594,3 +1594,7 @@
 "these two ends are already connected" = "deze twee uiteinden zijn al verbonden"
 "a pipe can only be connected to a joint or a volume" = "een buis kan alleen op een verbinding of een volume worden aangesloten"
 "disconnecting '{}' would leave the other pipe free" = "als ‘{}’ wordt losgekoppeld, blijft de andere buis vrij"
+"the cylinders share no intake where a single throttle could go: connect them to a plenum first" = "de cilinders delen geen inlaat waar één gasklep kan komen: verbind ze eerst met een plenum"
+"the engine has no ducts" = "de motor heeft geen kanalen"
+"the engine has no throttle" = "de motor heeft geen gasklep"
+"the slide of the carburettor is the throttle of this engine" = "de schuif van de carburateur is de gasklep van deze motor"

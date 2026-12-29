@@ -747,6 +747,7 @@ impl EngineConfig {
                 p.pipe = ducts.pipes.iter().position(|q| q.name == *name).ok_or_else(|| PresetError::Invalid { key: "pipe".into(), msg: tf!("the carburettor needs '{name}'") })?;
             }
         }
+        self.ecu.sensor_pipes.retain(|p| ducts.pipes.iter().any(|q| q.name == *p));
         self.ducts = Some(ducts);
         Ok(())
     }

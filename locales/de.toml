@@ -1594,3 +1594,7 @@
 "these two ends are already connected" = "diese beiden Enden sind bereits verbunden"
 "a pipe can only be connected to a joint or a volume" = "ein Rohr kann nur an eine Verbindung oder ein Volumen angeschlossen werden"
 "disconnecting '{}' would leave the other pipe free" = "das Trennen von „{}“ ließe das andere Rohr offen"
+"the cylinders share no intake where a single throttle could go: connect them to a plenum first" = "die Zylinder haben keinen gemeinsamen Einlass für eine einzelne Drosselklappe: erst mit einem Sammler verbinden"
+"the engine has no ducts" = "der Motor hat keine Rohre"
+"the engine has no throttle" = "der Motor hat keine Drosselklappe"
+"the slide of the carburettor is the throttle of this engine" = "der Schieber des Vergasers ist die Drosselklappe dieses Motors"
