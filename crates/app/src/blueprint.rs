@@ -447,8 +447,9 @@ fn chip_rows(p: &egui::Painter, cfg: &EngineConfig, specs: &[ParamSpec], ids: &[
 
 /// Bounds and rounds the values, then checks that the configuration accepts them together.
 fn check(cfg: &EngineConfig, specs: &[ParamSpec], mut values: Vec<(String, f64)>) -> Result<Vec<(String, f64)>, String> {
-    // A dragged plug goes to the free place nearest to the pointer, not rounded: it could end up taken again.
-    if params::snap_plug(cfg, &mut values) {
+    // A dragged plug or injector goes to the free place nearest to the pointer, not rounded: it could end up
+    // taken again.
+    if params::snap_hole(cfg, &mut values) {
         params::set_all(&mut cfg.clone(), &values).map_err(|(_, e)| e)?;
         return Ok(values);
     }

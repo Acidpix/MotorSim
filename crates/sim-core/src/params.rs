@@ -661,31 +661,65 @@ pub fn nearest_plug(cfg: &EngineConfig, k: usize, x: f64, y: f64) -> Option<(f64
     cfg.layout.nearest_plug_place(k, [x, y], cfg.min_bridge, clears).map(|p| (p[0], p[1]))
 }
 
-/// When `values` move a plug along both axes, replaces the position by the nearest one accepted and returns true.
-pub fn snap_plug(cfg: &EngineConfig, values: &mut [(String, f64)]) -> bool {
+/// Moves the direct injector, both coordinates at once (see [`set_plug`]).
+pub fn set_injector(cfg: &mut EngineConfig, x: f64, y: f64) -> Result<(), String> {
+    let mut c = cfg.clone();
+    let mut inj = c.layout.injector.ok_or(t!("no direct injector"))?;
+    (inj.x, inj.y) = (Length::new(x), Length::new(y));
+    c.layout.injector = Some(inj);
+    c.layout.validate_injector(c.min_bridge).map_err(|e| e.to_string())?;
+    *cfg = c;
+    Ok(())
+}
+
+/// Position (m) nearest to (`x`, `y`) that [`set_injector`] accepts; `None` when there is none.
+pub fn nearest_injector(cfg: &EngineConfig, x: f64, y: f64) -> Option<(f64, f64)> {
+    cfg.layout.injector?;
+    cfg.layout.nearest_injector_place([x, y], cfg.min_bridge).map(|p| (p[0], p[1]))
+}
+
+/// Hole of the head moved by a parameter (plug index, `None` for the injector) and its axis (false: x).
+fn hole_id(id: &str) -> Option<(Option<usize>, bool)> {
+    match id {
+        "injector.x" => Some((None, false)),
+        "injector.y" => Some((None, true)),
+        _ => id.starts_with("plug.").then(|| plug_id(id)).flatten().map(|(k, axis)| (Some(k), axis)),
+    }
+}
+
+/// When `values` move a plug or the injector along both axes, replaces the position by the nearest one accepted
+/// and returns true.
+pub fn snap_hole(cfg: &EngineConfig, values: &mut [(String, f64)]) -> bool {
     let [(a, x), (b, y)] = values else { return false };
-    let (Some((k, false)), Some((j, true))) = (plug_id(a), plug_id(b)) else { return false };
+    let (Some((k, false)), Some((j, true))) = (hole_id(a), hole_id(b)) else { return false };
     if k != j {
         return false;
     }
-    let Some(p) = nearest_plug(cfg, k, *x, *y) else { return false };
+    let near = match k {
+        Some(k) => nearest_plug(cfg, k, *x, *y),
+        None => nearest_injector(cfg, *x, *y),
+    };
+    let Some(p) = near else { return false };
     (*x, *y) = p;
     true
 }
 
-/// Writes several parameters (SI), the two coordinates of a plug together. The error comes with its parameter.
+/// Writes several parameters (SI), the two coordinates of a plug or of the injector together. The error comes
+/// with its parameter.
 pub fn set_all(cfg: &mut EngineConfig, values: &[(String, f64)]) -> Result<(), (String, String)> {
-    let plug = |id: &str| id.starts_with("plug.").then(|| plug_id(id)).flatten();
     for (i, (id, v)) in values.iter().enumerate() {
-        let done = match plug(id) {
+        let done = match hole_id(id) {
             Some((k, axis)) => {
-                let other = values.iter().position(|o| plug(&o.0) == Some((k, !axis)));
+                let other = values.iter().position(|o| hole_id(&o.0) == Some((k, !axis)));
                 match other {
                     // Moved with its first coordinate.
                     Some(j) if j < i => Ok(()),
                     Some(j) => {
                         let (x, y) = if axis { (values[j].1, *v) } else { (*v, values[j].1) };
-                        set_plug(cfg, k, x, y)
+                        match k {
+                            Some(k) => set_plug(cfg, k, x, y),
+                            None => set_injector(cfg, x, y),
+                        }
                     }
                     None => set(cfg, id, *v),
                 }
@@ -726,16 +760,13 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
         "mixture.misfire" => cfg.misfire = v >= 0.5,
         id if id.starts_with("injector.") => {
             // Refused, with the reason, when the nozzle would not keep its bridges.
-            let mut c = cfg.clone();
-            let mut inj = c.layout.injector.ok_or(t!("no direct injector"))?;
-            match id {
-                "injector.x" => inj.x = Length::new(v),
-                "injector.y" => inj.y = Length::new(v),
+            let inj = cfg.layout.injector.ok_or(t!("no direct injector"))?;
+            let (x, y) = match id {
+                "injector.x" => (v, inj.y.si()),
+                "injector.y" => (inj.x.si(), v),
                 _ => return Err(tf!("unknown parameter '{id}'")),
-            }
-            c.layout.injector = Some(inj);
-            c.layout.validate_injector(c.min_bridge).map_err(|e| e.to_string())?;
-            *cfg = c;
+            };
+            set_injector(cfg, x, y)?;
         }
         id if id.starts_with("plug.") => {
             let (k, axis) = plug_id(id).ok_or_else(|| tf!("unknown parameter '{id}'"))?;
@@ -1166,6 +1197,25 @@ mod tests {
                     assert!(d(p) <= other + 1e-6, "{}: {p:?} at {} from {q:?}, a free place at {other}", cfg.name, d(p));
                 }
             }
+        }
+    }
+
+    /// As for the plugs: the injector goes where the pointer is, or to the nearest free place.
+    #[test]
+    fn the_injector_goes_to_the_nearest_free_place() {
+        let cfg = EngineConfig::from_toml(include_str!("../../../presets/single_cylinder_4t_diesel.toml")).unwrap();
+        let r = 0.5 * cfg.kin.bore.si();
+        let grid = |n: i32| (-n..=n).flat_map(move |i| (-n..=n).map(move |j| (1.2 * r * f64::from(i) / f64::from(n), 1.2 * r * f64::from(j) / f64::from(n))));
+        let fits = |p: (f64, f64)| set_injector(&mut cfg.clone(), p.0, p.1).is_ok();
+        let free: Vec<(f64, f64)> = grid(30).filter(|p| fits(*p)).collect();
+        for q in grid(7) {
+            let p = nearest_injector(&cfg, q.0, q.1).expect("a place");
+            assert!(fits(p), "{p:?} is refused (pointer {q:?})");
+            let d = |a: (f64, f64)| (a.0 - q.0).hypot(a.1 - q.1);
+            if fits(q) {
+                assert_eq!(p, q);
+            }
+            assert!(d(p) <= free.iter().map(|&a| d(a)).fold(f64::INFINITY, f64::min) + 1e-6, "{p:?} from {q:?}");
         }
     }
 

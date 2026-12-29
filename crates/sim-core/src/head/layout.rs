@@ -352,11 +352,22 @@ impl HeadLayout {
     /// Point of the head plane nearest to `target` (m) where the hole of plug `k` keeps every bridge of
     /// [`HeadLayout::validate`] and `clears` holds: `target` itself when it fits there, `None` when no place does.
     pub fn nearest_plug_place(&self, k: usize, target: [f64; 2], min_bridge: Length, clears: impl Fn(f64, f64) -> bool) -> Option<[f64; 2]> {
-        let radius = 0.5 * self.plug_hole_diameter.si();
         let others: Vec<Item> = items_of(self).into_iter().filter(|it| it.role != Role::Injector && !(it.role == Role::Plug && it.ordinal == k)).collect();
+        self.nearest_place(0.5 * self.plug_hole_diameter.si(), &others, target, min_bridge, clears)
+    }
+
+    /// Like [`HeadLayout::nearest_plug_place`], for the injector nozzle and the bridges of
+    /// [`HeadLayout::validate_injector`].
+    pub fn nearest_injector_place(&self, target: [f64; 2], min_bridge: Length) -> Option<[f64; 2]> {
+        let others: Vec<Item> = items_of(self).into_iter().filter(|it| it.role != Role::Injector).collect();
+        self.nearest_place(0.5 * INJECTOR_NOSE, &others, target, min_bridge, |_, _| true)
+    }
+
+    /// Point nearest to `target` where a hole of `radius` keeps its bridges to the bore and to `others`.
+    fn nearest_place(&self, radius: f64, others: &[Item], target: [f64; 2], min_bridge: Length, clears: impl Fn(f64, f64) -> bool) -> Option<[f64; 2]> {
         let (bore_r, mb) = (0.5 * self.bore.si(), min_bridge.si());
         let fits = |p: [f64; 2]| {
-            let me = Item { role: Role::Plug, ordinal: k, x: p[0], y: p[1], radius };
+            let me = Item { role: Role::Plug, ordinal: 0, x: p[0], y: p[1], radius };
             bore_clearance(bore_r, &me) >= mb && others.iter().all(|o| pair_clearance(&me, o) >= mb) && clears(p[0], p[1])
         };
         if fits(target) {
