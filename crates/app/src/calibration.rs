@@ -257,7 +257,8 @@ impl App {
             };
             ui.add_space(4.0);
             if ui.add_enabled(r.is_ok() && !running, egui::Button::new(format!("{}  {}", ic::DROP, t!("Fit injectors")))).on_hover_text(t!("Replaces the premixed charge by one injector per cylinder, sized for this engine, and rebuilds it. Open the preset again to go back.")).clicked() {
-                self.cfg = trial;
+                let before = std::mem::replace(&mut self.cfg, trial);
+                self.history_cfg.record(before, &self.cfg, "injectors");
                 self.rebuild();
             }
             if let Some(w) = why {

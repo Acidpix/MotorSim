@@ -16,6 +16,7 @@ mod blueprint;
 mod cinema;
 mod dyno_pane;
 mod ecu_pane;
+mod history;
 mod host;
 mod input;
 mod iso;
@@ -251,6 +252,8 @@ struct App {
     starter_held: bool,
     auto_start: Option<Instant>,
     // Settings.
+    /// Changes of the engine that can be undone.
+    history_cfg: history::History,
     settings_error: Option<String>,
     rebuild_pending: bool,
     // Bench.
@@ -332,6 +335,7 @@ impl App {
             dyno: dyno_pane::Dyno::default(),
             starter_held: false,
             auto_start: None,
+            history_cfg: history::History::default(),
             settings_error: None,
             rebuild_pending: false,
             bench: None,
@@ -461,6 +465,7 @@ impl App {
                 self.settings_error = None;
                 self.rebuild_pending = false;
                 self.history.clear();
+                self.history_cfg = history::History::default();
                 self.ecu_ui.forget();
                 (self.calibration, self.ecu_msg) = (None, None);
                 self.bench_points.clear();
@@ -482,6 +487,7 @@ impl App {
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f64().min(0.1);
         self.last_frame = now;
+        self.history_keys(ctx);
         let cmds = self.input.update(ctx, dt, self.throttle);
         if let Some(t) = cmds.throttle {
             self.throttle = t;

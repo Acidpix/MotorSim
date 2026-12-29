@@ -94,6 +94,7 @@ impl App {
     /// configuration instead of the current one (start of a drag); the throttle stays the live one.
     pub(crate) fn apply_params(&mut self, values: Vec<(String, f64)>, base: Option<sim_core::engine::config::EngineConfig>) {
         let specs = params::registry(&self.cfg);
+        let before = base.clone().unwrap_or_else(|| self.cfg.clone());
         let mut trial = base.unwrap_or_else(|| self.cfg.clone());
         trial.throttle = self.throttle;
         let mut done = Vec::new();
@@ -116,6 +117,11 @@ impl App {
         }
         self.cfg = trial;
         self.settings_error = None;
+        // The pedal is driving, not changing the engine.
+        let changed: Vec<&str> = done.iter().map(|d| d.0.as_str()).filter(|id| *id != "controls.throttle").collect();
+        if !changed.is_empty() {
+            self.history_cfg.record(before, &self.cfg, &changed.join("+"));
+        }
         for (id, v, kind) in done {
             match kind {
                 ApplyKind::Hot => {
@@ -179,7 +185,19 @@ impl App {
         {
             self.rebuild();
         }
+        self.history_buttons(ui);
         ui.add(egui::TextEdit::singleline(&mut self.settings_search).hint_text(tf!("{}  search a setting", ic::MAGNIFYING_GLASS)).desired_width(search_w));
+    }
+
+    /// Undo and redo.
+    pub(crate) fn history_buttons(&mut self, ui: &mut egui::Ui) {
+        use egui_phosphor::regular as ic;
+        for (redo, icon, tip) in [(false, ic::ARROW_COUNTER_CLOCKWISE, t!("Undo (Ctrl+Z)")), (true, ic::ARROW_CLOCKWISE, t!("Redo (Ctrl+Y)"))] {
+            let on = if redo { self.history_cfg.can_redo() } else { self.history_cfg.can_undo() };
+            if ui.add_enabled(on, egui::Button::new(icon)).on_hover_text(tip).clicked() {
+                self.step_history(redo);
+            }
+        }
     }
 
     /// Error and precision notices above the rows.
@@ -305,8 +323,10 @@ impl App {
         if done && typed != now && !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             // A word that is not a number makes the order invalid, and is reported as such.
             let order: Vec<usize> = typed.split(|c: char| !c.is_alphanumeric()).filter(|s| !s.is_empty()).map(|s| s.parse().unwrap_or(0)).collect();
+            let before = self.cfg.clone();
             match firing::set_sequence(&mut self.cfg, &order) {
                 Ok(()) => {
+                    self.history_cfg.record(before, &self.cfg, "firing");
                     self.settings_error = None;
                     self.rebuild_pending = true;
                 }
@@ -505,8 +525,12 @@ impl App {
     fn edit_ducts(&mut self, f: impl FnOnce(&mut sim_core::engine::ducts::DuctSystem, usize) -> Result<(), sim_core::preset::PresetError>) {
         let n = self.cfg.cylinders.len();
         let Some(mut d) = self.cfg.ducts.clone() else { return };
+        let before = self.cfg.clone();
         match f(&mut d, n).and_then(|()| self.cfg.set_ducts(d)) {
             Ok(()) => {
+                // Each change of the network is a step of its own.
+                self.history_cfg.record(before, &self.cfg, "");
+                self.history_cfg.break_gesture();
                 self.settings_error = None;
                 self.rebuild_pending = true;
             }
@@ -582,9 +606,7 @@ impl App {
             self.param_touch = Some((id, std::time::Instant::now()));
         }
         if let Some((ids, v)) = change {
-            for id in ids {
-                self.apply_param(&id, v);
-            }
+            self.apply_params(ids.into_iter().map(|id| (id, v)).collect(), None);
         }
     }
 }
