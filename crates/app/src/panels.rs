@@ -108,7 +108,7 @@ impl App {
 
     /// Starting, pausing, starter, ignition, speed, throttle and speed hold.
     fn driver_controls(&mut self, ui: &mut egui::Ui) {
-        use crate::load_pane::LoadMode;
+        use crate::load_pane::{DynoControl, LoadMode};
         use crate::theme::{self, muted, text};
         use crate::ui_kit::{Sign, fig, round_button, text_button, underlined};
         let snap = self.telemetry.as_ref().map(|t| &t.snapshot);
@@ -163,11 +163,11 @@ impl App {
             self.send(ModelCommand::Throttle(self.throttle));
         }
         group(ui);
-        let mut on = self.load.mode == LoadMode::Hold;
+        let mut on = self.load.mode == LoadMode::Dyno && self.load.control == DynoControl::Speed;
         let mut hold_changed = text_button(ui, t!("Speed"), t!("Ticked: the dyno holds this speed. See the “Engine load” card (Home, Simulation) for a brake or a vehicle."), on).clicked();
         if hold_changed {
             on = !on;
-            self.load.mode = if on { LoadMode::Hold } else { LoadMode::Free };
+            (self.load.mode, self.load.control) = (if on { LoadMode::Dyno } else { LoadMode::Free }, DynoControl::Speed);
         }
         let target = crate::ui_kit::num_field(&mut self.load.hold_rpm).range(100.0..=20000.0).speed(10.0).suffix(t!(" rpm"));
         hold_changed |= underlined(ui, |ui| ui.add(target.custom_formatter(|v, _| fig(v, 5, 0)).custom_parser(parse_padded))).changed() && on;

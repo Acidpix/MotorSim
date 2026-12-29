@@ -444,9 +444,11 @@ Champ libre **[S]** (ni sol, ni directivité, ni bruit de jet turbulent). Export
   P-V et P-θ, inspecteur au survol (p, T, u, composition d'une cellule ; température d'une paroi).
 - **Thermique** : jauges liquide, huile, gaz d'échappement, soupapes, piston ; **bilan énergétique** du
   carburant (travail effectif, liquide, huile, échappement, pertes externes, imbrûlés).
-- **Banc automatique** (thread dédié, clone du moteur, mode Maximum) : par régime, `Dyno` à régime imposé,
-  régime thermique établi, convergence (PMI et masse piégée à < 0,5 % sur 3 cycles), moyenne sur 2 cycles :
-  couple, puissance, PMI/PME, rendement volumétrique, CSE, suralimentation, températures.
+- **Banc par points stabilisés** (thread dédié, `engine::dyno::Bench`) : par régime, régime imposé et **pleine charge quelle que
+  soit la pédale**, régime thermique établi, cycles sans variabilité, arbre de turbo allégé (même équilibre, atteint en
+  quelques cycles), convergence de la PMI, de l'air et du turbo (< 0,4 %). Un point qui ne se stabilise pas est signalé et
+  n'est pas tracé. Plage proposée : sous le rupteur ou la coupure du régulateur. Couple, puissance, PMI/PME, rendement
+  volumétrique, CSE, températures. La séquence automatique est dans la charge du moteur.
 - **Graphes** (`egui_plot`) : couple/puissance, P-V, P-θ, débits par soupape, rendement volumétrique, CSE,
   suralimentation, point sur la carte compresseur, températures, spectre (`realfft`, Hann), spectrogramme.
 - Comparaison de configurations superposées ; export CSV.
@@ -2015,7 +2017,7 @@ Non représentés : raies de la turbine, bruit de « scie » au-delà de Mach 1 
   correspondant de chaque cylindre (« ≠ » quand les cylindres diffèrent).
 - **Captures pour la vérification** : `PISTONFORGE_SHOT=<fichier.png>` enregistre la fenêtre puis quitte
   (`PISTONFORGE_SHOT_WS`, `PISTONFORGE_SHOT_GROUP`, `PISTONFORGE_SHOT_VIEW=3d`, `PISTONFORGE_SHOT_SET=id=valeur;…`,
-  `PISTONFORGE_SHOT_FRAMES`, `PISTONFORGE_SHOT_LOAD=Frein|Véhicule`). Dans ce mode, les dispositions ne sont pas enregistrées.
+  `PISTONFORGE_SHOT_FRAMES`, `PISTONFORGE_SHOT_LOAD=Frein|Banc|Véhicule`). Dans ce mode, les dispositions ne sont pas enregistrées.
 
 ### 33.1 quinquies Troisième passe (revue du 24/12/2026, remplace les points contraires ci-dessus)
 
@@ -2053,11 +2055,20 @@ Non représentés : raies de la turbine, bruit de « scie » au-delà de Mach 1 
   de l'interface sont une palette modifiable (`theme::Colors`, `prefs.json`) avec cinq thèmes ; les échelles de
   température, de pression et de composition gardent leurs couleurs, car elles portent des valeurs.
 
-- **Charge du moteur** (`load_pane.rs`, Accueil et Simulation) : libre, frein (couple constant), banc (régime
-  tenu) ou véhicule (cinq catégories illustratives, masse, S·Cx, roulement et pente réglables, boîte manuelle ou
-  automatique). La boîte automatique est dans l'interface : elle lit la télémétrie et envoie le rapport.
-  Page ↑ / Page ↓ ou gâchettes hautes de la manette : rapport supérieur / inférieur. Après une
-  reconstruction, le véhicule reste, au point mort ; le frein et le banc sont relâchés.
+- **Charge du moteur** (`load_pane.rs`, Accueil et Simulation) : libre, banc ou véhicule (cinq catégories illustratives,
+  masse, S·Cx, roulement et pente réglables, boîte manuelle ou automatique). La boîte automatique est dans
+  l'interface : elle lit la télémétrie et envoie le rapport. Page ↑ / Page ↓ ou gâchettes hautes de la manette :
+  rapport supérieur / inférieur. Après une reconstruction, le véhicule reste, au point mort ; le banc relâche le moteur.
+- **Banc** (même carte) : courbe automatique, régime tenu ou couple tenu. La **séquence** (`engine::dyno::DynoRun`,
+  `dyno_pane.rs`) remplace le moteur affiché par le même, neuf, chaud, turbo stabilisé, préparé sur un fil à part
+  (moteur affiché en pause). Plein gaz, un frein qui ne fait qu'absorber (`Load::SpeedPi`) laisse monter le régime en 40 s
+  simulées, du cinquième du régime maximal (au moins 1000 tr/min ; la moitié pour un deux-temps) au rupteur ou au
+  régime de coupure du régulateur diesel. Un point tous les 1 % de la plage environ, moyenne d'au moins quatre cycles
+  complets. Elle avance avec le temps simulé, dans le modèle : ni l'affichage ni la machine n'y changent rien, et
+  deux séquences identiques donnent les mêmes valeurs. Fins : plage terminée, rupteur, plus de couple, calage,
+  interruption. Le couple vient du travail des cycles, sans l'inertie : bilan frein + accélération fermé à moins de 1 %
+  (`tests/dyno.rs`). Écart aux points stabilisés : 0 à 2 % en général, jusqu'à 5 % aux bas régimes d'un monocylindre
+  (irrégularité cyclique). Rien n'est borné à zéro : un couple négatif est un moteur entraîné.
 - **Regroupements** (25/12/2026) : dans l'Accueil, « Moteur », « Charge du moteur » et « Conditions » partagent une
   carte, « Données en temps réel » (ouvert par défaut) et « Banc » une autre ; « Configuration » prend toute la
   hauteur à droite. L'espace Configuration montre, à droite de la planche, la vue moteur et la fiche « Moteur » :

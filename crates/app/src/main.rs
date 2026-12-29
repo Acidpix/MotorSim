@@ -14,6 +14,7 @@ mod bench;
 mod calibration;
 mod blueprint;
 mod cinema;
+mod dyno_pane;
 mod ecu_pane;
 mod host;
 mod input;
@@ -246,6 +247,7 @@ struct App {
     // Driver.
     throttle: f64,
     load: load_pane::LoadState,
+    dyno: dyno_pane::Dyno,
     starter_held: bool,
     auto_start: Option<Instant>,
     // Settings.
@@ -327,6 +329,7 @@ impl App {
             slow_on: false,
             slow_exp: -3.0,
             load,
+            dyno: dyno_pane::Dyno::default(),
             starter_held: false,
             auto_start: None,
             settings_error: None,
@@ -458,6 +461,7 @@ impl App {
                 (self.calibration, self.ecu_msg) = (None, None);
                 self.bench_points.clear();
                 self.bench = None;
+                self.forget_dyno();
                 self.bench_rpm = bench::default_range(&self.cfg);
                 self.library.opened(path, self.ctx.as_ref());
                 self.start_host();
@@ -582,6 +586,7 @@ impl App {
         }
         self.update_boost();
         self.tick_load();
+        self.tick_dyno();
         self.feed_spectrum();
         self.poll_calibration();
         if let Some(b) = &mut self.bench {
@@ -773,14 +778,20 @@ impl App {
                 self.send(ModelCommand::Ignition(true));
                 self.send(ModelCommand::HoldSpeed(Some(rpm * std::f64::consts::TAU / 60.0)));
             }
-            // `PISTONFORGE_SHOT_LOAD=<Frein|Véhicule>`: that load, engine started wide open.
+            // `PISTONFORGE_SHOT_LOAD=<Frein|Véhicule>`: that load, engine started wide open; `Banc`: automatic dyno sequence.
             if let Ok(l) = std::env::var("PISTONFORGE_SHOT_LOAD") {
                 use sim_audio::model::ModelCommand;
-                self.load.mode = if l == "Frein" { load_pane::LoadMode::Brake } else { load_pane::LoadMode::Vehicle };
-                self.throttle = 1.0;
-                self.send(ModelCommand::Throttle(1.0));
-                self.send(ModelCommand::HoldSpeed(Some(300.0)));
-                self.send_load();
+                self.load.mode = if l == "Véhicule" { load_pane::LoadMode::Vehicle } else { load_pane::LoadMode::Dyno };
+                if l == "Banc" {
+                    self.load.control = load_pane::DynoControl::Sequence;
+                    self.start_dyno();
+                } else {
+                    self.load.control = load_pane::DynoControl::Torque;
+                    self.throttle = 1.0;
+                    self.send(ModelCommand::Throttle(1.0));
+                    self.send(ModelCommand::HoldSpeed(Some(300.0)));
+                    self.send_load();
+                }
             }
             if std::env::var_os("PISTONFORGE_SHOT_METAL").is_some() {
                 self.prefs.view3d.look = render3d::Look::Real;

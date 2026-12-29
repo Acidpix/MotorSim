@@ -1,7 +1,8 @@
-//! Load on the crankshaft: free, brake torque, held speed or a vehicle rolling behind the engine.
+//! Load on the crankshaft: free, power dyno (automatic sequence, held speed or torque) or a vehicle rolling behind
+//! the engine.
 
 use sim_core::lang::{Lang, pick};
-use sim_core::{t, tl};
+use sim_core::{t, tf, tl};
 use std::f64::consts::{PI, TAU};
 
 use eframe::egui::{self, RichText};
@@ -21,12 +22,21 @@ const RPM: f64 = 60.0 / TAU;
 pub enum LoadMode {
     /// Nothing.
     Free,
-    /// Constant brake torque.
-    Brake,
-    /// Speed held by the dynamometer.
-    Hold,
+    /// The brake of a power dyno.
+    Dyno,
     /// A vehicle on the road.
     Vehicle,
+}
+
+/// What the power dyno regulates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DynoControl {
+    /// Automatic full-load curve (`dyno_pane`).
+    Sequence,
+    /// Held speed.
+    Speed,
+    /// Constant brake torque.
+    Torque,
 }
 
 /// A ready-made vehicle. Typical orders of magnitude of its class, illustrative, not a real model.
@@ -58,6 +68,8 @@ const CLASSES: [Class; 5] = [
 pub struct LoadState {
     /// What the engine drives.
     pub mode: LoadMode,
+    /// What the dyno regulates.
+    pub control: DynoControl,
     /// Brake torque, N·m.
     pub brake_torque: f64,
     /// Held speed, rpm.
@@ -102,6 +114,7 @@ impl LoadState {
         let c = &CLASSES[class];
         LoadState {
             mode: LoadMode::Free,
+            control: DynoControl::Sequence,
             brake_torque: (0.2 * strong_torque(cfg)).round(),
             hold_rpm: 2000.0,
             class,
@@ -122,9 +135,9 @@ impl LoadState {
         self.gear = self.gear.min(c.ratios.len());
     }
 
-    /// The engine restarts from rest: only the vehicle stays, in neutral.
+    /// The engine restarts from rest: the vehicle stays, in neutral, and the sequence of the dyno with its curves.
     pub fn restart(&mut self) {
-        if self.mode != LoadMode::Vehicle {
+        if self.mode == LoadMode::Dyno && self.control != DynoControl::Sequence {
             self.mode = LoadMode::Free;
         }
         self.gear = 0;
@@ -158,8 +171,12 @@ impl LoadState {
     pub fn command(&self, cfg: &EngineConfig) -> ModelCommand {
         match self.mode {
             LoadMode::Free => ModelCommand::Load(Load::Free),
-            LoadMode::Brake => ModelCommand::Load(Load::Brake { torque: self.brake_torque }),
-            LoadMode::Hold => ModelCommand::HoldSpeed(Some(self.hold_rpm / RPM)),
+            LoadMode::Dyno => match self.control {
+                // The sequence brings its own brake.
+                DynoControl::Sequence => ModelCommand::Load(Load::Free),
+                DynoControl::Speed => ModelCommand::HoldSpeed(Some(self.hold_rpm / RPM)),
+                DynoControl::Torque => ModelCommand::Load(Load::Brake { torque: self.brake_torque }),
+            },
             LoadMode::Vehicle => ModelCommand::Load(Load::Vehicle(self.drive(cfg))),
         }
     }
@@ -185,8 +202,9 @@ impl LoadState {
 }
 
 impl App {
-    /// Puts the chosen load on the engine.
+    /// Puts the chosen load on the engine; an automatic dyno sequence gives way to it.
     pub(crate) fn send_load(&mut self) {
+        self.give_up_warming();
         let cmd = self.load.command(&self.cfg);
         self.send(cmd);
     }
@@ -229,8 +247,7 @@ impl App {
             ui.spacing_mut().item_spacing.x = 4.0;
             for (m, label, tip) in [
                 (LoadMode::Free, t!("Free"), t!("Nothing is connected to the crankshaft")),
-                (LoadMode::Brake, t!("Brake"), t!("Constant resisting torque: the speed settles where the engine gives that torque")),
-                (LoadMode::Hold, t!("Dyno"), t!("Held speed: the dyno absorbs all the torque, or motors the engine if it gives too little")),
+                (LoadMode::Dyno, t!("Dyno"), t!("A brake measures the engine: automatic power curve, held speed or held torque")),
                 (LoadMode::Vehicle, t!("Vehicle"), t!("The engine drives a vehicle: mass, rolling, air, slope, clutch and gearbox")),
             ] {
                 if text_button(ui, label, tip, self.load.mode == m).clicked() && self.load.mode != m {
@@ -241,6 +258,29 @@ impl App {
             }
         });
         ui.add_space(6.0);
+        if self.load.mode == LoadMode::Dyno {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.spacing_mut().button_padding.x = 8.0;
+                for (c, label, tip) in [
+                    (DynoControl::Sequence, t!("Power curve"), t!("Automatic sequence: torque and power over the whole speed range")),
+                    (DynoControl::Speed, t!("Held speed"), t!("Held speed: the dyno absorbs all the torque, or motors the engine if it gives too little")),
+                    (DynoControl::Torque, t!("Held torque"), t!("Constant resisting torque: the speed settles where the engine gives that torque")),
+                ] {
+                    if ui.selectable_label(self.load.control == c, label).on_hover_text(tip).clicked() && self.load.control != c {
+                        self.load.control = c;
+                        changed = true;
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            if self.load.control == DynoControl::Sequence {
+                if changed {
+                    self.send_load();
+                }
+                return self.dyno_sequence(ui);
+            }
+        }
         let Some(t) = &self.telemetry else {
             ui.label(t!("Waiting for the simulation…"));
             return;
@@ -262,7 +302,7 @@ impl App {
             LoadMode::Free => {
                 ui.label(RichText::new(t!("No resistance: the engine only fights its own friction.")).color(muted()));
             }
-            LoadMode::Brake => {
+            LoadMode::Dyno if l.control == DynoControl::Torque => {
                 wide(ui);
                 let max = (1.2 * strong_torque(&self.cfg)).ceil();
                 changed |= ui.add(crate::ui_kit::slider(&mut l.brake_torque, 0.0..=max).fixed_decimals(0).suffix(" N·m")).on_hover_text(t!("Resisting torque at the crankshaft")).changed();
@@ -270,7 +310,7 @@ impl App {
                 two(ui, (ic::SPEEDOMETER, t!("Absorbed torque"), fig(torque, 4, 0), "N·m"), (ic::LIGHTNING, t!("Absorbed power"), fig(torque * omega / 1e3, 5, 1), "kW"));
                 ui.small(RichText::new(t!("If the engine gives less than this torque, it slows down and stalls.")).color(muted()));
             }
-            LoadMode::Hold => {
+            LoadMode::Dyno => {
                 wide(ui);
                 let max = (1.1 * top_speed(&self.cfg) * RPM / 500.0).ceil() * 500.0;
                 let max = max.max(l.hold_rpm);
@@ -278,7 +318,12 @@ impl App {
                 ui.add_space(4.0);
                 let f = |v: Option<f64>, w, p| fig(v.unwrap_or(f64::NAN), w, p);
                 two(ui, (ic::SPEEDOMETER, t!("Measured torque"), f(last.map(|l| l.0), 5, 1), "N·m"), (ic::LIGHTNING, t!("Measured power"), f(last.map(|l| l.1), 5, 1), "kW"));
-                ui.small(RichText::new(t!("Averages of the last cycle. Negative: the dyno motors the engine.")).color(muted()));
+                let throttle = self.throttle * 100.0;
+                if last.is_some_and(|l| l.0 < 0.0) {
+                    ui.label(RichText::new(tf!("Engine braking: the dyno motors the engine (throttle at {throttle:.0} %).")).color(warn()));
+                } else {
+                    ui.small(RichText::new(tf!("Averages of the last cycle, throttle at {throttle:.0} %.")).color(muted()));
+                }
             }
             LoadMode::Vehicle => {
                 let v = vehicle.map_or(0.0, |v| v.0);

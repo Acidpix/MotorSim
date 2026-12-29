@@ -260,6 +260,13 @@ impl DynoRun {
         }
     }
 
+    /// The engine is gone (rebuilt): the sequence ends there, as interrupted.
+    pub fn abandon(&mut self) {
+        if self.is_running() {
+            self.phase = DynoPhase::Finished(DynoEnd::Stopped);
+        }
+    }
+
     /// Follows one step of the engine.
     pub fn step(&mut self, e: &mut Engine) {
         if !self.is_running() {
