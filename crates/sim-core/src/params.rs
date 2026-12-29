@@ -344,6 +344,9 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
         for pp in &d.pipes {
             r.push(p(&format!("pipe.{}.length", pp.name), "Conduits", &tf!("{}: length", pp.name), "mm", 1e3, 10e-3, 3.0, Rebuild, t!("Length of the duct.")));
             r.push(p(&format!("pipe.{}.diameter", pp.name), "Conduits", &tf!("{}: diameter", pp.name), "mm", 1e3, 5e-3, 200e-3, Rebuild, t!("Mean diameter (cones keep their ratio).")));
+            let ends = t!("Diameter at one end: with two different ends the pipe is a cone.");
+            r.push(p(&format!("pipe.{}.diameter_left", pp.name), "Conduits", &tf!("{}: diameter, left end", pp.name), "mm", 1e3, 5e-3, 200e-3, Rebuild, ends));
+            r.push(p(&format!("pipe.{}.diameter_right", pp.name), "Conduits", &tf!("{}: diameter, right end", pp.name), "mm", 1e3, 5e-3, 200e-3, Rebuild, ends));
         }
         for v in &d.volumes {
             r.push(p(&format!("volume.{}.volume", v.name), "Conduits", &tf!("{}: volume", v.name), "L", 1e3, 0.05e-3, 100e-3, Rebuild, t!("Volume of the chamber.")));
@@ -355,6 +358,21 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
             if f.perforate.absorbent.is_some() {
                 r.push(p(&format!("silencer.{n}.resistivity"), "Conduits", &tf!("{n}: wool density"), "kPa·s/m²", 1e-3, 1e3, 60e3, Rebuild, t!("Air flow resistivity of the wool (Delany and Bazley 1970): the more it is packed, the higher it is.")));
                 r.push(p(&format!("silencer.{n}.thickness"), "Conduits", &tf!("{n}: wool thickness"), "mm", 1e3, 5e-3, 100e-3, Rebuild, t!("Thickness of the wool around the perforated tube.")));
+            }
+        }
+        for l in &d.links {
+            match l {
+                crate::engine::ducts::DuctLink::Throttle { a, .. } => {
+                    let n = &d.pipes[a.pipe].name;
+                    r.push(p(&format!("throttle.{n}.bore"), "Conduits", &tf!("Throttle after {n}: bore"), "mm", 1e3, 10e-3, 150e-3, Rebuild, t!("Bore of the throttle body. It sets the most air at wide open.")));
+                    r.push(p(&format!("throttle.{n}.shaft"), "Conduits", &tf!("Throttle after {n}: spindle"), "mm", 1e3, 0.0, 20e-3, Rebuild, t!("Diameter of the spindle of the plate, in the way of the air even wide open.")));
+                }
+                crate::engine::ducts::DuctLink::Filter { a, .. } => {
+                    let n = &d.pipes[a.pipe].name;
+                    r.push(p(&format!("filter.{n}.area"), "Conduits", &tf!("Air filter after {n}: face area"), "cm²", 1e4, 50e-4, 3000e-4, Rebuild, t!("Face area of the element. Larger: less pressure lost.")));
+                    r.push(p(&format!("filter.{n}.loss"), "Conduits", &tf!("Air filter after {n}: pressure drop"), "kPa", 1e-3, 100.0, 20e3, Rebuild, t!("Pressure lost across the element at its rated flow: a clogged filter loses more.")));
+                }
+                _ => {}
             }
         }
         for t in &d.turbos {
@@ -514,6 +532,17 @@ pub fn get(cfg: &EngineConfig, id: &str) -> Option<f64> {
                 }
                 ("volume", "volume") => d.volumes.iter().find(|v| v.name == name)?.volume,
                 ("turbo", "size") => d.turbos.iter().find(|t| t.name == name)?.compressor.tip_diameter,
+                ("pipe", "diameter_left") => d.pipes.iter().find(|p| p.name == name)?.d_left,
+                ("pipe", "diameter_right") => d.pipes.iter().find(|p| p.name == name)?.d_right,
+                ("throttle", _) | ("filter", _) => {
+                    use crate::engine::ducts::DuctLink as L;
+                    let i = d.pipes.iter().position(|p| p.name == name)?;
+                    d.links.iter().find_map(|l| match l {
+                        L::Throttle { a, bore, shaft_diameter, .. } if a.pipe == i && kind == "throttle" => Some(if field == "bore" { *bore } else { *shaft_diameter }),
+                        L::Filter { a, filter, .. } if a.pipe == i && kind == "filter" => Some(if field == "area" { filter.area } else { filter.rated_dp }),
+                        _ => None,
+                    })?
+                }
                 ("silencer", _) => {
                     let f = &d.perforates.iter().find(|f| d.pipes[f.pipe].name == name)?.perforate;
                     match field {
@@ -1022,6 +1051,23 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
                     p.d_right *= k;
                 }
                 ("volume", "volume") => d.volumes.iter_mut().find(|x| x.name == name).ok_or(t!("unknown volume"))?.volume = v,
+                ("pipe", "diameter_left") => d.pipes.iter_mut().find(|p| p.name == name).ok_or(t!("unknown pipe"))?.d_left = v,
+                ("pipe", "diameter_right") => d.pipes.iter_mut().find(|p| p.name == name).ok_or(t!("unknown pipe"))?.d_right = v,
+                ("throttle", _) | ("filter", _) => {
+                    use crate::engine::ducts::DuctLink as L;
+                    let i = d.pipes.iter().position(|p| p.name == name).ok_or(t!("unknown pipe"))?;
+                    for l in &mut d.links {
+                        match l {
+                            L::Throttle { a, bore, shaft_diameter, .. } if a.pipe == i && kind == "throttle" => {
+                                if field == "bore" { *bore = v } else { *shaft_diameter = v.min(0.5 * *bore) }
+                            }
+                            L::Filter { a, filter, .. } if a.pipe == i && kind == "filter" => {
+                                if field == "area" { filter.area = v } else { filter.rated_dp = v }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 ("turbo", "size") => {
                     let turbo = d.turbos.iter_mut().find(|x| x.name == name).ok_or(t!("unknown turbo"))?;
                     let k = (v / turbo.compressor.tip_diameter).powi(2);

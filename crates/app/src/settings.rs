@@ -141,7 +141,7 @@ impl App {
             let (kind, rest) = id.split_once('.')?;
             let (name, field) = rest.rsplit_once('.')?;
             let own = d.ownership(self.cfg.cylinders.len());
-            let names: Vec<&str> = if kind == "volume" { d.volumes.iter().map(|v| v.name.as_str()).collect() } else if matches!(kind, "pipe" | "orifice") { d.pipes.iter().map(|p| p.name.as_str()).collect() } else { return None };
+            let names: Vec<&str> = if kind == "volume" { d.volumes.iter().map(|v| v.name.as_str()).collect() } else if matches!(kind, "pipe" | "orifice" | "throttle" | "filter") { d.pipes.iter().map(|p| p.name.as_str()).collect() } else { return None };
             let owners = if kind == "volume" { &own.volumes } else { &own.pipes };
             let DuctOwner::Cylinder { role, .. } = owners[names.iter().position(|n| *n == name)?] else { return None };
             Some(
