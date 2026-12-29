@@ -406,7 +406,7 @@ fn newton_warm_start_error() {
 }
 
 #[test]
-#[cfg_attr(debug_assertions, ignore)]
+#[ignore = "timing report, checks nothing"]
 fn timing_ns_per_cell_step() {
     let g = gas();
     let mut pipe = Pipe::new(&spec(1.0, 1.0 / 1000.0, 0.05, 0.05, FrictionModel::Blasius, WallHeatModel::Colburn), &g, 1e5, 500.0, AIR);
