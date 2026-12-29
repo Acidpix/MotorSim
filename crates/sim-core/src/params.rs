@@ -639,6 +639,64 @@ fn check_chamber(c: &EngineConfig) -> Result<(), String> {
     Ok(())
 }
 
+/// Moves plug `k` (0-based), both coordinates at once: a place may be free while the way to it one axis after
+/// the other is not. Refused, with the reason, when a bridge or the piston dome would not clear it.
+pub fn set_plug(cfg: &mut EngineConfig, k: usize, x: f64, y: f64) -> Result<(), String> {
+    let mut c = cfg.clone();
+    let pl = c.layout.plugs.get_mut(k).ok_or(t!("no such spark plug"))?;
+    (pl.x, pl.y) = (Length::new(x), Length::new(y));
+    c.layout.validate(c.min_bridge).map_err(|e| e.to_string())?;
+    // The injector stays if it still validates, otherwise it is placed again.
+    c.fit_injector();
+    check_chamber(&c)?;
+    *cfg = c;
+    Ok(())
+}
+
+/// Position (m) nearest to (`x`, `y`) that [`set_plug`] accepts for plug `k`; `None` when there is none.
+pub fn nearest_plug(cfg: &EngineConfig, k: usize, x: f64, y: f64) -> Option<(f64, f64)> {
+    let protrusion = cfg.layout.plugs.get(k)?.protrusion.si();
+    let gap = cfg.chamber.gap_for_volume(cfg.kin.clearance_volume())?;
+    let clears = |x: f64, y: f64| cfg.chamber.contains(cfg.chamber.plug_point(x, y, protrusion), gap);
+    cfg.layout.nearest_plug_place(k, [x, y], cfg.min_bridge, clears).map(|p| (p[0], p[1]))
+}
+
+/// When `values` move a plug along both axes, replaces the position by the nearest one accepted and returns true.
+pub fn snap_plug(cfg: &EngineConfig, values: &mut [(String, f64)]) -> bool {
+    let [(a, x), (b, y)] = values else { return false };
+    let (Some((k, false)), Some((j, true))) = (plug_id(a), plug_id(b)) else { return false };
+    if k != j {
+        return false;
+    }
+    let Some(p) = nearest_plug(cfg, k, *x, *y) else { return false };
+    (*x, *y) = p;
+    true
+}
+
+/// Writes several parameters (SI), the two coordinates of a plug together. The error comes with its parameter.
+pub fn set_all(cfg: &mut EngineConfig, values: &[(String, f64)]) -> Result<(), (String, String)> {
+    let plug = |id: &str| id.starts_with("plug.").then(|| plug_id(id)).flatten();
+    for (i, (id, v)) in values.iter().enumerate() {
+        let done = match plug(id) {
+            Some((k, axis)) => {
+                let other = values.iter().position(|o| plug(&o.0) == Some((k, !axis)));
+                match other {
+                    // Moved with its first coordinate.
+                    Some(j) if j < i => Ok(()),
+                    Some(j) => {
+                        let (x, y) = if axis { (values[j].1, *v) } else { (*v, values[j].1) };
+                        set_plug(cfg, k, x, y)
+                    }
+                    None => set(cfg, id, *v),
+                }
+            }
+            None => set(cfg, id, *v),
+        };
+        done.map_err(|e| (id.clone(), e))?;
+    }
+    Ok(())
+}
+
 /// Writes a parameter (SI) into a configuration and re-derives what depends on it.
 pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
     let kin = |cfg: &EngineConfig, bore: f64, stroke: f64, rod: f64, cr: f64| {
@@ -681,14 +739,9 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
         }
         id if id.starts_with("plug.") => {
             let (k, axis) = plug_id(id).ok_or_else(|| tf!("unknown parameter '{id}'"))?;
-            let mut c = cfg.clone();
-            let pl = c.layout.plugs.get_mut(k).ok_or(t!("no such spark plug"))?;
-            if axis { pl.y = Length::new(v) } else { pl.x = Length::new(v) }
-            c.layout.validate(c.min_bridge).map_err(|e| e.to_string())?;
-            // The injector stays if it still validates, otherwise it is placed again.
-            c.fit_injector();
-            check_chamber(&c)?;
-            *cfg = c;
+            let pl = cfg.layout.plugs.get(k).ok_or(t!("no such spark plug"))?;
+            let (x, y) = if axis { (pl.x.si(), v) } else { (v, pl.y.si()) };
+            set_plug(cfg, k, x, y)?;
         }
         "diesel.cetane" => cfg.diesel.cetane = v,
         "diesel.premixed_duration" => cfg.diesel.premixed_duration = v.max(1e-3),
@@ -1089,6 +1142,31 @@ mod tests {
         assert_eq!(c.layout, before.layout);
         assert!(registry(&c).iter().any(|p| p.id == "plug.1.x"));
         assert!(get(&c, &format!("plug.{}.y", n + 1)).is_none());
+    }
+
+    /// The pointer may be anywhere: the plug takes a place that is accepted, the pointer's own when it is free,
+    /// and never one farther than another free place.
+    #[test]
+    fn a_plug_goes_to_the_nearest_free_place() {
+        for f in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets")).unwrap() {
+            let cfg = EngineConfig::from_toml(&std::fs::read_to_string(f.unwrap().path()).unwrap()).unwrap();
+            let r = 0.5 * cfg.kin.bore.si();
+            let grid = |n: i32| (-n..=n).flat_map(move |i| (-n..=n).map(move |j| (1.2 * r * f64::from(i) / f64::from(n), 1.2 * r * f64::from(j) / f64::from(n))));
+            for k in 0..cfg.layout.plugs.len() {
+                let fits = |p: (f64, f64)| set_plug(&mut cfg.clone(), k, p.0, p.1).is_ok();
+                let free: Vec<(f64, f64)> = grid(30).filter(|p| fits(*p)).collect();
+                for q in grid(7) {
+                    let p = nearest_plug(&cfg, k, q.0, q.1).unwrap_or_else(|| panic!("{}: no place for plug {k}", cfg.name));
+                    assert!(fits(p), "{}: {p:?} is refused (pointer {q:?})", cfg.name);
+                    let d = |a: (f64, f64)| (a.0 - q.0).hypot(a.1 - q.1);
+                    if fits(q) {
+                        assert_eq!(p, q);
+                    }
+                    let other = free.iter().map(|&a| d(a)).fold(f64::INFINITY, f64::min);
+                    assert!(d(p) <= other + 1e-6, "{}: {p:?} at {} from {q:?}, a free place at {other}", cfg.name, d(p));
+                }
+            }
+        }
     }
 
     #[test]

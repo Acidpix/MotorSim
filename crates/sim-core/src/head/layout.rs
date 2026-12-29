@@ -349,6 +349,69 @@ impl HeadLayout {
         violation(worst(&items, 0.5 * self.bore.si()), min_bridge.si())
     }
 
+    /// Point of the head plane nearest to `target` (m) where the hole of plug `k` keeps every bridge of
+    /// [`HeadLayout::validate`] and `clears` holds: `target` itself when it fits there, `None` when no place does.
+    pub fn nearest_plug_place(&self, k: usize, target: [f64; 2], min_bridge: Length, clears: impl Fn(f64, f64) -> bool) -> Option<[f64; 2]> {
+        let radius = 0.5 * self.plug_hole_diameter.si();
+        let others: Vec<Item> = items_of(self).into_iter().filter(|it| it.role != Role::Injector && !(it.role == Role::Plug && it.ordinal == k)).collect();
+        let (bore_r, mb) = (0.5 * self.bore.si(), min_bridge.si());
+        let fits = |p: [f64; 2]| {
+            let me = Item { role: Role::Plug, ordinal: k, x: p[0], y: p[1], radius };
+            bore_clearance(bore_r, &me) >= mb && others.iter().all(|o| pair_clearance(&me, o) >= mb) && clears(p[0], p[1])
+        };
+        if fits(target) {
+            return Some(target);
+        }
+        let distance = |p: [f64; 2]| (p[0] - target[0]).hypot(p[1] - target[1]);
+        let mut best: Option<[f64; 2]> = None;
+        let mut consider = |p: [f64; 2]| {
+            if best.is_none_or(|b| distance(p) < distance(b)) && fits(p) {
+                best = Some(p);
+            }
+        };
+        // The forbidden places are bounded by circles: the nearest free point is the foot of the target on one
+        // of them, or where two cross. 10 nm on the free side, so that rounding does not put it back inside.
+        const EPS: f64 = 1e-8;
+        let mut circles = vec![([0.0, 0.0], bore_r - radius - mb - EPS)];
+        circles.extend(others.iter().map(|o| ([o.x, o.y], o.radius + radius + mb + EPS)));
+        for (i, &(c, r)) in circles.iter().enumerate() {
+            let a = (target[1] - c[1]).atan2(target[0] - c[0]);
+            consider([c[0] + r * a.cos(), c[1] + r * a.sin()]);
+            for &(c2, r2) in &circles[i + 1..] {
+                let (dx, dy) = (c2[0] - c[0], c2[1] - c[1]);
+                let d = dx.hypot(dy);
+                if d <= 0.0 || d > r + r2 || d < (r - r2).abs() {
+                    continue;
+                }
+                let along = (d * d + r * r - r2 * r2) / (2.0 * d);
+                let off = (r * r - along * along).max(0.0).sqrt();
+                for side in [-off, off] {
+                    consider([c[0] + (along * dx - side * dy) / d, c[1] + (along * dy + side * dx) / d]);
+                }
+            }
+        }
+        // What `clears` forbids is not a circle: a 0.5 mm grid finds the free places it leaves.
+        let step = 0.5 * MM;
+        let n = (bore_r / step).ceil() as i64;
+        for i in -n..=n {
+            for j in -n..=n {
+                consider([i as f64 * step, j as f64 * step]);
+            }
+        }
+        // Then as far towards the target as the place stays free.
+        let mut free = best?;
+        let mut taken = target;
+        for _ in 0..30 {
+            let mid = [0.5 * (free[0] + taken[0]), 0.5 * (free[1] + taken[1])];
+            if fits(mid) {
+                free = mid;
+            } else {
+                taken = mid;
+            }
+        }
+        Some(free)
+    }
+
     /// Checks the injector alone against the bore edge, the valves and the plugs. Passes when
     /// there is no injector.
     pub fn validate_injector(&self, min_bridge: Length) -> Result<(), LayoutError> {

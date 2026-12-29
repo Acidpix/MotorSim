@@ -108,19 +108,22 @@ impl App {
         let mut trial = base.unwrap_or_else(|| self.cfg.clone());
         trial.throttle = self.throttle;
         let mut done = Vec::new();
+        let mut set = Vec::new();
         for (id, si) in values {
             let Some(s) = specs.iter().find(|s| s.id == id) else {
                 self.settings_error = Some(tf!("unknown parameter: {id}"));
                 return;
             };
             let v = s.clamp(si);
-            if let Err(e) = params::set(&mut trial, &id, v) {
-                self.settings_error = Some(tf!("{}: {e}", s.label));
-                return;
-            }
             if params::get(&self.cfg, &id) != Some(v) {
-                done.push((id, v, s.apply));
+                done.push((id.clone(), v, s.apply));
             }
+            set.push((id, v));
+        }
+        if let Err((id, e)) = params::set_all(&mut trial, &set) {
+            let label = specs.iter().find(|s| s.id == id).map_or(id.as_str(), |s| s.label.as_str());
+            self.settings_error = Some(tf!("{}: {e}", label));
+            return;
         }
         self.cfg = trial;
         self.settings_error = None;

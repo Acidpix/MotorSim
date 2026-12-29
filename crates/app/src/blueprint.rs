@@ -446,7 +446,12 @@ fn chip_rows(p: &egui::Painter, cfg: &EngineConfig, specs: &[ParamSpec], ids: &[
 }
 
 /// Bounds and rounds the values, then checks that the configuration accepts them together.
-fn check(cfg: &EngineConfig, specs: &[ParamSpec], values: Vec<(String, f64)>) -> Result<Vec<(String, f64)>, String> {
+fn check(cfg: &EngineConfig, specs: &[ParamSpec], mut values: Vec<(String, f64)>) -> Result<Vec<(String, f64)>, String> {
+    // A dragged plug goes to the free place nearest to the pointer, not rounded: it could end up taken again.
+    if params::snap_plug(cfg, &mut values) {
+        params::set_all(&mut cfg.clone(), &values).map_err(|(_, e)| e)?;
+        return Ok(values);
+    }
     let mut trial = cfg.clone();
     let mut out = Vec::new();
     for (id, v) in values {
@@ -2410,6 +2415,36 @@ mod tests {
                 assert_eq!(set[0].0, id);
                 let v0 = params::get(&cfg, id).unwrap();
                 assert!((set[0].1 - v0).abs() > 1e-6 * v0.abs().max(1e-6), "{id}: still {v0}");
+            }
+        }
+    }
+
+    /// A spark plug follows the pointer across the places where it cannot be, and is never left in one.
+    #[test]
+    fn a_dragged_plug_crosses_the_valves() {
+        let _alone = crate::tests::LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let cfg = crate::host::load_config(concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/inline4_4t_si.toml")).unwrap();
+        let plug = targets(&cfg, "Allumage").into_iter().find(|t| t.0 == "plug.1.x" && !t.2).unwrap().1;
+        // Screen pixels per metre, from a handle of known position: the maps of the sheet give the values.
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            run(&ctx, &cfg, "Allumage", vec![]);
+        }
+        let maps = ctx.data(|d| d.get_temp::<Vec<(String, Pos2, DragMap)>>(egui::Id::unique("sheet_maps"))).unwrap();
+        let map = maps.iter().find(|m| m.0 == "plug.1.x").unwrap().2.clone();
+        let k = 1.0 / (map(plug + vec2(1.0, 0.0))[0].1 - map(plug)[0].1);
+        let at = |x: f64, y: f64| plug + vec2(((x - cfg.layout.plugs[0].x.si()) * k) as f32, (-(y - cfg.layout.plugs[0].y.si()) * k) as f32);
+        // Onto a valve, then to the edge of the head beyond it.
+        for v in &cfg.layout.valves {
+            for q in [(v.x.si(), v.y.si()), (1.5 * v.x.si(), 1.5 * v.y.si())] {
+                let set = drag(&cfg, "Allumage", plug, at(q.0, q.1)).expect("the plug moves");
+                let mut moved = cfg.clone();
+                params::set_all(&mut moved, &set).expect("an accepted place");
+                let p = &moved.layout.plugs[0];
+                let (x, y) = params::nearest_plug(&cfg, 0, q.0, q.1).unwrap();
+                // The distance is compared, not the place: two places may be as near (pointer on a valve centre).
+                let d = |x: f64, y: f64| (x - q.0).hypot(y - q.1);
+                assert!((d(p.x.si(), p.y.si()) - d(x, y)).abs() < 5e-4, "pointer {q:?}: plug at {:?}, nearest {:?}", (p.x.si(), p.y.si()), (x, y));
             }
         }
     }
