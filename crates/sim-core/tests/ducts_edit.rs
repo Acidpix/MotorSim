@@ -203,3 +203,55 @@ fn starts_and_idles_with_a_throttle_per_cylinder() {
     println!("idle {single:.0} rpm, {each:.0} with a throttle per cylinder");
     assert!(each > 600.0 && each < 2500.0, "{each}");
 }
+
+/// Turbochargers are fitted where the gas comes together and taken off without trace.
+#[test]
+fn turbochargers_are_added_and_removed() {
+    for (name, count) in [("inline4_4t_si", 1), ("v8_4t_si", 2), ("single_cylinder_4t_si_ducts", 1), ("v6_4t_si", 2), ("flat4_4t_si", 2), ("single_cylinder_4t_diesel", 1), ("inline6_4t_si", 1)] {
+        let c0 = EngineConfig::load(format!("{PRESETS}/{name}.toml")).unwrap();
+        let mut c = c0.clone();
+        if let Err(e) = conversion::add_turbos(&mut c, count) {
+            panic!("{name} x{count}: {e}");
+        }
+        let d = c.ducts.as_ref().unwrap();
+        assert_eq!(d.turbos.len(), count, "{name}");
+        let (without, with) = (shape(c0.ducts.as_ref().unwrap()), d.clone());
+        conversion::remove_turbos(&mut c).unwrap_or_else(|e| panic!("{name} x{count} removed: {e}"));
+        assert_eq!(shape(c.ducts.as_ref().unwrap()), without, "{name} x{count}");
+        runs(&c0, with);
+    }
+    let mut c = EngineConfig::load(format!("{PRESETS}/inline4_4t_si.toml")).unwrap();
+    assert!(conversion::add_turbos(&mut c, 2).is_err(), "one bank only");
+    let mut v8 = EngineConfig::load(format!("{PRESETS}/v8_4t_si.toml")).unwrap();
+    assert!(conversion::add_turbos(&mut v8, 1).is_err(), "two separate exhaust lines");
+    let mut c = EngineConfig::load(format!("{PRESETS}/inline4_4t_si_turbo.toml")).unwrap();
+    conversion::remove_turbos(&mut c).unwrap();
+    assert!(c.ducts.as_ref().unwrap().turbos.is_empty());
+    runs(&c.clone(), c.ducts.clone().unwrap());
+}
+
+/// An added turbocharger boosts the engine up to what its wastegate allows.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn an_added_turbocharger_boosts() {
+    for (name, count) in [("inline4_4t_si", 1), ("v8_4t_si", 2)] {
+        let c0 = EngineConfig::load(format!("{PRESETS}/{name}.toml")).unwrap();
+        let mut c = c0.clone();
+        conversion::add_turbos(&mut c, count).unwrap();
+        let omega = 4000.0 * std::f64::consts::TAU / 60.0;
+        let run = |c: &EngineConfig| {
+            let mut c = c.clone();
+            c.throttle = 1.0;
+            // Knock would end the comparison: the compression ratio is that of the atmospheric engine.
+            c.knock = false;
+            let mut e = Engine::new(c, omega).unwrap();
+            e.load = sim_core::load::Load::ImposedSpeed { omega };
+            e.warm_up(30).unwrap();
+            let boost = e.ducts.as_ref().map_or(0.0, |d| d.sys.turbos.iter().zip(&d.turbos).map(|(_, t)| t.pressure_ratio).fold(0.0, f64::max));
+            (e.last_cycle.as_ref().unwrap().imep / 1e5, boost)
+        };
+        let (natural, charged) = (run(&c0), run(&c));
+        println!("{name} x{count}: imep {:.1} bar, {:.1} turbocharged (pressure ratio {:.2})", natural.0, charged.0, charged.1);
+        assert!(charged.0 > 1.2 * natural.0 && charged.1 > 1.25 && charged.1 < 2.4, "{name}: {natural:?} {charged:?}");
+    }
+}

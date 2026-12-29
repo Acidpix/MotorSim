@@ -56,6 +56,7 @@
 
 pub mod edit;
 pub mod resize;
+pub mod turbo;
 
 use crate::{t, tf};
 use crate::flow::face::End;

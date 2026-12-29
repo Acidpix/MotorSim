@@ -357,6 +357,10 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
                 r.push(p(&format!("silencer.{n}.thickness"), "Conduits", &tf!("{n}: wool thickness"), "mm", 1e3, 5e-3, 100e-3, Rebuild, t!("Thickness of the wool around the perforated tube.")));
             }
         }
+        for t in &d.turbos {
+            let n = &t.name;
+            r.push(p(&format!("turbo.{n}.size"), "Turbo", &tf!("{n}: size (compressor wheel)"), "mm", 1e3, 25e-3, 150e-3, Rebuild, t!("Diameter of the compressor wheel. The whole turbocharger follows at the same tip speeds: a larger one breathes more and takes longer to spin up.")));
+        }
         for (li, l) in d.links.iter().enumerate() {
             if let crate::engine::ducts::DuctLink::Valve { a, .. } = l {
                 let name = &d.pipes[a.pipe].name;
@@ -509,6 +513,7 @@ pub fn get(cfg: &EngineConfig, id: &str) -> Option<f64> {
                     0.5 * (p.d_left + p.d_right)
                 }
                 ("volume", "volume") => d.volumes.iter().find(|v| v.name == name)?.volume,
+                ("turbo", "size") => d.turbos.iter().find(|t| t.name == name)?.compressor.tip_diameter,
                 ("silencer", _) => {
                     let f = &d.perforates.iter().find(|f| d.pipes[f.pipe].name == name)?.perforate;
                     match field {
@@ -1017,6 +1022,11 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
                     p.d_right *= k;
                 }
                 ("volume", "volume") => d.volumes.iter_mut().find(|x| x.name == name).ok_or(t!("unknown volume"))?.volume = v,
+                ("turbo", "size") => {
+                    let turbo = d.turbos.iter_mut().find(|x| x.name == name).ok_or(t!("unknown turbo"))?;
+                    let k = (v / turbo.compressor.tip_diameter).powi(2);
+                    crate::engine::ducts::turbo::scale_turbo(turbo, k);
+                }
                 ("orifice", "diameter") => {
                     let i = d.pipes.iter().position(|p| p.name == name).ok_or(t!("unknown pipe"))?;
                     for l in &mut d.links {

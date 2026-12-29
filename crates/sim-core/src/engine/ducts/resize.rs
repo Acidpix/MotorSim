@@ -498,19 +498,7 @@ impl DuctSystem {
                     filter.rated_flow *= scale[a.pipe].1;
                 }
                 DuctLink::Turbine { a, turbo, .. } => {
-                    // Similar machine at the same tip speeds: areas follow the flow, speeds fall as 1/s, the
-                    // inertia grows as s⁵ and the bearing friction coefficient as s⁴ (same share of the power).
-                    let k = scale[a.pipe].1;
-                    let s = k.sqrt();
-                    let t = &mut turbos[*turbo];
-                    t.compressor.tip_diameter *= s;
-                    t.compressor.exit_width *= s;
-                    t.compressor.inducer_diameter *= s;
-                    t.turbine.tip_diameter *= s;
-                    t.turbine.nozzle_area *= k;
-                    t.inertia *= s.powi(5);
-                    t.bearing *= s.powi(4);
-                    t.initial_speed /= s;
+                    super::turbo::scale_turbo(&mut turbos[*turbo], scale[a.pipe].1);
                 }
                 _ => {}
             }
@@ -519,7 +507,7 @@ impl DuctSystem {
     }
 
     /// Removes the marked elements, already without links, and renumbers the others. Returns their new places.
-    fn compact(&mut self, dead_pipe: &[bool], dead_vol: &[bool]) -> (Vec<Option<usize>>, Vec<Option<usize>>) {
+    pub(super) fn compact(&mut self, dead_pipe: &[bool], dead_vol: &[bool]) -> (Vec<Option<usize>>, Vec<Option<usize>>) {
         let places = |dead: &[bool]| {
             let mut n = 0;
             dead.iter().map(|d| if *d { None } else { n += 1; Some(n - 1) }).collect::<Vec<Option<usize>>>()

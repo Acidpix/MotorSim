@@ -1812,6 +1812,22 @@ mod tests {
     use crate::scene::EngineScene;
     use sim_core::engine::{Engine, EngineConfig};
 
+    /// Turbochargers fitted to an atmospheric engine find their places.
+    #[test]
+    fn added_turbochargers_are_placed() {
+        for (name, count) in [("inline4_4t_si", 1), ("v8_4t_si", 2)] {
+            let path = format!("{}/../../presets/{name}.toml", env!("CARGO_MANIFEST_DIR"));
+            let mut c = EngineConfig::load(&path).expect("preset");
+            sim_core::engine::conversion::add_turbos(&mut c, count).expect("turbo");
+            let g = Engine::new(c, 300.0).expect("engine").geometry();
+            let s = EngineScene::new(&g);
+            for (i, p) in s.layout.pipes.iter().enumerate() {
+                let p = p.as_ref().unwrap_or_else(|| panic!("{name}: {} not placed", g.pipes[i].name));
+                assert!(p.path.iter().all(|q| q.is_finite()) && p.length_error.abs() < 0.05, "{name}: {} is {:+.1} % long", g.pipes[i].name, 100.0 * p.length_error);
+            }
+        }
+    }
+
     /// Layout checks on one preset: simulated lengths and volumes, clearances, clean meshes.
     fn check(name: &str) {
         let path = format!("{}/../../presets/{name}.toml", env!("CARGO_MANIFEST_DIR"));

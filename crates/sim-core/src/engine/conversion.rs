@@ -51,6 +51,59 @@ fn rename(cfg: &mut EngineConfig) {
     cfg.name = format!("{base} → {} · {}", short_name(cfg.arrangement, cfg.cylinders.len()), cfg.fuel.name);
 }
 
+/// Turbocharged preset the parts of an added turbocharger come from.
+const TURBO_PRESET: &str = include_str!("../../../../presets/inline4_4t_si_turbo.toml");
+
+/// Fits one turbocharger to all the cylinders, or two, one per bank.
+pub fn add_turbos(cfg: &mut EngineConfig, count: usize) -> Result<(), String> {
+    if cfg.two_stroke.is_some() {
+        return Err(t!("the turbocharger model is made for four-stroke engines").into());
+    }
+    if matches!(cfg.fuel_system.kind, FuelSystemKind::Carburettor(_)) {
+        return Err(t!("the carburettor model is not made for a turbocharged engine").into());
+    }
+    let n = cfg.cylinders.len().min(64);
+    let groups: Vec<u64> = match count {
+        1 => vec![(0..n).fold(0, |m, c| m | 1 << c)],
+        _ => [0, 1].map(|bank| (0..n).filter(|&c| cfg.cylinders[c].bank == bank).fold(0, |m, c| m | 1 << c)).to_vec(),
+    };
+    if groups.contains(&0) {
+        return Err(t!("two turbochargers need two banks of cylinders").into());
+    }
+    let template = EngineConfig::from_toml(TURBO_PRESET).map_err(|e| e.to_string())?;
+    let parts = template.ducts.as_ref().expect("ducted preset");
+    let swept = template.kin.displacement() * template.cylinders.len() as f64;
+    let mut c = cfg.clone();
+    let mut d = c.ducts.clone().ok_or(t!("the engine has no ducts"))?;
+    d.add_turbos(&groups, cfg.kin.displacement(), parts, swept, n).map_err(|e| e.to_string())?;
+    c.set_ducts(d).map_err(|e| e.to_string())?;
+    supercharged(cfg, &mut c);
+    *cfg = c;
+    Ok(())
+}
+
+/// Takes the turbochargers off.
+pub fn remove_turbos(cfg: &mut EngineConfig) -> Result<(), String> {
+    let mut c = cfg.clone();
+    let mut d = c.ducts.clone().ok_or(t!("the engine has no ducts"))?;
+    d.remove_turbos(c.cylinders.len()).map_err(|e| e.to_string())?;
+    c.set_ducts(d).map_err(|e| e.to_string())?;
+    supercharged(cfg, &mut c);
+    *cfg = c;
+    Ok(())
+}
+
+/// Fuel and maps of an engine whose boost changed from that of `before`. The compression ratio stays: a turbocharged
+/// engine may knock (the interface says so).
+fn supercharged(before: &EngineConfig, cfg: &mut EngineConfig) {
+    let more = boost(cfg) / boost(before);
+    cfg.fuel_system.injector.static_flow *= more;
+    if let Some(q) = &mut cfg.fuel_system.quantity {
+        q.full_load *= more;
+    }
+    estimate_maps(cfg);
+}
+
 /// Effective air area of all the throttles at the plate opening `x` (0 closed, 1 wide open), m².
 pub fn throttle_area(d: &DuctSystem, x: f64) -> f64 {
     d.links
