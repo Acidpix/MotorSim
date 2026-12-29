@@ -5,7 +5,7 @@ use std::f32::consts::PI;
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, UiBuilder, Vec2};
 
-use crate::theme::{self, BODY, BUTTON_RADIUS, CARD_RADIUS, accent, bad, bg, edge, font, light, line, medium, mix, muted, raised, soft, strong, text, warn};
+use crate::theme::{self, BODY, BUTTON_RADIUS, CARD_RADIUS, accent, bad, bg, edge, font, light, line, medium, muted, soft, strong, text, warn};
 
 /// Number padded to `width` characters with figure spaces (as wide as a digit): the text keeps its
 /// width while the value changes.
@@ -161,22 +161,43 @@ pub fn theme_swatch(ui: &mut egui::Ui, name: &str, set: &crate::theme::Colors, s
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// Button of the control strip: coloured icon and word on a tint of its colour, filled while `active`.
-pub fn color_button(ui: &mut egui::Ui, icon: &str, label: &str, tooltip: &str, color: Color32, active: bool) -> egui::Response {
-    let g = ui.painter().layout_no_wrap(label.into(), strong(13.0), Color32::WHITE);
-    let (r, resp) = ui.allocate_exact_size(egui::vec2(g.size().x + 35.0, 32.0), Sense::click());
-    let down = resp.is_pointer_button_down_on();
-    let (fill, col) = if active || down {
-        (color, bg())
-    } else {
-        (mix(raised(), color, if resp.hovered() { 0.38 } else { 0.2 }), color)
-    };
+/// Sign of a round button, drawn as on the player of the web site.
+#[derive(Clone, Copy)]
+pub enum Sign {
+    Play,
+    Pause,
+}
+
+/// Round button with a hairline border, filled light while `active`.
+pub fn round_button(ui: &mut egui::Ui, sign: Sign, name: &str, tooltip: &str, active: bool) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+    let (fill, stroke, col) = pill_look(active || resp.is_pointer_button_down_on(), resp.hovered(), edge());
+    let col = if col == soft() { text() } else { col };
     let p = ui.painter_at(r);
-    p.rect(r.shrink(1.0), BUTTON_RADIUS as f32, fill, Stroke::new(1.0_f32, mix(raised(), color, 0.7)), egui::StrokeKind::Inside);
-    p.text(Pos2::new(r.min.x + 16.0, r.center().y), Align2::CENTER_CENTER, icon, font(17.0), col);
-    let words = if active || down { bg() } else { text() };
-    p.galley_with_override_text_color(Pos2::new(r.min.x + 27.0, r.center().y - g.size().y / 2.0), g, words);
-    resp.on_hover_text(tooltip).on_hover_cursor(egui::CursorIcon::PointingHand)
+    let c = r.center();
+    p.circle(c, 17.5, fill, stroke);
+    match sign {
+        Sign::Play => {
+            let at = |x: f32, y: f32| c + egui::vec2(x, y);
+            p.add(egui::Shape::convex_polygon(vec![at(-3.5, -6.0), at(6.5, 0.0), at(-3.5, 6.0)], col, Stroke::NONE));
+        }
+        Sign::Pause => {
+            for x in [-3.5, 3.5] {
+                p.rect_filled(Rect::from_center_size(c + egui::vec2(x, 0.0), egui::vec2(3.0, 11.0)), 0.0, col);
+            }
+        }
+    }
+    resp.on_hover_text(format!("{name}\n\n{tooltip}")).on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Buttons joined in one outlined pill.
+pub fn segment(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new().stroke(Stroke::new(1.0_f32, edge())).corner_radius(BUTTON_RADIUS).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.spacing_mut().button_padding.x = 9.0;
+        ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
+        add(ui);
+    });
 }
 
 /// Legend entry: coloured dot and label.

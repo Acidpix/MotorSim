@@ -640,21 +640,22 @@ impl App {
                     .inner_margin(egui::Margin::symmetric(14, 0)),
             )
             .show(root, |ui| self.nav_bar(ui));
+        // One rule above the whole bottom bar, none inside it.
         egui::Panel::bottom("status")
-            .exact_size(32.0)
+            .exact_size(28.0)
+            .show_separator_line(false)
             .frame(
                 egui::Frame::new()
                     .fill(theme::card())
-                    .inner_margin(egui::Margin::symmetric(10, 4)),
+                    .inner_margin(egui::Margin::symmetric(16, 3)),
             )
             .show(root, |ui| self.status_bar(ui));
         egui::Panel::bottom("controls")
-            .exact_size(46.0)
+            .exact_size(54.0)
             .frame(
                 egui::Frame::new()
                     .fill(theme::card())
-                    .inner_margin(egui::Margin::symmetric(10, 4))
-                    .stroke(egui::Stroke::new(1.0_f32, theme::line())),
+                    .inner_margin(egui::Margin::symmetric(16, 7)),
             )
             .show(root, |ui| {
                 egui::ScrollArea::horizontal().id_salt("control_strip").show(ui, |ui| self.control_strip(ui));
@@ -856,15 +857,12 @@ impl App {
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
-        use egui_phosphor::regular as ic;
         let stats = self.host.as_ref().map(|h| h.runtime.stats());
         let err = self.telemetry.as_ref().and_then(|t| t.error.as_ref()).is_some();
-        let sep = |ui: &mut egui::Ui| {
-            ui.add_space(6.0);
-            ui.separator();
-            ui.add_space(6.0);
-        };
+        // Grey words set apart by space; a colour only where something asks for attention.
+        let grey = |t: String| egui::RichText::new(t).size(theme::SMALL).color(theme::muted());
         ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 22.0;
             let (col, txt) = match (&stats, err) {
                 (_, true) => (theme::bad(), t!("Simulation stopped")),
                 (Some(s), _) => match s.mode {
@@ -875,23 +873,21 @@ impl App {
                 },
                 (None, _) => (theme::muted(), t!("No engine")),
             };
-            let (r, _) = ui.allocate_exact_size(egui::vec2(11.0, 11.0), egui::Sense::hover());
-            ui.painter().rect_filled(r, 2.0, col);
-            ui.label(txt);
-            sep(ui);
+            let (r, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
+            ui.painter().circle_filled(r.center(), 3.0, col);
+            ui.add_space(-14.0);
+            ui.label(grey(txt.to_string()));
             // Right-hand items first; the engine name takes what is left, truncated.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(s) = &stats {
                     let t = s.sim_time;
-                    ui.label(tf!("{}  Time: {:02}:{:02}:{:04.1}", ic::TIMER, (t / 3600.0) as u64, ((t / 60.0) as u64) % 60, t % 60.0));
-                    sep(ui);
-                    ui.label(tf!("{}  × {} real time", ic::GAUGE, fig(s.rtf_achieved, 5, 2)));
-                    sep(ui);
+                    ui.label(grey(tf!("Time: {:02}:{:02}:{:04.1}", (t / 3600.0) as u64, ((t / 60.0) as u64) % 60, t % 60.0)));
+                    ui.label(grey(tf!("× {} real time", fig(s.rtf_achieved, 5, 2))));
                     // Load of the simulation thread: near 100 % in real time, it barely keeps up and
                     // the sound breaks up.
                     let busy = s.mode == sim_audio::runtime::ModeKind::RealTime && s.sim_load > 0.97;
-                    let load_col = if busy { theme::warn() } else { theme::text() };
-                    ui.label(egui::RichText::new(tf!("{}  Load {} %", ic::CPU, fig(100.0 * s.sim_load, 3, 0))).color(load_col))
+                    let load = grey(tf!("Load {} %", fig(100.0 * s.sim_load, 3, 0)));
+                    ui.label(if busy { load.color(theme::warn()) } else { load })
                         .on_hover_text(tf!("{}\n\nOne image of the interface: {:.1} ms of computation (graphics card not included).",
                             if busy {
                                 t!("The simulation no longer keeps up with real time: the sound breaks up. Lower the internal rate, enlarge the duct cells or adjust the computing threads (Simulation settings), or close other programs.")
@@ -900,22 +896,17 @@ impl App {
                             },
                             self.frame_ms
                         ));
-                    sep(ui);
                 }
-                ui.label(format!("{}  {:.0} hPa", ic::CLOUD, self.cfg.ambient_pressure / 100.0));
-                sep(ui);
+                ui.label(grey(format!("{:.0} hPa", self.cfg.ambient_pressure / 100.0)));
                 if let Some(c) = self.telemetry.as_ref().and_then(|t| t.snapshot.coolant) {
-                    ui.label(tf!("{}  Coolant: {} °C", ic::THERMOMETER_HOT, fig(c - 273.15, 3, 0)));
-                    sep(ui);
+                    ui.label(grey(tf!("Coolant: {} °C", fig(c - 273.15, 3, 0))));
                 }
-                ui.label(tf!("{}  Air: {} °C", ic::THERMOMETER_SIMPLE, fig(self.cfg.ambient_temperature - 273.15, 3, 0)));
+                ui.label(grey(tf!("Air: {} °C", fig(self.cfg.ambient_temperature - 273.15, 3, 0))));
                 if let Some(p) = &self.input.pad_name {
-                    sep(ui);
-                    ui.label(format!("{}  {p}", ic::GAME_CONTROLLER));
+                    ui.label(grey(p.clone()));
                 }
-                sep(ui);
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add(egui::Label::new(format!("{}  {}", ic::ENGINE, self.cfg.name)).truncate());
+                    ui.add(egui::Label::new(grey(self.cfg.name.clone())).truncate());
                 });
             });
         });

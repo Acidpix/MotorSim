@@ -11,9 +11,6 @@ use crate::App;
 
 const RPM: f64 = 60.0 / TAU;
 const K_ABS: f64 = 273.15;
-/// Starter and slow-motion buttons: colours used by no other control.
-const STARTER: Color32 = Color32::from_rgb(245, 140, 50);
-const SLOW: Color32 = Color32::from_rgb(175, 125, 250);
 
 fn fmt_or(v: f64, prec: usize, unit: &str) -> String {
     if v.is_finite() { format!("{v:.prec$} {unit}") } else { format!("— {unit}") }
@@ -67,11 +64,12 @@ impl App {
     }
 
     /// Control strip shown under every workspace: driver controls (start, pause, throttle,
-    /// starter, ignition, speed hold) and time control (slow motion, steps, rewind).
+    /// starter, ignition, speed hold) and time control (slow motion, steps, rewind). Drawn as the web site:
+    /// hairline pills, groups set apart by space alone.
     pub(crate) fn control_strip(&mut self, ui: &mut egui::Ui) {
         use crate::load_pane::LoadMode;
-        use crate::theme::{accent, muted, strong};
-        use crate::ui_kit::{color_button, fig};
+        use crate::theme::{self, muted, text};
+        use crate::ui_kit::{Sign, fig, round_button, segment, text_button};
         use egui_phosphor::regular as ic;
         let snap = self.telemetry.as_ref().map(|t| &t.snapshot);
         let rpm = snap.map(|s| s.omega * RPM).unwrap_or(0.0);
@@ -80,21 +78,17 @@ impl App {
         let stats = self.host.as_ref().map(|h| h.runtime.stats());
         let mode = stats.as_ref().map(|s| s.mode);
         let paused = mode == Some(ModeKind::Pause);
-        let sep = |ui: &mut egui::Ui| {
-            ui.add_space(1.0);
-            ui.separator();
-            ui.add_space(1.0);
-        };
+        let group = |ui: &mut egui::Ui| ui.add_space(18.0);
         let small = |ui: &mut egui::Ui, t: &str| {
-            ui.label(egui::RichText::new(t).size(12.0).color(muted()));
+            ui.label(theme::kicker(t, 9.5, muted()));
         };
         ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
-            ui.spacing_mut().button_padding.x = 7.0;
+            ui.spacing_mut().item_spacing.x = 6.0;
+            // A rail lit up to its handle, and a number without a box.
+            ui.visuals_mut().slider_trailing_fill = true;
             // Driver.
-            let go = crate::theme::good();
             let running = ignition && rpm > 300.0 && !paused;
-            if color_button(ui, ic::PLAY, t!("Start engine"), t!("Starts the engine on its own: ignition, starter up to 1000 rpm, back to real time"), go, running).clicked() {
+            if round_button(ui, Sign::Play, t!("Start engine"), t!("Starts the engine on its own: ignition, starter up to 1000 rpm, back to real time"), running).clicked() {
                 self.slow_on = false;
                 self.set_mode(SpeedMode::RealTime);
                 self.send(ModelCommand::Ignition(true));
@@ -103,36 +97,38 @@ impl App {
                     self.send(ModelCommand::Starter(true));
                 }
             }
-            if color_button(ui, ic::PAUSE, t!("Pause"), t!("Freezes the simulation, or resumes it"), accent(), paused).clicked() {
+            if round_button(ui, Sign::Pause, t!("Pause"), t!("Freezes the simulation, or resumes it"), paused).clicked() {
                 self.do_action(crate::input::Action::Pause);
             }
-            sep(ui);
+            group(ui);
             // Starter motor: held like a key, lit while it cranks.
-                        let held = color_button(ui, ic::KEY, t!("Starter"), t!("Hold: the electric starter turns the engine, like the key turned all the way. Release as soon as it runs on its own."), STARTER, cranking).is_pointer_button_down_on();
+            let held = text_button(ui, t!("Starter"), t!("Hold: the electric starter turns the engine, like the key turned all the way. Release as soon as it runs on its own."), cranking).is_pointer_button_down_on();
             if held != self.starter_held {
                 self.starter_held = held;
                 if self.auto_start.is_none() {
                     self.send(ModelCommand::Starter(held));
                 }
             }
-            if color_button(ui, ic::LIGHTNING, t!("Ignition key"), t!("Spark and injection: on or off"), go, ignition).clicked() {
+            if text_button(ui, t!("Ignition key"), t!("Spark and injection: on or off"), ignition).clicked() {
                 self.send(ModelCommand::Ignition(!ignition));
             }
-            sep(ui);
-            ui.label(egui::RichText::new(fig(rpm, 5, 0)).font(strong(16.0)));
+            group(ui);
+            ui.label(egui::RichText::new(fig(rpm, 5, 0)).font(theme::light(27.0)).color(text()));
             small(ui, t!("rpm"));
-            sep(ui);
+            group(ui);
             small(ui, t!("Throttle"));
             let mut thr = self.throttle * 100.0;
-            ui.spacing_mut().slider_width = 50.0;
+            ui.spacing_mut().slider_width = 70.0;
             if ui.add(crate::ui_kit::slider(&mut thr, 0.0..=100.0).suffix(" %").fixed_decimals(0).custom_formatter(|v, _| fig(v, 3, 0)).custom_parser(parse_padded)).changed() {
                 self.throttle = thr / 100.0;
                 self.cfg.throttle = self.throttle;
                 self.send(ModelCommand::Throttle(self.throttle));
             }
+            group(ui);
             let mut on = self.load.mode == LoadMode::Hold;
-            let mut hold_changed = ui.checkbox(&mut on, t!("Speed")).on_hover_text(t!("Ticked: the dyno holds this speed. See the “Engine load” card (Home, Simulation) for a brake or a vehicle.")).changed();
+            let mut hold_changed = text_button(ui, t!("Speed"), t!("Ticked: the dyno holds this speed. See the “Engine load” card (Home, Simulation) for a brake or a vehicle."), on).clicked();
             if hold_changed {
+                on = !on;
                 self.load.mode = if on { LoadMode::Hold } else { LoadMode::Free };
             }
             let target = crate::ui_kit::num_field(&mut self.load.hold_rpm).range(100.0..=20000.0).speed(10.0).suffix(t!(" rpm"));
@@ -140,14 +136,14 @@ impl App {
             if hold_changed {
                 self.send_load();
             }
-            sep(ui);
+            group(ui);
             // Time: real time unless slowed down.
             let mut changed = false;
-            if color_button(ui, ic::HOURGLASS_MEDIUM, t!("Slow motion"), t!("Slows the simulation down to see the details (sound off)"), SLOW, self.slow_on).clicked() {
+            if text_button(ui, t!("Slow motion"), t!("Slows the simulation down to see the details (sound off)"), self.slow_on).clicked() {
                 self.slow_on = !self.slow_on;
                 changed = true;
             }
-            ui.spacing_mut().slider_width = 60.0;
+            ui.spacing_mut().slider_width = 70.0;
             // The slider shows how many times slower than reality.
             let mut div = 1.0 / self.slow_k();
             let slider = crate::ui_kit::slider(&mut div, 2.0..=1e5).logarithmic(true).show_value(false);
@@ -156,40 +152,42 @@ impl App {
                 changed |= self.slow_on;
             }
             let div = two_digits(1.0 / self.slow_k());
-            ui.label(egui::RichText::new(tf!("{} × slower", thousands(div))).color(if self.slow_on { SLOW } else { muted() }))
+            ui.label(egui::RichText::new(tf!("{} × slower", thousands(div))).size(12.5).color(if self.slow_on { text() } else { muted() }))
                 .on_hover_text(tf!("One second of the engine lasts {} on screen.", duration(div)));
             if changed {
                 let mode = if self.slow_on { SpeedMode::SlowMotion { k: self.slow_k() } } else { SpeedMode::RealTime };
                 self.set_mode(mode);
             }
-            sep(ui);
-            let mut step = None;
-            for (label, tip, amount) in [
-                (t!("1 step"), t!("Advances by one computation step"), StepAmount::Steps(1)),
-                ("1°", t!("Advances by one crank degree"), StepAmount::CrankDegrees(1.0)),
-                ("10°", t!("Advances by ten crank degrees"), StepAmount::CrankDegrees(10.0)),
-                (t!("1 cycle"), t!("Advances by a full cycle"), StepAmount::Cycles(1)),
-            ] {
-                if ui.small_button(label).on_hover_text(tip).clicked() {
-                    step = Some(amount);
+            group(ui);
+            let (mut step, mut back) = (None, None);
+            segment(ui, |ui| {
+                for (label, tip, amount) in [
+                    (t!("1 step"), t!("Advances by one computation step"), StepAmount::Steps(1)),
+                    ("1°", t!("Advances by one crank degree"), StepAmount::CrankDegrees(1.0)),
+                    ("10°", t!("Advances by ten crank degrees"), StepAmount::CrankDegrees(10.0)),
+                    (t!("1 cycle"), t!("Advances by a full cycle"), StepAmount::Cycles(1)),
+                ] {
+                    if ui.button(label).on_hover_text(tip).clicked() {
+                        step = Some(amount);
+                    }
                 }
-            }
+                if ui.button(ic::SKIP_BACK).on_hover_text(t!("Back to the start of the cycle")).clicked() {
+                    back = Some(0);
+                }
+                if ui.button(ic::REWIND).on_hover_text(t!("Back to the previous cycle")).clicked() {
+                    back = Some(1);
+                }
+            });
             if let (Some(s), Some(h)) = (step, &mut self.host) {
                 let _ = h.runtime.step(s);
-            }
-            let mut back = None;
-            if ui.small_button(ic::SKIP_BACK).on_hover_text(t!("Back to the start of the cycle")).clicked() {
-                back = Some(0);
-            }
-            if ui.small_button(ic::REWIND).on_hover_text(t!("Back to the previous cycle")).clicked() {
-                back = Some(1);
             }
             if let (Some(n), Some(h)) = (back, &mut self.host) {
                 let _ = h.runtime.rewind_to_cycle_start(n);
             }
             if let Some(s) = &stats {
                 if s.underruns > 0 {
-                    ui.label(egui::RichText::new(format!("{} {}", ic::WARNING, s.underruns)).size(12.0).color(crate::theme::warn()))
+                    group(ui);
+                    ui.label(egui::RichText::new(format!("{} {}", ic::WARNING, s.underruns)).size(12.0).color(theme::warn()))
                         .on_hover_text(t!("Sound dropouts: the simulation did not deliver the samples in time."));
                 }
             }
