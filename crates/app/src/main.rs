@@ -21,6 +21,7 @@ mod input;
 mod iso;
 mod layout;
 mod library;
+mod lights;
 mod live;
 mod load_pane;
 mod panels;
@@ -284,6 +285,8 @@ struct App {
     cinema_play: Option<(Instant, f32)>,
     cinema_task: Option<cinema::RenderTask>,
     cinema_msg: Option<String>,
+    /// A light was moved in the 3D view: saved once the mouse is released.
+    lights_dragged: bool,
 }
 
 impl App {
@@ -358,6 +361,7 @@ impl App {
             cinema_play: None,
             cinema_task: None,
             cinema_msg: None,
+            lights_dragged: false,
         };
         app.start_host();
         app

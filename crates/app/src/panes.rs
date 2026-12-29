@@ -365,9 +365,19 @@ impl App {
                             ui.ctx().request_repaint();
                         }
                         v.show(ui, &self.prefs.view3d, geom, snap, opts.color_by, opts.wall_temperatures, studio);
+                        let released = !ui.input(|i| i.pointer.primary_down());
+                        if let Some((k, l)) = v.lights.edited.take() {
+                            if let Some(old) = self.prefs.view3d.lights.get_mut(k) {
+                                *old = l;
+                            }
+                            self.lights_dragged = true;
+                        }
+                        if released && std::mem::take(&mut self.lights_dragged) {
+                            let _ = self.prefs.save();
+                        }
                         if let Some(x) = v.dragged_cut.take() {
                             self.prefs.view3d.cut.offset = x;
-                            if !ui.input(|i| i.pointer.primary_down()) {
+                            if released {
                                 let _ = self.prefs.save();
                             }
                         }

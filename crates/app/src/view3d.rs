@@ -5,7 +5,8 @@ use eframe::egui::{self, Color32, Sense};
 use eframe::egui_wgpu;
 use render3d::beads::{Beads, by_the_section};
 use render3d::camera::{Camera, Orbit};
-use render3d::env::{EnvMap, EnvPreset, ev100_for_illuminance};
+use render3d::env::{EnvMap, EnvPreset, Meter, ev100_for_illuminance};
+use render3d::lights::{Light, Lights, Stage};
 use render3d::gpu::{EnvTexture, Gpu, Output};
 use render3d::scene::{EngineScene, Palette, SceneOptions, Section};
 use render3d::parts::Detail;
@@ -127,6 +128,10 @@ pub struct View3dPrefs {
     pub rt_cores: bool,
     /// Last HDRI files opened, newest first.
     pub recent_hdri: Vec<String>,
+    /// Lights placed around the engine, besides the environment.
+    pub lights: Vec<Light>,
+    /// Their handles drawn in the view.
+    pub light_handles: bool,
 }
 
 impl Default for View3dPrefs {
@@ -178,6 +183,8 @@ impl Default for View3dPrefs {
             visible: Visible::default(),
             rt_cores: true,
             recent_hdri: Vec::new(),
+            lights: Vec::new(),
+            light_handles: true,
         }
     }
 }
@@ -192,13 +199,24 @@ impl View3dPrefs {
         if self.dim { self.env_intensity * DIM } else { self.env_intensity }
     }
 
-    /// EV100 for an environment of incident illuminance `env_lux`.
-    pub fn ev100(&self, env_lux: f32) -> f32 {
+    /// Multiplier of the lights placed around the engine.
+    fn lights_gain(&self) -> f32 {
+        if self.dim { DIM } else { 1.0 }
+    }
+
+    /// Illuminance of the brightest-lit face of the engine, lux: environment metered by `meter`, and lights.
+    pub fn lux(&self, meter: &Meter) -> f32 {
+        let lights: Vec<_> = self.lights.iter().filter(|l| l.on).map(|l| l.at_centre() * self.lights_gain()).collect();
+        meter.read(self.env_yaw_deg.to_radians(), self.light(), &lights)
+    }
+
+    /// EV100 for an illuminance `lux` (see [`View3dPrefs::lux`]).
+    pub fn ev100(&self, lux: f32) -> f32 {
         if !self.auto_exposure {
             return self.ev_manual;
         }
         let preset = if self.hdri.is_none() { self.env.exposure_bias() } else { 0.0 };
-        ev100_for_illuminance(env_lux * self.light()) - preset - self.ev_bias
+        ev100_for_illuminance(lux) - preset - self.ev_bias
     }
 
     /// Converts the settings of older files.
@@ -279,12 +297,12 @@ impl View3dPrefs {
     }
 
     /// Lighting settings of the renderers.
-    pub fn render_settings(&self, env_lux: f32) -> RenderSettings {
-        RenderSettings { ev100: self.ev100(env_lux), env_intensity: self.light(), env_yaw: self.env_yaw_deg.to_radians(), background: self.background, background_blur: match self.background { Background::Picture => self.picture_blur, Background::Decor => self.decor_blur, _ => self.background_blur }, decor_yaw: self.decor_yaw_deg.to_radians(), backdrop_gain: self.backdrop_gain, fit: self.picture_fit }
+    pub fn render_settings(&self, lux: f32, stage: Stage) -> RenderSettings {
+        RenderSettings { lights: Lights::new(&self.lights, stage, self.lights_gain()), ev100: self.ev100(lux), env_intensity: self.light(), env_yaw: self.env_yaw_deg.to_radians(), background: self.background, background_blur: match self.background { Background::Picture => self.picture_blur, Background::Decor => self.decor_blur, _ => self.background_blur }, decor_yaw: self.decor_yaw_deg.to_radians(), backdrop_gain: self.backdrop_gain, fit: self.picture_fit }
     }
 
     /// Scene options for a camera at `camera`.
-    pub fn scene_options(&self, camera: render3d::glam::Vec3, env_lux: f32, wall_colors: bool) -> SceneOptions {
+    pub fn scene_options(&self, camera: render3d::glam::Vec3, lux: f32, wall_colors: bool) -> SceneOptions {
         SceneOptions {
             section: self.section,
             camera,
@@ -299,7 +317,7 @@ impl View3dPrefs {
             colour_opacity: self.colour_opacity,
             surfaces: self.surfaces,
             visible: self.visible,
-            reference_luminance: 0.6 * 1.2 * 2f32.powf(self.ev100(env_lux)),
+            reference_luminance: 0.6 * 1.2 * 2f32.powf(self.ev100(lux)),
         }
     }
 
@@ -452,7 +470,13 @@ pub struct View3d {
     backdrop_key: Option<String>,
     /// Why the decor or picture behind the engine cannot be shown.
     pub backdrop_error: Option<String>,
-    env_lux: f32,
+    /// Light of the environment, and the illuminance it gives with the lights.
+    meter: Meter,
+    lux: f32,
+    /// What `lux` was computed for.
+    lux_key: Option<(u64, [f32; 3], Vec<Light>)>,
+    /// Handles of the lights.
+    pub lights: crate::lights::Handles,
     traced: Option<Traced>,
     live: Option<Live>,
     /// State of the real-time path tracer, for display: traced size, GPU times, or the reason why
@@ -504,7 +528,10 @@ impl View3d {
             backdrop,
             backdrop_key: None,
             backdrop_error: None,
-            env_lux: 1000.0,
+            meter: Meter::default(),
+            lux: 1000.0,
+            lux_key: None,
+            lights: Default::default(),
             traced: None,
             live: None,
             live_info: None,
@@ -559,9 +586,23 @@ impl View3d {
         self.framed = false;
     }
 
-    /// Incident illuminance of the environment, lux.
-    pub fn env_lux(&self) -> f32 {
-        self.env_lux
+    /// Incident illuminance of the last image, lux: environment and lights.
+    pub fn lux(&self) -> f32 {
+        self.lux
+    }
+
+    /// Where the lights are arranged.
+    pub fn stage(&self) -> Option<Stage> {
+        self.scene.as_ref().map(|b| Stage::new(b.scene.core_bounds()))
+    }
+
+    /// Moves the camera back, in its direction, until the engine and every light are in the image.
+    pub fn frame_lights(&mut self, lights: &[Light]) {
+        let Some(stage) = self.stage() else { return };
+        // Around the engine: it stays in the middle.
+        let reach = lights.iter().map(|l| l.position.length() + 0.5 * l.size[0].max(l.size[1])).fold(1.0, f32::max) * stage.radius / 3f32.sqrt();
+        let r = render3d::glam::Vec3::splat(reach);
+        self.orbit.frame(stage.centre - r, stage.centre + r);
     }
 
     /// Loads the decor or picture behind the engine when it changes.
@@ -596,7 +637,8 @@ impl View3d {
 
     fn apply_environment(&mut self, key: EnvKey, (map, err): (EnvMap, Option<String>)) {
         self.env_error = err;
-        self.env_lux = map.incident_illuminance();
+        self.meter = map.meter();
+        self.lux_key = None;
         self.raster.set_environment(EnvTexture::new(&self.gpu, &map));
         self.env_map = Some(map);
         self.env_gen += 1;
@@ -717,6 +759,12 @@ impl View3d {
             return;
         };
         let scene = &built.scene;
+        let stage = Stage::new(scene.core_bounds());
+        let key = (self.env_gen, [prefs.env_yaw_deg, prefs.light(), prefs.lights_gain()], prefs.lights.clone());
+        if self.lux_key.as_ref() != Some(&key) {
+            self.lux = prefs.lux(&self.meter);
+            self.lux_key = Some(key);
+        }
         if !self.framed {
             // Frame the engine with some room around it for the ports and the first bends.
             let (lo, hi) = scene.core_bounds();
@@ -726,7 +774,7 @@ impl View3d {
             self.framed = true;
         }
         self.orbit.focal_mm = prefs.focal_mm;
-        if resp.dragged_by(egui::PointerButton::Primary) && !self.dragging_cut {
+        if resp.dragged_by(egui::PointerButton::Primary) && !self.dragging_cut && !self.lights.busy() {
             let d = resp.drag_delta();
             self.orbit.rotate(d.x, d.y);
         }
@@ -740,11 +788,12 @@ impl View3d {
                 self.orbit.zoom(scroll / 50.0);
             }
         }
-        if resp.double_clicked() && self.dragged_cut.is_none() {
+        if resp.double_clicked() && self.dragged_cut.is_none() && self.lights.edited.is_none() {
             self.framed = false;
         }
+        let preview = self.override_camera.is_some();
         let cam = self.override_camera.take().unwrap_or(Camera { f_number: prefs.f_number, ..self.orbit.camera() });
-        let mut opts = prefs.scene_options(cam.position, self.env_lux, wall_colors);
+        let mut opts = prefs.scene_options(cam.position, self.lux, wall_colors);
         if let Some(c) = self.override_cut.take() {
             c.apply(&mut opts.cut);
         }
@@ -771,10 +820,11 @@ impl View3d {
         } else {
             self.follow = None;
         }
-        // The handle first: it takes the drag from the camera.
-        let handle = (prefs.cut_handle && prefs.section.is_cut()).then(|| cut_handle(ui, rect, scene, &opts, &cam, snap.focus, &mut self.dragging_cut, &mut self.dragged_cut)).flatten();
+        // The handles first: they take the drag from the camera.
+        let marks = if prefs.light_handles && !preview && !prefs.lights.is_empty() { self.lights.show(ui, rect, cam, stage, &prefs.lights, resp.contains_pointer() && !self.dragging_cut) } else { Vec::new() };
+        let handle = (prefs.cut_handle && !self.lights.busy() && prefs.section.is_cut()).then(|| cut_handle(ui, rect, scene, &opts, &cam, snap.focus, &mut self.dragging_cut, &mut self.dragged_cut)).flatten();
         let palette = AppPalette(color_by);
-        let settings = prefs.render_settings(self.env_lux);
+        let settings = prefs.render_settings(self.lux, stage);
         let ppp = ui.ctx().pixels_per_point();
         let size = [(rect.width() * ppp).round().max(1.0) as u32, (rect.height() * ppp).round().max(1.0) as u32];
 
@@ -807,7 +857,7 @@ impl View3d {
                         l.backdrop_gen = self.backdrop_gen;
                     }
                     let mut h = std::collections::hash_map::DefaultHasher::new();
-                    (prefs.section, prefs.look, prefs.visible, format!("{:?}{:?}{:?}{:?}{:?}", opts.cut.removed, prefs.cut.clear_ducts, (prefs.background, prefs.picture_fit), prefs.surfaces, prefs.colour_opacity)).hash(&mut h);
+                    (prefs.section, prefs.look, prefs.visible, settings.lights.count(), format!("{:?}{:?}{:?}{:?}{:?}", opts.cut.removed, prefs.cut.clear_ducts, (prefs.background, prefs.picture_fit), prefs.surfaces, prefs.colour_opacity)).hash(&mut h);
                     let key = h.finish();
                     if key != l.key {
                         r.reset();
@@ -911,6 +961,7 @@ impl View3d {
             }
         };
         ui.painter().image(tid, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), crate::theme::data::UNTINTED);
+        ui.painter().with_clip_rect(rect).extend(marks);
         if let Some((p, q, hot)) = handle {
             let c = if hot { crate::theme::data::HANDLE } else { crate::theme::data::HANDLE_IDLE };
             let painter = ui.painter().with_clip_rect(rect);
@@ -1066,8 +1117,13 @@ mod tests {
     fn a_dim_room_lets_the_exposure_follow() {
         let day = View3dPrefs::default();
         let dim = View3dPrefs { dim: true, ..day.clone() };
-        // A hundred times less light: 6.64 stops.
-        assert!((day.ev100(500.0) - dim.ev100(500.0) - 100f32.log2()).abs() < 1e-3);
-        assert!((dim.render_settings(500.0).env_intensity - day.env_intensity * DIM).abs() < 1e-6);
+        // A hundred times less light: 6.64 stops, from the environment and from the lights.
+        let meter = EnvMap::preset(EnvPreset::Studio, 64).meter();
+        for lights in [Vec::new(), vec![Light { power: 1e5, ..Light::default() }]] {
+            let (day, dim) = (View3dPrefs { lights: lights.clone(), ..day.clone() }, View3dPrefs { lights, ..dim.clone() });
+            assert!((day.ev100(day.lux(&meter)) - dim.ev100(dim.lux(&meter)) - 100f32.log2()).abs() < 1e-3);
+        }
+        let stage = Stage { centre: Default::default(), radius: 1.0 };
+        assert!((dim.render_settings(500.0, stage).env_intensity - day.env_intensity * DIM).abs() < 1e-6);
     }
 }

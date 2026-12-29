@@ -11,13 +11,14 @@ struct Globals {
     plane: vec4<f32>,
     // x: section active, y: environment intensity, z: environment yaw, w: last mip level
     params: vec4<f32>,
-    // x, y: viewport size in pixels, z: rim of the clear parts
+    // x, y: viewport size in pixels, z: rim of the clear parts, w: area lights
     viewport: vec4<f32>,
     // bottom colour, mode (0: the environment); top colour, blur of the environment
     bg0: vec4<f32>,
     bg1: vec4<f32>,
     // place, gain and mip level of a decor or picture (backdrop.wgsl)
     bg2: vec4<f32>,
+    lights: array<AreaLight, 16>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -135,6 +136,69 @@ fn env_brdf(rough: f32, nv: f32) -> vec2<f32> {
     return vec2<f32>(-1.04, 1.04) * a004 + r.zw;
 }
 
+// Light of a face received by a matt surface, over π: vector irradiance of the polygon of its outline
+// (J. H. Lambert, 1760; D. R. Baum et al., SIGGRAPH 1989), the horizon treated as that of a sphere of the
+// same form factor (S. Hill, E. Heitz, "Real-time area lighting: a journey from research to
+// production", SIGGRAPH 2016 course).
+fn light_diffuse(L: AreaLight, p: vec3<f32>, n: vec3<f32>) -> f32 {
+    let round = L.centre.w > 0.5;
+    let sides = select(4u, 10u, round);
+    // The faded edge narrows the outline by its half.
+    let s = 1.0 - 0.5 * L.radiance.w;
+    var f = vec3<f32>(0.0);
+    var a = vec3<f32>(0.0);
+    for (var k = 0u; k <= sides; k += 1u) {
+        let w = TAU * (f32(k) + 0.5) / f32(sides);
+        // Corners of the square; a polygon of the area of the disc (1.034: 10 sides).
+        let q = select(1.41421356, 1.034, round) * vec2<f32>(cos(w), sin(w)) * s;
+        let b = normalize(L.centre.xyz + L.right.xyz * (q.x * L.right.w) + L.up.xyz * (q.y * L.up.w) - p);
+        if (k > 0u) {
+            let c = cross(a, b);
+            let l = length(c);
+            // Angle over its sine, 1 for small sides.
+            f += c * select(1.0, atan2(l, dot(a, b)) / l, l > 1e-5);
+        }
+        a = b;
+    }
+    f /= TAU;
+    // The outline turns either way around: towards the light.
+    f *= sign(dot(f, L.centre.xyz - p));
+    let l = length(f);
+    return max((l * l + dot(f, n)) / (l + 1.0), 0.0);
+}
+
+// Share of a Gaussian of deviation `sd` centred on `x` within ±h (logistic fit of the normal law).
+fn gauss_span(x: f32, h: f32, sd: f32) -> f32 {
+    let k = 1.702 / sd;
+    return 1.0 / (1.0 + exp(clamp(-k * (h - x), -60.0, 60.0))) - 1.0 / (1.0 + exp(clamp(k * (h + x), -60.0, 60.0)));
+}
+
+// Share of the lobe around the mirror direction `r` that meets the face: the lobe is a Gaussian spot
+// on the plane of the light, which keeps the shape of the highlight.
+fn light_glossy(L: AreaLight, p: vec3<f32>, r: vec3<f32>, rough: f32) -> f32 {
+    let c = max(-dot(r, L.fwd.xyz), 0.0);
+    let t = dot(p - L.centre.xyz, L.fwd.xyz) / max(c, 1e-3);
+    if (c <= 0.0 || t <= 0.0) {
+        return 0.0;
+    }
+    let q = p + r * t - L.centre.xyz;
+    let half = vec2<f32>(L.right.w, L.up.w);
+    let x = vec2<f32>(dot(q, L.right.xyz), dot(q, L.up.xyz)) / half;
+    let soft = L.radiance.w;
+    let edge = 1.0 - 0.5 * soft;
+    let spread = max(rough * rough, 0.002) * t / sqrt(max(c, 0.05)) / half;
+    let sd = sqrt(spread * spread + 0.05 * soft * soft + 1e-6);
+    if (L.centre.w < 0.5) {
+        return gauss_span(x.x, edge, sd.x) * gauss_span(x.y, edge, sd.y);
+    }
+    let s = sqrt(sd.x * sd.y);
+    let d = length(x);
+    // Wide faces: a blurred edge; small ones: the spot itself.
+    let wide = gauss_span(d, edge, s);
+    let small = exp(-0.5 * d * d / (s * s)) * (1.0 - exp(-0.5 * edge * edge / (s * s)));
+    return mix(small, wide, smoothstep(0.8, 2.0, edge / s));
+}
+
 @fragment
 fn fs_main(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let flags = u32(i.mat.z + 0.5);
@@ -207,6 +271,13 @@ fn fs_main(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32
     // main lights (an approximation of the cosine-weighted irradiance).
     let diff = base * (1.0 - metallic) * env(n, max(top - 4.0, 0.0));
     var color = diff + spec + emission;
+    // The lights, without shadows.
+    for (var k = 0u; k < u32(g.viewport.w + 0.5); k += 1u) {
+        let L = g.lights[k];
+        if (dot(i.world - L.centre.xyz, L.fwd.xyz) > 0.0) {
+            color += L.radiance.rgb * (base * (1.0 - metallic) * light_diffuse(L, i.world, n) + (f0 * ab.x + ab.y) * light_glossy(L, i.world, r, rough));
+        }
+    }
     if ((flags & 8u) != 0u && front) {
         // Inside of a duct, through its gas. Axis of the tube: the direction along the surface in
         // which the cell coordinate grows.
@@ -264,10 +335,16 @@ fn vs_background(@builtin(vertex_index) k: u32) -> BgOut {
 fn fs_background(i: BgOut) -> @location(0) vec4<f32> {
     let p = g.inv_view_proj * vec4<f32>(i.ndc, 1.0, 1.0);
     let d = normalize(p.xyz / p.w - g.camera.xyz);
-    if (g.bg0.w > 0.5) {
-        return vec4<f32>(backdrop(d, i.ndc, g.bg0, g.bg1, g.bg2), 1.0);
+    var lights = vec3<f32>(0.0);
+    for (var k = 0u; k < u32(g.viewport.w + 0.5); k += 1u) {
+        if (g.lights[k].fwd.w > 0.5) {
+            lights += light_hit(g.lights[k], g.camera.xyz, d).rgb;
+        }
     }
-    return vec4<f32>(env(d, g.bg1.w * max(g.params.w - 3.0, 0.0)), 1.0);
+    if (g.bg0.w > 0.5) {
+        return vec4<f32>(backdrop(d, i.ndc, g.bg0, g.bg1, g.bg2) + lights, 1.0);
+    }
+    return vec4<f32>(env(d, g.bg1.w * max(g.params.w - 3.0, 0.0)) + lights, 1.0);
 }
 
 // Gas of a cylinder: the box around the bore, from the crown to the roof.

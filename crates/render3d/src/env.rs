@@ -143,6 +143,27 @@ pub struct EnvMap {
     pub texels: Vec<[f32; 3]>,
 }
 
+/// Light of an environment summed over patches of the sphere, for metering it with other lights.
+#[derive(Debug, Clone, Default)]
+pub struct Meter {
+    /// Direction × illuminance, lux.
+    patch: Vec<glam::Vec3>,
+}
+
+impl Meter {
+    const W: u32 = 32;
+    const H: u32 = 16;
+
+    /// Illuminance on a surface facing the brightest side, lux: the environment turned by `yaw` (rad)
+    /// and multiplied by `gain`, with other lights (direction they come from × illuminance).
+    pub fn read(&self, yaw: f32, gain: f32, lights: &[glam::Vec3]) -> f32 {
+        let turn = glam::Quat::from_rotation_z(yaw);
+        let all: Vec<glam::Vec3> = self.patch.iter().map(|v| turn * *v * gain).chain(lights.iter().copied()).collect();
+        let faces = (0..Self::W * Self::H).map(|k| turn * texel_dir(k % Self::W, k / Self::W, Self::W, Self::H)).chain(lights.iter().map(|v| v.normalize_or_zero()));
+        faces.map(|n| all.iter().map(|v| v.dot(n).max(0.0)).sum()).fold(0.0, f32::max)
+    }
+}
+
 /// Direction of the centre of texel `(i, j)`.
 fn texel_dir(i: u32, j: u32, w: u32, h: u32) -> glam::Vec3 {
     let phi = TAU * (i as f32 + 0.5) / w as f32;
@@ -344,25 +365,21 @@ impl EnvMap {
     /// Illuminance on a surface facing the brightest side, lux: what an incident-light meter
     /// turned towards the lights reads, whatever the darkness of the rest of the room.
     pub fn incident_illuminance(&self) -> f32 {
-        // Light summed over 32 × 16 patches of the sphere.
-        const W: u32 = 32;
-        const H: u32 = 16;
-        let mut patch = vec![(glam::Vec3::ZERO, 0.0f32); (W * H) as usize];
+        self.meter().read(0.0, 1.0, &[])
+    }
+
+    /// What an incident-light meter needs to know of this environment.
+    pub fn meter(&self) -> Meter {
+        let mut patch = vec![glam::Vec3::ZERO; (Meter::W * Meter::H) as usize];
         let dw = (TAU / self.width as f32) * (PI / self.height as f32);
         for j in 0..self.height {
             let k = self.row_weight(j) * dw;
             for i in 0..self.width {
                 let l = crate::blackbody::luminance(self.texels[(j * self.width + i) as usize]) * k;
-                let p = &mut patch[(j * H / self.height * W + i * W / self.width) as usize];
-                p.0 += texel_dir(i, j, self.width, self.height) * l;
-                p.1 += l;
+                patch[(j * Meter::H / self.height * Meter::W + i * Meter::W / self.width) as usize] += texel_dir(i, j, self.width, self.height) * l;
             }
         }
-        let mut best = 0.0f32;
-        for n in patch.iter().enumerate().map(|(k, _)| texel_dir(k as u32 % W, k as u32 / W, W, H)) {
-            best = best.max(patch.iter().map(|(v, _)| v.dot(n).max(0.0)).sum());
-        }
-        best
+        Meter { patch }
     }
 
     /// Mip chain (box filter), finest first, as RGBA half floats ready for upload.

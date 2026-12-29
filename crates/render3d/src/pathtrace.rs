@@ -53,6 +53,7 @@ struct Params {
     envp: [f32; 4],
     slices: [[u32; 4]; MAX_SLICES],
     background: [[f32; 4]; 3],
+    lights: [crate::lights::AreaLight; crate::lights::MAX_LIGHTS],
 }
 
 /// Path-tracing options.
@@ -249,7 +250,7 @@ impl PathTracer {
     pub fn with_backend(gpu: &Gpu, hardware: bool) -> PathTracer {
         let hw = hardware && gpu.ray_query;
         let d = &gpu.device;
-        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("pathtrace"), source: wgpu::ShaderSource::Wgsl(if hw { concat!("enable wgpu_ray_query;\n", include_str!("shaders/gas.wgsl"), include_str!("shaders/surface.wgsl"), include_str!("shaders/backdrop.wgsl"), include_str!("shaders/pathtrace.wgsl"), include_str!("shaders/trace_hw.wgsl")) } else { concat!(include_str!("shaders/gas.wgsl"), include_str!("shaders/surface.wgsl"), include_str!("shaders/backdrop.wgsl"), include_str!("shaders/pathtrace.wgsl"), include_str!("shaders/trace_sw.wgsl")) }.into()) });
+        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("pathtrace"), source: wgpu::ShaderSource::Wgsl(if hw { concat!("enable wgpu_ray_query;\n", include_str!("shaders/gas.wgsl"), include_str!("shaders/surface.wgsl"), include_str!("shaders/backdrop.wgsl"), include_str!("shaders/lights.wgsl"), include_str!("shaders/pathtrace.wgsl"), include_str!("shaders/trace_hw.wgsl")) } else { concat!(include_str!("shaders/gas.wgsl"), include_str!("shaders/surface.wgsl"), include_str!("shaders/backdrop.wgsl"), include_str!("shaders/lights.wgsl"), include_str!("shaders/pathtrace.wgsl"), include_str!("shaders/trace_sw.wgsl")) }.into()) });
         let storage = |binding: u32, read_only: bool| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -555,7 +556,7 @@ impl PathTracer {
     /// Pipeline of the real-time entry and the layout of its second group (hardware rays only).
     pub(crate) fn realtime_pipeline(&self, gpu: &Gpu) -> (wgpu::ComputePipeline, wgpu::BindGroupLayout) {
         let d = &gpu.device;
-        let src = concat!("enable wgpu_ray_query;\n", include_str!("shaders/gas.wgsl"), include_str!("shaders/surface.wgsl"), include_str!("shaders/backdrop.wgsl"), include_str!("shaders/pathtrace.wgsl"), include_str!("shaders/trace_hw.wgsl"), include_str!("shaders/realtime.wgsl"));
+        let src = concat!("enable wgpu_ray_query;\n", include_str!("shaders/gas.wgsl"), include_str!("shaders/surface.wgsl"), include_str!("shaders/backdrop.wgsl"), include_str!("shaders/lights.wgsl"), include_str!("shaders/pathtrace.wgsl"), include_str!("shaders/trace_hw.wgsl"), include_str!("shaders/realtime.wgsl"));
         let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("realtime"), source: wgpu::ShaderSource::Wgsl(src.into()) });
         let buffer = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None }, count: None };
         let mut entries = vec![buffer(0, wgpu::BufferBindingType::Uniform), buffer(1, wgpu::BufferBindingType::Storage { read_only: true })];
@@ -659,9 +660,10 @@ impl PathTracer {
                 plane: self.plane.unwrap_or([0.0; 4]),
                 info: [size[0], size[1], sample, self.n_slices.max(1)],
                 opts: [settings.max_bounces.clamp(1, 64), self.plane.is_some() as u32, env_size[0], env_size[1]],
-                envp: [settings.render.env_intensity, settings.render.env_yaw, *mean, 0.0],
+                envp: [settings.render.env_intensity, settings.render.env_yaw, *mean, settings.render.lights.count() as f32],
                 slices: self.slices,
                 background: settings.render.background_uniform(size, camera.vfov(), self.backdrop.size()),
+                lights: settings.render.lights.list,
             };
             gpu.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&p));
     }

@@ -2242,6 +2242,23 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
 - **HDRI personnelle** `.hdr` ou `.exr` (crate `image`) : une HDRI n'est en général pas calibrée, donc un
   facteur réglable fixe la luminance d'un pixel de valeur 1.
 
+### 34.3 bis Lumières 3D
+
+- **`render3d::lights`** : jusqu'à 16 faces lumineuses, rectangles ou ellipses, qui éclairent d'un seul côté (émetteur
+  lambertien). `Light` est rangé **par rapport au moteur** (`Stage` : centre et demi-diagonale du bloc), donc un même
+  ensemble convient à tous les moteurs. Le flux est rangé par rayon carré : l'éclairement ne dépend pas de la taille du
+  moteur. L'interface affiche des cm et des lm réels pour le moteur à l'écran.
+- **Flux constant** : L = Φ / (π A m), m étant la moyenne de l'estompage des bords. Agrandir une lumière adoucit les ombres
+  sans changer l'éclairement.
+- **Path tracers** (photo, RTX, films) : une lumière tirée par rebond, au poids L A / (d² + A), un point uniforme sur sa face,
+  MIS avec le BSDF. Forme et taille se voient dans les reflets et dans la pénombre. Les lumières n'arrêtent aucun rayon.
+- **Vue rapide** : irradiance vectorielle du polygone (Lambert ; horizon de Hill et Heitz 2016) et lobe gaussien projeté sur
+  le plan de la lumière. **Sans ombres.**
+- **Exposition** : `Meter` mesure l'environnement et les lumières ensemble.
+- **Poignées** (`app/src/lights.rs`) : centre, flèches des axes, bout du rayon, coin.
+- **Validation** : éclairement au sol à 1,3 % de la quadrature pour quatre faces ; même résultat en matériel et en logiciel ;
+  la pénombre s'élargit avec la taille.
+
 ### 34.4 R1 — vue temps réel (réalisée)
 
 - Pixellisation MSAA ×4 vers une cible linéaire `Rgba16Float`, puis tone mapping vers `Rgba8UnormSrgb`.

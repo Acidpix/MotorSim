@@ -162,8 +162,8 @@ fn run(inp: Inputs, progress: &Mutex<Progress>, cancel: &AtomicBool) -> Result<S
     }
     let geom = model.geometry();
     let scene = EngineScene::with_detail(&geom, render3d::parts::Detail(prefs.detail));
-    let env_mean = env.incident_illuminance();
-    let settings = prefs.render_settings(env_mean);
+    let lux = prefs.lux(&env.meter());
+    let settings = prefs.render_settings(lux, render3d::Stage::new(scene.core_bounds()));
     let backdrop = prefs.backdrop()?.map(|m| EnvTexture::new(&gpu, &m));
     let size = [job.width.clamp(16, 8192), job.height.clamp(16, 8192)];
     let traced = job.spp > 0;
@@ -216,7 +216,7 @@ fn run(inp: Inputs, progress: &Mutex<Progress>, cancel: &AtomicBool) -> Result<S
         for s in 0..slices {
             let ts = t_film + exposure * (s as f32 + 0.5) / slices as f32;
             st.advance_to(ts as f64 * speed);
-            let mut opts = prefs.scene_options(cam.position, env_mean, wall_colors);
+            let mut opts = prefs.scene_options(cam.position, lux, wall_colors);
             if let Some(c) = shot.cut_at(ts) {
                 c.apply(&mut opts.cut);
             }
