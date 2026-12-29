@@ -2,14 +2,14 @@
 
 use render3d::reconstruct::{METHOD, Method};
 use sim_core::t;
-use eframe::egui::{self, RichText};
+use eframe::egui;
 use egui_phosphor::regular as ic;
 use render3d::scene::{CutSide, Look, Section};
 
 use crate::App;
 use crate::layout::Workspace;
 use crate::panes::ViewKind;
-use crate::theme::{muted, strong};
+use crate::theme::{muted, strong, text};
 use crate::ui_kit::{icon_button, text_button};
 use crate::view2d::ColorBy;
 use crate::view3d::Renderer;
@@ -59,7 +59,7 @@ impl App {
         }
 
         let buttons = |n: usize| n as f32 * BUTTON_W + n.saturating_sub(1) as f32 * GAP;
-        let word = |ui: &egui::Ui, s: &str, size: f32| ui.painter().layout_no_wrap(s.into(), strong(size), egui::Color32::WHITE).size().x;
+        let word = |ui: &egui::Ui, s: &str, size: f32| ui.painter().layout_no_wrap(s.into(), strong(size), egui::Color32::PLACEHOLDER).size().x;
         let widths: Vec<(Group, f32)> = groups
             .into_iter()
             .map(|g| {
@@ -96,11 +96,11 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 ui.add_space(((room - total) / 2.0).max(0.0));
                 for (g, w) in row {
-                    egui::Frame::new().fill(crate::theme::raised().gamma_multiply(0.6)).corner_radius(crate::theme::CARD_RADIUS).inner_margin(egui::Margin::symmetric(MARGIN, 3)).show(ui, |ui| {
+                    egui::Frame::new().inner_margin(egui::Margin::symmetric(MARGIN, 3)).show(ui, |ui| {
                         ui.vertical(|ui| {
                             ui.set_width(w - 2.0 * f32::from(MARGIN));
                             ui.spacing_mut().item_spacing = egui::vec2(GAP, 1.0);
-                            ui.label(RichText::new(g.title()).size(11.0).color(muted()));
+                            ui.label(crate::theme::kicker(g.title(), 9.5, muted()));
                             // A group wider than the card (many cylinders) folds inside itself.
                             ui.horizontal_wrapped(|ui| self.tool_group(ui, g));
                         });
@@ -242,9 +242,9 @@ impl App {
             let (r, resp) = ui.allocate_exact_size(egui::vec2(BUTTON_W, 32.0), egui::Sense::click());
             let selected = shown == c;
             if selected || resp.hovered() {
-                ui.painter().rect_filled(r.shrink(1.0), crate::theme::BUTTON_RADIUS as f32, if selected { crate::theme::accent().gamma_multiply(0.22) } else { crate::theme::raised() });
+                ui.painter().circle_filled(r.center(), 15.0, if selected { text() } else { crate::theme::raised() });
             }
-            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, c + 1, strong(13.5), if selected { crate::theme::accent() } else { crate::theme::soft() });
+            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, c + 1, strong(13.5), if selected { crate::theme::bg() } else { crate::theme::soft() });
             if resp.on_hover_text(t!("Section, head and cycle curves of this cylinder")).clicked() {
                 focus = Some(c);
             }

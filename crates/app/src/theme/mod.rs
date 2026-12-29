@@ -1,37 +1,87 @@
-//! Visual theme (architecture §25.1): colours chosen by the user, rounded cards with an icon title,
-//! Inter typeface (SIL Open Font License, `assets/fonts/Inter-LICENSE.txt`) and Phosphor line icons
-//! (MIT licence, crate `egui-phosphor`). The digits of the bundled Inter files all have the same width
-//! (`tools/tabular_digits.py`), so that live numbers do not move their neighbours.
+//! Visual theme (architecture §25.1), the single place for colours and typefaces: the art direction of the web
+//! site (black, warm white, hairline rules, pill buttons, a rare orange), Figtree as on the site (SIL Open Font
+//! License, `assets/fonts/Figtree-LICENSE.txt`, built by `tools/figtree.py`), Inter behind it for the glyphs it
+//! lacks (Greek), and Phosphor line icons (MIT licence, crate `egui-phosphor`). The digits of the bundled files all
+//! have the same width, so that live numbers do not move their neighbours. The colours of values and of drawn
+//! parts are in [`data`].
 
 use sim_core::{t, tl};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle};
+use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Shadow, Stroke, TextFormat, TextStyle, text::LayoutJob};
 
-/// Name of the semi-bold font family (titles, large values).
+pub mod data;
+
+/// Names of the font families beside the regular one.
+const LIGHT: &str = "light";
+const MEDIUM: &str = "medium";
 const SEMIBOLD: &str = "semibold";
 
-/// Semi-bold font of the given size.
+/// Text size of small notes, pt.
+pub const SMALL: f32 = 11.5;
+/// Text size of the interface, pt.
+pub const BODY: f32 = 13.5;
+/// Text size of headings, pt.
+pub const HEADING: f32 = 17.0;
+
+/// Regular font of the given size.
+pub fn font(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Proportional)
+}
+
+/// Light font of the given size (large figures).
+pub fn light(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(LIGHT.into()))
+}
+
+/// Medium font of the given size (wordmark, spaced capitals).
+pub fn medium(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(MEDIUM.into()))
+}
+
+/// Semi-bold font of the given size (titles).
 pub fn strong(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(SEMIBOLD.into()))
 }
 
-/// Installs Inter (regular and semi-bold) with the Phosphor icons as fallback, then egui's own fonts
-/// for the remaining symbols.
+/// Fixed-width font of the given size (blueprint sheets, colour codes).
+pub fn mono(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Monospace)
+}
+
+/// Widely spaced capitals, as the small titles of the web site.
+pub fn kicker(text: &str, size: f32, color: Color32) -> LayoutJob {
+    let format = TextFormat { font_id: medium(size), color, extra_letter_spacing: 0.16 * size, ..Default::default() };
+    LayoutJob::single_section(text.to_uppercase(), format)
+}
+
+/// Installs Figtree, Inter behind it and the Phosphor icons, then egui's own fonts for the remaining symbols.
 fn fonts(ctx: &egui::Context) {
     let mut f = FontDefinitions::default();
-    f.font_data.insert("inter".into(), FontData::from_static(include_bytes!("../assets/fonts/Inter-Regular.ttf")).into());
-    f.font_data.insert("inter-semibold".into(), FontData::from_static(include_bytes!("../assets/fonts/Inter-SemiBold.ttf")).into());
+    macro_rules! add {
+        ($name:literal, $file:literal) => {
+            f.font_data.insert($name.into(), FontData::from_static(include_bytes!(concat!("../../assets/fonts/", $file))).into());
+        };
+    }
+    add!("figtree-light", "Figtree-Light.ttf");
+    add!("figtree", "Figtree-Regular.ttf");
+    add!("figtree-medium", "Figtree-Medium.ttf");
+    add!("figtree-semibold", "Figtree-SemiBold.ttf");
+    add!("inter", "Inter-Regular.ttf");
+    add!("inter-semibold", "Inter-SemiBold.ttf");
     f.font_data.insert("phosphor".into(), egui_phosphor::Variant::Regular.font_data().into());
     let defaults = f.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    // Inter first. The bundled Inter files have their Private Use Area removed (fontTools subset,
-    // U+E000–F8FF), where Inter keeps alternates that would hide the Phosphor icons.
-    let mut prop = vec!["inter".to_string(), "phosphor".to_string()];
-    prop.extend(defaults.iter().cloned());
-    let mut semi = vec!["inter-semibold".to_string(), "phosphor".to_string()];
-    semi.extend(defaults);
-    f.families.insert(FontFamily::Proportional, prop);
-    f.families.insert(FontFamily::Name(SEMIBOLD.into()), semi);
+    // The bundled Inter files have their Private Use Area removed (fontTools subset, U+E000–F8FF), where
+    // Inter keeps alternates that would hide the Phosphor icons.
+    let chain = |first: &str, second: &str| {
+        let mut c = vec![first.to_string(), "phosphor".to_string(), second.to_string()];
+        c.extend(defaults.iter().cloned());
+        c
+    };
+    f.families.insert(FontFamily::Proportional, chain("figtree", "inter"));
+    f.families.insert(FontFamily::Name(LIGHT.into()), chain("figtree-light", "inter"));
+    f.families.insert(FontFamily::Name(MEDIUM.into()), chain("figtree-medium", "inter"));
+    f.families.insert(FontFamily::Name(SEMIBOLD.into()), chain("figtree-semibold", "inter-semibold"));
     if let Some(m) = f.families.get_mut(&FontFamily::Monospace) {
         m.push("phosphor".into());
     }
@@ -113,8 +163,9 @@ impl Default for Colors {
     }
 }
 
-/// Ready-made colour sets.
-pub const THEMES: [([&str; sim_core::lang::Lang::COUNT], Colors); 5] = [
+/// Ready-made colour sets; the first one, the colours of the web site, is the default.
+pub const THEMES: [([&str; sim_core::lang::Lang::COUNT], Colors); 6] = [
+    (tl!("PistonForge"), Colors([[0, 0, 0], [0, 0, 0], [22, 21, 20], [29, 28, 27], [255, 138, 61], [63, 140, 255], [245, 243, 240], [141, 138, 134], [92, 190, 122], [255, 207, 46], [255, 74, 34], [11, 11, 12], [189, 185, 180], [255, 138, 61]])),
     (tl!("Midnight blue"), Colors([[10, 15, 26], [17, 24, 39], [27, 37, 58], [38, 50, 74], [56, 150, 255], [255, 92, 92], [226, 232, 242], [140, 154, 178], [70, 210, 120], [255, 190, 70], [255, 95, 95], [9, 30, 62], [150, 208, 255], [255, 196, 82]])),
     (tl!("Graphite"), Colors([[18, 18, 20], [28, 28, 31], [42, 42, 47], [58, 58, 64], [92, 168, 255], [255, 110, 90], [232, 232, 235], [156, 156, 164], [95, 205, 125], [250, 190, 80], [255, 95, 95], [24, 28, 34], [196, 206, 220], [255, 196, 82]])),
     (tl!("Workshop"), Colors([[20, 16, 13], [31, 25, 21], [48, 39, 32], [68, 55, 45], [255, 150, 50], [90, 190, 235], [242, 234, 224], [176, 160, 143], [140, 200, 95], [255, 205, 80], [255, 95, 80], [36, 26, 18], [245, 205, 160], [120, 215, 255]])),
@@ -178,15 +229,22 @@ pub fn soft() -> Color32 {
     mix(text(), muted(), 0.35)
 }
 
-/// Raised element under the pointer.
-pub fn hovered() -> Color32 {
-    mix(raised(), text(), 0.12)
+/// Border of buttons and fields: stronger than the rules.
+pub fn edge() -> Color32 {
+    mix(bg(), text(), 0.23)
 }
 
-/// Corner radius of the cards.
+/// Fill of dialogs and menus, above the page.
+pub fn popup() -> Color32 {
+    mix(bg(), text(), 0.045)
+}
+
+/// Corner radius of blocks (menus, swatches).
 pub const CARD_RADIUS: u8 = 10;
-/// Corner radius of buttons and fields.
-pub const BUTTON_RADIUS: u8 = 7;
+/// Corner radius of dialogs.
+pub const BOX_RADIUS: u8 = 18;
+/// Corner radius of buttons and fields: a pill (the radius is limited to half the height).
+pub const BUTTON_RADIUS: u8 = u8::MAX;
 
 /// Installs the fonts and the colours in the context (once, at start).
 pub fn apply(ctx: &egui::Context, colors: &Colors) {
@@ -201,46 +259,50 @@ pub fn set_colors(ctx: &egui::Context, colors: &Colors) {
         slot.store(1 << 24 | (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32, Ordering::Relaxed);
     }
     let mut style = (*ctx.global_style()).clone();
-    let light = bg().intensity() > 0.5;
-    let mut v = if light { egui::Visuals::light() } else { egui::Visuals::dark() };
+    let light_theme = bg().intensity() > 0.5;
+    let mut v = if light_theme { egui::Visuals::light() } else { egui::Visuals::dark() };
     v.panel_fill = bg();
-    v.window_fill = card();
-    v.extreme_bg_color = if light { mix(card(), Color32::WHITE, 0.6) } else { mix(bg(), Color32::BLACK, 0.22) };
+    v.window_fill = popup();
+    v.extreme_bg_color = popup();
     v.faint_bg_color = raised();
-    v.override_text_color = Some(text());
-    v.selection.bg_fill = accent().gamma_multiply(if light { 0.3 } else { 0.55 });
-    v.selection.stroke = Stroke::new(1.0_f32, accent());
+    v.weak_text_color = Some(muted());
+    // Chosen elements are light on black (dark on white with the light colours), never tinted. egui also takes the
+    // selection stroke as the colour of the text on that fill.
+    v.selection.bg_fill = text();
+    v.selection.stroke = Stroke::new(1.0_f32, bg());
     v.hyperlink_color = accent();
-    v.window_corner_radius = CornerRadius::same(CARD_RADIUS);
+    v.warn_fg_color = warn();
+    v.error_fg_color = bad();
+    v.window_corner_radius = CornerRadius::same(BOX_RADIUS);
     v.menu_corner_radius = CornerRadius::same(CARD_RADIUS);
-    v.window_stroke = Stroke::new(1.0_f32, line());
-    for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
+    v.window_stroke = Stroke::new(1.0_f32, mix(bg(), text(), 0.17));
+    v.window_shadow = Shadow::NONE;
+    v.popup_shadow = Shadow::NONE;
+    // Buttons are outlines: `weak_bg_fill` is their fill, `bg_fill` that of boxes, handles and scroll bars.
+    let widget = |w: &mut egui::style::WidgetVisuals, fill: Color32, mark: Color32, border: Color32, ink: Color32| {
         w.corner_radius = CornerRadius::same(BUTTON_RADIUS);
-    }
-    v.widgets.noninteractive.bg_fill = card();
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, line());
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, text());
-    v.widgets.inactive.bg_fill = raised();
-    v.widgets.inactive.weak_bg_fill = raised();
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, mix(raised(), text(), 0.16));
-    v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, text());
-    v.widgets.hovered.bg_fill = hovered();
-    v.widgets.hovered.weak_bg_fill = hovered();
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, accent().gamma_multiply(0.7));
-    v.widgets.active.bg_fill = accent().gamma_multiply(0.8);
-    v.widgets.active.weak_bg_fill = accent().gamma_multiply(0.8);
-    v.widgets.open.bg_fill = raised();
-    v.widgets.open.weak_bg_fill = raised();
+        w.weak_bg_fill = fill;
+        w.bg_fill = mark;
+        w.bg_stroke = Stroke::new(1.0_f32, border);
+        w.fg_stroke = Stroke::new(1.0_f32, ink);
+        w.expansion = 0.0;
+    };
+    widget(&mut v.widgets.noninteractive, card(), card(), line(), text());
+    widget(&mut v.widgets.inactive, Color32::TRANSPARENT, edge(), edge(), text());
+    widget(&mut v.widgets.hovered, Color32::TRANSPARENT, edge(), muted(), text());
+    widget(&mut v.widgets.active, text(), text(), text(), bg());
+    widget(&mut v.widgets.open, raised(), edge(), muted(), text());
     style.visuals = v;
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    style.spacing.button_padding = egui::vec2(10.0, 5.0);
+    style.spacing.button_padding = egui::vec2(10.0, 4.0);
     style.spacing.interact_size.y = 24.0;
+    style.spacing.slider_rail_height = 2.0;
     style.text_styles = [
-        (TextStyle::Heading, FontId::new(17.0, FontFamily::Proportional)),
-        (TextStyle::Body, FontId::new(13.5, FontFamily::Proportional)),
-        (TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace)),
-        (TextStyle::Button, FontId::new(13.5, FontFamily::Proportional)),
-        (TextStyle::Small, FontId::new(11.5, FontFamily::Proportional)),
+        (TextStyle::Heading, strong(HEADING)),
+        (TextStyle::Body, font(BODY)),
+        (TextStyle::Monospace, mono(13.0)),
+        (TextStyle::Button, font(BODY)),
+        (TextStyle::Small, font(SMALL)),
     ]
     .into();
     ctx.set_global_style(style);
@@ -257,7 +319,7 @@ mod tests {
         let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
         let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
             let ctx = ui.ctx();
-            for font in [FontId::proportional(13.5), strong(26.0)] {
+            for font in [font(13.5), light(26.0), medium(13.0), strong(26.0)] {
                 let w = |s: &str| ctx.fonts_mut(|f| f.layout_no_wrap(s.into(), font.clone(), Color32::WHITE).size().x);
                 let w0 = w("0000");
                 for s in ["1111", "7777", "4444", "\u{2007}\u{2007}\u{2007}1"] {

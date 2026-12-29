@@ -67,10 +67,17 @@ struct Prefs {
     /// Interface colours.
     #[serde(default)]
     colors: theme::Colors,
+    /// Art direction the colours were chosen under ([`ART_DIRECTION`]); 0 in older files.
+    #[serde(default)]
+    theme_version: u32,
     /// Interface language. Files written before the choice existed belong to French users.
     #[serde(default = "Language::french")]
     language: Language,
 }
+
+/// Version of the art direction. A preference file from an older one takes its colours once; the choice made
+/// afterwards is kept.
+const ART_DIRECTION: u32 = 1;
 
 /// Interface language as stored: its ISO 639-1 code. A new user starts with the system's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +147,31 @@ impl Prefs {
                 p
             })
             .unwrap_or_default()
+            .adopt_art_direction()
+    }
+
+    /// Gives the colours of the current art direction to preferences made under an older one.
+    fn adopt_art_direction(mut self) -> Self {
+        if self.theme_version < ART_DIRECTION {
+            self.colors = theme::Colors::default();
+            self.theme_version = ART_DIRECTION;
+        }
+        self
+    }
+
+    /// Writes that change to the file, once: the former file, whose colours may be hand-made, is kept beside it
+    /// as `prefs.backup.json`.
+    fn keep_former_colors() {
+        let Some(path) = Self::path() else { return };
+        let Ok(former) = std::fs::read_to_string(&path) else { return };
+        if serde_json::from_str::<Self>(&former).is_ok_and(|p| p.theme_version < ART_DIRECTION) {
+            let backup = path.with_file_name("prefs.backup.json");
+            if (backup.exists() || std::fs::write(&backup, former).is_ok())
+                && let Err(e) = Self::load().save()
+            {
+                eprintln!("{e}");
+            }
+        }
     }
 
     fn save(&self) -> Result<(), String> {
@@ -601,11 +633,11 @@ impl App {
         self.tick_auto_start();
         self.sample_history();
         egui::Panel::top("nav")
-            .exact_size(48.0)
+            .exact_size(52.0)
             .frame(
                 egui::Frame::new()
                     .fill(theme::card())
-                    .inner_margin(egui::Margin::symmetric(10, 0)),
+                    .inner_margin(egui::Margin::symmetric(14, 0)),
             )
             .show(root, |ui| self.nav_bar(ui));
         egui::Panel::bottom("status")
@@ -628,11 +660,7 @@ impl App {
                 egui::ScrollArea::horizontal().id_salt("control_strip").show(ui, |ui| self.control_strip(ui));
             });
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::bg())
-                    .inner_margin(egui::Margin::same(6)),
-            )
+            .frame(egui::Frame::new().fill(theme::bg()))
             .show(root, |ui| {
                 if let Some(b) = &self.banner {
                     ui.colored_label(theme::bad(), b);
@@ -771,43 +799,30 @@ impl App {
         ui.horizontal_centered(|ui| {
             ui.add_space(4.0);
             ui.label(egui::RichText::new(ic::GEAR_SIX).size(24.0).color(theme::text()));
-            ui.label(egui::RichText::new("PistonForge").font(theme::strong(19.0)).color(theme::text()));
-            ui.label(egui::RichText::new(concat!("v", env!("CARGO_PKG_VERSION"))).size(11.5).color(theme::muted()));
-            ui.add_space(40.0);
+            ui.label(theme::kicker("PistonForge", 14.0, theme::text()));
+            ui.label(egui::RichText::new(concat!("v", env!("CARGO_PKG_VERSION"))).size(theme::SMALL).color(theme::muted()));
+            ui.add_space(32.0);
             ui.spacing_mut().item_spacing.x = 0.0;
-            // Workspace tabs: icon and label, thin rules between them, accent underline when active.
-            let line = |ui: &mut egui::Ui| {
-                let x = ui.cursor().min.x;
-                ui.painter().line_segment([egui::pos2(x, full.min.y + 10.0), egui::pos2(x, full.max.y - 10.0)], egui::Stroke::new(1.0_f32, theme::line()));
-            };
-            line(ui);
+            // Workspace tabs as the links of the web site: words alone, grey, light when chosen.
             // The tabs share the room left of the sound button and the menu: less padding in a narrow window, then
             // icons alone.
             let room = full.max.x - ui.cursor().min.x - 140.0;
-            let galleys = |ui: &egui::Ui, names: bool| Workspace::ALL.map(|w| ui.painter().layout_no_wrap(if names || self.workspace == w { format!("{}   {}", w.icon(), w.label()) } else { w.icon().to_string() }, egui::FontId::proportional(14.0), egui::Color32::WHITE));
+            let galleys = |ui: &egui::Ui, names: bool| Workspace::ALL.map(|w| ui.painter().layout_no_wrap(if names || self.workspace == w { w.label().to_string() } else { w.icon().to_string() }, theme::font(14.0), egui::Color32::PLACEHOLDER));
             let pad = |g: &[std::sync::Arc<egui::Galley>]| (room - g.iter().map(|g| g.size().x).sum::<f32>()) / g.len() as f32;
             let mut tabs = galleys(ui, true);
             if pad(&tabs) < 14.0 {
                 tabs = galleys(ui, false);
             }
-            let pad = pad(&tabs).clamp(10.0, 44.0);
+            let pad = pad(&tabs).clamp(10.0, 30.0);
             for (w, galley) in Workspace::ALL.into_iter().zip(tabs) {
                 let sel = self.workspace == w;
                 let width = galley.size().x + pad;
                 let (r, resp) = ui.allocate_exact_size(egui::vec2(width, full.height()), egui::Sense::click());
-                let p = ui.painter();
-                if sel {
-                    p.rect_filled(r, 0.0, theme::accent().gamma_multiply(0.10));
-                    p.rect_filled(egui::Rect::from_min_max(egui::pos2(r.min.x, r.max.y - 3.0), r.max), 0.0, theme::accent());
-                } else if resp.hovered() {
-                    p.rect_filled(r, 0.0, theme::raised().gamma_multiply(0.6));
-                }
-                let col = if sel { theme::accent() } else if resp.hovered() { theme::text() } else { crate::theme::soft() };
-                p.galley_with_override_text_color(egui::pos2(r.center().x - galley.size().x / 2.0, r.center().y - galley.size().y / 2.0), galley, col);
+                let col = if sel || resp.hovered() { theme::text() } else { theme::muted() };
+                ui.painter().galley(r.center() - galley.size() / 2.0, galley, col);
                 if resp.on_hover_text(w.label()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     self.workspace = w;
                 }
-                line(ui);
             }
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -926,6 +941,10 @@ impl eframe::App for App {
 
 fn main() -> eframe::Result<()> {
     layout::adopt_former_config();
+    // Screenshots leave the preferences of the user as they are.
+    if std::env::var_os("PISTONFORGE_SHOT").is_none() {
+        Prefs::keep_former_colors();
+    }
     lang::set(Prefs::load().language.0);
     // Optional arguments: a preset file, and `--mute` to start silent.
     let preset = std::env::args()
@@ -1303,6 +1322,17 @@ pub(crate) mod tests {
         left.sort();
         left.dedup();
         assert!(left.is_empty(), "French texts in the English interface:\n{}", left.join("\n"));
+    }
+
+    /// Preferences made before the art direction of the web site take its colours once.
+    #[test]
+    fn older_colours_are_replaced_once() {
+        let mut old = Prefs { colors: theme::THEMES[2].1, ..Default::default() };
+        old = serde_json::from_str::<Prefs>(&serde_json::to_string(&old).unwrap()).unwrap().adopt_art_direction();
+        assert_eq!((old.colors, old.theme_version), (theme::Colors::default(), ART_DIRECTION));
+        // A set chosen afterwards stays.
+        old.colors = theme::THEMES[2].1;
+        assert_eq!(old.adopt_art_direction().colors, theme::THEMES[2].1);
     }
 
     #[test]

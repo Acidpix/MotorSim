@@ -5,10 +5,10 @@
 use sim_core::t;
 use std::path::PathBuf;
 
-use eframe::egui::{self, Align2, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, UiBuilder, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, UiBuilder, pos2, vec2};
 
 use crate::App;
-use crate::theme::{self, CARD_RADIUS, accent, card, line, muted, raised, strong, text};
+use crate::theme::{self, card, line, muted, text};
 
 /// Arrangement of a workspace. Numbers are shares of the parent's length.
 #[derive(Debug, Clone, Copy)]
@@ -371,10 +371,10 @@ pub fn adopt_former_config() {
     }
 }
 
-/// Space between two cards.
-const GAP: f32 = 8.0;
+/// Rule between two cards: they touch, as the cells of the web site.
+const GAP: f32 = 1.0;
 /// Height of a card's title row.
-const TITLE_H: f32 = 32.0;
+const TITLE_H: f32 = 34.0;
 
 /// How a pane uses the body of its card.
 enum Body {
@@ -409,6 +409,8 @@ impl App {
         }
         let rect = ui.available_rect_before_wrap();
         ui.allocate_rect(rect, Sense::hover());
+        // Shows between the cards.
+        ui.painter().rect_filled(rect, 0.0, line());
         // Each preset of the home workspace keeps its own open tabs.
         let home = (self.workspace == Workspace::Home).then_some(self.prefs.home);
         let id = egui::Id::unique(("cards", self.workspace.label(), home.map(HomePreset::label)));
@@ -417,15 +419,19 @@ impl App {
 
     /// The two presets of the home workspace, side by side above its cards.
     fn home_selector(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(7.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
+            ui.add_space(12.0);
             for preset in HomePreset::ALL {
                 if crate::ui_kit::text_button(ui, preset.label(), preset.tooltip(), self.prefs.home == preset).clicked() {
                     self.show_home(preset);
                 }
             }
         });
-        ui.add_space(2.0);
+        ui.add_space(1.0);
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+        ui.painter().rect_filled(r, 0.0, line());
     }
 
     /// Shows a preset of the home workspace and remembers it.
@@ -456,13 +462,13 @@ impl App {
     }
 
     fn card(&mut self, ui: &mut egui::Ui, rect: Rect, panes: &'static [Pane], id: egui::Id) {
-        ui.painter().rect(rect, CornerRadius::same(CARD_RADIUS), card(), Stroke::new(1.0_f32, line()), StrokeKind::Inside);
+        ui.painter().rect_filled(rect, 0.0, card());
         let mut sel = ui.data(|d| d.get_temp::<usize>(id)).unwrap_or(self.shot_tab).min(panes.len() - 1);
         // Title row: one title, or tabs.
         let title = Rect::from_min_size(rect.min, vec2(rect.width(), TITLE_H));
         let p = ui.painter_at(title);
         let mut x = title.min.x + 12.0;
-        let name = |pane: &Pane, c| p.layout_no_wrap(pane.title().into(), strong(13.5), c);
+        let name = |pane: &Pane, c| p.layout_job(theme::kicker(pane.title(), 11.0, c));
         // In a narrow card only the open tab keeps its name, so that every tab stays within reach.
         let full: f32 = panes.iter().map(|q| 42.0 + name(q, muted()).size().x).sum();
         let compact = panes.len() > 1 && full > title.width() - 12.0;
@@ -475,24 +481,21 @@ impl App {
             if panes.len() > 1 {
                 let resp = ui.interact(r.expand2(vec2(6.0, 0.0)), id.with(("tab", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 let resp = if named { resp } else { resp.on_hover_text(pane.title()) };
-                if resp.hovered() && !active {
-                    p.rect_filled(r.expand2(vec2(6.0, -4.0)), theme::BUTTON_RADIUS as f32, raised());
-                }
                 if resp.clicked() {
                     sel = i;
                     ui.data_mut(|d| d.insert_temp(id, sel));
                 }
                 if active {
-                    p.rect_filled(Rect::from_min_max(pos2(r.min.x, r.max.y - 3.0), pos2(r.max.x, r.max.y - 1.0)), 1.0, accent());
+                    p.rect_filled(Rect::from_min_max(pos2(r.min.x, r.max.y - 1.0), r.max), 0.0, text());
                 }
             }
-            p.text(pos2(x + 8.0, r.center().y), Align2::CENTER_CENTER, pane.icon(), egui::FontId::proportional(15.0), if active { accent() } else { muted() });
+            p.text(pos2(x + 8.0, r.center().y), Align2::CENTER_CENTER, pane.icon(), theme::font(14.0), if active { text() } else { muted() });
             if named {
-                p.galley(pos2(x + 24.0, r.center().y - gt.size().y / 2.0), gt, text());
+                p.galley(pos2(x + 24.0, r.center().y - gt.size().y / 2.0), gt, Color32::PLACEHOLDER);
             }
             x += w + 18.0;
         }
-        ui.painter().line_segment([pos2(rect.min.x + 1.0, title.max.y), pos2(rect.max.x - 1.0, title.max.y)], Stroke::new(1.0_f32, line()));
+        ui.painter().line_segment([pos2(rect.min.x, title.max.y), pos2(rect.max.x, title.max.y)], Stroke::new(1.0_f32, line()));
         // Body, inside the rounded corners.
         let inner = Rect::from_min_max(pos2(rect.min.x + 10.0, title.max.y + 8.0), rect.max - vec2(10.0, 9.0));
         if inner.width() < 8.0 || inner.height() < 8.0 {
