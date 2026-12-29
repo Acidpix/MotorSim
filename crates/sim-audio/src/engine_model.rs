@@ -2,6 +2,7 @@
 
 use crate::model::{AcousticFrame, DischargeSample, DischargeSource, Impact, ImpactKind, ModelCommand, MouthSample, SimModel, SourceLayout, TurboSample, TurboSource};
 use sim_core::engine::ducts::{DuctLink, PortRef};
+use sim_core::engine::dyno::{DynoEnd, DynoRun};
 use sim_core::engine::sim::{ImpactKind as CoreImpact, MouthState};
 use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot};
 use sim_core::engine::{EngineConfig, Engine, TracePoint};
@@ -24,6 +25,8 @@ pub struct EngineTelemetry {
     pub trace: Arc<Vec<TracePoint>>,
     /// Simulation error that stopped the model, if any.
     pub error: Option<String>,
+    /// Automatic power-dyno sequence, under way or finished.
+    pub dyno: Option<DynoRun>,
 }
 
 /// The single-cylinder engine as a real-time model.
@@ -37,6 +40,7 @@ pub struct EngineModel {
     error: Option<String>,
     trace: Arc<Vec<TracePoint>>,
     trace_cycle: usize,
+    dyno: Option<DynoRun>,
 }
 
 impl EngineModel {
@@ -54,7 +58,29 @@ impl EngineModel {
             let vent = |(i, l): (usize, &DuctLink)| if let DuctLink::Valve { a, .. } = l { d.sys.vent_mouth(i).map(|_| (i, *a)) } else { None };
             d.sys.links.iter().enumerate().filter_map(vent).collect()
         });
-        EngineModel { engine, mouths: Vec::new(), vents, error: None, trace: Arc::new(Vec::new()), trace_cycle: usize::MAX }
+        EngineModel { engine, mouths: Vec::new(), vents, error: None, trace: Arc::new(Vec::new()), trace_cycle: usize::MAX, dyno: None }
+    }
+
+    /// Automatic power-dyno sequence on an engine made ready by [`DynoRun::prepare`]. While it runs, the pedal belongs
+    /// to it; another load or a changed setting interrupts it.
+    pub fn on_dyno(mut engine: Engine) -> Self {
+        let run = DynoRun::start(&mut engine);
+        EngineModel { dyno: Some(run), ..Self::from_engine(engine) }
+    }
+
+    /// Whether `cmd` reaches the engine during a sequence, which it may interrupt.
+    fn passes_dyno(&mut self, cmd: &ModelCommand) -> bool {
+        let Some(run) = self.dyno.as_mut().filter(|r| r.is_running()) else { return true };
+        match cmd {
+            ModelCommand::Throttle(_) | ModelCommand::Starter(_) => false,
+            // Without a spark the engine stalls, which the sequence sees.
+            ModelCommand::Ignition(_) => true,
+            ModelCommand::Param(id, _) if id == FOCUS_CYLINDER => true,
+            _ => {
+                run.finish(&mut self.engine, DynoEnd::Stopped);
+                true
+            }
+        }
     }
 
     /// Static geometry for drawing.
@@ -67,7 +93,7 @@ impl SimModel for EngineModel {
     type Telemetry = EngineTelemetry;
 
     fn telemetry(&self) -> EngineTelemetry {
-        EngineTelemetry { snapshot: self.engine.snapshot(), trace: self.trace.clone(), error: self.error.clone() }
+        EngineTelemetry { snapshot: self.engine.snapshot(), trace: self.trace.clone(), error: self.error.clone(), dyno: self.dyno.clone() }
     }
 
     fn dt(&self) -> f64 {
@@ -115,6 +141,8 @@ impl SimModel for EngineModel {
         if self.error.is_none() {
             if let Err(err) = self.engine.step() {
                 self.error = Some(err.to_string());
+            } else if let Some(run) = &mut self.dyno {
+                run.step(&mut self.engine);
             }
         }
         let stopped = self.error.is_some();
@@ -171,8 +199,12 @@ impl SimModel for EngineModel {
     }
 
     fn command(&mut self, cmd: &ModelCommand) {
+        if !self.passes_dyno(cmd) {
+            return;
+        }
         let e = &mut self.engine;
         match cmd {
+            ModelCommand::StopDyno => {} // done by `passes_dyno`
             ModelCommand::Throttle(x) => {
                 if let Some(d) = &mut e.ducts {
                     d.throttle = x.clamp(0.0, 1.0);
@@ -212,5 +244,36 @@ impl SimModel for EngineModel {
 
     fn cycle_angle(&self) -> f64 {
         self.engine.cycle_angle()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sim_core::engine::dyno::DynoPhase;
+
+    /// The sequence keeps the pedal, publishes its points as they come, and gives way to another load.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore)]
+    fn dyno_sequence_keeps_the_pedal_and_can_be_interrupted() {
+        let cfg = EngineConfig::load(concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/single_cylinder_4t_si_ducts.toml")).unwrap();
+        let mut m = EngineModel::on_dyno(DynoRun::prepare(&cfg, &Default::default()).unwrap().unwrap());
+        let mut f = AcousticFrame::default();
+        let throttle = |m: &EngineModel| m.engine.ducts.as_ref().unwrap().throttle;
+        m.command(&ModelCommand::Throttle(0.2));
+        let mut seen = 0;
+        while seen < 3 {
+            m.step(&mut f);
+            seen = m.telemetry().dyno.unwrap().points().len();
+        }
+        assert_eq!(throttle(&m), 1.0);
+        let mut other = m.clone();
+        m.command(&ModelCommand::StopDyno);
+        let run = m.telemetry().dyno.unwrap();
+        assert_eq!((run.phase(), run.points().len(), throttle(&m)), (DynoPhase::Finished(DynoEnd::Stopped), 3, 0.0));
+        m.command(&ModelCommand::Throttle(0.2));
+        assert_eq!(throttle(&m), 0.2);
+        other.command(&ModelCommand::Load(Load::Brake { torque: 5.0 }));
+        assert!(!other.telemetry().dyno.unwrap().is_running() && other.engine.load == Load::Brake { torque: 5.0 });
     }
 }

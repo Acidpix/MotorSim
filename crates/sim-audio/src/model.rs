@@ -168,6 +168,8 @@ pub enum ModelCommand {
     Ignition(bool),
     /// Hold the crank at a speed (dynamometer), rad/s; `None` frees the crank.
     HoldSpeed(Option<f64>),
+    /// Interrupts the automatic power-dyno sequence, if one is running.
+    StopDyno,
     /// Load on the crankshaft; a vehicle already rolling keeps its speed.
     Load(sim_core::load::Load),
     /// Settings and maps of the control unit; what the engine has learned stays.

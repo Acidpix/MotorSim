@@ -163,7 +163,7 @@ const BRAKE_BANDWIDTH: f64 = 6.0;
 ///
 /// It advances with the simulated time, call [`DynoRun::step`] after every engine step: the result depends neither
 /// on the computer nor on the display. Two runs from the same prepared engine are identical.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DynoRun {
     from: f64,
     to: f64,
