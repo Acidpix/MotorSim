@@ -18,7 +18,7 @@ use sim_core::engine::{Engine, EngineConfig};
 const SIZE: [u32; 2] = [1920, 1080];
 const FRAMES: usize = 210;
 /// Samples per pixel of one image.
-const SPP: u32 = 2048;
+const SPP: u32 = 768;
 /// Poses inside the shutter interval.
 const POSES: usize = 4;
 
@@ -139,8 +139,8 @@ impl Shot {
         let crown = self.crown(angle_at(image));
         let u = (image / (FRAMES - 1) as f64) as f32;
         let target = Vec3::new(0.0, d.e, d.deck + 0.3 * d.b + 0.5 * (crown - d.deck));
-        let orbit = Orbit { target, yaw: 30f32.to_radians(), pitch: -22f32.to_radians(), distance: (11.2 - 2.2 * (1.4 * u).min(1.0) + 2.0 * smooth(0.68, 1.0, u as f64)) * d.b, focal_mm: 85.0 };
-        Camera { f_number: 4.0, ..orbit.camera() }
+        let orbit = Orbit { target, yaw: 30f32.to_radians(), pitch: -22f32.to_radians(), distance: (11.2 - 2.2 * (1.4 * u).min(1.0)) * d.b, focal_mm: 85.0 };
+        Camera { f_number: 8.0, ..orbit.camera() }
     }
 
     fn pose(&self, image: f64, camera: &Camera) -> Frame {
@@ -160,14 +160,11 @@ impl Shot {
             let view = (camera.target - camera.position).normalize();
             let right = view.cross(Vec3::Z).normalize();
             let chamber = Vec3::new(-0.34 * d.b, d.e - 0.1 * d.b, d.deck + d.roof_h + 0.10 * d.b);
-            // As the camera draws back at the end, the lamps move out to stay out of the picture, and
-            // grow as much, so that they light the same.
-            let spread = 1.0 + 0.35 * smooth(0.68, 1.0, image / (FRAMES - 1) as f64);
             // (place, radius, colour, luminance in whites of the exposure)
             let lamps = [
                 (chamber, 0.13, [1.0, 0.45, 0.16], 0.4),
-                (camera.target + (-right * 3.4 - view * 0.9 + Vec3::Z * 0.9) * d.b * spread, 0.75 * spread, [1.0, 0.50, 0.20], 12.0),
-                (camera.target + (right * 3.4 + view * 1.2 + Vec3::Z * 0.4) * d.b * spread, 0.62 * spread, [1.0, 0.30, 0.07], 8.5),
+                (camera.target + (-right * 3.4 - view * 0.9 + Vec3::Z * 0.9) * d.b, 0.75, [1.0, 0.50, 0.20], 12.0),
+                (camera.target + (right * 3.4 + view * 1.2 + Vec3::Z * 0.4) * d.b, 0.62, [1.0, 0.30, 0.07], 8.5),
             ];
             for (at, radius, colour, luminance) in lamps {
                 let mut m = Material::dielectric([0.0; 3], 1.0);
@@ -180,8 +177,8 @@ impl Shot {
 
     fn render(&self, gpu: &Gpu, tracer: &mut PathTracer, image: usize, spp: u32) -> Vec<u8> {
         let camera = self.camera(image as f64);
-        // Half of the interval between two images, as a 180° shutter.
-        let frames: Vec<Frame> = (0..POSES).map(|k| self.pose((image as f64 + 0.5 * (k as f64 / (POSES - 1) as f64 - 0.5)).max(0.0), &camera)).collect();
+        // A quarter of the interval between two images, as a 90° shutter (less blur on the moving parts).
+        let frames: Vec<Frame> = (0..POSES).map(|k| self.pose((image as f64 + 0.25 * (k as f64 / (POSES - 1) as f64 - 0.5)).max(0.0), &camera)).collect();
         tracer.set_frames(gpu, &frames);
         let trace = TraceSettings { render: self.settings, max_bounces: 6 };
         let mut left = spp;

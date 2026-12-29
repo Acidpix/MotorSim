@@ -2562,7 +2562,7 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
   dure plus, la dernière image reste (abandon 20 s après la fin du film).
 - Le film (210 images JPEG 1920 × 1080, `crates/app/assets/intro/intro.bin`) est pré-calculé au path tracer par
   `cargo run --release -p render3d --example intro` : piston, bielle, soupapes, ressorts et arbres à cames vus
-  en contre-plongée, de la fermeture de l'admission à la détente, 122° après le PMH (2048 échantillons par pixel). Le mouvement est celui de la simulation
+  en contre-plongée, de la fermeture de l'admission à la détente, 122° après le PMH (768 échantillons par pixel, obturateur de 90°, f/8, caméra fixe sans recul). Le mouvement est celui de la simulation
   (`single_cylinder_4t_si`) ; l'éclairage de la combustion est une mise en scène (lampes hors champ, flamme et
   suie atténuées). `-- stills <préfixe>` rend quelques images fixes pour le réglage.
 - Absent des captures `PISTONFORGE_SHOT`, sauf avec `PISTONFORGE_SHOT_SPLASH`.
