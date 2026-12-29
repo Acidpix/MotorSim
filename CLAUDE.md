@@ -17,3 +17,17 @@ When one English word has two meanings, make two keys (`"Stop (cancel)"`) and gi
 Each version has its entry at the top of `releases.json` (French and English: a one-line `summary`, `added`,
 `improved`), written for users, short, before its tag `vX.Y.Z` is made. The tag builds the archives on GitHub
 and updates the web site (`../PistonForge-Site`, `tools/hooks/pre-push`).
+
+## Working rules
+
+- Before coding, locate the files involved with a targeted search. Do not read the whole repository.
+- Announce a plan of at most 10 lines, then carry on without waiting, unless a choice is irreversible
+  or changes the expected behaviour.
+- Find the cause of a bug before fixing it. No workaround that hides the symptom.
+- Change only what is asked. Report anything else without touching it.
+- Reuse existing components before creating new ones.
+- Projects and engines already registered must always open.
+- The official website is the reference for the art direction.
+- Handle items one at a time. Build and test after each one, with one commit per item.
+  Exception: for a purely aesthetic change, or when a test is not necessary, this can be skipped.
+- End with a short summary: what is done, what is not, and what the user must check by hand.
