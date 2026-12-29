@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
 
+# A new push stops the run it makes useless.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -12,6 +17,7 @@ jobs:
   test:
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -27,5 +33,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev pkg-config
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Tests (release, physics tests are long in debug)
-        run: cargo test --workspace --release
+      # The whole-engine suites of sim-core are in physics.yml.
+      - name: Unit tests (release, physics tests are long in debug)
+        run: cargo test --workspace --release --lib --bins
+      - name: Documentation tests
+        run: cargo test --workspace --release --doc
