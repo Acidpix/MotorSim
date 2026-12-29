@@ -439,9 +439,9 @@ impl App {
         let third = ((ui.available_width() - 16.0) / 3.0).max(64.0);
         ui.horizontal(|ui| {
             let axis = if e.load_axis == LoadAxis::Pressure { ("kPa", 1e-3, t!("Intake press.")) } else { ("%", 100.0, t!("Throttle")) };
-            instrument(ui, ic::GAUGE, t!("Speed"), &fig(snap.map_or(f64::NAN, |s| s.0 * RPM), 5, 0), t!("rpm"), None, third);
-            instrument(ui, ic::ARROWS_IN_LINE_VERTICAL, axis.2, &fig(sample.as_ref().map_or(f64::NAN, |s| s.load * axis.1), 3, 0), axis.0, None, third);
-            instrument(ui, ic::LIGHTNING, t!("Advance"), &fig(snap.map_or(f64::NAN, |s| s.1), 4, 1), "°", None, third);
+            instrument(ui, t!("Speed"), &fig(snap.map_or(f64::NAN, |s| s.0 * RPM), 5, 0), t!("rpm"), None, third);
+            instrument(ui, axis.2, &fig(sample.as_ref().map_or(f64::NAN, |s| s.load * axis.1), 3, 0), axis.0, None, third);
+            instrument(ui, t!("Advance"), &fig(snap.map_or(f64::NAN, |s| s.1), 4, 1), "°", None, third);
         });
         ui.add_space(4.0);
         let switch = |ui: &mut egui::Ui, icon, label, v: &mut bool, tip: &str| {

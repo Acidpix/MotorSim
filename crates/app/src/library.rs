@@ -638,7 +638,7 @@ fn chips(p: &Painter, at: Pos2, c: &EngineConfig, width: f32) {
         if r.max.x > at.x + width {
             break;
         }
-        p.rect(r, 9.0, col.gamma_multiply(0.14), Stroke::new(1.0_f32, col.gamma_multiply(0.45)), StrokeKind::Inside);
+        p.rect_stroke(r, 9.0, Stroke::new(1.0_f32, crate::theme::edge()), StrokeKind::Inside);
         p.galley(pos2(r.min.x + 6.0, r.center().y - g.size().y / 2.0), g, col);
         x = r.max.x + 5.0;
     }
@@ -909,7 +909,7 @@ impl App {
                     let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                     ui.horizontal(|ui| {
                         let label = if taken { t!("Replace") } else { t!("Save") };
-                        let b = egui::Button::new(RichText::new(label).font(strong(14.0)).color(bg())).fill(if taken { warn() } else { accent() });
+                        let b = egui::Button::new(RichText::new(label).font(strong(14.0)).color(bg())).fill(if taken { warn() } else { text() });
                         // Enter does not replace an engine.
                         let ok = ui.add_enabled(path.is_some(), b).clicked() || entered && !taken;
                         if ui.button(t!("Cancel")).clicked() {
@@ -953,7 +953,7 @@ impl App {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         let label = if taken { t!("Replace") } else { t!("Create") };
-                        let b = egui::Button::new(RichText::new(label).font(strong(14.0)).color(bg())).fill(if taken { warn() } else { accent() });
+                        let b = egui::Button::new(RichText::new(label).font(strong(14.0)).color(bg())).fill(if taken { warn() } else { text() });
                         let ok = ui.add_enabled(path.is_some(), b).clicked();
                         if ui.button(t!("Cancel")).clicked() {
                             keep = false;
@@ -1008,10 +1008,10 @@ impl App {
                 let on = self.library.tab == tab;
                 let g = ui.painter().layout_no_wrap(format!("{icon}  {name}  ({n})"), strong(14.5), Color32::PLACEHOLDER);
                 let (r, resp) = ui.allocate_exact_size(g.size() + vec2(22.0, 14.0), Sense::click());
-                let col = if on { accent() } else if resp.hovered() { text() } else { soft() };
+                let col = if on { text() } else if resp.hovered() { soft() } else { muted() };
                 ui.painter().galley_with_override_text_color(r.center() - g.size() / 2.0, g, col);
                 if on {
-                    ui.painter().rect_filled(Rect::from_min_max(pos2(r.min.x + 4.0, r.max.y - 3.0), pos2(r.max.x - 4.0, r.max.y)), 1.5, accent());
+                    ui.painter().rect_filled(Rect::from_min_max(pos2(r.min.x + 4.0, r.max.y - 1.0), pos2(r.max.x - 4.0, r.max.y)), 0.0, text());
                 }
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     self.library.tab = tab;
@@ -1101,9 +1101,9 @@ impl App {
                     [one] => tf!("{}: {one}", f.label()),
                     _ => format!("{} ({})", f.label(), on.len()),
                 };
-                let mut button = egui::Button::new(RichText::new(format!("{label}  {}", ic::CARET_DOWN)).color(if on.is_empty() { soft() } else { accent() }));
+                let mut button = egui::Button::new(RichText::new(format!("{label}  {}", ic::CARET_DOWN)).color(if on.is_empty() { soft() } else { bg() }));
                 if !on.is_empty() {
-                    button = button.fill(accent().gamma_multiply(0.22)).stroke(Stroke::new(1.0_f32, accent()));
+                    button = button.fill(text()).stroke(Stroke::NONE);
                 }
                 // Several values can be ticked in a row.
                 let config = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
@@ -1136,7 +1136,7 @@ impl App {
             let on = prefs.sort == s;
             let p = ui.painter_at(c);
             let label = if on { format!("{} {}", s.label(), if prefs.descending { ic::CARET_DOWN } else { ic::CARET_UP }) } else { s.label().into() };
-            cut(&p, pos2(c.min.x + 6.0, c.center().y), Align2::LEFT_CENTER, &label, strong(12.5), if on { accent() } else if resp.hovered() { text() } else { soft() }, c.width() - 8.0);
+            cut(&p, pos2(c.min.x + 6.0, c.center().y), Align2::LEFT_CENTER, &label, strong(12.5), if on { text() } else if resp.hovered() { soft() } else { muted() }, c.width() - 8.0);
             if resp.clicked() {
                 (prefs.descending, prefs.sort) = (on && !prefs.descending, s);
             }
@@ -1291,7 +1291,7 @@ impl App {
             if let Some(e) = entry {
                 let label = if is_current { tf!("{}  Reload", ic::ARROWS_CLOCKWISE) } else { tf!("{}  Open this engine", ic::ARROW_SQUARE_OUT) };
                 let b = egui::Button::new(RichText::new(label).font(strong(14.0)).color(if is_current { text() } else { bg() })).min_size(vec2(0.0, 32.0));
-                let b = if is_current { b } else { b.fill(accent()) };
+                let b = if is_current { b } else { b.fill(text()) };
                 open = ui.add(b).on_hover_text(t!("Replaces the running engine and its settings.")).clicked();
                 let on = self.prefs.favorites.contains(&e.path);
                 favourite = icon_button(ui, ic::STAR, t!("Favourite"), on).clicked();
@@ -1408,8 +1408,8 @@ struct State {
 /// Draws an entry and returns the place of its star.
 fn item(p: &Painter, r: Rect, e: &Entry, art: &mut Art, view: View, st: &State) -> Option<Pos2> {
     let (title, name) = names(e);
-    let edge = if st.selected { Stroke::new(2.0_f32, accent()) } else { Stroke::new(1.0_f32, if st.hovered { mix(line(), accent(), 0.6) } else { line() }) };
-    let fill = if st.selected { mix(card(), accent(), 0.12) } else if st.hovered { mix(card(), raised(), 0.6) } else { card() };
+    let edge = Stroke::new(1.0_f32, if st.selected { text() } else if st.hovered { muted() } else { line() });
+    let fill = if st.selected { raised() } else { card() };
     let c = e.cfg.as_ref().ok();
     match view {
         View::Tiles => {
@@ -1476,7 +1476,7 @@ fn item(p: &Painter, r: Rect, e: &Entry, art: &mut Art, view: View, st: &State) 
         }
         View::Table => {
             if st.selected || st.hovered || st.odd {
-                p.rect_filled(r, 4.0, if st.selected { mix(card(), accent(), 0.2) } else if st.hovered { raised() } else { mix(card(), raised(), 0.35) });
+                p.rect_filled(r, 4.0, if st.selected { crate::theme::edge() } else if st.hovered { raised() } else { mix(card(), raised(), 0.35) });
             }
             for (s, cell) in columns(r) {
                 let first = s == Sort::Layout;

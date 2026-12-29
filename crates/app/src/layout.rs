@@ -422,7 +422,7 @@ impl App {
         ui.add_space(7.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            ui.add_space(12.0);
+            ui.add_space(theme::MARGIN);
             for preset in HomePreset::ALL {
                 if crate::ui_kit::text_button(ui, preset.label(), preset.tooltip(), self.prefs.home == preset).clicked() {
                     self.show_home(preset);
@@ -467,16 +467,17 @@ impl App {
         // Title row: one title, or tabs.
         let title = Rect::from_min_size(rect.min, vec2(rect.width(), TITLE_H));
         let p = ui.painter_at(title);
-        let mut x = title.min.x + 12.0;
+        let mut x = title.min.x + theme::MARGIN;
         let name = |pane: &Pane, c| p.layout_job(theme::kicker(pane.title(), 11.0, c));
         // In a narrow card only the open tab keeps its name, so that every tab stays within reach.
-        let full: f32 = panes.iter().map(|q| 42.0 + name(q, muted()).size().x).sum();
+        let full: f32 = panes.iter().map(|q| 18.0 + name(q, muted()).size().x).sum();
         let compact = panes.len() > 1 && full > title.width() - 12.0;
         for (i, pane) in panes.iter().enumerate() {
             let active = i == sel;
-            let gt = name(pane, if active { text() } else { muted() });
+            // A light title marks the open tab; a card with a single pane has a grey one.
+            let gt = name(pane, if active && panes.len() > 1 { text() } else { muted() });
             let named = active || !compact;
-            let w = if named { 24.0 + gt.size().x } else { 16.0 };
+            let w = if named { gt.size().x } else { 16.0 };
             let r = Rect::from_min_size(pos2(x, title.min.y), vec2(w, TITLE_H));
             if panes.len() > 1 {
                 let resp = ui.interact(r.expand2(vec2(6.0, 0.0)), id.with(("tab", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -489,15 +490,17 @@ impl App {
                     p.rect_filled(Rect::from_min_max(pos2(r.min.x, r.max.y - 1.0), r.max), 0.0, text());
                 }
             }
-            p.text(pos2(x + 8.0, r.center().y), Align2::CENTER_CENTER, pane.icon(), theme::font(14.0), if active { text() } else { muted() });
+            // The word is enough; a tab without room for it shows its icon.
             if named {
-                p.galley(pos2(x + 24.0, r.center().y - gt.size().y / 2.0), gt, Color32::PLACEHOLDER);
+                p.galley(pos2(x, r.center().y - gt.size().y / 2.0), gt, Color32::PLACEHOLDER);
+            } else {
+                p.text(pos2(x + 8.0, r.center().y), Align2::CENTER_CENTER, pane.icon(), theme::font(14.0), muted());
             }
             x += w + 18.0;
         }
         ui.painter().line_segment([pos2(rect.min.x, title.max.y), pos2(rect.max.x, title.max.y)], Stroke::new(1.0_f32, line()));
         // Body, inside the rounded corners.
-        let inner = Rect::from_min_max(pos2(rect.min.x + 10.0, title.max.y + 8.0), rect.max - vec2(10.0, 9.0));
+        let inner = Rect::from_min_max(pos2(rect.min.x + theme::MARGIN, title.max.y + 8.0), rect.max - vec2(theme::MARGIN, 9.0));
         if inner.width() < 8.0 || inner.height() < 8.0 {
             return;
         }

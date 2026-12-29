@@ -251,8 +251,8 @@ impl App {
         let half = ((ui.available_width() - 12.0) / 2.0).max(70.0);
         let two = |ui: &mut egui::Ui, a: (&str, &str, String, &str), b: (&str, &str, String, &str)| {
             ui.horizontal(|ui| {
-                instrument(ui, a.0, a.1, &a.2, a.3, None, half);
-                instrument(ui, b.0, b.1, &b.2, b.3, None, half);
+                instrument(ui, a.1, &a.2, a.3, None, half);
+                instrument(ui, b.1, &b.2, b.3, None, half);
             });
         };
         let wide = |ui: &mut egui::Ui| ui.spacing_mut().slider_width = (ui.available_width() - 100.0).max(60.0);

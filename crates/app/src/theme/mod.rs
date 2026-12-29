@@ -24,6 +24,9 @@ pub const BODY: f32 = 13.5;
 /// Text size of headings, pt.
 pub const HEADING: f32 = 17.0;
 
+/// Side margin of the window and of its cards: everything starts on one column, as on the web site.
+pub const MARGIN: f32 = 16.0;
+
 /// Regular font of the given size.
 pub fn font(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
@@ -51,7 +54,7 @@ pub fn mono(size: f32) -> FontId {
 
 /// Widely spaced capitals, as the small titles of the web site.
 pub fn kicker(text: &str, size: f32, color: Color32) -> LayoutJob {
-    let format = TextFormat { font_id: medium(size), color, extra_letter_spacing: 0.16 * size, ..Default::default() };
+    let format = TextFormat { font_id: medium(size), color, extra_letter_spacing: 0.24 * size, ..Default::default() };
     LayoutJob::single_section(text.to_uppercase(), format)
 }
 
@@ -297,6 +300,8 @@ pub fn set_colors(ctx: &egui::Context, colors: &Colors) {
     style.spacing.button_padding = egui::vec2(10.0, 4.0);
     style.spacing.interact_size.y = 24.0;
     style.spacing.slider_rail_height = 2.0;
+    // A thin upright handle, as the marker of the cycle on the web site.
+    style.visuals.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.2 };
     style.text_styles = [
         (TextStyle::Heading, strong(HEADING)),
         (TextStyle::Body, font(BODY)),

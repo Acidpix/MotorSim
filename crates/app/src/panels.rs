@@ -11,6 +11,8 @@ use crate::App;
 
 const RPM: f64 = 60.0 / TAU;
 const K_ABS: f64 = 273.15;
+/// Space between two groups of the control strip.
+const GROUP_GAP: f32 = 18.0;
 
 fn fmt_or(v: f64, prec: usize, unit: &str) -> String {
     if v.is_finite() { format!("{v:.prec$} {unit}") } else { format!("— {unit}") }
@@ -66,11 +68,49 @@ impl App {
     /// Control strip shown under every workspace: driver controls (start, pause, throttle,
     /// starter, ignition, speed hold) and time control (slow motion, steps, rewind). Drawn as the web site:
     /// hairline pills, groups set apart by space alone.
-    pub(crate) fn control_strip(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn control_strip(&mut self, ui: &mut egui::Ui, two_rows: bool) {
+        let row = |app: &mut App, ui: &mut egui::Ui, both: bool| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                // A rail lit up to its handle.
+                ui.visuals_mut().slider_trailing_fill = true;
+                ui.set_min_height(38.0);
+                let start = ui.cursor().min.x;
+                app.driver_controls(ui);
+                let driver = ui.min_rect().max.x - start;
+                if both {
+                    ui.add_space(GROUP_GAP);
+                    app.time_controls(ui);
+                }
+                (driver, ui.min_rect().max.x - start)
+            })
+            .inner
+        };
+        if two_rows {
+            ui.vertical(|ui| {
+                let (driver, _) = row(self, ui, false);
+                let time = ui
+                    .horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.visuals_mut().slider_trailing_fill = true;
+                        ui.set_min_height(38.0);
+                        let start = ui.cursor().min.x;
+                        self.time_controls(ui);
+                        ui.min_rect().max.x - start
+                    })
+                    .inner;
+                self.strip_width = driver + GROUP_GAP + time;
+            });
+        } else {
+            ui.horizontal_centered(|ui| self.strip_width = row(self, ui, true).1);
+        }
+    }
+
+    /// Starting, pausing, starter, ignition, speed, throttle and speed hold.
+    fn driver_controls(&mut self, ui: &mut egui::Ui) {
         use crate::load_pane::LoadMode;
         use crate::theme::{self, muted, text};
-        use crate::ui_kit::{Sign, fig, round_button, segment, text_button};
-        use egui_phosphor::regular as ic;
+        use crate::ui_kit::{Sign, fig, round_button, text_button, underlined};
         let snap = self.telemetry.as_ref().map(|t| &t.snapshot);
         let rpm = snap.map(|s| s.omega * RPM).unwrap_or(0.0);
         let ignition = snap.map(|s| s.ignition).unwrap_or(true);
@@ -78,120 +118,125 @@ impl App {
         let stats = self.host.as_ref().map(|h| h.runtime.stats());
         let mode = stats.as_ref().map(|s| s.mode);
         let paused = mode == Some(ModeKind::Pause);
-        let group = |ui: &mut egui::Ui| ui.add_space(18.0);
+        let group = |ui: &mut egui::Ui| ui.add_space(GROUP_GAP);
         let small = |ui: &mut egui::Ui, t: &str| {
             ui.label(theme::kicker(t, 9.5, muted()));
         };
-        ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            // A rail lit up to its handle, and a number without a box.
-            ui.visuals_mut().slider_trailing_fill = true;
-            // Driver.
-            let running = ignition && rpm > 300.0 && !paused;
-            if round_button(ui, Sign::Play, t!("Start engine"), t!("Starts the engine on its own: ignition, starter up to 1000 rpm, back to real time"), running).clicked() {
-                self.slow_on = false;
-                self.set_mode(SpeedMode::RealTime);
-                self.send(ModelCommand::Ignition(true));
-                if rpm < 500.0 {
-                    self.auto_start = Some(std::time::Instant::now());
-                    self.send(ModelCommand::Starter(true));
+        // Driver.
+        let running = ignition && rpm > 300.0 && !paused;
+        if round_button(ui, Sign::Play, t!("Start engine"), t!("Starts the engine on its own: ignition, starter up to 1000 rpm, back to real time"), running).clicked() {
+            self.slow_on = false;
+            self.set_mode(SpeedMode::RealTime);
+            self.send(ModelCommand::Ignition(true));
+            if rpm < 500.0 {
+                self.auto_start = Some(std::time::Instant::now());
+                self.send(ModelCommand::Starter(true));
+            }
+        }
+        if round_button(ui, Sign::Pause, t!("Pause"), t!("Freezes the simulation, or resumes it"), paused).clicked() {
+            self.do_action(crate::input::Action::Pause);
+        }
+        group(ui);
+        // Starter motor: held like a key, lit while it cranks.
+        let held = text_button(ui, t!("Starter"), t!("Hold: the electric starter turns the engine, like the key turned all the way. Release as soon as it runs on its own."), cranking).is_pointer_button_down_on();
+        if held != self.starter_held {
+            self.starter_held = held;
+            if self.auto_start.is_none() {
+                self.send(ModelCommand::Starter(held));
+            }
+        }
+        if text_button(ui, t!("Ignition key"), t!("Spark and injection: on or off"), ignition).clicked() {
+            self.send(ModelCommand::Ignition(!ignition));
+        }
+        group(ui);
+        ui.label(egui::RichText::new(fig(rpm, 5, 0)).font(theme::light(27.0)).color(text()));
+        small(ui, t!("rpm"));
+        group(ui);
+        small(ui, t!("Throttle"));
+        let mut thr = self.throttle * 100.0;
+        ui.spacing_mut().slider_width = 70.0;
+        let slid = ui.add(crate::ui_kit::slider(&mut thr, 0.0..=100.0).show_value(false)).changed();
+        let typed = underlined(ui, |ui| ui.add(crate::ui_kit::num_field(&mut thr).range(0.0..=100.0).suffix(" %").custom_formatter(|v, _| fig(v, 3, 0)).custom_parser(parse_padded))).changed();
+        if slid || typed {
+            self.throttle = thr / 100.0;
+            self.cfg.throttle = self.throttle;
+            self.send(ModelCommand::Throttle(self.throttle));
+        }
+        group(ui);
+        let mut on = self.load.mode == LoadMode::Hold;
+        let mut hold_changed = text_button(ui, t!("Speed"), t!("Ticked: the dyno holds this speed. See the “Engine load” card (Home, Simulation) for a brake or a vehicle."), on).clicked();
+        if hold_changed {
+            on = !on;
+            self.load.mode = if on { LoadMode::Hold } else { LoadMode::Free };
+        }
+        let target = crate::ui_kit::num_field(&mut self.load.hold_rpm).range(100.0..=20000.0).speed(10.0).suffix(t!(" rpm"));
+        hold_changed |= underlined(ui, |ui| ui.add(target.custom_formatter(|v, _| fig(v, 5, 0)).custom_parser(parse_padded))).changed() && on;
+        if hold_changed {
+            self.send_load();
+        }
+    }
+
+    /// Slow motion, steps and rewind.
+    fn time_controls(&mut self, ui: &mut egui::Ui) {
+        use crate::theme::{self, muted, text};
+        use crate::ui_kit::{segment, text_button};
+        use egui_phosphor::regular as ic;
+        let stats = self.host.as_ref().map(|h| h.runtime.stats());
+        let group = |ui: &mut egui::Ui| ui.add_space(GROUP_GAP);
+        // Time: real time unless slowed down.
+        let mut changed = false;
+        if text_button(ui, t!("Slow motion"), t!("Slows the simulation down to see the details (sound off)"), self.slow_on).clicked() {
+            self.slow_on = !self.slow_on;
+            changed = true;
+        }
+        ui.spacing_mut().slider_width = 70.0;
+        // The slider shows how many times slower than reality.
+        let mut div = 1.0 / self.slow_k();
+        let slider = crate::ui_kit::slider(&mut div, 2.0..=1e5).logarithmic(true).show_value(false);
+        if ui.add(slider).on_hover_text(t!("From 2 times to 100,000 times slower than reality")).changed() {
+            self.slow_exp = -two_digits(div).log10();
+            changed |= self.slow_on;
+        }
+        let div = two_digits(1.0 / self.slow_k());
+        ui.label(egui::RichText::new(tf!("{} × slower", thousands(div))).size(12.5).color(if self.slow_on { text() } else { muted() }))
+            .on_hover_text(tf!("One second of the engine lasts {} on screen.", duration(div)));
+        if changed {
+            let mode = if self.slow_on { SpeedMode::SlowMotion { k: self.slow_k() } } else { SpeedMode::RealTime };
+            self.set_mode(mode);
+        }
+        group(ui);
+        let (mut step, mut back) = (None, None);
+        segment(ui, |ui| {
+            for (label, tip, amount) in [
+                (t!("1 step"), t!("Advances by one computation step"), StepAmount::Steps(1)),
+                ("1°", t!("Advances by one crank degree"), StepAmount::CrankDegrees(1.0)),
+                ("10°", t!("Advances by ten crank degrees"), StepAmount::CrankDegrees(10.0)),
+                (t!("1 cycle"), t!("Advances by a full cycle"), StepAmount::Cycles(1)),
+            ] {
+                if ui.button(label).on_hover_text(tip).clicked() {
+                    step = Some(amount);
                 }
             }
-            if round_button(ui, Sign::Pause, t!("Pause"), t!("Freezes the simulation, or resumes it"), paused).clicked() {
-                self.do_action(crate::input::Action::Pause);
+            if ui.button(ic::SKIP_BACK).on_hover_text(t!("Back to the start of the cycle")).clicked() {
+                back = Some(0);
             }
-            group(ui);
-            // Starter motor: held like a key, lit while it cranks.
-            let held = text_button(ui, t!("Starter"), t!("Hold: the electric starter turns the engine, like the key turned all the way. Release as soon as it runs on its own."), cranking).is_pointer_button_down_on();
-            if held != self.starter_held {
-                self.starter_held = held;
-                if self.auto_start.is_none() {
-                    self.send(ModelCommand::Starter(held));
-                }
-            }
-            if text_button(ui, t!("Ignition key"), t!("Spark and injection: on or off"), ignition).clicked() {
-                self.send(ModelCommand::Ignition(!ignition));
-            }
-            group(ui);
-            ui.label(egui::RichText::new(fig(rpm, 5, 0)).font(theme::light(27.0)).color(text()));
-            small(ui, t!("rpm"));
-            group(ui);
-            small(ui, t!("Throttle"));
-            let mut thr = self.throttle * 100.0;
-            ui.spacing_mut().slider_width = 70.0;
-            if ui.add(crate::ui_kit::slider(&mut thr, 0.0..=100.0).suffix(" %").fixed_decimals(0).custom_formatter(|v, _| fig(v, 3, 0)).custom_parser(parse_padded)).changed() {
-                self.throttle = thr / 100.0;
-                self.cfg.throttle = self.throttle;
-                self.send(ModelCommand::Throttle(self.throttle));
-            }
-            group(ui);
-            let mut on = self.load.mode == LoadMode::Hold;
-            let mut hold_changed = text_button(ui, t!("Speed"), t!("Ticked: the dyno holds this speed. See the “Engine load” card (Home, Simulation) for a brake or a vehicle."), on).clicked();
-            if hold_changed {
-                on = !on;
-                self.load.mode = if on { LoadMode::Hold } else { LoadMode::Free };
-            }
-            let target = crate::ui_kit::num_field(&mut self.load.hold_rpm).range(100.0..=20000.0).speed(10.0).suffix(t!(" rpm"));
-            hold_changed |= ui.add(target.custom_formatter(|v, _| fig(v, 5, 0)).custom_parser(parse_padded)).changed() && on;
-            if hold_changed {
-                self.send_load();
-            }
-            group(ui);
-            // Time: real time unless slowed down.
-            let mut changed = false;
-            if text_button(ui, t!("Slow motion"), t!("Slows the simulation down to see the details (sound off)"), self.slow_on).clicked() {
-                self.slow_on = !self.slow_on;
-                changed = true;
-            }
-            ui.spacing_mut().slider_width = 70.0;
-            // The slider shows how many times slower than reality.
-            let mut div = 1.0 / self.slow_k();
-            let slider = crate::ui_kit::slider(&mut div, 2.0..=1e5).logarithmic(true).show_value(false);
-            if ui.add(slider).on_hover_text(t!("From 2 times to 100,000 times slower than reality")).changed() {
-                self.slow_exp = -two_digits(div).log10();
-                changed |= self.slow_on;
-            }
-            let div = two_digits(1.0 / self.slow_k());
-            ui.label(egui::RichText::new(tf!("{} × slower", thousands(div))).size(12.5).color(if self.slow_on { text() } else { muted() }))
-                .on_hover_text(tf!("One second of the engine lasts {} on screen.", duration(div)));
-            if changed {
-                let mode = if self.slow_on { SpeedMode::SlowMotion { k: self.slow_k() } } else { SpeedMode::RealTime };
-                self.set_mode(mode);
-            }
-            group(ui);
-            let (mut step, mut back) = (None, None);
-            segment(ui, |ui| {
-                for (label, tip, amount) in [
-                    (t!("1 step"), t!("Advances by one computation step"), StepAmount::Steps(1)),
-                    ("1°", t!("Advances by one crank degree"), StepAmount::CrankDegrees(1.0)),
-                    ("10°", t!("Advances by ten crank degrees"), StepAmount::CrankDegrees(10.0)),
-                    (t!("1 cycle"), t!("Advances by a full cycle"), StepAmount::Cycles(1)),
-                ] {
-                    if ui.button(label).on_hover_text(tip).clicked() {
-                        step = Some(amount);
-                    }
-                }
-                if ui.button(ic::SKIP_BACK).on_hover_text(t!("Back to the start of the cycle")).clicked() {
-                    back = Some(0);
-                }
-                if ui.button(ic::REWIND).on_hover_text(t!("Back to the previous cycle")).clicked() {
-                    back = Some(1);
-                }
-            });
-            if let (Some(s), Some(h)) = (step, &mut self.host) {
-                let _ = h.runtime.step(s);
-            }
-            if let (Some(n), Some(h)) = (back, &mut self.host) {
-                let _ = h.runtime.rewind_to_cycle_start(n);
-            }
-            if let Some(s) = &stats {
-                if s.underruns > 0 {
-                    group(ui);
-                    ui.label(egui::RichText::new(format!("{} {}", ic::WARNING, s.underruns)).size(12.0).color(theme::warn()))
-                        .on_hover_text(t!("Sound dropouts: the simulation did not deliver the samples in time."));
-                }
+            if ui.button(ic::REWIND).on_hover_text(t!("Back to the previous cycle")).clicked() {
+                back = Some(1);
             }
         });
+        if let (Some(s), Some(h)) = (step, &mut self.host) {
+            let _ = h.runtime.step(s);
+        }
+        if let (Some(n), Some(h)) = (back, &mut self.host) {
+            let _ = h.runtime.rewind_to_cycle_start(n);
+        }
+        if let Some(s) = &stats {
+            if s.underruns > 0 {
+                group(ui);
+                ui.label(egui::RichText::new(format!("{} {}", ic::WARNING, s.underruns)).size(12.0).color(theme::warn()))
+                    .on_hover_text(t!("Sound dropouts: the simulation did not deliver the samples in time."));
+            }
+        }
     }
 
     pub(crate) fn send(&mut self, cmd: ModelCommand) {

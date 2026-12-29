@@ -8,7 +8,7 @@ use sim_core::engine::ducts::{DuctOwner, DuctRole};
 use sim_core::params::{self, ApplyKind, ParamSpec};
 
 use crate::App;
-use crate::theme::{accent, line, muted, raised, soft, text, warn, strong};
+use crate::theme::{line, muted, text, warn, strong};
 
 /// Group of the software settings, shown on the Paramètres page instead of the Configuration.
 pub(crate) const SIMULATION_GROUP: &str = "Simulation";
@@ -46,17 +46,6 @@ impl PrefPage {
         }
     }
 
-    /// Menu icon.
-    pub fn icon(self) -> &'static str {
-        use egui_phosphor::regular as ic;
-        match self {
-            PrefPage::Simulation => ic::CPU,
-            PrefPage::Render3d => ic::APERTURE,
-            PrefPage::General => ic::GEAR_SIX,
-            PrefPage::Controls => ic::GAME_CONTROLLER,
-            PrefPage::Colors => ic::PALETTE,
-        }
-    }
 }
 
 /// Sub-tab of the ducts category.
@@ -226,7 +215,7 @@ impl App {
             for g in groups {
                 let open = self.settings_filter == Some(g);
                 let n = all.iter().filter(|s| s.group == g).count();
-                if category_row(ui, group_icon(g), params::group_label(g), n, open).clicked() {
+                if category_row(ui, params::group_label(g), n, open).clicked() {
                     self.settings_filter = Some(g);
                 }
                 if open {
@@ -612,43 +601,19 @@ fn rule(ui: &mut egui::Ui) {
     ui.painter().rect_filled(r, 0.0, line());
 }
 
-/// Icon of a parameter group.
-pub(crate) fn group_icon(group: &str) -> &'static str {
-    use egui_phosphor::regular as ic;
-    match group {
-        "Architecture" => ic::ENGINE,
-        "Carburant" => ic::GAS_PUMP,
-        "Allumage" => ic::LIGHTNING,
-        "Démarreur" => ic::BATTERY_FULL,
-        "Géométrie" => ic::CUBE,
-        "Distribution" => ic::GEAR,
-        "Inertie" => ic::ARROWS_CLOCKWISE,
-        "Thermique" => ic::THERMOMETER,
-        "Simulation" => ic::CPU,
-        "Conduits" => ic::PIPE,
-        "Turbo" => ic::FAN,
-        "Diesel" => ic::FLAME,
-        "Deux temps" => ic::WAVES,
-        "Calculateur" => ic::CIRCUITRY,
-        _ => ic::SLIDERS_HORIZONTAL,
-    }
-}
-
 /// One category of the vertical list: icon, name, count and an open/closed chevron; accent bar
 /// on the left when open.
-fn category_row(ui: &mut egui::Ui, icon: &str, label: &str, count: usize, open: bool) -> egui::Response {
+fn category_row(ui: &mut egui::Ui, label: &str, count: usize, open: bool) -> egui::Response {
     use egui_phosphor::regular as ic;
     let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::click());
     let p = ui.painter_at(r);
-    if open {
-        p.rect_filled(r, 4.0, accent().gamma_multiply(0.10));
-        p.rect_filled(egui::Rect::from_min_max(r.min, egui::pos2(r.min.x + 3.0, r.max.y)), 1.0, accent());
-    } else if resp.hovered() {
-        p.rect_filled(r, 4.0, raised());
-    }
-    let col = if open { accent() } else if resp.hovered() { text() } else { soft() };
-    p.text(egui::pos2(r.min.x + 18.0, r.center().y), egui::Align2::CENTER_CENTER, icon, crate::theme::font(16.0), col);
-    p.text(egui::pos2(r.min.x + 34.0, r.center().y), egui::Align2::LEFT_CENTER, label, strong(13.5), col);
+    // The line of the side menus: light beside the open category.
+    ui.painter().line_segment(
+        [egui::pos2(r.min.x + 0.5, r.min.y), egui::pos2(r.min.x + 0.5, r.max.y + ui.spacing().item_spacing.y)],
+        egui::Stroke::new(1.0_f32, if open { text() } else { crate::theme::line() }),
+    );
+    let col = if open || resp.hovered() { text() } else { muted() };
+    p.text(egui::pos2(r.min.x + 14.0, r.center().y), egui::Align2::LEFT_CENTER, label, crate::theme::font(14.0), col);
     p.text(egui::pos2(r.max.x - 28.0, r.center().y), egui::Align2::RIGHT_CENTER, count.to_string(), crate::theme::font(12.0), muted());
     p.text(egui::pos2(r.max.x - 12.0, r.center().y), egui::Align2::CENTER_CENTER, if open { ic::CARET_DOWN } else { ic::CARET_RIGHT }, crate::theme::font(13.0), muted());
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)

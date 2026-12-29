@@ -212,7 +212,7 @@ impl App {
         ui.scope_builder(egui::UiBuilder::new().max_rect(menu), |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             for p in PrefPage::ALL {
-                if crate::ui_kit::menu_entry(ui, p.icon(), p.label(), self.pref_page == p).clicked() {
+                if crate::ui_kit::menu_entry(ui, p.label(), self.pref_page == p).clicked() {
                     self.pref_page = p;
                 }
             }
@@ -595,7 +595,7 @@ impl App {
         } else {
             let can = self.prefs.shot.keys.len() >= 2 && self.view3d.is_some() && self.host.is_some();
             if ui
-                .add_enabled(can, egui::Button::new(tf!("{} Start rendering", ic::FILM_STRIP)).fill(accent().gamma_multiply(0.35)))
+                .add_enabled(can, egui::Button::new(RichText::new(tf!("{} Start rendering", ic::FILM_STRIP)).color(crate::theme::bg())).fill(text()))
                 .on_hover_text(t!("Renders the shot image by image from a copy of the engine in its current state; MP4 if ffmpeg is installed"))
                 .clicked()
             {
@@ -683,7 +683,7 @@ impl App {
         while it.peek().is_some() {
             ui.horizontal(|ui| {
                 for c in 0..cols {
-                    let Some((k, (icon, label, value, unit, level))) = it.next() else { break };
+                    let Some((k, (_, label, value, unit, level))) = it.next() else { break };
                     if c > 0 {
                         let (r, _) = ui.allocate_exact_size(egui::vec2(1.0, crate::ui_kit::INSTRUMENT_H), egui::Sense::hover());
                         ui.painter().rect_filled(r, 0.0, line());
@@ -700,7 +700,7 @@ impl App {
                                         dial(ui, size, rpm, 0.0, max, Some(lim), t!("rpm × 1000"), &format!("{rpm:.0}"), 1000.0);
                                     });
                                 } else {
-                                    instrument(ui, icon, label, &value, &unit, level, w);
+                                    instrument(ui, label, &value, &unit, level, w);
                                 }
                             })
                             .response
@@ -710,7 +710,7 @@ impl App {
                             toggle = true;
                         }
                     } else {
-                        instrument(ui, icon, label, &value, &unit, level, w);
+                        instrument(ui, label, &value, &unit, level, w);
                     }
                 }
             });
@@ -1186,5 +1186,5 @@ fn pad_axis_label(axis: &str) -> &'static str {
 const PAD_HINT: &[&str] = &crate::input::PAD_BUTTONS;
 
 fn wait(ui: &mut egui::Ui) {
-    ui.label(RichText::new(t!("Waiting for the simulation…")).color(accent()));
+    ui.label(RichText::new(t!("Waiting for the simulation…")).color(muted()));
 }

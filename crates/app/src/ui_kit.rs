@@ -127,7 +127,7 @@ pub fn text_button(ui: &mut egui::Ui, label: &str, tooltip: &str, selected: bool
 
 /// Entry of a vertical side menu, as that of the documentation of the web site: a line at the left, light beside
 /// the chosen page.
-pub fn menu_entry(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool) -> egui::Response {
+pub fn menu_entry(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 36.0), Sense::click());
     let p = ui.painter_at(r);
     // Reaches into the space between two entries: the lines join.
@@ -136,8 +136,7 @@ pub fn menu_entry(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool) ->
         Stroke::new(1.0_f32, if selected { text() } else { line() }),
     );
     let col = if selected || resp.hovered() { text() } else { muted() };
-    p.text(Pos2::new(r.min.x + 22.0, r.center().y), Align2::CENTER_CENTER, icon, font(17.0), col);
-    p.text(Pos2::new(r.min.x + 42.0, r.center().y), Align2::LEFT_CENTER, label, font(14.0), col);
+    p.text(Pos2::new(r.min.x + 14.0, r.center().y), Align2::LEFT_CENTER, label, font(14.0), col);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -190,6 +189,21 @@ pub fn round_button(ui: &mut egui::Ui, sign: Sign, name: &str, tooltip: &str, ac
     resp.on_hover_text(format!("{name}\n\n{tooltip}")).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// A value without a box, over a hairline: a number to type or drag, not to be taken for a button.
+pub fn underlined(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> egui::Response) -> egui::Response {
+    let resp = ui
+        .scope(|ui| {
+            let w = &mut ui.visuals_mut().widgets;
+            w.inactive.bg_stroke = Stroke::NONE;
+            w.inactive.corner_radius = 0.into();
+            w.hovered.corner_radius = 0.into();
+            add(ui)
+        })
+        .inner;
+    ui.painter().line_segment([resp.rect.left_bottom(), resp.rect.right_bottom()], Stroke::new(1.0_f32, edge()));
+    resp
+}
+
 /// Buttons joined in one outlined pill.
 pub fn segment(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new().stroke(Stroke::new(1.0_f32, edge())).corner_radius(BUTTON_RADIUS).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
@@ -210,16 +224,13 @@ pub fn legend_chip(ui: &mut egui::Ui, color: Color32, label: &str) {
 /// Height of an instrument block.
 pub const INSTRUMENT_H: f32 = 84.0;
 
-/// Instrument block: icon and label, large value, unit and an optional level bar (0..1).
+/// Instrument block: label, large value, unit and an optional level bar (0..1).
 #[allow(clippy::too_many_arguments)]
-pub fn instrument(ui: &mut egui::Ui, icon: &str, label: &str, value: &str, unit: &str, level: Option<f32>, width: f32) {
+pub fn instrument(ui: &mut egui::Ui, label: &str, value: &str, unit: &str, level: Option<f32>, width: f32) {
     let (r, _) = ui.allocate_exact_size(egui::vec2(width, INSTRUMENT_H), Sense::hover());
     let p = ui.painter_at(r);
     let x = r.center().x;
-    let g = p.layout_no_wrap(label.into(), font(12.0), muted());
-    let w = g.size().x + 20.0;
-    p.text(Pos2::new(x - w / 2.0 + 7.0, r.min.y + 11.0), Align2::CENTER_CENTER, icon, font(15.0), soft());
-    p.galley(Pos2::new(x - w / 2.0 + 20.0, r.min.y + 11.0 - g.size().y / 2.0), g, muted());
+    p.text(Pos2::new(x, r.min.y + 11.0), Align2::CENTER_CENTER, label, font(12.0), muted());
     p.text(Pos2::new(x, r.min.y + 38.0), Align2::CENTER_CENTER, value, light(29.0), text());
     p.text(Pos2::new(x, r.min.y + 61.0), Align2::CENTER_CENTER, unit, font(12.0), muted());
     if let Some(l) = level {

@@ -230,6 +230,8 @@ struct App {
     frame_ms: f64,
     muted_all: bool,
     themed: bool,
+    /// Width of the control strip on one row, as last drawn.
+    strip_width: f32,
     /// Start-up screen, until it has faded away.
     splash: Option<splash::Splash>,
     /// Series shown in the real-time plot.
@@ -316,6 +318,7 @@ impl App {
             frame_ms: 0.0,
             muted_all: std::env::args().any(|a| a == "--mute"), // `--mute`: start silent (tests, screenshots)
             themed: false,
+            strip_width: 0.0,
             splash: None,
             rt_series: [true; 6],
             param_touch: None,
@@ -637,7 +640,7 @@ impl App {
             .frame(
                 egui::Frame::new()
                     .fill(theme::card())
-                    .inner_margin(egui::Margin::symmetric(14, 0)),
+                    .inner_margin(egui::Margin::symmetric(theme::MARGIN as i8, 0)),
             )
             .show(root, |ui| self.nav_bar(ui));
         // One rule above the whole bottom bar, none inside it.
@@ -650,15 +653,17 @@ impl App {
                     .inner_margin(egui::Margin::symmetric(16, 3)),
             )
             .show(root, |ui| self.status_bar(ui));
+        // A window too narrow for the whole strip gets it on two rows, rather than cut.
+        let two_rows = self.strip_width > ctx.content_rect().width() - 2.0 * theme::MARGIN;
         egui::Panel::bottom("controls")
-            .exact_size(54.0)
+            .exact_size(if two_rows { 94.0 } else { 54.0 })
             .frame(
                 egui::Frame::new()
                     .fill(theme::card())
                     .inner_margin(egui::Margin::symmetric(16, 7)),
             )
             .show(root, |ui| {
-                egui::ScrollArea::horizontal().id_salt("control_strip").show(ui, |ui| self.control_strip(ui));
+                egui::ScrollArea::horizontal().id_salt("control_strip").show(ui, |ui| self.control_strip(ui, two_rows));
             });
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::bg()))
@@ -798,9 +803,8 @@ impl App {
         use egui_phosphor::regular as ic;
         let full = ui.max_rect();
         ui.horizontal_centered(|ui| {
-            ui.add_space(4.0);
             ui.label(egui::RichText::new(ic::GEAR_SIX).size(24.0).color(theme::text()));
-            ui.label(theme::kicker("PistonForge", 14.0, theme::text()));
+            ui.label(theme::kicker("PistonForge", 13.0, theme::text()));
             ui.label(egui::RichText::new(concat!("v", env!("CARGO_PKG_VERSION"))).size(theme::SMALL).color(theme::muted()));
             ui.add_space(32.0);
             ui.spacing_mut().item_spacing.x = 0.0;
