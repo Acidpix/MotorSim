@@ -682,6 +682,11 @@ effectif 25 à 35 %, liquide 15 à 30 %, échappement 30 à 45 %.
 
 - `cargo build --workspace`, `cargo clippy --workspace -- -D warnings` sans avertissement.
 - `cargo test --workspace` : tests du §15 applicables au jalon, verts en local (Windows) et en CI (Linux + Windows).
+  En CI, à chaque push (`ci.yml`) : Clippy, tests unitaires et de documentation. Les suites sur moteur complet
+  (`crates/sim-core/tests/`, `physics.yml`) seulement si `sim-core`, les préréglages, les mesures de validation ou la
+  compilation changent. En local de même : `cargo test --profile ci --workspace --lib --bins`, et
+  `cargo test --profile ci -p sim-core` après un changement de physique. Le profil `ci` est `release` sans
+  optimisation à l'édition des liens (tests environ 20 % plus lents, recompilation 2,5 fois plus rapide).
 - `cargo bench -p sim-core` : temps par pas de cylindre.
 - Exemple CLI : valeurs du preset dans les plages du §15, pic de pression 10 à 20° après PMH, la seconde bougie
   raccourcit la combustion, la soupape d'échappement est la paroi la plus chaude.
