@@ -130,7 +130,7 @@ impl App {
             match self.conv.as_ref().and_then(|j| j.result.as_ref()) {
                 Some(Ok(s)) => bench::convergence_table(ui, s),
                 Some(Err(e)) => {
-                    ui.colored_label(egui::Color32::RED, e);
+                    ui.colored_label(crate::theme::bad(), e);
                 }
                 None => {}
             }
@@ -243,9 +243,9 @@ pub(crate) fn cylinder_strip(ui: &mut egui::Ui, snap: &sim_core::engine::snapsho
             egui::pos2(r.min.x + 14.0, r.max.y - 4.0),
         );
         let col = if cy.burning {
-            egui::Color32::from_rgb(255, 140, 30)
+            crate::theme::data::BURNING
         } else {
-            egui::Color32::from_rgb(110, 170, 230)
+            crate::theme::data::CHARGE
         };
         painter.rect_filled(bar, 2.0, col);
         let a = cy.angle_atdc_deg;
@@ -263,28 +263,28 @@ pub(crate) fn cylinder_strip(ui: &mut egui::Ui, snap: &sim_core::engine::snapsho
             r.min + egui::vec2(20.0, 4.0),
             egui::Align2::LEFT_TOP,
             tf!("Cyl. {}", c + 1),
-            egui::FontId::proportional(13.0),
+            crate::theme::font(13.0),
             txt,
         );
         painter.text(
             r.min + egui::vec2(20.0, 22.0),
             egui::Align2::LEFT_TOP,
             format!("{:.1} bar", cy.p / 1e5),
-            egui::FontId::proportional(12.0),
+            crate::theme::font(12.0),
             txt,
         );
         painter.text(
             r.min + egui::vec2(20.0, 38.0),
             egui::Align2::LEFT_TOP,
             format!("{a:+.0}°"),
-            egui::FontId::proportional(12.0),
+            crate::theme::font(12.0),
             txt,
         );
         painter.text(
             r.min + egui::vec2(20.0, 53.0),
             egui::Align2::LEFT_TOP,
             stroke,
-            egui::FontId::proportional(11.0),
+            crate::theme::font(11.0),
             crate::theme::muted(),
         );
     }

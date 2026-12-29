@@ -81,7 +81,7 @@ fn colormap(t: f32) -> Color32 {
             return Color32::from_rgb(c(0), c(1), c(2));
         }
     }
-    Color32::WHITE
+    crate::theme::data::MARK
 }
 
 impl Spectrum {
@@ -128,7 +128,7 @@ impl Spectrum {
             last_bin,
             row_bins,
             lut,
-            img: vec![Color32::BLACK; COLS * ROWS],
+            img: vec![crate::theme::data::BLACK; COLS * ROWS],
             head: 0,
             pending: Vec::new(),
             texture: None,
@@ -259,7 +259,7 @@ impl Spectrum {
         // Oldest column is at `head`: draw head..COLS then 0..head.
         let split = (COLS - self.head) as f32 / COLS as f32;
         let xm = rect.left() + rect.width() * split;
-        let white = Color32::WHITE;
+        let white = crate::theme::data::MARK;
         let h = self.head as f32 / COLS as f32;
         if self.head < COLS {
             let r1 = egui::Rect::from_min_max(rect.min, egui::pos2(xm, rect.bottom()));
@@ -269,13 +269,13 @@ impl Spectrum {
             let r2 = egui::Rect::from_min_max(egui::pos2(xm, rect.top()), rect.max);
             painter.image(tex.id(), r2, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(h, 1.0)), white);
         }
-        let font = egui::FontId::proportional(10.0);
+        let font = crate::theme::font(10.0);
         for (f, label) in [(20.0, "20"), (100.0, "100"), (1000.0, "1k"), (10000.0, "10k")] {
             let t = (f / F_MIN).log10() / (F_MAX / F_MIN).log10();
             let y = rect.bottom() - rect.height() * t;
-            painter.text(egui::pos2(rect.left() + 2.0, y), egui::Align2::LEFT_BOTTOM, label, font.clone(), Color32::WHITE);
+            painter.text(egui::pos2(rect.left() + 2.0, y), egui::Align2::LEFT_BOTTOM, label, font.clone(), crate::theme::data::MARK);
         }
-        painter.text(rect.right_top() + egui::vec2(-4.0, 2.0), egui::Align2::RIGHT_TOP, t!("last 10 s, Hz (log)"), font, Color32::WHITE);
+        painter.text(rect.right_top() + egui::vec2(-4.0, 2.0), egui::Align2::RIGHT_TOP, t!("last 10 s, Hz (log)"), font, crate::theme::data::MARK);
     }
 }
 

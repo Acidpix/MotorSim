@@ -3,7 +3,7 @@
 use sim_core::{t, tf};
 use std::f64::consts::TAU;
 
-use eframe::egui::{self, Color32};
+use eframe::egui;
 use sim_audio::model::ModelCommand;
 use sim_audio::runtime::{ModeKind, SpeedMode, StepAmount};
 
@@ -274,7 +274,7 @@ impl App {
             Some(c) => {
                 ui.label(t!("Fuel energy balance"));
                 let names = [t!("Brake work"), t!("Friction"), t!("Walls"), t!("Exhaust")];
-                let colors = [Color32::from_rgb(80, 170, 90), Color32::from_rgb(200, 160, 60), Color32::from_rgb(200, 90, 70), Color32::from_rgb(120, 120, 200)];
+                let colors = crate::theme::data::ENERGY;
                 for ((n, f), col) in names.iter().zip(c.energy_split).zip(colors) {
                     let f = if f.is_finite() { f.clamp(0.0, 1.0) } else { 0.0 };
                     ui.add(egui::ProgressBar::new(f as f32).fill(col).text(format!("{n} {:.1} %", f * 100.0)));

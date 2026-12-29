@@ -633,7 +633,7 @@ fn cut(p: &Painter, at: Pos2, align: Align2, s: &str, font: FontId, col: Color32
 fn chips(p: &Painter, at: Pos2, c: &EngineConfig, width: f32) {
     let mut x = at.x;
     for (label, col) in tags(c) {
-        let g = p.layout_no_wrap(label, FontId::proportional(11.0), mix(col, text(), 0.25));
+        let g = p.layout_no_wrap(label, crate::theme::font(11.0), mix(col, text(), 0.25));
         let r = Rect::from_min_size(pos2(x, at.y - 9.0), vec2(g.size().x + 12.0, 18.0));
         if r.max.x > at.x + width {
             break;
@@ -681,7 +681,7 @@ fn ink() -> Color32 {
 
 /// Lit lines and halo: on dark paper the lines light up, on light paper they darken.
 fn lit() -> Color32 {
-    if paper().intensity() < 0.5 { Color32::WHITE } else { Color32::BLACK }
+    if paper().intensity() < 0.5 { crate::theme::data::MARK } else { crate::theme::data::BLACK }
 }
 
 /// Light around a selected engine or one under the pointer, `glow` from 0 to 1: a halo on the paper, and the outline of the
@@ -713,7 +713,7 @@ fn halo(p: &Painter, texture: egui::TextureId, r: Rect, glow: f32) {
 fn picture(p: &Painter, r: Rect, e: &Entry, art: &mut Art, large: bool) {
     let Ok(cfg) = &e.cfg else {
         p.rect_filled(r, 4.0, raised());
-        p.text(r.center(), Align2::CENTER_CENTER, ic::WARNING, FontId::proportional((0.4 * r.height()).min(34.0)), bad());
+        p.text(r.center(), Align2::CENTER_CENTER, ic::WARNING, crate::theme::font((0.4 * r.height()).min(34.0)), bad());
         return;
     };
     let p = &p.with_clip_rect(r.intersect(p.clip_rect()));
@@ -742,7 +742,7 @@ fn picture(p: &Painter, r: Rect, e: &Entry, art: &mut Art, large: bool) {
         // No drawing: the paper stays blank under a sign, faint while it is being made.
         found => {
             let sign = if found.is_some() { ic::ENGINE } else { ic::HOURGLASS };
-            p.text(r.center(), Align2::CENTER_CENTER, sign, FontId::proportional((0.35 * r.height()).min(30.0)), ink().gamma_multiply(0.35));
+            p.text(r.center(), Align2::CENTER_CENTER, sign, crate::theme::font((0.35 * r.height()).min(30.0)), ink().gamma_multiply(0.35));
         }
     }
     if turbo(cfg) {
@@ -1006,7 +1006,7 @@ impl App {
             for (tab, icon, name) in [(Tab::Shipped, ic::BOOKS, t!("Shipped engines")), (Tab::Mine, ic::USER, t!("My engines"))] {
                 let n = self.library.entries.iter().filter(|e| e.mine == (tab == Tab::Mine)).count();
                 let on = self.library.tab == tab;
-                let g = ui.painter().layout_no_wrap(format!("{icon}  {name}  ({n})"), strong(14.5), Color32::WHITE);
+                let g = ui.painter().layout_no_wrap(format!("{icon}  {name}  ({n})"), strong(14.5), Color32::PLACEHOLDER);
                 let (r, resp) = ui.allocate_exact_size(g.size() + vec2(22.0, 14.0), Sense::click());
                 let col = if on { accent() } else if resp.hovered() { text() } else { soft() };
                 ui.painter().galley_with_override_text_color(r.center() - g.size() / 2.0, g, col);
@@ -1238,7 +1238,7 @@ impl App {
                     // The icon font has outlines only: a filled centre marks a favourite from afar.
                     p.circle_filled(c, 3.5, warn());
                 }
-                p.text(c, Align2::CENTER_CENTER, ic::STAR, FontId::proportional(16.0), col);
+                p.text(c, Align2::CENTER_CENTER, ic::STAR, crate::theme::font(16.0), col);
                 hit.on_hover_text(if favourite { t!("Remove from the favourites") } else { t!("Add to the favourites") });
             }
             // Under the drawing only, not over the engine that turns.
@@ -1421,9 +1421,9 @@ fn item(p: &Painter, r: Rect, e: &Entry, art: &mut Art, view: View, st: &State) 
             }
             let (x, w) = (r.min.x + 11.0, r.width() - 22.0);
             let y = pic.max.y;
-            let taken = c.map_or(0.0, |c| cut(p, pos2(r.max.x - 11.0, y + 16.0), Align2::RIGHT_CENTER, &size(c), FontId::proportional(12.5), soft(), 90.0).0 + 8.0);
+            let taken = c.map_or(0.0, |c| cut(p, pos2(r.max.x - 11.0, y + 16.0), Align2::RIGHT_CENTER, &size(c), crate::theme::font(12.5), soft(), 90.0).0 + 8.0);
             cut(p, pos2(x, y + 16.0), Align2::LEFT_CENTER, &title, strong(15.0), text(), w - taken);
-            cut(p, pos2(x, y + 36.0), Align2::LEFT_CENTER, &name, FontId::proportional(11.5), muted(), w);
+            cut(p, pos2(x, y + 36.0), Align2::LEFT_CENTER, &name, crate::theme::font(11.5), muted(), w);
             if let Some(c) = c {
                 chips(p, pos2(x, y + 59.0), c, w);
             }
@@ -1442,7 +1442,7 @@ fn item(p: &Painter, r: Rect, e: &Entry, art: &mut Art, view: View, st: &State) 
                 // What tells apart engines of the same architecture.
                 let special = tags(c).into_iter().map(|t| t.0).find(|t| ["Turbo", "Diesel", t!("Carburettor"), t!("2-stroke")].contains(&t.as_str()));
                 let line = special.map_or(size(c), |s| format!("{} · {s}", size(c)));
-                cut(p, pos2(r.center().x, r.max.y - 11.0), Align2::CENTER_CENTER, &line, FontId::proportional(11.0), muted(), w);
+                cut(p, pos2(r.center().x, r.max.y - 11.0), Align2::CENTER_CENTER, &line, crate::theme::font(11.0), muted(), w);
             }
             None
         }
@@ -1454,7 +1454,7 @@ fn item(p: &Painter, r: Rect, e: &Entry, art: &mut Art, view: View, st: &State) 
             let mut right = star.x - 20.0;
             if let Some(c) = c {
                 if r.width() > 460.0 {
-                    p.text(pos2(right, r.center().y), Align2::RIGHT_CENTER, max_speed(c), FontId::proportional(12.5), soft());
+                    p.text(pos2(right, r.center().y), Align2::RIGHT_CENTER, max_speed(c), crate::theme::font(12.5), soft());
                     right -= 96.0;
                 }
                 p.text(pos2(right, r.center().y), Align2::RIGHT_CENTER, size(c), strong(13.5), text());
@@ -1471,7 +1471,7 @@ fn item(p: &Painter, r: Rect, e: &Entry, art: &mut Art, view: View, st: &State) 
             if st.current {
                 badge(p, pos2(x + used + 8.0, r.min.y + 20.0));
             }
-            cut(p, pos2(x, r.min.y + 41.0), Align2::LEFT_CENTER, &name, FontId::proportional(11.5), muted(), w);
+            cut(p, pos2(x, r.min.y + 41.0), Align2::LEFT_CENTER, &name, crate::theme::font(11.5), muted(), w);
             Some(star)
         }
         View::Table => {
@@ -1489,7 +1489,7 @@ fn item(p: &Painter, r: Rect, e: &Entry, art: &mut Art, view: View, st: &State) 
                 if dot > 0.0 {
                     p.circle_filled(pos2(cell.min.x + 9.0, cell.center().y), 4.0, good());
                 }
-                cut(p, pos2(cell.min.x + 6.0 + dot, cell.center().y), Align2::LEFT_CENTER, &value, if first { strong(13.0) } else { FontId::proportional(13.0) }, if c.is_none() { bad() } else if first { text() } else { soft() }, cell.width() - 10.0 - dot);
+                cut(p, pos2(cell.min.x + 6.0 + dot, cell.center().y), Align2::LEFT_CENTER, &value, if first { strong(13.0) } else { crate::theme::font(13.0) }, if c.is_none() { bad() } else if first { text() } else { soft() }, cell.width() - 10.0 - dot);
             }
             Some(pos2(r.min.x + 15.0, r.center().y))
         }

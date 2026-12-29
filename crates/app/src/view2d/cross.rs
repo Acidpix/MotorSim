@@ -1,7 +1,7 @@
 //! Cross-section of the cylinder through the valves.
 
 use sim_core::tf;
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
+use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 
 use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot, InjectorPlace, RoofGeom};
 
@@ -88,7 +88,7 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
     let wc = |name: &str, default: Color32| -> Color32 {
         if wall_on { wall1(snap, name).map(wall_color).unwrap_or(default) } else { default }
     };
-    painter.rect_filled(rect, 8.0, Color32::from_rgb(24, 26, 30));
+    painter.rect_filled(rect, 8.0, crate::theme::data::CANVAS);
 
     let from_tdc = finite(snap.piston_from_tdc, 0.0).clamp(0.0, stroke_len * 1.05);
     let crown_y = (crown_tdc - from_tdc).min(deck);
@@ -101,7 +101,7 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
     for i in 0..nl {
         let y_top = deck - (deck - liner_bottom) * i as f64 / nl as f64;
         let y_bot = deck - (deck - liner_bottom) * (i + 1) as f64 / nl as f64;
-        let col = if wall_on && !liners.is_empty() { wall_color(liners[i]) } else { Color32::from_rgb(110, 112, 122) };
+        let col = if wall_on && !liners.is_empty() { wall_color(liners[i]) } else { crate::theme::data::LINER };
         for sgn in [-1.0, 1.0] {
             let (x0, x1) = (sgn * b / 2.0, sgn * (b / 2.0 + wall_t));
             painter.rect_filled(Rect::from_two_pos(p(x0, y_top), p(x1, y_bot)), 0.0, col);
@@ -109,7 +109,7 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
     }
 
     // Head block.
-    let head_col = if wall_on { wall1(snap, "head_bulk").map(wall_color).unwrap_or(Color32::from_rgb(95, 98, 108)) } else { Color32::from_rgb(95, 98, 108) };
+    let head_col = if wall_on { wall1(snap, "head_bulk").map(wall_color).unwrap_or(crate::theme::data::HEAD_METAL) } else { crate::theme::data::HEAD_METAL };
     let head_half = b / 2.0 + wall_t;
     painter.rect_filled(Rect::from_two_pos(p(-head_half, block_top), p(head_half, deck)), 0.0, head_col);
 
@@ -148,7 +148,7 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
         let h = vp.dh / 2.0 * 0.9;
         let (y_lo, y_hi) = (port_low, port_high);
         let x_out = sgn * port_x;
-        let col = if vp.exhaust { wc("exhaust_port", Color32::from_rgb(95, 50, 45)) } else { wc("intake_port", Color32::from_rgb(40, 65, 100)) };
+        let col = if vp.exhaust { wc("exhaust_port", crate::theme::data::EXHAUST_PORT) } else { wc("intake_port", crate::theme::data::INTAKE_PORT) };
         let pts = vec![p(vp.sx - h, sy), p(vp.sx + h, sy), p(x_out, y_hi), p(x_out, y_lo)];
         fill_poly(&painter, if vp.exhaust { vec![pts[1], pts[0], pts[3], pts[2]] } else { pts }, col, Stroke::NONE);
         // Stub leaving the head.
@@ -160,7 +160,7 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
     if let (Some(v), Some(k)) = (carb, geom.carburettor) {
         let gas = |pipe: usize| {
             let cells = snap.pipes.get(pipe).filter(|c| !c.is_empty());
-            cells.map_or(Color32::from_rgb(40, 65, 100), |c| {
+            cells.map_or(crate::theme::data::INTAKE_PORT, |c| {
                 let n = c.len() as f64;
                 let mean = |f: &dyn Fn(&sim_core::engine::snapshot::CellSample) -> f64| c.iter().map(f).sum::<f64>() / n;
                 gas_color(opts.color_by, mean(&|x| x.p), mean(&|x| x.t), mean(&|x| x.y_burned), mean(&|x| x.y_fuel), Some(50_000.0))
@@ -176,7 +176,7 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
         let out = v.d[1] + (v.d[2] - v.d[1]) * (fuel_parts::HALF_LENGTH / v.length[1]).min(1.0);
         let h = (0.5 * out * carb_scale) as f64;
         let x = carb_x + (fuel_parts::HALF_LENGTH * carb_scale) as f64;
-        fill_poly(&painter, vec![p(x, port_mid + h), p(-0.95 * b, port_high), p(-0.95 * b, port_low), p(x, port_mid - h)], state.gas[1], Stroke::new(1.0_f32, Color32::from_rgb(128, 132, 142)));
+        fill_poly(&painter, vec![p(x, port_mid + h), p(-0.95 * b, port_high), p(-0.95 * b, port_low), p(x, port_mid - h)], state.gas[1], Stroke::new(1.0_f32, crate::theme::data::PORT_WALL));
         fuel_parts::carburettor(&painter, &v, &state, &at);
     }
 
@@ -202,13 +202,13 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
             for pl in &geom.plugs {
                 let x = finite(pl[0], 0.0).clamp(-b / 2.0, b / 2.0);
                 let disc = circle_points(p(x, roof_y(x)), px(fr).max(1.0), 40);
-                fill_poly(&painter, clip_convex(&disc, &chamber), burned_col, Stroke::new(1.0_f32, Color32::from_rgb(255, 230, 150)));
+                fill_poly(&painter, clip_convex(&disc, &chamber), burned_col, Stroke::new(1.0_f32, crate::theme::data::FLAME_EDGE));
             }
         }
     }
 
     // Head face along the roof.
-    let face_col = wc("head_face", Color32::from_rgb(130, 133, 145));
+    let face_col = wc("head_face", crate::theme::data::HEAD_FACE);
     let roof_line: Vec<Pos2> = (0..=n_roof).map(|i| {
         let x = -b / 2.0 + b * i as f64 / n_roof as f64;
         p(x, roof_y(x))
@@ -217,7 +217,7 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
 
     // Piston, with its dome: the roof surface lowered by `roof_h − dome` and clipped at the crown
     // plane (sim-core `Chamber::dome_height`), drawn over the gas as a convex cap.
-    let pist_col = wc("piston", Color32::from_rgb(170, 172, 182));
+    let pist_col = wc("piston", crate::theme::data::PISTON);
     let half_p = b / 2.0 * 0.985;
     painter.rect_filled(Rect::from_two_pos(p(-half_p, crown_y), p(half_p, crown_y - piston_h)), 2.0, pist_col);
     let dome = finite(geom.dome_height, 0.0).clamp(0.0, roof_h);
@@ -233,11 +233,11 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
         cap.push(p(half_p, crown_y));
         cap.push(p(-half_p, crown_y));
         fill_poly(&painter, cap.clone(), pist_col, Stroke::NONE);
-        painter.add(egui::Shape::line(cap[..=n].to_vec(), Stroke::new(1.0_f32, Color32::from_rgb(205, 207, 216))));
+        painter.add(egui::Shape::line(cap[..=n].to_vec(), Stroke::new(1.0_f32, crate::theme::data::PISTON_EDGE)));
     }
     for k in 0..3 {
         let y = crown_y - (0.04 + 0.05 * k as f64) * b;
-        painter.line_segment([p(-half_p, y), p(half_p, y)], Stroke::new(px(0.012 * b).max(1.0), Color32::from_rgb(40, 40, 46)));
+        painter.line_segment([p(-half_p, y), p(half_p, y)], Stroke::new(px(0.012 * b).max(1.0), crate::theme::data::PISTON_GROOVE));
     }
 
     // Crankshaft and connecting rod.
@@ -245,9 +245,9 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
     let pin = (r * phi.sin(), r * phi.cos());
     let wrist = (0.0, crown_y - pin_to_crown);
     let skirt_bdc = crown_tdc - stroke_len - piston_h;
-    let crank_col = Color32::from_rgb(112, 116, 128);
-    let crank_edge = Stroke::new(1.0_f32, Color32::from_rgb(160, 164, 176));
-    painter.circle_stroke(p(0.0, 0.0), px(r * 1.3 + 0.12 * b), Stroke::new(1.0_f32, Color32::from_rgb(60, 62, 70)));
+    let crank_col = crate::theme::data::CRANK;
+    let crank_edge = Stroke::new(1.0_f32, crate::theme::data::CRANK_EDGE);
+    painter.circle_stroke(p(0.0, 0.0), px(r * 1.3 + 0.12 * b), Stroke::new(1.0_f32, crate::theme::data::CRANK_PATH));
     // Counterweight: sector opposite the crankpin, clear of the piston skirt at BDC.
     let r_cw = (1.25 * r + 0.05 * b).min(0.92 * skirt_bdc.max(0.5 * r)).max(0.6 * r);
     let back = phi + std::f64::consts::PI;
@@ -269,10 +269,10 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
     let hull: Vec<Pos2> = convex_hull(web).into_iter().map(|(x, y)| p(x, y)).collect();
     fill_poly(&painter, hull.clone(), crank_col, Stroke::NONE);
     painter.add(egui::Shape::closed_line(hull, crank_edge));
-    painter.circle(p(0.0, 0.0), px(0.12 * b).max(3.0), Color32::from_rgb(150, 154, 166), crank_edge);
+    painter.circle(p(0.0, 0.0), px(0.12 * b).max(3.0), crate::theme::data::CRANK_BOSS, crank_edge);
     // Rod: tapered I-beam shank between the big-end and small-end eyes.
-    let rod_col = Color32::from_rgb(186, 188, 198);
-    let rod_edge = Stroke::new(1.0_f32, Color32::from_rgb(90, 92, 102));
+    let rod_col = crate::theme::data::ROD;
+    let rod_edge = Stroke::new(1.0_f32, crate::theme::data::ROD_EDGE);
     let (dx, dy) = (wrist.0 - pin.0, wrist.1 - pin.1);
     let len = (dx * dx + dy * dy).sqrt().max(1e-9);
     let (ux, uy) = (dx / len, dy / len);
@@ -283,18 +283,18 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
     fill_poly(&painter, shank.clone(), rod_col, Stroke::NONE);
     painter.add(egui::Shape::closed_line(shank, rod_edge));
     let web_in = vec![at(r_big * 1.05, -0.04 * b), at(r_big * 1.05, 0.04 * b), at(len - r_small * 1.2, 0.022 * b), at(len - r_small * 1.2, -0.022 * b)];
-    fill_poly(&painter, web_in, Color32::from_rgb(150, 152, 162), Stroke::NONE);
+    fill_poly(&painter, web_in, crate::theme::data::ROD_WEB, Stroke::NONE);
     painter.circle(p(pin.0, pin.1), px(r_big), rod_col, rod_edge);
     painter.circle(p(wrist.0, wrist.1), px(r_small), rod_col, rod_edge);
     // Big-end cap split line and its two bolts.
-    painter.line_segment([at(0.0, -r_big), at(0.0, r_big)], Stroke::new(1.2_f32, Color32::from_rgb(70, 72, 80)));
+    painter.line_segment([at(0.0, -r_big), at(0.0, r_big)], Stroke::new(1.2_f32, crate::theme::data::ROD_LINE));
     for w in [-0.15 * b, 0.15 * b] {
         let bolt = vec![at(-0.1 * b, w - 0.018 * b), at(-0.1 * b, w + 0.018 * b), at(0.1 * b, w + 0.018 * b), at(0.1 * b, w - 0.018 * b)];
-        fill_poly(&painter, bolt, Color32::from_rgb(120, 122, 132), Stroke::NONE);
+        fill_poly(&painter, bolt, crate::theme::data::BOLT, Stroke::NONE);
     }
     // Crankpin and gudgeon pin.
-    painter.circle(p(pin.0, pin.1), px(0.11 * b).max(3.0), Color32::from_rgb(220, 200, 90), Stroke::new(1.0_f32, Color32::from_rgb(120, 105, 40)));
-    painter.circle(p(wrist.0, wrist.1), px(0.06 * b).max(2.0), Color32::from_rgb(225, 225, 232), Stroke::new(1.0_f32, Color32::from_rgb(110, 110, 118)));
+    painter.circle(p(pin.0, pin.1), px(0.11 * b).max(3.0), crate::theme::data::PIN, Stroke::new(1.0_f32, crate::theme::data::PIN_EDGE));
+    painter.circle(p(wrist.0, wrist.1), px(0.06 * b).max(2.0), crate::theme::data::WRIST_PIN, Stroke::new(1.0_f32, crate::theme::data::WRIST_EDGE));
 
     // Valves.
     let valve_walls = wall_vals(snap, "valve");
@@ -309,22 +309,22 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
         let hc = p(head_c.0, head_c.1);
         let (tx, ty, nx, ny) = (tv.x, tv.y, nv.x, nv.y);
         let off = |a: f64, nb: f64| p(head_c.0 + a * half * tx as f64 + nb * thick * nx as f64, head_c.1 + a * half * ty as f64 + nb * thick * ny as f64);
-        let base = if vp.exhaust { Color32::from_rgb(210, 70, 60) } else { Color32::from_rgb(70, 120, 220) };
-        let bright = if vp.exhaust { Color32::from_rgb(255, 150, 120) } else { Color32::from_rgb(140, 190, 255) };
+        let base = if vp.exhaust { crate::theme::data::EXHAUST_VALVE } else { crate::theme::data::INTAKE_VALVE };
+        let bright = if vp.exhaust { crate::theme::data::EXHAUST_VALVE_OPEN } else { crate::theme::data::INTAKE_VALVE_OPEN };
         let mut col = lerp_color(base, bright, lift / (0.3 * vp.dh).max(1e-6));
         if wall_on && let Some(&t) = valve_walls.get(vp.idx) {
             col = wall_color(t);
         }
         let stem_end = (head_c.0 + nv.x as f64 * (0.45 * b + roof_h), head_c.1 + nv.y as f64 * (0.45 * b + roof_h));
         painter.line_segment([hc, p(stem_end.0, stem_end.1)], Stroke::new(px(vp.stem).max(2.0), col));
-        fill_poly(&painter, vec![off(-1.0, 0.0), off(1.0, 0.0), off(0.6, 1.0), off(-0.6, 1.0)], col, Stroke::new(1.0_f32, Color32::BLACK));
+        fill_poly(&painter, vec![off(-1.0, 0.0), off(1.0, 0.0), off(0.6, 1.0), off(-0.6, 1.0)], col, Stroke::new(1.0_f32, crate::theme::data::BLACK));
         // Spring under its retainer, and the cam that pushes the stem.
         let up = |d: f64, a: f64| p(seat.0 + nx as f64 * d + tx as f64 * a, seat.1 + ny as f64 * d + ty as f64 * a);
         let length = 0.45 * b + roof_h;
         let (low, high) = (0.55 * length, length - lift - 0.05 * b);
         let coil: Vec<Pos2> = (0..=12).map(|i| up(low + (high - low) * i as f64 / 12.0, if i % 2 == 0 { 0.07 * b } else { -0.07 * b })).collect();
-        painter.add(egui::Shape::line(coil, Stroke::new(1.5_f32, Color32::from_rgb(150, 154, 165))));
-        painter.line_segment([up(length - lift - 0.05 * b, -0.09 * b), up(length - lift - 0.05 * b, 0.09 * b)], Stroke::new(px(0.025 * b).max(2.0), Color32::from_rgb(170, 172, 182)));
+        painter.add(egui::Shape::line(coil, Stroke::new(1.5_f32, crate::theme::data::SPRING)));
+        painter.line_segment([up(length - lift - 0.05 * b, -0.09 * b), up(length - lift - 0.05 * b, 0.09 * b)], Stroke::new(px(0.025 * b).max(2.0), crate::theme::data::PISTON));
         let curve = &geom.lift_curves[vp.exhaust as usize];
         if !curve.is_empty() {
             let cycle = finite(geom.cycle_angle, 4.0 * std::f64::consts::PI).to_degrees().max(1.0);
@@ -340,8 +340,8 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
                 })
                 .collect();
             let hull: Vec<Pos2> = convex_hull(lobe).into_iter().map(|(d, a)| up(d, a)).collect();
-            fill_poly(&painter, hull, Color32::from_rgb(160, 164, 176), Stroke::new(1.0_f32, Color32::from_rgb(90, 92, 102)));
-            painter.circle(up(length + cam_base, 0.0), px(0.4 * cam_base).max(2.0), Color32::from_rgb(70, 72, 80), Stroke::new(1.0_f32, Color32::from_rgb(120, 122, 132)));
+            fill_poly(&painter, hull, crate::theme::data::CRANK_EDGE, Stroke::new(1.0_f32, crate::theme::data::ROD_EDGE));
+            painter.circle(up(length + cam_base, 0.0), px(0.4 * cam_base).max(2.0), crate::theme::data::ROD_LINE, Stroke::new(1.0_f32, crate::theme::data::BOLT));
         }
     }
 
@@ -354,10 +354,10 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
     for pl in &geom.plugs {
         let x = finite(pl[0], 0.0).clamp(-b / 2.0, b / 2.0);
         let y = roof_y(x);
-        painter.line_segment([p(x, y + 0.01 * b), p(x, y + 0.3 * b)], Stroke::new(px(0.06 * b).max(3.0), Color32::from_rgb(235, 235, 225)));
-        painter.line_segment([p(x, y), p(x, y - 0.03 * b)], Stroke::new(px(0.015 * b).max(1.5), Color32::from_rgb(230, 230, 230)));
+        painter.line_segment([p(x, y + 0.01 * b), p(x, y + 0.3 * b)], Stroke::new(px(0.06 * b).max(3.0), crate::theme::data::PLUG_PORCELAIN));
+        painter.line_segment([p(x, y), p(x, y - 0.03 * b)], Stroke::new(px(0.015 * b).max(1.5), crate::theme::data::ELECTRODE));
         if spark_now {
-            painter.circle_filled(p(x, y - 0.03 * b), px(0.03 * b).max(3.0), Color32::from_rgb(255, 240, 90));
+            painter.circle_filled(p(x, y - 0.03 * b), px(0.03 * b).max(3.0), crate::theme::data::SPARK);
         }
     }
 
@@ -396,7 +396,7 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
     }
 
     let txt = tf!("{:+.0}° ATDC · {} · p = {:.2} bar", finite(snap.angle_atdc_deg, 0.0), stroke_name_in(snap.angle_atdc_deg, geom.cycle_angle.to_degrees()), finite(snap.p, 0.0) / 1e5);
-    painter.text(rect.left_top() + Vec2::new(6.0, 4.0), Align2::LEFT_TOP, txt, FontId::proportional(13.0), Color32::from_rgb(230, 230, 230));
+    painter.text(rect.left_top() + Vec2::new(6.0, 4.0), Align2::LEFT_TOP, txt, crate::theme::font(13.0), crate::theme::data::ELECTRODE);
 }
 
 /// Convex hull of a point set (monotone chain), counter-clockwise.

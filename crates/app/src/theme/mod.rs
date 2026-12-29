@@ -312,6 +312,48 @@ pub fn set_colors(ctx: &egui::Context, colors: &Colors) {
 mod tests {
     use super::*;
 
+    /// Colours and typefaces are written in this folder only: a literal anywhere else would not follow the theme.
+    #[test]
+    fn no_colour_or_font_outside_the_theme() {
+        fn sources(dir: &std::path::Path, found: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let path = e.unwrap().path();
+                if path.is_dir() {
+                    if !path.ends_with("theme") {
+                        sources(&path, found);
+                    }
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                // The expected values of a test are not colours of the interface.
+                let code = text.split("mod tests {").next().unwrap_or(&text);
+                for (n, line) in code.lines().enumerate() {
+                    if written_colour_or_font(line) {
+                        found.push(format!("{}:{}: {}", path.display(), n + 1, line.trim()));
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut found);
+        assert!(found.is_empty(), "move these into theme/:\n{}", found.join("\n"));
+    }
+
+    /// A font built in place, a named colour, or a colour built from numbers.
+    fn written_colour_or_font(line: &str) -> bool {
+        if line.contains("FontId::") || line.contains("FontFamily::") {
+            return true;
+        }
+        line.split("Color32::").skip(1).any(|rest| {
+            let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+            if name.starts_with("from_") {
+                rest[name.len()..].strip_prefix('(').is_some_and(|a| a.starts_with(|c: char| c.is_ascii_digit()))
+            } else {
+                !["TRANSPARENT", "PLACEHOLDER"].contains(&name.as_str()) && name.chars().all(|c| c.is_ascii_uppercase() || c == '_') && !name.is_empty()
+            }
+        })
+    }
+
     #[test]
     fn digits_and_figure_space_have_one_width() {
         let ctx = egui::Context::default();

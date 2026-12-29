@@ -286,7 +286,7 @@ impl App {
             row_with(ui, None, slot.label(), |ui| {
                 ui.color_edit_button_srgb(&mut c.0[i]);
                 let hex = format!("#{:02X}{:02X}{:02X}", c.0[i][0], c.0[i][1], c.0[i][2]);
-                ui.label(RichText::new(hex).font(egui::FontId::monospace(12.0)).color(muted()));
+                ui.label(RichText::new(hex).font(crate::theme::mono(12.0)).color(muted()));
                 if c.0[i] != base.0[i] && ui.small_button(ic::ARROW_COUNTER_CLOCKWISE).on_hover_text(t!("Back to the colour of the theme")).clicked() {
                     c.0[i] = base.0[i];
                 }
@@ -400,7 +400,7 @@ impl App {
             let info = tf!("Cylinders      {n}\nValves         {valves}\nDisplacement   {:.2} L",
                 c.kin.displacement() * n as f64 * 1e3
             );
-            ui.painter().text(egui::pos2(view_rect.max.x - 120.0, view_rect.min.y + 10.0), egui::Align2::LEFT_TOP, info, egui::FontId::proportional(12.5), Color32::from_rgb(165, 172, 188));
+            ui.painter().text(egui::pos2(view_rect.max.x - 120.0, view_rect.min.y + 10.0), egui::Align2::LEFT_TOP, info, crate::theme::font(12.5), crate::theme::data::VIEW_FIGURES);
         }
         self.view_legends(ui, view_rect);
     }
@@ -936,7 +936,7 @@ impl App {
         let series: [Series; 6] = [
             (t!("Speed (×100 rpm)"), accent(), |h| h.rpm / 100.0),
             (t!("Power (kW)"), accent2(), |h| h.power),
-            (t!("Torque (N·m)"), Color32::from_rgb(190, 120, 255), |h| h.torque),
+            (t!("Torque (N·m)"), crate::theme::data::SERIES_VIOLET, |h| h.torque),
             (t!("Coolant temp. (°C)"), warn(), |h| h.coolant),
             (t!("Oil temp. (°C)"), good(), |h| h.oil),
             (t!("Speed (km/h)"), crate::theme::soft(), |h| h.road_speed.unwrap_or(f64::NAN)),
@@ -965,7 +965,7 @@ impl App {
                         let (r, resp) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::click());
                         if on {
                             ui.painter().rect_filled(r, 3.0, *col);
-                            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, ic::CHECK, egui::FontId::proportional(11.0), bg());
+                            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, ic::CHECK, crate::theme::font(11.0), bg());
                         } else {
                             ui.painter().rect_stroke(r, 3.0, egui::Stroke::new(1.5_f32, *col), egui::StrokeKind::Inside);
                         }
@@ -1029,7 +1029,7 @@ impl App {
         match self.conv.as_ref().and_then(|j| j.result.as_ref()) {
             Some(Ok(s)) => crate::bench::convergence_table(ui, s),
             Some(Err(e)) => {
-                ui.colored_label(Color32::RED, e);
+                ui.colored_label(crate::theme::bad(), e);
             }
             None => {}
         }

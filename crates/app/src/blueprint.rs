@@ -17,7 +17,7 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Shape, Stroke, epaint::TextShape, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, Pos2, Rect, Shape, Stroke, epaint::TextShape, pos2, vec2};
 use sim_core::engine::config::EngineConfig;
 use sim_core::engine::ducts::{DuctLink, DuctOwner, DuctSystem, PerforateTarget, PortRef};
 use sim_core::flow::face::End;
@@ -183,7 +183,7 @@ impl<'a> Sheet<'a> {
 
     /// Prints a text at a screen point and registers the values it contains.
     fn label(&self, pos: Pos2, align: Align2, text: &str, size: f32, col: Color32) {
-        let r = self.p.text(pos, align, text, FontId::monospace(size), col);
+        let r = self.p.text(pos, align, text, crate::theme::mono(size), col);
         let cw = r.width() / text.chars().count().max(1) as f32;
         for (id, v) in self.pending.take() {
             // Monospace: the value's rectangle follows from its position in the text.
@@ -240,7 +240,7 @@ impl<'a> Sheet<'a> {
         if ang > FRAC_PI_2 || ang < -FRAC_PI_2 {
             ang += PI;
         }
-        let font = FontId::monospace(if hot { 13.0 } else { 11.5 });
+        let font = crate::theme::mono(if hot { 13.0 } else { 11.5 });
         let galley = self.p.layout_no_wrap(label.to_string(), font, col);
         let mid = sa + (sb - sa) * 0.5;
         let (c, s) = (ang.cos(), ang.sin());
@@ -426,7 +426,7 @@ const CHIP_H: f32 = 17.0;
 
 /// Splits the listed parameters into rows of `width` px: (id, short name, advance).
 fn chip_rows(p: &egui::Painter, cfg: &EngineConfig, specs: &[ParamSpec], ids: &[String], width: f32) -> Vec<Vec<(String, String, f32)>> {
-    let cw = p.layout_no_wrap("0".into(), FontId::monospace(10.5), ink()).size().x;
+    let cw = p.layout_no_wrap("0".into(), crate::theme::mono(10.5), ink()).size().x;
     let mut rows: Vec<Vec<(String, String, f32)>> = Vec::new();
     let mut x = f32::INFINITY;
     for id in ids {
@@ -625,7 +625,7 @@ fn edit(ui: &mut egui::Ui, sh: &Sheet, rect: Rect, bounds: [f32; 4], drag: Optio
 
 /// Small text box beside the pointer, kept inside the sheet.
 fn tag(p: &egui::Painter, rect: Rect, at: Pos2, text: &str, col: Color32) {
-    let g = p.layout(text.to_string(), FontId::monospace(12.0), col, 320.0);
+    let g = p.layout(text.to_string(), crate::theme::mono(12.0), col, 320.0);
     let size = g.size() + vec2(12.0, 8.0);
     let x = (at.x + 14.0).min(rect.max.x - size.x - 4.0);
     let y = (at.y - size.y - 10.0).max(rect.min.y + 4.0);
@@ -660,15 +660,15 @@ pub(crate) fn background(p: &egui::Painter, r: Rect) {
 fn title_block(p: &egui::Painter, r: Rect, group: &str, note: Option<String>) -> f32 {
     // Width from the title so that long category names stay inside their cell.
     let title = format!("PISTONFORGE · {}", params::group_label(group).to_uppercase());
-    let tw = p.layout_no_wrap(title.clone(), FontId::monospace(12.0), ink()).size().x;
+    let tw = p.layout_no_wrap(title.clone(), crate::theme::mono(12.0), ink()).size().x;
     let note = note.unwrap_or_else(|| t!("underlined values: adjustable").into());
-    let nw = p.layout_no_wrap(note.clone(), FontId::monospace(10.0), ink()).size().x;
+    let nw = p.layout_no_wrap(note.clone(), crate::theme::mono(10.0), ink()).size().x;
     let w = (tw.max(nw) + 16.0).max(190.0);
     let b = Rect::from_min_max(pos2(r.max.x - w - 10.0, r.max.y - 44.0), pos2(r.max.x - 10.0, r.max.y - 10.0));
     p.rect_filled(b, 0.0, paper());
     p.rect_stroke(b, 0.0, Stroke::new(1.0_f32, ink().gamma_multiply(0.6)), egui::StrokeKind::Inside);
-    p.text(b.min + vec2(8.0, 6.0), Align2::LEFT_TOP, title, FontId::monospace(12.0), ink());
-    p.text(b.min + vec2(8.0, 21.0), Align2::LEFT_TOP, note, FontId::monospace(10.0), dim_ink());
+    p.text(b.min + vec2(8.0, 6.0), Align2::LEFT_TOP, title, crate::theme::mono(12.0), ink());
+    p.text(b.min + vec2(8.0, 21.0), Align2::LEFT_TOP, note, crate::theme::mono(10.0), dim_ink());
     w + 10.0
 }
 
@@ -1119,7 +1119,7 @@ fn star(sh: &Sheet, x: f32, y: f32, r: f32, ids: &[&str]) {
         let a = k as f32 * PI / 4.0;
         sh.poly(&[[x - r * a.cos(), y - r * a.sin()], [x + r * a.cos(), y + r * a.sin()]], false, ids);
     }
-    sh.p.circle_filled(sh.s(x, y), (0.35 * r * sh.k).max(2.0), Color32::from_rgb(255, 240, 150));
+    sh.p.circle_filled(sh.s(x, y), (0.35 * r * sh.k).max(2.0), crate::theme::data::SPARK);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2074,7 +2074,7 @@ enum Node {
 
 fn ducts(sh: &Sheet, area: Rect, cfg: &EngineConfig, cylinder: Option<usize>) {
     let Some(d) = &cfg.ducts else {
-        sh.p.text(area.center(), Align2::CENTER_CENTER, t!("No duct network: valves connected to reservoirs."), FontId::monospace(13.0), dim_ink());
+        sh.p.text(area.center(), Align2::CENTER_CENTER, t!("No duct network: valves connected to reservoirs."), crate::theme::mono(13.0), dim_ink());
         return;
     };
     let layout = duct_layout(d, cylinder);
@@ -2117,7 +2117,7 @@ fn ducts(sh: &Sheet, area: Rect, cfg: &EngineConfig, cylinder: Option<usize>) {
     sh.p.rect_filled(cyl, 6.0, paper());
     sh.p.rect(cyl, 6.0, ink().gamma_multiply(0.06), Stroke::new(1.2_f32, ink()), egui::StrokeKind::Inside);
     let n_cyl = cfg.cylinders.len();
-    sh.p.text(cyl.center(), Align2::CENTER_CENTER, cylinder.map_or(format!("{n_cyl} cyl."), |c| format!("cyl. {}", c + 1)), FontId::monospace(12.0), ink());
+    sh.p.text(cyl.center(), Align2::CENTER_CENTER, cylinder.map_or(format!("{n_cyl} cyl."), |c| format!("cyl. {}", c + 1)), crate::theme::mono(12.0), ink());
     // Fixed scales (square root of the length against 3 m, diameter against 0.1 m), so that a
     // dragged end follows the pointer.
     let small = (row_h / 90.0).min(1.0);
@@ -2170,7 +2170,7 @@ fn ducts(sh: &Sheet, area: Rect, cfg: &EngineConfig, cylinder: Option<usize>) {
                 let col = if hot { sh.hot().0 } else { dim_ink() };
                 let shell = if d.perforates.iter().any(|f| f.pipe == *i) { 12.0 * small } else { 0.0 };
                 let top = hl.max(hr) + shell;
-                sh.p.text(c + vec2(0.0, -top - 4.0 - up), Align2::CENTER_BOTTOM, &pp.name, FontId::monospace(11.0), col);
+                sh.p.text(c + vec2(0.0, -top - 4.0 - up), Align2::CENTER_BOTTOM, &pp.name, crate::theme::mono(11.0), col);
                 let (vl, vd) = (sh.val(&id_len), sh.val(&id_d));
                 if col_w > 118.0 {
                     sh.label(c + vec2(0.0, top + 3.0 + down), Align2::CENTER_TOP, &format!("{vl} × Ø {vd}"), 10.0, col);
@@ -2204,7 +2204,7 @@ fn ducts(sh: &Sheet, area: Rect, cfg: &EngineConfig, cylinder: Option<usize>) {
                 let (fill, st) = if hot { (hot_ink().gamma_multiply(0.18 * sh.hot().1.max(0.4)), Stroke::new(2.0_f32, sh.hot().0)) } else { (ink().gamma_multiply(0.07), Stroke::new(1.2_f32, ink())) };
                 sh.p.rect(r, 6.0, fill, st, egui::StrokeKind::Inside);
                 let col = if hot { sh.hot().0 } else { dim_ink() };
-                sh.p.text(r.center_top() - vec2(0.0, 3.0 + up), Align2::CENTER_BOTTOM, &v.name, FontId::monospace(11.0), col);
+                sh.p.text(r.center_top() - vec2(0.0, 3.0 + up), Align2::CENTER_BOTTOM, &v.name, crate::theme::mono(11.0), col);
                 let t = sh.val(&id);
                 sh.label(r.center_bottom() + vec2(0.0, 3.0 + down), Align2::CENTER_TOP, &t, 10.0, col);
                 if row_h > 34.0 {
@@ -2214,8 +2214,8 @@ fn ducts(sh: &Sheet, area: Rect, cfg: &EngineConfig, cylinder: Option<usize>) {
             }
         }
     }
-    sh.p.text(area.left_top() - vec2(0.0, 14.0), Align2::LEFT_TOP, t!("← intake"), FontId::monospace(11.0), dim_ink());
-    sh.p.text(area.right_top() - vec2(0.0, 14.0), Align2::RIGHT_TOP, t!("exhaust →"), FontId::monospace(11.0), dim_ink());
+    sh.p.text(area.left_top() - vec2(0.0, 14.0), Align2::LEFT_TOP, t!("← intake"), crate::theme::mono(11.0), dim_ink());
+    sh.p.text(area.right_top() - vec2(0.0, 14.0), Align2::RIGHT_TOP, t!("exhaust →"), crate::theme::mono(11.0), dim_ink());
 }
 
 /// Other ends reachable from a pipe end through one link, with the name of a fixed restriction on

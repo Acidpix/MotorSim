@@ -9,12 +9,12 @@ use sim_core::engine::snapshot::EngineGeometry;
 use super::geom2d::fill_poly;
 
 /// Liquid fuel.
-pub const PETROL: Color32 = Color32::from_rgb(235, 178, 40);
-const CASTING: Color32 = Color32::from_rgb(120, 124, 136);
-const EDGE: Color32 = Color32::from_rgb(172, 176, 190);
-const HOLLOW: Color32 = Color32::from_rgb(38, 40, 46);
-const BRASS: Color32 = Color32::from_rgb(214, 168, 80);
-const CHROME: Color32 = Color32::from_rgb(196, 198, 208);
+pub const PETROL: Color32 = crate::theme::data::PETROL;
+const CASTING: Color32 = crate::theme::data::CASTING;
+const EDGE: Color32 = crate::theme::data::CASTING_EDGE;
+const HOLLOW: Color32 = crate::theme::data::HOLLOW;
+const BRASS: Color32 = crate::theme::data::BRASS;
+const CHROME: Color32 = crate::theme::data::CHROME;
 /// Half length of the drawn body along the air, m.
 pub const HALF_LENGTH: f32 = 0.040;
 /// Highest and lowest points over and under the axis of the bore, cable included, m.
@@ -84,7 +84,7 @@ pub fn carburettor(painter: &Painter, v: &Venturi, s: &CarburettorState, at: &dy
         rect(x0, y0, x1, y1, CASTING, edge);
     }
     for side in [-1.0f32, 1.0] {
-        rect(side * 0.011, level - 0.007, side * 0.026, level + 0.005, Color32::from_rgb(30, 30, 34), edge);
+        rect(side * 0.011, level - 0.007, side * 0.026, level + 0.005, crate::theme::data::DARK_PART, edge);
     }
 
     // Fuel in the passage and the needle jet, the jets in brass.
@@ -108,10 +108,10 @@ pub fn carburettor(painter: &Painter, v: &Venturi, s: &CarburettorState, at: &dy
     rect(-0.0028, foot + 0.0055, 0.0028, foot + 0.0075, BRASS, Stroke::NONE);
     let (low, high) = (foot + 0.0075, BARREL);
     let spring: Vec<Pos2> = (0..=14).map(|i| at(if i == 0 || i == 14 { 0.0 } else if i % 2 == 0 { 0.0095 } else { -0.0095 }, low + (high - low) * i as f32 / 14.0)).collect();
-    painter.add(Shape::line(spring, Stroke::new((0.0014 * px).max(1.0), Color32::from_rgb(150, 154, 165))));
+    painter.add(Shape::line(spring, Stroke::new((0.0014 * px).max(1.0), crate::theme::data::SPRING)));
     painter.line_segment([at(0.0, foot + 0.0075), at(0.0, BARREL + 0.030)], Stroke::new((0.0012 * px).max(1.0), CHROME));
-    rect(-rs - 0.006, BARREL, rs + 0.006, BARREL + 0.0045, Color32::from_rgb(34, 34, 38), edge);
-    rect(-0.0045, BARREL + 0.0045, 0.0045, BARREL + 0.017, Color32::from_rgb(34, 34, 38), edge);
+    rect(-rs - 0.006, BARREL, rs + 0.006, BARREL + 0.0045, crate::theme::data::RUBBER, edge);
+    rect(-0.0045, BARREL + 0.0045, 0.0045, BARREL + 0.017, crate::theme::data::RUBBER, edge);
 
     // Drops torn from the needle jet by the air.
     if s.flow > 1e-3 {
@@ -140,6 +140,6 @@ pub fn injector(painter: &Painter, tip: Pos2, back: Vec2, length: f32) {
         fill_poly(painter, vec![p(s0, -w), p(s0, w), p(s1, w), p(s1, -w)], fill, Stroke::new(1.0_f32, EDGE));
     };
     seg(0.0, 0.18, 0.05, CHROME);
-    seg(0.18, 0.72, 0.13, Color32::from_rgb(150, 154, 165));
-    seg(0.72, 1.0, 0.10, Color32::from_rgb(34, 34, 38));
+    seg(0.18, 0.72, 0.13, crate::theme::data::SPRING);
+    seg(0.72, 1.0, 0.10, crate::theme::data::RUBBER);
 }

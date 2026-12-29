@@ -7,11 +7,11 @@ use eframe::egui::{self, Color32};
 use egui_plot::{GridInput, GridMark, Legend, Line, MarkerShape, Plot, PlotPoints, Points, VLine};
 use sim_core::engine::TracePoint;
 
-pub(crate) const BLUE: Color32 = Color32::from_rgb(70, 140, 230);
-pub(crate) const RED: Color32 = Color32::from_rgb(230, 80, 70);
-pub(crate) const GREEN: Color32 = Color32::from_rgb(90, 190, 110);
-pub(crate) const ORANGE: Color32 = Color32::from_rgb(235, 160, 50);
-pub(crate) const PURPLE: Color32 = Color32::from_rgb(170, 120, 220);
+pub(crate) const BLUE: Color32 = crate::theme::data::SERIES_BLUE;
+pub(crate) const RED: Color32 = crate::theme::data::SERIES_RED;
+pub(crate) const GREEN: Color32 = crate::theme::data::SERIES_GREEN;
+pub(crate) const ORANGE: Color32 = crate::theme::data::SERIES_ORANGE;
+pub(crate) const PURPLE: Color32 = crate::theme::data::SERIES_PURPLE;
 
 /// Grid marks of a log10 axis: 1..9 times each decade (decades are the thick lines).
 pub(crate) fn log_grid(input: GridInput) -> Vec<GridMark> {

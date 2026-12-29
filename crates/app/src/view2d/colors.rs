@@ -2,6 +2,8 @@
 
 use eframe::egui::Color32;
 
+use crate::theme::data;
+
 /// Linear interpolation between two colours (`t` clamped to 0..1, NaN gives `a`).
 pub fn lerp_color(a: Color32, b: Color32, t: f64) -> Color32 {
     let t = if t.is_finite() { t.clamp(0.0, 1.0) as f32 } else { 0.0 };
@@ -11,8 +13,8 @@ pub fn lerp_color(a: Color32, b: Color32, t: f64) -> Color32 {
 
 /// Piecewise-linear gradient over `(position, rgb)` stops sorted by position.
 pub fn gradient(stops: &[(f64, [u8; 3])], x: f64) -> Color32 {
-    let c = |s: [u8; 3]| Color32::from_rgb(s[0], s[1], s[2]);
-    let Some(first) = stops.first() else { return Color32::GRAY };
+    let c = data::rgb;
+    let Some(first) = stops.first() else { return data::UNKNOWN };
     if !x.is_finite() || x <= first.0 {
         return c(first.1);
     }
@@ -27,30 +29,20 @@ pub fn gradient(stops: &[(f64, [u8; 3])], x: f64) -> Color32 {
 
 /// Gas temperature map: 250 K blue to 2800 K white-yellow.
 pub fn temperature_color(t_k: f64) -> Color32 {
-    gradient(
-        &[
-            (250.0, [30, 50, 200]),
-            (500.0, [30, 170, 220]),
-            (900.0, [60, 200, 90]),
-            (1400.0, [240, 210, 40]),
-            (2000.0, [240, 100, 30]),
-            (2800.0, [255, 250, 190]),
-        ],
-        t_k,
-    )
+    gradient(&data::TEMPERATURE, t_k)
 }
 
 /// Pressure map on a log scale between 0.2 and 80 bar.
 pub fn pressure_color(p_pa: f64) -> Color32 {
     let bar = p_pa / 1e5;
     let x = if bar.is_finite() && bar > 0.0 { ((bar / 0.2).ln() / (80.0_f64 / 0.2).ln()).clamp(0.0, 1.0) } else { 0.0 };
-    gradient(&[(0.0, [40, 30, 110]), (0.25, [40, 130, 200]), (0.5, [70, 200, 120]), (0.75, [250, 220, 60]), (1.0, [230, 50, 40])], x)
+    gradient(&data::PRESSURE, x)
 }
 
 /// Diverging pressure map relative to 1 atm: blue below, light grey at atmospheric, red above.
 pub fn pressure_diverging(p_pa: f64, half_range_pa: f64) -> Color32 {
     let x = if p_pa.is_finite() && half_range_pa > 0.0 { ((p_pa - 101_325.0) / half_range_pa).clamp(-1.0, 1.0) } else { 0.0 };
-    gradient(&[(-1.0, [20, 50, 220]), (-0.4, [90, 150, 240]), (0.0, [225, 225, 225]), (0.4, [245, 140, 90]), (1.0, [200, 20, 20])], x)
+    gradient(&data::PRESSURE_DIVERGING, x)
 }
 
 /// Ends of the wall temperature map: 20 to 900 °C, from a cold engine to the exhaust at full load.
@@ -58,14 +50,12 @@ pub const WALL_RANGE_K: (f64, f64) = (293.15, 1173.15);
 
 /// Wall temperature map over [`WALL_RANGE_K`].
 pub fn wall_color(t_k: f64) -> Color32 {
-    gradient(&[(WALL_RANGE_K.0, [50, 80, 200]), (450.0, [60, 170, 170]), (600.0, [100, 200, 90]), (850.0, [240, 200, 50]), (WALL_RANGE_K.1, [230, 50, 40])], t_k)
+    gradient(&data::WALLS, t_k)
 }
 
 /// Gas composition: fresh air blue, fuel vapour tints it orange, burned gas red-brown.
 pub fn composition_color(y_burned: f64, y_fuel: f64) -> Color32 {
-    let fresh = Color32::from_rgb(140, 195, 235);
-    let fuel = Color32::from_rgb(240, 200, 60);
-    let burned = Color32::from_rgb(200, 60, 45);
+    let (fresh, fuel, burned) = (data::FRESH_GAS, data::FUEL_VAPOUR, data::BURNED_GAS);
     let base = lerp_color(fresh, fuel, y_fuel * 8.0);
     lerp_color(base, burned, y_burned)
 }

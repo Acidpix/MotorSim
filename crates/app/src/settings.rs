@@ -2,7 +2,7 @@
 //! per-cylinder sub-tabs for the ducts, and the simulation settings of the Paramètres page.
 
 use sim_core::{t, tf};
-use eframe::egui::{self, Color32};
+use eframe::egui;
 use sim_audio::model::ModelCommand;
 use sim_core::engine::ducts::{DuctOwner, DuctRole};
 use sim_core::params::{self, ApplyKind, ParamSpec};
@@ -196,11 +196,11 @@ impl App {
     /// Error and precision notices above the rows.
     fn settings_notices(&self, ui: &mut egui::Ui) {
         if let Some(e) = &self.settings_error {
-            ui.colored_label(Color32::RED, e);
+            ui.colored_label(crate::theme::bad(), e);
         }
         if self.cfg.precision {
             ui.colored_label(
-                Color32::LIGHT_BLUE,
+                crate::theme::accent(),
                 t!("Precision mode: about 16 times more expensive, the computation is not real time and the sound breaks up. For results, use the dyno or the convergence study; to observe, use slow motion or maximum speed."),
             );
         }
@@ -647,10 +647,10 @@ fn category_row(ui: &mut egui::Ui, icon: &str, label: &str, count: usize, open: 
         p.rect_filled(r, 4.0, raised());
     }
     let col = if open { accent() } else if resp.hovered() { text() } else { soft() };
-    p.text(egui::pos2(r.min.x + 18.0, r.center().y), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(16.0), col);
+    p.text(egui::pos2(r.min.x + 18.0, r.center().y), egui::Align2::CENTER_CENTER, icon, crate::theme::font(16.0), col);
     p.text(egui::pos2(r.min.x + 34.0, r.center().y), egui::Align2::LEFT_CENTER, label, strong(13.5), col);
-    p.text(egui::pos2(r.max.x - 28.0, r.center().y), egui::Align2::RIGHT_CENTER, count.to_string(), egui::FontId::proportional(12.0), muted());
-    p.text(egui::pos2(r.max.x - 12.0, r.center().y), egui::Align2::CENTER_CENTER, if open { ic::CARET_DOWN } else { ic::CARET_RIGHT }, egui::FontId::proportional(13.0), muted());
+    p.text(egui::pos2(r.max.x - 28.0, r.center().y), egui::Align2::RIGHT_CENTER, count.to_string(), crate::theme::font(12.0), muted());
+    p.text(egui::pos2(r.max.x - 12.0, r.center().y), egui::Align2::CENTER_CENTER, if open { ic::CARET_DOWN } else { ic::CARET_RIGHT }, crate::theme::font(13.0), muted());
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 

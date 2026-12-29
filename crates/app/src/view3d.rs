@@ -713,7 +713,7 @@ impl View3d {
         self.sync_scene(ui.ctx(), geom, prefs.detail, !hardware);
         self.sync_environment(prefs);
         let Some(built) = &self.scene else {
-            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, t!("Building the 3D model…"), egui::FontId::proportional(14.0), Color32::from_gray(170));
+            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, t!("Building the 3D model…"), crate::theme::font(14.0), crate::theme::data::VIEW_WAITING);
             return;
         };
         let scene = &built.scene;
@@ -910,16 +910,16 @@ impl View3d {
                 id
             }
         };
-        ui.painter().image(tid, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+        ui.painter().image(tid, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), crate::theme::data::UNTINTED);
         if let Some((p, q, hot)) = handle {
-            let c = if hot { Color32::from_rgb(255, 190, 70) } else { Color32::from_rgba_unmultiplied(255, 190, 70, 170) };
+            let c = if hot { crate::theme::data::HANDLE } else { crate::theme::data::HANDLE_IDLE };
             let painter = ui.painter().with_clip_rect(rect);
             painter.arrow(p, q - p, egui::Stroke::new(2.0_f32, c));
             painter.arrow(p, p - q, egui::Stroke::new(2.0_f32, c));
-            painter.circle(p, 7.0, c, egui::Stroke::new(1.5_f32, Color32::from_black_alpha(160)));
+            painter.circle(p, 7.0, c, egui::Stroke::new(1.5_f32, crate::theme::data::SHADE));
         }
         if let (Renderer::Realtime, Some(Err(e))) = (chosen, &self.live_info) {
-            ui.painter().text(rect.left_bottom() + egui::vec2(10.0, -8.0), egui::Align2::LEFT_BOTTOM, if METHOD == Method::MetalFx { tf!("Real time unavailable: {e}. Fast view shown.") } else { tf!("RTX real time unavailable: {e}. Fast view shown.") }, egui::FontId::proportional(12.0), Color32::from_gray(225));
+            ui.painter().text(rect.left_bottom() + egui::vec2(10.0, -8.0), egui::Align2::LEFT_BOTTOM, if METHOD == Method::MetalFx { tf!("Real time unavailable: {e}. Fast view shown.") } else { tf!("RTX real time unavailable: {e}. Fast view shown.") }, crate::theme::font(12.0), crate::theme::data::CHART_WRITING);
         }
         if let Some((n, target)) = self.progress {
             let hint = if !prefs.freeze && n < 4 { t!("  ·  freeze the moment to refine") } else { "" };
@@ -927,8 +927,8 @@ impl View3d {
                 rect.left_bottom() + egui::vec2(10.0, -8.0),
                 egui::Align2::LEFT_BOTTOM,
                 tf!("Photorealistic rendering: {n} / {target} samples/pixel{hint}"),
-                egui::FontId::proportional(12.0),
-                Color32::from_gray(225),
+                crate::theme::font(12.0),
+                crate::theme::data::CHART_WRITING,
             );
         }
     }

@@ -1,7 +1,7 @@
 //! Start-up screen (architecture §34.17): the film of `render3d/examples/intro.rs` over black while
 //! the 3D model is built, a loading bar, then a fade to the home page. The film always plays whole.
 
-use eframe::egui::{self, Align2, Color32, Rect, Sense, pos2, vec2};
+use eframe::egui::{self, Align2, Rect, Sense, pos2, vec2};
 use std::sync::mpsc::{Receiver, sync_channel};
 
 use crate::theme;
@@ -94,7 +94,7 @@ impl Splash {
         // Decoded a few images ahead: the whole film would take a gigabyte.
         let (tx, decoded) = sync_channel(6);
         let _ = std::thread::Builder::new().name("intro".into()).spawn(move || {
-            let mut last = egui::ColorImage::filled([1, 1], Color32::BLACK);
+            let mut last = egui::ColorImage::filled([1, 1], crate::theme::data::BLACK);
             for jpeg in film {
                 if let Ok(i) = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg) {
                     let i = i.into_rgb8();
@@ -141,20 +141,20 @@ impl Splash {
                 ui.allocate_rect(screen, Sense::click_and_drag());
             }
             let p = ui.painter().with_clip_rect(screen);
-            p.rect_filled(screen, 0.0, Color32::BLACK.gamma_multiply(opacity));
+            p.rect_filled(screen, 0.0, crate::theme::data::BLACK.gamma_multiply(opacity));
             if let Some(t) = &self.texture {
                 // Centred, clear of the bar: the film fades to black on every side, and a narrow
                 // window crops its empty sides.
                 let size = t.resolution_vec2() * ((screen.height() - 2.0 * MARGIN) / t.resolution_vec2().y);
-                p.image(t.id(), Rect::from_center_size(screen.center(), size), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(opacity));
+                p.image(t.id(), Rect::from_center_size(screen.center(), size), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), crate::theme::data::UNTINTED.gamma_multiply(opacity));
             }
             let width = (0.3 * screen.width()).max(200.0);
             let track = Rect::from_min_size(pos2(screen.center().x - 0.5 * width, screen.max.y - 40.0), vec2(width, 3.0));
-            p.rect_filled(track, 1.5, Color32::from_gray(58).gamma_multiply(opacity));
+            p.rect_filled(track, 1.5, theme::edge().gamma_multiply(opacity));
             p.rect_filled(Rect::from_min_size(track.min, vec2(width * self.timeline.bar, track.height())), 1.5, theme::accent().gamma_multiply(opacity));
             // The version is that of the package: it follows each release by itself.
             let name = concat!("PistonForge  v", env!("CARGO_PKG_VERSION"));
-            p.text(pos2(screen.center().x, track.max.y + 18.0), Align2::CENTER_CENTER, name, theme::strong(13.0), Color32::from_gray(150).gamma_multiply(opacity));
+            p.text(pos2(screen.center().x, track.max.y + 18.0), Align2::CENTER_CENTER, name, theme::strong(13.0), theme::muted().gamma_multiply(opacity));
         });
         ctx.request_repaint();
         over

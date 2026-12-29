@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 
-use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, Key, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
 use egui_phosphor::regular as ic;
 use egui_plot::{Line, Plot, PlotPoints};
 use sim_audio::model::ModelCommand;
@@ -400,7 +400,7 @@ impl App {
             return;
         }
         let end = self.ecu_ui.past.iter().filter_map(|h| h.back()).map(|p| p.t).fold(0.0, f64::max);
-        let tone = [accent(), good(), Color32::from_rgb(190, 120, 255), warn()];
+        let tone = [accent(), good(), crate::theme::data::SERIES_VIOLET, warn()];
         let h = ui.available_height();
         let curve = |h: &VecDeque<Past>, f: &dyn Fn(&Past) -> f64| -> PlotPoints<'static> { h.iter().map(|p| [p.t - end, f(p)]).collect::<Vec<_>>().into() };
         let link = ui.scope_id().with("lambda time");
@@ -630,7 +630,7 @@ fn grid(ui: &mut egui::Ui, rect: Rect, st: &mut EcuUi, which: Which, e: &mut Ecu
     // Cells.
     let m = which.of(e);
     let (lo, hi) = if which == Which::Learned { (-0.15, 0.15) } else { range(m) };
-    let font = FontId::proportional((cell.y * 0.5).min(cell.x * 0.32).clamp(7.0, 14.0));
+    let font = crate::theme::font((cell.y * 0.5).min(cell.x * 0.32).clamp(7.0, 14.0));
     for r in 0..nr {
         for c in 0..nc {
             let q = cell_rect(r, c).shrink(0.75);
@@ -642,12 +642,12 @@ fn grid(ui: &mut egui::Ui, rect: Rect, st: &mut EcuUi, which: Which, e: &mut Ecu
                 Some(s) if on => format!("{s}▏"),
                 _ => format!("{:.prec$}", v * k + 0.0),
             };
-            p.text(q.center(), Align2::CENTER_CENTER, s, font.clone(), Color32::WHITE);
+            p.text(q.center(), Align2::CENTER_CENTER, s, font.clone(), crate::theme::data::MARK);
         }
     }
     if let Some(b) = st.select {
         let q = cell_rect(*b.rows().end(), *b.cols().start()).union(cell_rect(*b.rows().start(), *b.cols().end()));
-        p.rect_stroke(q, 3.0, Stroke::new(2.0_f32, if resp.has_focus() { Color32::WHITE } else { soft() }), StrokeKind::Inside);
+        p.rect_stroke(q, 3.0, Stroke::new(2.0_f32, if resp.has_focus() { crate::theme::data::MARK } else { soft() }), StrokeKind::Inside);
     }
     // Headers, changed by a double click.
     let (lk, lp) = if e.load_axis == LoadAxis::Pressure { (1e-3, 0) } else { (100.0, 0) };
@@ -674,7 +674,7 @@ fn grid(ui: &mut egui::Ui, rect: Rect, st: &mut EcuUi, which: Which, e: &mut Ecu
                 continue;
             }
             let near = point.is_some_and(|(w, l)| place(axis, if speed { w } else { l }).round() as usize == i);
-            p.text(q.center(), Align2::CENTER_CENTER, format!("{:.prec$}", axis[i] * k), FontId::proportional(font.size.min(12.0)), if near { accent() } else if r.hovered() { text() } else { soft() });
+            p.text(q.center(), Align2::CENTER_CENTER, format!("{:.prec$}", axis[i] * k), crate::theme::font(font.size.min(12.0)), if near { accent() } else if r.hovered() { text() } else { soft() });
             if r.double_clicked() {
                 st.axis = Some((speed, i, format!("{:.prec$}", axis[i] * k)));
                 resp.surrender_focus();
@@ -698,8 +698,8 @@ fn grid(ui: &mut egui::Ui, rect: Rect, st: &mut EcuUi, which: Which, e: &mut Ecu
             });
         }
     }
-    p.text(pos2(area.center().x, rect.max.y), Align2::CENTER_BOTTOM, t!("Speed (rpm)"), FontId::proportional(11.0), muted());
-    p.text(pos2(rect.min.x + 2.0, rect.max.y), Align2::LEFT_BOTTOM, if e.load_axis == LoadAxis::Pressure { "kPa" } else { t!("Throttle %") }, FontId::proportional(11.0), muted());
+    p.text(pos2(area.center().x, rect.max.y), Align2::CENTER_BOTTOM, t!("Speed (rpm)"), crate::theme::font(11.0), muted());
+    p.text(pos2(rect.min.x + 2.0, rect.max.y), Align2::LEFT_BOTTOM, if e.load_axis == LoadAxis::Pressure { "kPa" } else { t!("Throttle %") }, crate::theme::font(11.0), muted());
     if let Some((s, l)) = axes.filter(|(s, l)| Map2::new(s.clone(), l.clone(), vec![0.0; s.len() * l.len()]).is_ok() && s[0] > 0.0 && l[0] > 0.0) {
         set_axes(e, &s, &l);
     }
@@ -710,12 +710,12 @@ fn grid(ui: &mut egui::Ui, rect: Rect, st: &mut EcuUi, which: Which, e: &mut Ecu
     };
     let n = st.trail.len();
     for (i, (a, b)) in st.trail.iter().zip(st.trail.iter().skip(1)).enumerate() {
-        p.line_segment([at(a[0], a[1]), at(b[0], b[1])], Stroke::new(1.5_f32, Color32::WHITE.gamma_multiply(0.6 * i as f32 / n as f32)));
+        p.line_segment([at(a[0], a[1]), at(b[0], b[1])], Stroke::new(1.5_f32, crate::theme::data::MARK.gamma_multiply(0.6 * i as f32 / n as f32)));
     }
     if let Some((w, l)) = point {
         let c = at(w, l);
-        p.circle(c, 6.0, Color32::from_black_alpha(90), Stroke::new(2.0_f32, Color32::WHITE));
-        p.circle_filled(c, 2.0, Color32::WHITE);
+        p.circle(c, 6.0, crate::theme::data::SHADE_LIGHT, Stroke::new(2.0_f32, crate::theme::data::MARK));
+        p.circle_filled(c, 2.0, crate::theme::data::MARK);
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
     }
     undo
@@ -755,10 +755,10 @@ fn relief(ui: &mut egui::Ui, rect: Rect, m: &Map2, point: Option<(f64, f64)>, tu
     if let Some((w, l)) = point {
         let (x, y) = (place(m.speeds(), w) as f32 / (nc - 1).max(1) as f32, place(m.loads(), l) as f32 / (nr - 1).max(1) as f32);
         let (q, _) = at(x, y, unit(m.at(w, l)));
-        p.circle(q, 6.0, Color32::from_black_alpha(90), Stroke::new(2.0_f32, Color32::WHITE));
+        p.circle(q, 6.0, crate::theme::data::SHADE_LIGHT, Stroke::new(2.0_f32, crate::theme::data::MARK));
     }
     for (x, y, s) in [(0.5, -0.1, t!("speed →")), (1.1, 0.5, t!("load →"))] {
-        p.text(at(x, y, 0.0).0, Align2::CENTER_CENTER, s, FontId::proportional(12.0), soft());
+        p.text(at(x, y, 0.0).0, Align2::CENTER_CENTER, s, crate::theme::font(12.0), soft());
     }
 }
 
