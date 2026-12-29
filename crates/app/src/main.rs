@@ -13,6 +13,7 @@ use sim_core::lang::{self, Lang};
 mod bench;
 mod calibration;
 mod blueprint;
+mod camera_rig;
 mod cinema;
 mod dyno_pane;
 mod ecu_pane;
@@ -826,6 +827,12 @@ impl App {
             }
         }
         let frames = std::env::var("PISTONFORGE_SHOT_FRAMES").ok().and_then(|f| f.parse().ok()).unwrap_or(150u64);
+        // `PISTONFORGE_SHOT_FREE`: the rendering workspace seen from outside its camera.
+        if frame + 25 == frames && std::env::var_os("PISTONFORGE_SHOT_FREE").is_some()
+            && let Some(v) = &mut self.view3d
+        {
+            v.look_from(view3d::Eye::Free, &self.prefs.view3d);
+        }
         if frame == frames {
             let ctx2 = ctx.clone();
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {

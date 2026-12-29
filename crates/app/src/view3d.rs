@@ -461,6 +461,19 @@ impl Follow {
     }
 }
 
+/// Where the rendering workspace looks from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Eye {
+    /// Through the camera of the film.
+    #[default]
+    Camera,
+    /// From outside, the camera of the film in sight.
+    Free,
+}
+
+/// Lens of the free view, mm.
+const FREE_LENS: f32 = 35.0;
+
 /// Environment and backdrop computed ahead on another thread.
 type Lighting = ((EnvMap, Option<String>), Result<Option<EnvMap>, String>);
 
@@ -515,6 +528,18 @@ pub struct View3d {
     /// The handle is being dragged.
     dragging_cut: bool,
     follow: Option<Follow>,
+    /// Where the rendering workspace looks from (see [`View3d::look_from`]).
+    eye: Eye,
+    /// Film camera while the view is free; its lens is that of the settings.
+    film: Camera,
+    /// The free view, while looking through the camera.
+    free: Option<Orbit>,
+    /// The last image was a free view.
+    outside: bool,
+    /// Handles of the film camera.
+    pub rig: crate::camera_rig::Rig,
+    /// The mouse is over the view, and over nothing on it.
+    hovered: bool,
     /// Cylinder followed by the last image.
     focus: usize,
     /// The image on screen belongs to a renderer that is gone.
@@ -562,6 +587,12 @@ impl View3d {
             dragged_cut: None,
             dragging_cut: false,
             follow: None,
+            eye: Eye::Camera,
+            film: Camera::default(),
+            free: None,
+            outside: false,
+            rig: Default::default(),
+            hovered: false,
             focus: 0,
             texture_stale: false,
         }
@@ -579,7 +610,61 @@ impl View3d {
 
     /// The camera of the interactive orbit.
     pub fn orbit_camera(&self, prefs: &View3dPrefs) -> Camera {
-        Camera { f_number: prefs.f_number, ..self.orbit.camera() }
+        Camera { f_number: if self.outside { 0.0 } else { prefs.f_number }, ..self.orbit.camera() }
+    }
+
+    /// Where the rendering workspace looks from.
+    pub fn eye(&self) -> Eye {
+        self.eye
+    }
+
+    /// The camera of the film, whether the view looks through it or not.
+    pub fn film_camera(&self, prefs: &View3dPrefs) -> Camera {
+        let c = if self.eye == Eye::Free { self.film } else { self.orbit.camera() };
+        Camera { focal_mm: prefs.focal_mm, f_number: prefs.f_number, ..c }
+    }
+
+    /// Places the camera of the film, and its lens in the settings.
+    pub fn set_film_camera(&mut self, cam: Camera, prefs: &mut View3dPrefs) {
+        (prefs.focal_mm, prefs.f_number) = (cam.focal_mm, cam.f_number);
+        match self.eye {
+            Eye::Camera => self.orbit = Orbit::from_camera(&cam),
+            Eye::Free => self.film = cam,
+        }
+    }
+
+    /// Looks through the camera of the film, or from outside. Neither moves the camera.
+    pub fn look_from(&mut self, eye: Eye, prefs: &View3dPrefs) {
+        if eye == self.eye {
+            return;
+        }
+        let film = self.film_camera(prefs);
+        match eye {
+            Eye::Free => {
+                self.film = film;
+                self.orbit = self.free.take().unwrap_or_else(|| outside(&film, self.stage().map_or(film.target, |s| s.centre)));
+            }
+            Eye::Camera => {
+                self.free = Some(self.orbit);
+                self.orbit = Orbit::from_camera(&film);
+            }
+        }
+        self.eye = eye;
+    }
+
+    /// Draws the film camera over a free view and moves it with the mouse. After [`View3d::show`].
+    pub fn show_rig(&mut self, ui: &egui::Ui, rect: egui::Rect, prefs: &mut View3dPrefs, shot: &render3d::cinema::Shot, playing: bool) {
+        if self.eye != Eye::Free || self.scene.is_none() {
+            self.rig.release();
+            return;
+        }
+        let mut c = self.film_camera(prefs);
+        let old = c;
+        let view = self.orbit_camera(prefs);
+        self.rig.show(ui, rect, view, &mut c, shot, self.hovered && !playing && !self.lights.busy() && !self.dragging_cut);
+        if c != old {
+            self.set_film_camera(c, prefs);
+        }
     }
 
     /// Side of a section plane the camera is on.
@@ -770,6 +855,12 @@ impl View3d {
     pub fn show(&mut self, ui: &mut egui::Ui, prefs: &View3dPrefs, geom: &EngineGeometry, snap: &EngineSnapshot, color_by: ColorBy, wall_colors: bool, photo: bool) {
         let rect = ui.available_rect_before_wrap();
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+        self.hovered = resp.hovered();
+        self.outside = photo && self.eye == Eye::Free;
+        if !photo {
+            self.rig.release();
+        }
+        let lens = if self.outside { FREE_LENS } else { prefs.focal_mm };
         let hardware = self.gpu.ray_query && prefs.rt_cores;
         self.sync_scene(ui.ctx(), geom, prefs.detail, !hardware);
         self.sync_environment(prefs);
@@ -788,12 +879,19 @@ impl View3d {
             // Frame the engine with some room around it for the ports and the first bends.
             let (lo, hi) = scene.core_bounds();
             let c = (lo + hi) * 0.5;
-            self.orbit.focal_mm = prefs.focal_mm;
+            self.orbit.focal_mm = lens;
             self.orbit.frame(c + (lo - c) * 1.35, c + (hi - c) * 1.35);
+            if self.outside {
+                // The camera in sight too, from the same direction.
+                let wide = outside(&self.film, c);
+                if wide.distance > self.orbit.distance {
+                    (self.orbit.target, self.orbit.distance) = (wide.target, wide.distance);
+                }
+            }
             self.framed = true;
         }
-        self.orbit.focal_mm = prefs.focal_mm;
-        if resp.dragged_by(egui::PointerButton::Primary) && !self.dragging_cut && !self.lights.busy() {
+        self.orbit.focal_mm = lens;
+        if resp.dragged_by(egui::PointerButton::Primary) && !self.dragging_cut && !self.lights.busy() && !self.rig.busy() {
             let d = resp.drag_delta();
             self.orbit.rotate(d.x, d.y);
         }
@@ -811,7 +909,7 @@ impl View3d {
             self.framed = false;
         }
         let preview = self.override_camera.is_some();
-        let cam = self.override_camera.take().unwrap_or(Camera { f_number: prefs.f_number, ..self.orbit.camera() });
+        let cam = self.override_camera.take().unwrap_or(self.orbit_camera(prefs));
         let mut opts = prefs.scene_options(cam.position, self.lux, wall_colors);
         if let Some(c) = self.override_cut.take() {
             c.apply(&mut opts.cut);
@@ -842,7 +940,7 @@ impl View3d {
         // The handles first: they take the drag from the camera.
         // Lights are arranged in the rendering workspace: elsewhere they only light.
         let marks = if photo && prefs.light_handles && !preview && !prefs.lights.is_empty() {
-            self.lights.show(ui, rect, cam, stage, &prefs.lights, resp.contains_pointer() && !self.dragging_cut)
+            self.lights.show(ui, rect, cam, stage, &prefs.lights, self.hovered && !self.dragging_cut && !self.rig.busy())
         } else {
             self.lights.release();
             Vec::new()
@@ -1010,6 +1108,12 @@ impl View3d {
     }
 }
 
+/// A view of the camera `film` and of the engine around `centre`: from the side, above, further away.
+fn outside(film: &Camera, centre: render3d::glam::Vec3) -> Orbit {
+    let near = Orbit::from_camera(&Camera { target: centre, ..*film });
+    Orbit { target: centre.lerp(film.position, 0.35), yaw: near.yaw + 0.8, pitch: (near.pitch + 0.25).clamp(-1.2, 1.2), distance: 2.3 * near.distance, focal_mm: FREE_LENS }
+}
+
 /// Handle of the section plane: a dot on the plane with an arrow along its normal. Dragging it moves
 /// the plane, a double click puts it back. Returns the screen points and whether it is hovered.
 #[allow(clippy::too_many_arguments)]
@@ -1124,6 +1228,22 @@ mod tests {
         for (name, look) in [("Realistic", Look::Real), ("BlackBody", Look::Real), ("Data", Look::Data)] {
             let p: View3dPrefs = serde_json::from_str(&format!(r#"{{"look":"{name}"}}"#)).unwrap();
             assert_eq!(p.look, look, "{name}");
+        }
+    }
+
+    /// The first free view shows the camera and the engine, wherever the camera is.
+    #[test]
+    fn the_free_view_shows_the_camera() {
+        use render3d::glam::Vec3;
+        let centre = Vec3::new(0.1, 0.0, 0.2);
+        for (yaw, pitch, distance) in [(0.0, 0.3, 1.0), (2.0, -0.6, 0.5), (4.0, 1.2, 3.0)] {
+            let film = Orbit { target: centre + Vec3::splat(0.03), yaw, pitch, distance, focal_mm: 85.0 }.camera();
+            let view = outside(&film, centre).camera();
+            let vp = view.projection(1.7) * view.view();
+            for p in [film.position, centre] {
+                let c = vp * p.extend(1.0);
+                assert!(c.w > 0.0 && (c.x / c.w).abs() < 0.8 && (c.y / c.w).abs() < 0.8, "{yaw}: {c}");
+            }
         }
     }
 

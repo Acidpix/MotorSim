@@ -2329,6 +2329,10 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
   curseur, clés et départ/arrivée doux à la souris. Une clé s'ajoute au curseur avec la vue courante ; sur une clé
   existante, elle la met à jour. Une clé est dessinée à l'instant où le film l'atteint (`Shot::film_time`, inverse de
   `Shot::key_time`), donc sous le curseur même avec un départ doux.
+- **Caméra ou vue libre** (boutons en haut à gauche de la vue, espace Rendu) : `View3d::look_from`. À travers la caméra, la
+  souris la déplace et les bords du film sont marqués. De l'extérieur, `camera_rig` dessine la caméra, son champ et sa
+  trajectoire, avec des poignées : centre et flèches (translation), anneaux (rotation), cible, bord du champ (focale).
+  La caméra n'a pas de roulis. Une caméra déplacée ne change le plan qu'une fois enregistrée dans une clé.
 - **Volet « Cinématique »** : réglages de la clé sélectionnée (focale, ouverture, position, cible, papillon), plans
   enregistrés en JSON et conservés dans les préférences, rendu du film.
 - **Rendu hors ligne** (`app/src/cinema.rs`, fil dédié) :
