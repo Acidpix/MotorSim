@@ -2069,6 +2069,23 @@ Non représentés : raies de la turbine, bruit de « scie » au-delà de Mach 1 
   ralenti s'exprime en « N × plus lent ». « Temps réel » et « Maximum » sont retirés : sans ralenti ni pause, la
   simulation est en temps réel.
 
+### 33.1 sexies Quatrième passe (demande du 29/12/2026, remplace les points contraires ci-dessus)
+
+- **Navigation** : l'onglet « Simulation » disparaît. L'Accueil a deux préconfigurations, choisies en haut et
+  mémorisées (`home` dans `prefs.json`) : **Visualisation** (vue d'ensemble, sans les cartes « Charge du moteur »
+  et « Banc ») et **Simulation** (les cartes de l'ancien onglet : vue moteur, charge, données en temps réel,
+  cadrans, thermique et bilan, cylindres). Elles ne changent que l'affichage.
+- **Direction artistique** : celle du site officiel. Fond noir, encre chaude `#f5f3f0`, filets de 1 px, orange
+  `#ff8a3d` rare, boutons en pastilles à bord fin remplies en clair quand elles sont choisies, petits titres en
+  capitales espacées, cartes jointives, barre du bas sans teintes (sur deux rangées si la fenêtre est étroite).
+- **Thème** : `theme/mod.rs` (couleurs de l'interface, polices, tailles, rayons) et `theme/data.rs` (couleurs des
+  valeurs et des pièces dessinées) sont le seul endroit où écrire une couleur ou une police ; un test le vérifie.
+  Le jeu « PistonForge » est celui par défaut ; des préférences antérieures le prennent une fois
+  (`theme_version`), le fichier d'origine étant gardé dans `prefs.backup.json`.
+- **Typographie** : Figtree en 300, 400, 500 et 600 (`tools/figtree.py`), Inter en secours pour le grec.
+- **Logo** : celui du site (`assets/logo/`), en haut de la fenêtre, à l'écran de démarrage et en icône de fenêtre.
+- **Captures** : `PISTONFORGE_SHOT_HOME=<Visualisation|Simulation>` choisit la préconfiguration.
+
 ### 33.2 Commandes clavier et manette
 
 - Actions : papillon (monter, descendre, plein gaz), démarreur (maintenu), contact, pause, ralenti, pas de 1°,
@@ -2105,7 +2122,7 @@ Non représentés : raies de la turbine, bruit de « scie » au-delà de Mach 1 
   affiché.
 - `cargo test -p i18n` signale les entrées manquantes, inutilisées ou aux arguments différents.
 - Ajouter une langue : une variante dans `sim_core::lang`, une ligne dans `CATALOGS` (`crates/i18n`) et son
-  catalogue. La police Inter fournie couvre l'alphabet latin, le grec et le cyrillique sont à vérifier.
+  catalogue. Figtree couvre l'alphabet latin, Inter le grec ; le cyrillique est à vérifier.
 - Les **groupes de paramètres** (`ParamSpec::group`) sont des clés stables, en français ; `group_label` donne le texte
   affiché. Fichiers, identifiants, CSV et résultats ne dépendent pas de la langue.
 - **Test** : toutes les pages, tous les groupes et toutes les vues sont dessinés en anglais sur chaque préréglage ;
