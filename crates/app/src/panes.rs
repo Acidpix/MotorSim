@@ -437,11 +437,41 @@ impl App {
     /// Camera shots (keyframes), preview and offline rendering.
     fn pane_cinema(&mut self, ui: &mut egui::Ui) {
         use render3d::camera::Orbit;
-        use render3d::cinema::Key;
+        use render3d::cinema::{EASE, Key, Move};
         let before = self.prefs.shot.clone();
         let view_cam = self.view3d.as_ref().map(|v| v.orbit_camera(&self.prefs.view3d));
         let mut goto: Option<render3d::Camera> = None;
+        // A keyframe with the present throttle and section plane.
+        let v = &self.prefs.view3d;
+        let (throttle, cut) = (self.throttle as f32, v.section.is_cut().then(|| render3d::cinema::CutKey::of(&v.cut)));
+        let here = |camera| Key { t: 0.0, camera, throttle, cut };
         section(ui, t!("Shot"));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new(t!("Ready-made moves")).color(muted()));
+            for (m, icon, label, tip) in [
+                (Move::Orbit, ic::ARROWS_CLOCKWISE, t!("Orbit"), t!("One turn around the engine from the current view")),
+                (Move::PushIn, ic::ARROWS_IN, t!("Push in"), t!("From the current view towards the target")),
+                (Move::Slide, ic::ARROWS_HORIZONTAL, t!("Sideways travel"), t!("Along the engine, across the current view")),
+            ] {
+                if ui.add_enabled(view_cam.is_some(), egui::Button::new(format!("{icon} {label}"))).on_hover_text(tip).clicked()
+                    && let Some(cam) = view_cam
+                {
+                    let shot = &mut self.prefs.shot;
+                    self.cinema_undo = Some(shot.clone());
+                    let d = if shot.duration() > 0.0 { shot.duration() } else { 6.0 };
+                    shot.set_move(m, here(cam), d);
+                    (self.cinema_t, self.cinema_key) = (0.0, None);
+                    self.cinema_play = Some((std::time::Instant::now(), 0.0));
+                    self.view_kind = ViewKind::Scene3d;
+                }
+            }
+            if self.cinema_undo.is_some() && ui.button(ic::ARROW_COUNTER_CLOCKWISE).on_hover_text(t!("Back to the shot before the ready-made move")).clicked()
+                && let Some(s) = self.cinema_undo.take()
+            {
+                self.prefs.shot = s;
+                (self.cinema_play, self.cinema_key) = (None, None);
+            }
+        });
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(view_cam.is_some(), egui::Button::new(tf!("{} Add the current view", ic::CAMERA_PLUS)))
@@ -450,10 +480,11 @@ impl App {
                 && let Some(cam) = view_cam
             {
                 let shot = &mut self.prefs.shot;
+                if shot.keys.is_empty() {
+                    (shot.ease, shot.round_ends) = (EASE, false);
+                }
                 let t = shot.keys.last().map(|k| k.t + 2.0).unwrap_or(0.0);
-                let v = &self.prefs.view3d;
-                let cut = v.section.is_cut().then(|| render3d::cinema::CutKey::of(&v.cut));
-                shot.keys.push(Key { t, camera: cam, throttle: self.throttle as f32, cut });
+                shot.keys.push(Key { t, ..here(cam) });
             }
             let playing = self.cinema_play.is_some();
             let label = if playing { tf!("{} Pause", ic::PAUSE) } else { tf!("{} Preview", ic::PLAY) };
@@ -490,6 +521,21 @@ impl App {
                 goto = self.prefs.shot.camera_at(t);
             }
         }
+        if dur > 0.0 {
+            row_split(ui, Some(ic::CLOCK), t!("Duration"), 0.36, |ui| {
+                let mut d = dur;
+                if ui.add(crate::ui_kit::num_field(&mut d).range(0.2..=3600.0).speed(0.05).max_decimals(2).suffix(" s")).on_hover_text(t!("Of the whole shot: the keyframes keep their proportions")).changed() {
+                    self.prefs.shot.set_duration(d);
+                    self.cinema_t *= d / dur;
+                }
+            });
+            row_split(ui, Some(ic::WAVE_SINE), t!("Gentle start and stop"), 0.36, |ui| {
+                let mut pct = self.prefs.shot.ease * 100.0;
+                if ui.add(crate::ui_kit::slider(&mut pct, 0.0..=50.0).max_decimals(0).suffix(" %")).on_hover_text(t!("Share of the shot over which the camera gathers speed, and slows down at the end. 0: even speed.")).changed() {
+                    self.prefs.shot.ease = pct / 100.0;
+                }
+            });
+        }
         let mut remove = None;
         let mut replace = None;
         egui::Grid::new("shot_keys").striped(true).num_columns(6).spacing([8.0, 4.0]).show(ui, |ui| {
@@ -509,6 +555,9 @@ impl App {
                     if icon_button(ui, ic::EYE, t!("Show this keyframe in the 3D view"), false).clicked() {
                         goto = Some(k.camera);
                     }
+                    if icon_button(ui, ic::SLIDERS_HORIZONTAL, t!("Position and target"), self.cinema_key == Some(i)).clicked() {
+                        self.cinema_key = (self.cinema_key != Some(i)).then_some(i);
+                    }
                     if icon_button(ui, ic::CAMERA_ROTATE, t!("Replace by the current camera"), false).clicked() {
                         replace = Some(i);
                     }
@@ -521,11 +570,36 @@ impl App {
         });
         if let (Some(i), Some(cam)) = (replace, view_cam) {
             self.prefs.shot.keys[i].camera = cam;
-            let v = &self.prefs.view3d;
-            self.prefs.shot.keys[i].cut = v.section.is_cut().then(|| render3d::cinema::CutKey::of(&v.cut));
+            self.prefs.shot.keys[i].cut = cut;
         }
         if let Some(i) = remove {
             self.prefs.shot.keys.remove(i);
+            self.cinema_key = None;
+        }
+        let centre = self.view3d.as_ref().and_then(|v| v.stage()).map(|s| s.centre);
+        if let Some(k) = self.cinema_key.and_then(|i| self.prefs.shot.keys.get_mut(i)) {
+            let old = k.camera;
+            let c = &mut k.camera;
+            for (icon, label, v) in [(ic::CAMERA, t!("Position"), &mut c.position), (ic::CROSSHAIR, t!("Target"), &mut c.target)] {
+                row_split(ui, Some(icon), label, 0.36, |ui| {
+                    for (x, tip) in [(&mut v.x, t!("Along the crankshaft")), (&mut v.y, t!("Sideways")), (&mut v.z, t!("Up"))] {
+                        let mut cm = *x * 100.0;
+                        if ui.add(crate::ui_kit::num_field(&mut cm).range(-5000.0..=5000.0).speed(0.5).max_decimals(1).suffix(" cm")).on_hover_text(tip).changed() {
+                            *x = cm / 100.0;
+                        }
+                    }
+                });
+            }
+            if let Some(p) = centre
+                && ui.button(tf!("{} Aim at the centre of the engine", ic::CROSSHAIR)).clicked()
+            {
+                c.target = p;
+            }
+            // The view shows the keyframe being changed.
+            if *c != old {
+                goto = Some(*c);
+                self.cinema_play = None;
+            }
         }
         if let (Some(cam), Some(v)) = (goto, &mut self.view3d) {
             v.orbit = Orbit::from_camera(&cam);

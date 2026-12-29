@@ -2321,6 +2321,11 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
   - Positions et cibles sur des splines de Catmull-Rom centripètes (Barry et Goldman 1988 ; Yuksel et al.
     2011 : ni rebroussement ni boucle dans un segment).
   - Focale interpolée géométriquement, papillon linéairement.
+- **Départ et arrivée doux** (`Shot::ease`) : vitesse en trapèze sur tout le plan ; caméra, coupe et papillon suivent
+  ensemble. 0 pour les plans des anciens fichiers.
+- **Mouvements tout prêts** (`Shot::set_move`) : orbite (13 clés, extrémités prolongées selon la courbure, rayon à 0,3 %
+  près), travelling avant, travelling latéral. Ce sont des clés ordinaires, à modifier ensuite.
+- **Durée** du plan entier réglable ; position et cible de chaque clé modifiables en chiffres.
 - **Volet « Cinématique »** et espace **Rendu** :
   - ajout de la vue courante comme image clé ;
   - tableau éditable (temps, focale, ouverture, papillon), voir ou remplacer une clé ;

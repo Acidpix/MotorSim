@@ -285,6 +285,10 @@ struct App {
     cinema_play: Option<(Instant, f32)>,
     cinema_task: Option<cinema::RenderTask>,
     cinema_msg: Option<String>,
+    /// Keyframe whose place is being edited.
+    cinema_key: Option<usize>,
+    /// Shot before the last ready-made move.
+    cinema_undo: Option<render3d::cinema::Shot>,
     /// Settings of the 3D view before the Magic button.
     magic_undo: Option<Box<view3d::View3dPrefs>>,
     /// A light was moved in the 3D view: saved once the mouse is released.
@@ -363,6 +367,8 @@ impl App {
             cinema_play: None,
             cinema_task: None,
             cinema_msg: None,
+            cinema_key: None,
+            cinema_undo: None,
             magic_undo: None,
             lights_dragged: false,
         };

@@ -89,7 +89,25 @@ pub struct Shot {
     pub keys: Vec<Key>,
     /// Render settings.
     pub job: RenderJob,
+    /// Share of the shot over which the camera gathers speed, and slows down at the end, 0 to 0.5.
+    pub ease: f32,
+    /// The ends follow the curve of the next keys (a circle stays one) instead of straightening.
+    pub round_ends: bool,
 }
+
+/// Ready-made camera moves, from the current view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Move {
+    /// One turn around the target, at the same height.
+    Orbit,
+    /// Towards the target.
+    PushIn,
+    /// Sideways, the target moving along.
+    Slide,
+}
+
+/// Easing of new shots.
+pub const EASE: f32 = 0.25;
 
 /// Centripetal Catmull-Rom point between `p1` and `p2` at `u` in [0, 1].
 fn catmull_rom(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, u: f32) -> Vec3 {
@@ -131,8 +149,65 @@ impl Shot {
         self.keys.sort_by(|a, b| a.t.total_cmp(&b.t));
     }
 
+    /// Stretches or shortens the whole shot to `d` seconds.
+    pub fn set_duration(&mut self, d: f32) {
+        let now = self.duration();
+        if now > 0.0 && d > 0.0 {
+            for k in &mut self.keys {
+                k.t *= d / now;
+            }
+        }
+    }
+
+    /// Replaces the keys by a ready-made move of `d` seconds from `start` (its camera, throttle and
+    /// section plane).
+    pub fn set_move(&mut self, m: Move, start: Key, d: f32) {
+        let c = start.camera;
+        let away = c.position - c.target;
+        // Every 30° for the turn.
+        let n = if m == Move::Orbit { 12 } else { 1 };
+        let right = (-away).normalize_or(Vec3::X).cross(Vec3::Z).normalize_or(Vec3::Y);
+        self.keys = (0..=n)
+            .map(|i| {
+                let u = i as f32 / n as f32;
+                let mut cam = c;
+                match m {
+                    Move::Orbit => cam.position = c.target + glam::Quat::from_rotation_z(u * std::f32::consts::TAU) * away,
+                    Move::PushIn => cam.position = c.target + away * (1.0 - 0.45 * u),
+                    Move::Slide => {
+                        let by = right * (away.length() * 0.6 * (u - 0.5));
+                        (cam.position, cam.target) = (c.position + by, c.target + by);
+                    }
+                }
+                Key { t: d.max(0.1) * u, camera: cam, ..start }
+            })
+            .collect();
+        (self.ease, self.round_ends) = (EASE, m == Move::Orbit);
+    }
+
+    /// Time on the keys at film time `t`: the speed rises evenly over the first `ease` of the shot
+    /// and falls likewise at its end.
+    fn eased(&self, t: f32) -> f32 {
+        let (Some(a), Some(b)) = (self.keys.first(), self.keys.last()) else { return t };
+        let (e, d) = (self.ease.clamp(0.0, 0.5), b.t - a.t);
+        if e <= 0.0 || d <= 0.0 || t <= a.t || t >= b.t {
+            return t;
+        }
+        let x = (t - a.t) / d;
+        let v = 1.0 / (1.0 - e);
+        let y = if x < e {
+            0.5 * v * x * x / e
+        } else if x > 1.0 - e {
+            1.0 - 0.5 * v * (1.0 - x) * (1.0 - x) / e
+        } else {
+            v * (x - 0.5 * e)
+        };
+        a.t + d * y
+    }
+
     /// Segment index and local parameter at film time `t`.
     fn locate(&self, t: f32) -> Option<(usize, f32)> {
+        let t = self.eased(t);
         let n = self.keys.len();
         if n == 0 {
             return None;
@@ -160,8 +235,20 @@ impl Shot {
         let (c0, c1, c2, c3) = (k(i as isize - 1), k(i as isize), k(i as isize + 1), k(i as isize + 2));
         // End tangents: reflect the neighbour so the curve does not stop abruptly.
         let ext = |a: Vec3, b: Vec3, c: Vec3| if a.distance(b) < 1e-9 { 2.0 * b - c } else { a };
-        let pos = catmull_rom(ext(c0.position, c1.position, c2.position), c1.position, c2.position, ext(c3.position, c2.position, c1.position), u);
-        let tgt = catmull_rom(ext(c0.target, c1.target, c2.target), c1.target, c2.target, ext(c3.target, c2.target, c1.target), u);
+        let mut before = (ext(c0.position, c1.position, c2.position), ext(c0.target, c1.target, c2.target));
+        let mut after = (ext(c3.position, c2.position, c1.position), ext(c3.target, c2.target, c1.target));
+        if self.round_ends && n > 2 {
+            // The point that continues the curve of the three nearest keys.
+            let on = |a: Camera, b: Camera, c: Camera| (3.0 * (a.position - b.position) + c.position, 3.0 * (a.target - b.target) + c.target);
+            if i == 0 {
+                before = on(c1, c2, c3);
+            }
+            if i + 2 == n {
+                after = on(c2, c1, c0);
+            }
+        }
+        let pos = catmull_rom(before.0, c1.position, c2.position, after.0, u);
+        let tgt = catmull_rom(before.1, c1.target, c2.target, after.1, u);
         let lin = |a: f32, b: f32| a + (b - a) * u;
         Some(Camera {
             position: pos,
@@ -233,6 +320,52 @@ mod tests {
         // Clamped outside the shot.
         assert_eq!(s.camera_at(-1.0).unwrap().position, s.keys[0].camera.position);
         assert!(s.camera_at(9.0).unwrap().position.distance(s.keys[3].camera.position) < 1e-5);
+    }
+
+    #[test]
+    fn eased_shots_start_and_stop_gently_and_keep_their_ends() {
+        let mut s = Shot { keys: vec![key(1.0, 0.0, 0.0), key(5.0, 4.0, 1.0)], ..Default::default() };
+        let x = |s: &Shot, t: f32| s.camera_at(t).unwrap().position.x;
+        // Files without easing keep their even motion.
+        assert!((x(&s, 2.0) - 1.0).abs() < 1e-4);
+        s.ease = 0.25;
+        let speed = |t: f32| (x(&s, t + 0.01) - x(&s, t - 0.01)) / 0.02;
+        assert!(speed(1.02) < 0.05 && speed(4.98) < 0.05 && (speed(3.0) - 4.0 / 3.0).abs() < 0.01);
+        assert!((x(&s, 3.0) - 2.0).abs() < 1e-4 && x(&s, 1.0) == 0.0 && (x(&s, 5.0) - 4.0).abs() < 1e-5);
+        for i in 0..400 {
+            let t = 1.0 + i as f32 * 0.01;
+            assert!(x(&s, t + 0.01) >= x(&s, t) - 1e-6 && (speed(t + 0.02) - speed(t)).abs() < 0.06, "{t}");
+        }
+        s.set_duration(10.0);
+        assert_eq!((s.keys[0].t, s.duration()), (2.0, 10.0));
+    }
+
+    #[test]
+    fn ready_made_moves_do_what_they_say() {
+        let start = Key { camera: Camera { position: Vec3::new(1.0, 0.5, 0.6), target: Vec3::new(0.1, 0.0, 0.2), ..Camera::default() }, ..key(0.0, 0.0, 0.3) };
+        let (c, d) = (start.camera, start.camera.position.distance(start.camera.target));
+        let mut s = Shot::default();
+        for m in [Move::Orbit, Move::PushIn, Move::Slide] {
+            s.set_move(m, start, 6.0);
+            assert_eq!(s.duration(), 6.0);
+            let mut turned = 0.0;
+            for i in 0..=600 {
+                let a = s.camera_at(i as f32 * 0.01).unwrap();
+                let b = s.camera_at(i as f32 * 0.01 + 0.01).unwrap();
+                let (va, vb) = (a.position - a.target, b.position - b.target);
+                match m {
+                    Move::Orbit => {
+                        assert!((va.length() / d - 1.0).abs() < 3e-3 && (a.position.z - c.position.z).abs() < 1e-4, "{i}: {}", va.length() / d);
+                        turned += va.truncate().angle_to(vb.truncate());
+                    }
+                    Move::PushIn => assert!(a.target == c.target && vb.length() <= va.length() + 1e-5),
+                    Move::Slide => assert!((va - (c.position - c.target)).length() < 1e-4),
+                }
+            }
+            if m == Move::Orbit {
+                assert!((turned - std::f32::consts::TAU).abs() < 1e-2, "{turned}");
+            }
+        }
     }
 
     #[test]

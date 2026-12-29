@@ -331,7 +331,7 @@ mod tests {
         let cam = Camera::default();
         let shot = Shot {
             keys: vec![Key { t: 0.0, camera: cam, throttle: 0.2, cut: None }, Key { t: 0.1, camera: Camera { position: cam.position * 1.2, ..cam }, throttle: 0.2, cut: None }],
-            job: RenderJob { width: 64, height: 36, fps: 30, spp: 0, folder: dir.to_string_lossy().into_owned(), ..RenderJob::default() },
+            job: RenderJob { width: 64, height: 36, fps: 30, spp: 0, folder: dir.to_string_lossy().into_owned(), ..RenderJob::default() }, ..Shot::default()
         };
         let inputs = Inputs {
             shot,
@@ -356,6 +356,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn shots_of_older_files_keep_their_even_motion() {
+        let old: Shot = serde_json::from_str(r#"{"keys":[],"job":{"fps":25}}"#).unwrap();
+        assert!(old.ease == 0.0 && !old.round_ends && old.job.fps == 25);
+    }
+
     /// The lights of the Magic button give nearly the image of the environment they replace.
     /// `MAGIC_LOOK=<prefix>` keeps larger images, and those of the fast view.
     #[test]
@@ -378,6 +384,7 @@ mod tests {
         raster.set_meshes(&gpu, &scene.meshes);
         let mut pt = PathTracer::new(&gpu);
         pt.set_meshes(&gpu, &scene.meshes);
+        let mut all = Vec::new();
         for (k, yaw) in [0.5f32, 2.1, -0.9].into_iter().enumerate() {
             let mut orbit = render3d::Orbit { yaw, ..Default::default() };
             let (lo, hi) = scene.core_bounds();
@@ -401,8 +408,11 @@ mod tests {
                 seen.push([0, 1, 2].map(|c| px.iter().skip(c).step_by(4).map(|&v| v as f32).sum::<f32>() / (size[0] * size[1]) as f32));
             }
             println!("view {k}: {seen:?}");
+            all.push(seen);
+        }
+        for seen in all {
             for c in 0..3 {
-                assert!((seen[1][c] / seen[0][c] - 1.0).abs() < 0.2, "view {k}: {seen:?}");
+                assert!((seen[1][c] / seen[0][c] - 1.0).abs() < 0.2, "{seen:?}");
             }
         }
     }
@@ -430,7 +440,7 @@ mod tests {
         let (width, height, spp) = if keep.is_some() { (1280, 720, 64) } else { (320, 180, 4) };
         let shot = Shot {
             keys: vec![Key { t: 0.0, camera: cam, throttle: 0.7, cut: None }, Key { t: 0.2, camera: cam, throttle: 0.7, cut: None }],
-            job: RenderJob { width, height, fps: 30, spp, speed: 0.01, motion_samples: 2, folder: dir.to_string_lossy().into_owned(), ..RenderJob::default() },
+            job: RenderJob { width, height, fps: 30, spp, speed: 0.01, motion_samples: 2, folder: dir.to_string_lossy().into_owned(), ..RenderJob::default() }, ..Shot::default()
         };
         let inputs = Inputs { shot, prefs, color_by: ColorBy::Temperature, wall_colors: false, cfg, listener: Listener::Rider, model, gpu, env };
         let r = run(inputs, &Mutex::new(Progress::default()), &AtomicBool::new(false));
