@@ -70,7 +70,7 @@ fn gallery(ui: &mut egui::Ui, thumbs: &[(EnvPreset, egui::TextureHandle)], chose
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
         for (e, t) in thumbs {
-            let img = egui::Button::image(egui::load::SizedTexture::new(t.id(), [112.0, 56.0])).selected(chosen == Some(*e));
+            let img = egui::Button::image(egui::load::SizedTexture::new(t.id(), [112.0, 56.0])).selected(chosen == Some(*e)).corner_radius(crate::theme::CARD_RADIUS);
             if ui.add(img).on_hover_text(e.label()).clicked() {
                 clicked = Some(*e);
             }

@@ -293,7 +293,8 @@ pub fn set_colors(ctx: &egui::Context, colors: &Colors) {
     widget(&mut v.widgets.noninteractive, card(), card(), line(), text());
     widget(&mut v.widgets.inactive, Color32::TRANSPARENT, edge(), edge(), text());
     widget(&mut v.widgets.hovered, Color32::TRANSPARENT, edge(), muted(), text());
-    widget(&mut v.widgets.active, text(), text(), text(), bg());
+    // Only while pressed. egui also takes this ink for its "strong" text: it stays that of the text.
+    widget(&mut v.widgets.active, edge(), edge(), text(), text());
     widget(&mut v.widgets.open, raised(), edge(), muted(), text());
     style.visuals = v;
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
