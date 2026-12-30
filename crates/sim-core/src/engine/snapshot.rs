@@ -2,7 +2,7 @@
 //! abstract geometry; all drawing happens in the application.
 
 use super::ducts::{DuctHeat, DuctLink};
-use super::sim::{CycleResult, Engine, SPRAYS, SprayPulse};
+use super::sim::{CycleResult, Engine, SPARKS, SPRAYS, Spark, SprayPulse};
 use crate::cylinder::ZoneMode;
 use crate::flow::face::End;
 use crate::flow::valve::ValveKind;
@@ -342,6 +342,8 @@ pub struct CylinderSample {
     pub valve_jets: [f64; 2],
     /// Last openings of the injector, oldest first; entries without mass are unused.
     pub sprays: [SprayPulse; SPRAYS],
+    /// Last sparks of its plugs, oldest first; entries of number 0 are unused.
+    pub sparks: [Spark; SPARKS],
 }
 
 /// Gas state of one pipe cell.
@@ -672,6 +674,7 @@ impl Engine {
             nu_t,
             valve_jets: self.valve_jets(c),
             sprays: self.sprays(c),
+            sparks: self.sparks(c),
             angle_atdc_deg: self.angle_deg_pub(local),
             piston_from_tdc: self.cfg.kin.distance_from_tdc(local),
             valve_lifts: (0..self.cfg.layout.valves.len()).map(|i| self.cylinder_valve_lift(c, i)).collect(),

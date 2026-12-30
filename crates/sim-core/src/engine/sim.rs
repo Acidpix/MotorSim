@@ -625,6 +625,8 @@ struct Cyl {
     sprays: [SprayPulse; SPRAYS],
     spray_count: usize,
     spray_of: [Option<usize>; 2],
+    /// Last sparks (ring), for display; their numbers count from 1.
+    sparks: [Spark; SPARKS],
 }
 
 /// Injector openings kept for display: as many as a slow image rate needs at high engine speed.
@@ -641,6 +643,22 @@ pub struct SprayPulse {
     pub mass: f64,
     /// Pressure difference across the nozzle at the opening, Pa.
     pub dp: f64,
+}
+
+/// Sparks kept for display: as many as a slow image rate needs at high engine speed.
+pub const SPARKS: usize = 4;
+
+/// One spark of the plugs of a cylinder.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Spark {
+    /// Number of the spark since the engine was built, from 1 (0: none yet).
+    pub number: u32,
+    /// Simulated time of the discharge, s.
+    pub time: f64,
+    /// Crank angle of the discharge from the firing TDC, degrees (negative before it).
+    pub angle_deg: f64,
+    /// It lit the charge (no misfire).
+    pub lit: bool,
 }
 
 /// Crank angle before firing TDC at which the advance of the next spark is read from the map, rad.
@@ -1019,6 +1037,7 @@ impl Engine {
                 motion: ChargeMotion::initial(cfg.kin.mean_piston_speed(speed.abs())),
                 sprays: Default::default(),
                 spray_count: 0,
+                sparks: Default::default(),
                 spray_of: [None; 2],
                 after_spark: false,
                 knock: KnockIntegrator::new(),
@@ -2507,7 +2526,13 @@ impl Engine {
             && cy.mode == ZoneMode::Single
             && !open
         {
-            if !self.cfg.misfire || is_flammable(&self.gas, &fractions(&cy.x.st.mu), self.fuel.limits) {
+            let lit = !self.cfg.misfire || is_flammable(&self.gas, &fractions(&cy.x.st.mu), self.fuel.limits);
+            // The place of the crossing inside the step; the clock is still at its start.
+            let late = wrap(t1 - (self.cycle - advance), self.cycle);
+            let part = (1.0 - late / (t1 - t0).abs().max(1e-12)).clamp(0.0, 1.0);
+            let last = cy.sparks.iter().map(|s| s.number).max().unwrap_or(0);
+            cy.sparks[last as usize % SPARKS] = Spark { number: last + 1, time: self.time + part * self.dt, angle_deg: -advance.to_degrees(), lit };
+            if lit {
                 self.start_combustion(cy, t1, v)?;
             } else {
                 cy.acc.misfire = true;
@@ -2756,6 +2781,13 @@ impl Engine {
     pub(crate) fn sprays(&self, c: usize) -> [SprayPulse; SPRAYS] {
         let cy = &self.cyl[c];
         std::array::from_fn(|k| cy.sprays[(cy.spray_count + k) % SPRAYS])
+    }
+
+    /// Last sparks of cylinder `c`, oldest first; unused entries have the number 0.
+    pub(crate) fn sparks(&self, c: usize) -> [Spark; SPARKS] {
+        let mut s = self.cyl[c].sparks;
+        s.sort_by_key(|s| s.number);
+        s
     }
 
     fn start_combustion(&self, cy: &mut Cyl, local: f64, v: f64) -> Result<(), SimError> {

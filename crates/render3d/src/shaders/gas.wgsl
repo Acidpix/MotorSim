@@ -22,10 +22,13 @@ struct Cyl {
     // tips of the plugs; plugs[0].w: x of the ridge of a pent roof; plugs[1].w, plugs[2].w: radius and depth of the
     // bowl in the piston (0: none); plugs[3].w: 1 when the piston went with the removed side, and its gas too
     plugs: array<vec4<f32>, 4>,
+    // electric arc in the gaps: brightness, share of the blue of the flame kernel, radius of its halo; share of its
+    // light that the flame has reached, 1 once the discharge is over
+    spark: vec4<f32>,
 };
 
 struct GasParams {
-    // fresh gas, combustion, exhaust shown (0/1); opacity
+    // unused, combustion shown (0/1), a plug is lit (0/1), unused
     a: vec4<f32>,
     // flame brightness, wrinkling, emissivity of the burned gas per metre, ambient luminance
     b: vec4<f32>,
@@ -108,7 +111,7 @@ fn cyl_gas(c: Cyl, p: vec3<f32>) -> vec4<f32> {
             sd += amp * 2.0 * (fbm(p * 240.0 + vec3<f32>(GAS.c.w * 3.1, 0.0, 0.0)) - 0.5) + 0.7 * amp * (swirl - 0.5);
             burned = smoothstep(0.0012, -0.0012, sd);
             let w = 0.0014;
-            front = exp(-(sd * sd) / (w * w)) / (w * 1.7725);
+            front = exp(-(sd * sd) / (w * w)) / (w * 1.7725) * c.spark.w;
         }
     }
     var emission = vec3<f32>(0.0);
@@ -150,6 +153,35 @@ fn cyl_span(c: Cyl, ro: vec3<f32>, rd: vec3<f32>) -> vec2<f32> {
 fn cyl_local(c: Cyl, p: vec3<f32>, w: f32) -> vec3<f32> {
     return vec3<f32>(dot(c.w0.xyz, p) + c.w0.w * w, dot(c.w1.xyz, p) + c.w1.w * w, dot(c.w2.xyz, p) + c.w2.w * w);
 }
+
+// Colour of an arc: white-violet, then the blue of the flame kernel.
+fn spark_colour(c: Cyl) -> vec3<f32> {
+    return mix(vec3<f32>(0.86, 0.80, 1.25), vec3<f32>(0.42, 0.62, 1.35), c.spark.y);
+}
+
+// Halo of the arcs of cylinder `k` along a ray, over the part `span` that lies in its gas.
+fn spark_halo(k: u32, ro: vec3<f32>, rd: vec3<f32>, span: vec2<f32>) -> vec3<f32> {
+    let c = GAS.cyl[k];
+    if (c.spark.x <= 0.0 || c.plugs[3].w > 0.5) {
+        return vec3<f32>(0.0);
+    }
+    let lo = cyl_local(c, ro, 1.0);
+    let ld = cyl_local(c, rd, 0.0);
+    var sum = 0.0;
+    for (var i = 0u; i < min(u32(c.state.w), 4u); i += 1u) {
+        let t = clamp(dot(c.plugs[i].xyz - lo, ld), span.x, span.y);
+        let d = length(lo + ld * t - c.plugs[i].xyz) / c.spark.z;
+        // A bright heart, for the arc that is thinner than a pixel from afar, and a wide veil.
+        let heart = mix(9.0, 0.8, smoothstep(0.004, 0.02, c.spark.z / max(t, 1e-3)));
+        sum += heart / pow(1.0 + 6.0 * d * d, 2.0) + 0.9 / pow(1.0 + 0.45 * d * d, 2.0);
+    }
+    return spark_colour(c) * (sum * c.spark.x * GAS.b.w);
+}
+
+// Light of an arc of brightness 1, per ambient luminance: intensity in m² (illuminance over the squared distance).
+const SPARK_POWER: f32 = 0.0045;
+// An arc is taken as a ball of this radius (squared, m²), so that what touches it is not blinding.
+const SPARK_SIZE2: f32 = 2.5e-5;
 
 // Part of [t0, t1] on the kept side of the section plane.
 fn clip_plane(ro: vec3<f32>, rd: vec3<f32>, plane: vec4<f32>, span: vec2<f32>) -> vec2<f32> {

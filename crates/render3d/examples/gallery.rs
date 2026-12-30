@@ -120,7 +120,7 @@ fn main() {
     if let Some(b) = &back {
         raster.set_backdrop(b.clone());
     }
-    raster.set_meshes(&gpu, &scene.meshes);
+    raster.set_scene(&gpu, &scene);
     raster.set_flow_paths(&gpu, &scene.flow_paths());
     // Images one simulated 0.2 ms apart: a slow-motion film (x 1/80 at 60 images/s).
     let mut snaps = vec![snap.clone()];

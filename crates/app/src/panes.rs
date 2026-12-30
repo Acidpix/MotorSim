@@ -421,6 +421,7 @@ impl App {
                 return wait(ui);
             };
             let (geom, snap, opts) = (&h.geometry, &t.snapshot, &self.view);
+            let speed = self.time_speed();
             match self.view_kind {
                 ViewKind::Scene3d => match (&mut self.view3d, &self.gpu) {
                     (Some(v), _) => {
@@ -448,6 +449,7 @@ impl App {
                             }
                             ui.ctx().request_repaint();
                         }
+                        v.speed = speed;
                         v.show(ui, &self.prefs.view3d, geom, snap, opts.color_by, opts.wall_temperatures, studio);
                         if studio {
                             v.show_rig(ui, view_rect, &mut self.prefs.view3d, &self.prefs.shot, self.cinema_play.is_some());

@@ -21,6 +21,17 @@ pub enum Prim {
         /// Radius at `b`.
         rb: f32,
     },
+    /// Disc from `a` to `b` whose edges are rounded to `round`.
+    Disc {
+        /// Centre of a face.
+        a: Vec3,
+        /// Centre of the other.
+        b: Vec3,
+        /// Radius.
+        r: f32,
+        /// Edge radius.
+        round: f32,
+    },
     /// Capsule-like cone with spherical ends (`ra` at `a`, `rb` at `b`).
     Round {
         /// First centre.
@@ -79,6 +90,13 @@ impl Prim {
                 let s = if cbx < 0.0 && cay < 0.0 { -1.0 } else { 1.0 };
                 s * (cax * cax + cay * cay * baba).min(cbx * cbx + cby * cby * baba).sqrt()
             }
+            Prim::Disc { a, b, r, round } => {
+                let e = b - a;
+                let l = e.length().max(1e-9);
+                let t = (p - a).dot(e) / l;
+                let q = glam::Vec2::new((p - a - e * (t / l)).length() - r, (t - 0.5 * l).abs() - 0.5 * l) + round;
+                q.max(glam::Vec2::ZERO).length() + q.max_element().min(0.0) - round
+            }
             Prim::Round { a, b, ra, rb } => {
                 let ba = b - a;
                 let t = ((p - a).dot(ba) / ba.length_squared().max(1e-12)).clamp(0.0, 1.0);
@@ -100,6 +118,7 @@ impl Prim {
     pub fn bounds(&self) -> (Vec3, Vec3) {
         match *self {
             Prim::Cone { a, b, ra, rb } | Prim::Round { a, b, ra, rb } => ((a - Vec3::splat(ra)).min(b - Vec3::splat(rb)), (a + Vec3::splat(ra)).max(b + Vec3::splat(rb))),
+            Prim::Disc { a, b, r, .. } => (a.min(b) - r, a.max(b) + r),
             Prim::Slab { inv, half, .. } => {
                 let m = inv.inverse();
                 let c = m.transform_point3(Vec3::ZERO);
@@ -132,6 +151,8 @@ pub struct Solid {
     pub hollow: Vec<Cavity>,
     /// Joined after the removal (bosses inside a cavity).
     pub then: Vec<Prim>,
+    /// Joined after that without any fillet: faces in the same plane stay flat.
+    pub plain: Vec<Prim>,
     /// Removed last (bores through the bosses).
     pub last: Vec<Prim>,
     /// Fillet size, m.
@@ -224,6 +245,9 @@ impl Solid {
         for q in &self.then {
             d = smin(d, q.distance(p), 0.5 * self.blend);
         }
+        for q in &self.plain {
+            d = d.min(q.distance(p));
+        }
         for q in &self.last {
             d = d.max(-q.distance(p));
         }
@@ -267,6 +291,7 @@ impl Solid {
                 })
                 .collect(),
             then: self.then.iter().filter(|q| q.distance(p) <= limit.max(0.0) + self.blend + 2.0 * r).copied().collect(),
+            plain: self.plain.iter().filter(|q| q.distance(p) <= limit.max(0.0) + self.blend + 2.0 * r).copied().collect(),
             last: self.last.iter().filter(|q| q.distance(p) <= 2.0 * r).copied().collect(),
             blend: self.blend,
         }
@@ -279,7 +304,7 @@ impl Solid {
     }
 
     /// Meshes the zero level with cells of about `cell` metres (coarser if the grid would exceed
-    /// four million points). Triangles lying on one of the `open` discs (centre, outward unit
+    /// nine million points). Triangles lying on one of the `open` discs (centre, outward unit
     /// normal, radius) are left out: that is where pipes connect.
     pub fn mesh(&self, cell: f32, open: &[(Vec3, Vec3, f32)]) -> Mesh {
         let mut out = Mesh::default();
@@ -287,7 +312,7 @@ impl Solid {
             return out;
         }
         let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-        for q in self.add.iter().chain(&self.then).chain(self.branches.iter().flat_map(|b| &b.parts)) {
+        for q in self.add.iter().chain(&self.then).chain(&self.plain).chain(self.branches.iter().flat_map(|b| &b.parts)) {
             let (a, b) = q.bounds();
             lo = lo.min(a);
             hi = hi.max(b);
@@ -296,7 +321,7 @@ impl Solid {
         if !ext.is_finite() {
             return out;
         }
-        let h = cell.max((ext.x * ext.y * ext.z / 4.0e6).cbrt()).max(1e-4);
+        let h = cell.max((ext.x * ext.y * ext.z / 9.0e6).cbrt()).max(1e-4);
         // Offset by an irrational fraction so flat faces do not fall on grid points.
         let lo = lo - Vec3::splat(2.37 * h) - Vec3::splat(self.blend * 0.25);
         let n = ((hi + Vec3::splat(2.0 * h + self.blend * 0.25) - lo) / h).ceil().as_uvec3() + glam::UVec3::ONE;

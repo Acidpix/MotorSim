@@ -191,6 +191,12 @@ pub struct RasterRenderer {
     indices: Option<wgpu::Buffer>,
     /// First index, index count of each mesh.
     ranges: Vec<(u32, u32)>,
+    /// Lighter versions of each mesh, finest first: size of the cells, range in the index buffer.
+    lighter: Vec<Vec<(f32, (u32, u32))>>,
+    /// Bounding sphere of each mesh.
+    spheres: Vec<(glam::Vec3, f32)>,
+    /// Triangles drawn in the last image.
+    drawn: usize,
     instances: Option<wgpu::Buffer>,
     instance_cap: usize,
     cells: Option<(wgpu::Buffer, usize)>,
@@ -346,6 +352,9 @@ impl RasterRenderer {
             vertices: None,
             indices: None,
             ranges: Vec::new(),
+            lighter: Vec::new(),
+            spheres: Vec::new(),
+            drawn: 0,
             instances: None,
             instance_cap: 0,
             cells: None,
@@ -358,17 +367,34 @@ impl RasterRenderer {
 
     /// Uploads the meshes of a scene (call again after a rebuild).
     pub fn set_meshes(&mut self, gpu: &Gpu, meshes: &[Mesh]) {
+        self.set_detailed(gpu, meshes, &[]);
+    }
+
+    /// Uploads the meshes of an engine with their lighter versions, drawn where the difference is under a pixel.
+    pub fn set_scene(&mut self, gpu: &Gpu, scene: &crate::EngineScene) {
+        self.set_detailed(gpu, &scene.meshes, &scene.lighter);
+    }
+
+    /// Triangles drawn in the last image.
+    pub fn triangles_drawn(&self) -> usize {
+        self.drawn
+    }
+
+    fn set_detailed(&mut self, gpu: &Gpu, meshes: &[Mesh], lighter: &[Vec<crate::lod::Lighter>]) {
         let mut verts: Vec<Vertex> = Vec::new();
         let mut idx: Vec<u32> = Vec::new();
-        self.ranges.clear();
-        for m in meshes {
+        let mut add = |m: &Mesh| -> (u32, u32) {
             // Indices into the whole vertex buffer, not a base vertex given to the draw call: the
             // virtual Metal device of GitHub's Macs ignores it.
             let base = verts.len() as u32;
-            self.ranges.push((idx.len() as u32, m.indices.len() as u32));
+            let range = (idx.len() as u32, m.indices.len() as u32);
             verts.extend(m.positions.iter().zip(&m.normals).enumerate().map(|(i, (p, n))| Vertex { pos: p.to_array(), nrm: n.to_array(), coord: m.coords.get(i).copied().unwrap_or(0.0) }));
             idx.extend(m.indices.iter().map(|i| i + base));
-        }
+            range
+        };
+        self.ranges = meshes.iter().map(&mut add).collect();
+        self.lighter = (0..meshes.len()).map(|i| lighter.get(i).into_iter().flatten().map(|l| (l.cell, add(&l.mesh))).collect()).collect();
+        self.spheres = meshes.iter().map(|m| { let (lo, hi) = m.bounds(); ((lo + hi) * 0.5, 0.5 * (hi - lo).length()) }).collect();
         if verts.is_empty() {
             verts.push(Vertex { pos: [0.0; 3], nrm: [0.0, 0.0, 1.0], coord: 0.0 });
             idx.extend_from_slice(&[0, 0, 0]);
@@ -499,6 +525,9 @@ impl RasterRenderer {
                 wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::Sampler(&self.backdrop.sampler) },
             ],
         });
+        // Pixels per unit of slope at the middle of the image.
+        let per_radian = 0.5 * size[1] as f32 / (0.5 * camera.vfov()).tan();
+        let mut drawn = 0;
         let t = self.targets.as_ref().unwrap();
         let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("raster") });
         self.particles.advance(gpu, &mut enc, &frame.flow, &frame.gas, &frame.particles);
@@ -535,7 +564,20 @@ impl RasterRenderer {
                         transparent = true;
                         pass.set_pipeline(&self.transparent);
                     }
-                    let (first, count) = self.ranges[inst.mesh as usize];
+                    let mesh = inst.mesh as usize;
+                    let (mut first, mut count) = self.ranges[mesh];
+                    let lighter = &self.lighter[mesh];
+                    if !lighter.is_empty() {
+                        // Pixels per metre of the mesh at its nearest point.
+                        let (c, r) = self.spheres[mesh];
+                        let size = [inst.transform.x_axis, inst.transform.y_axis, inst.transform.z_axis].map(|a| a.truncate().length()).into_iter().fold(0.0, f32::max);
+                        let near = inst.transform.transform_point3(c).distance(camera.position) - r * size;
+                        let k = if near > 0.0 { crate::lod::choose(lighter.iter().map(|l| l.0), size * per_radian / near) } else { 0 };
+                        if k > 0 {
+                            (first, count) = lighter[k - 1].1;
+                        }
+                    }
+                    drawn += count as usize / 3;
                     if count > 0 {
                         pass.draw_indexed(first..first + count, 0, k as u32..k as u32 + 1);
                     }
@@ -550,6 +592,7 @@ impl RasterRenderer {
             }
         }
         self.tonemap.run(gpu, &mut enc, &t.resolve, &t.output, exposure_scale(settings.ev100), 1.0);
+        self.drawn = drawn;
         gpu.queue.submit([enc.finish()]);
         &self.targets.as_ref().unwrap().output
     }

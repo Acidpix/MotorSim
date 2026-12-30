@@ -43,6 +43,7 @@ pub(crate) struct CylGas {
     glow_b: [f32; 4],
     glow_u: [f32; 4],
     plugs: [[f32; 4]; 4],
+    spark: [f32; 4],
 }
 
 /// Gases of a frame (uniform buffer of `gas.wgsl`).
@@ -73,17 +74,17 @@ impl GasFrame {
     /// `phase`: turbulence time, a small multiple of the crank revolutions.
     pub(crate) fn set_options(&mut self, o: &GasOptions, real: bool, ambient: f32, phase: f32, cut: bool, drawn: [f32; 3]) {
         let f = |b: bool| f32::from(b);
-        self.a = [0.0, f(o.combustion), 0.0, 0.0];
+        self.a = [0.0, f(o.combustion), self.a[2], 0.0];
         self.b = [o.flame.max(0.0), o.wrinkle.max(0.0), if real { o.soot.max(0.0) } else { 0.0 }, ambient];
         self.c = [o.steps.clamp(4, 128) as f32, self.c[1], f(real), phase];
         self.d = [f(cut), drawn[0], drawn[1], drawn[2]];
     }
 
     /// Adds a cylinder. `frame`: its frame (lateral, −crank axis, bore axis; origin on the
-    /// crankshaft), `side`: sign of its head layout, `crown`: crown height in that frame,
+    /// crankshaft), `gaps`: spark gaps of a head of side +1 from the centre of its deck, `side`: sign of its head layout, `crown`: crown height in that frame,
     /// `hidden`: the piston is not drawn, on the removed side of a section.
     #[expect(clippy::too_many_arguments, reason = "the pose of one cylinder")]
-    pub(crate) fn push(&mut self, g: &EngineGeometry, d: &Dims, s: &CylinderSample, frame: Mat4, side: f32, crown: f32, hidden: bool) {
+    pub(crate) fn push(&mut self, g: &EngineGeometry, d: &Dims, gaps: &[Vec3], s: &CylinderSample, frame: Mat4, side: f32, crown: f32, hidden: bool) {
         let k = self.c[1] as usize;
         if k >= MAX_CYLINDERS {
             return;
@@ -98,9 +99,8 @@ impl GasFrame {
         };
         let glow = |t: f64| if t.is_finite() { let e = emission_rgb(t, 1.0); [e[0], e[1], e[2], t as f32] } else { [0.0; 4] };
         let mut plugs = [[0.0; 4]; 4];
-        for (q, p) in plugs.iter_mut().zip(&g.plugs) {
-            let (x, y) = (p[0] as f32, p[1] as f32);
-            *q = [x, y, d.roof_at(g.roof, x, y) - 0.002, 0.0];
+        for (q, p) in plugs.iter_mut().zip(gaps) {
+            *q = [p.x, p.y, p.z, 0.0];
         }
         // Place of the ridge of a pent roof, in the free number of the first plug.
         plugs[0][3] = g.roof.pent(0.5 * d.b as f64 * 0.998).map_or(0.0, |p| p.ridge() as f32);
@@ -117,8 +117,18 @@ impl GasFrame {
             glow_b: glow(if s.burning { s.t_burned } else { s.t_unburned }),
             glow_u: glow(s.t_unburned),
             plugs,
+            spark: [0.0, 0.0, 0.0, 1.0],
         };
         self.c[1] = (k + 1) as f32;
+    }
+
+    /// Lights the plugs of the cylinder added last: brightness, blue of the flame kernel (0 to 1) and radius of the halo.
+    pub(crate) fn light_plugs(&mut self, level: f32, blue: f32, halo: f32) {
+        if let Some(c) = (self.c[1] as usize).checked_sub(1).and_then(|k| self.cyl.get_mut(k)) {
+            // The flame is born in the arc: it takes over as the discharge weakens.
+            c.spark = [level, blue, halo, (blue * blue * (3.0 - 2.0 * blue)).max(0.02)];
+            self.a[2] = 1.0;
+        }
     }
 }
 

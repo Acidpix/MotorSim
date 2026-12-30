@@ -23,6 +23,7 @@ pub mod env;
 pub mod gas;
 pub mod gpu;
 pub mod lights;
+pub mod lod;
 pub mod mesh;
 pub mod particles;
 pub mod parts;
@@ -35,6 +36,7 @@ pub mod scene;
 pub mod surfaces;
 pub mod xray;
 pub mod sdf;
+pub mod spark;
 
 #[cfg(test)]
 mod gpu_tests;

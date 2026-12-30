@@ -2509,8 +2509,8 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
 
 - **Aucune pièce n'en traverse une autre.** Un test mesure, à plusieurs instants du cycle, la profondeur à laquelle
   les sommets de chaque pièce entrent dans les autres (nombre d'enroulement par lancer de rayons, distance au
-  triangle le plus proche). Seuils : 2,5 mm pour une pièce mobile, 7,5 mm pour un conduit (brides et raccords).
-  Six préréglages sont vérifiés ; `AUDIT=<preset> cargo test -p render3d audit -- --ignored --nocapture` liste tout.
+  triangle le plus proche). Seuils : 0,5 mm pour une pièce mobile (§34.20), 7,5 mm pour un conduit (brides et
+  raccords). Les préréglages livrés sont vérifiés ; `AUDIT=<preset> cargo test -p render3d audit -- --ignored --nocapture` liste tout.
 - **Placement des conduits** (`route.rs`) : la pose gloutonne est suivie de `refine`. Chaque volume et le turbo y
   sont repris tour à tour, en connaissant leurs voisins (longueurs, contacts, ports d'équerre). Trois variantes
   d'entrée de plénum sont calculées en parallèle, la meilleure est gardée ; les lignes libres sont retracées à la fin.
@@ -2670,6 +2670,36 @@ La simulation ne change pas : `CylinderSample` et `EngineGeometry` montrent des 
   | V24 | 59 ms | 31 ms |
 
   MetalFX en prend 13 à 15 ms en Qualité et 9 à 11 ms en Performance ; le reste est surtout le tracé.
+
+### 34.20 F9 — pièces affinées, étincelle, niveau de détail (réalisé)
+
+- **Contacts** : 72 instants, tous les 10° sur 720°, 0,5 mm entre deux pièces dont l'une bouge. Les emboîtements
+  voulus sont listés un par un dans le test. Corrigés à leur cause : puits de bougie plus étroits que l'écart entre
+  ressorts et cames, place des vis de bielle dans le bloc, injecteurs, rampe d'injection évitée par les conduits.
+- **Pièces** : toutes les cotes dérivent de `Dims` et de `EngineGeometry` ; les formes ajoutées sont **[S]**. Chapeaux et
+  vis d'arbres à cames, chambre et calotte brunies ; soupapes d'échappement d'une autre nuance, clavettes ; segments
+  coupés, axe creux et circlips, revêtement de jupe ; bague et coussinets de bielle ; vilebrequin forgé (congés, trous
+  d'huile et d'équilibrage) ; bougie complète (filets, joint, isolant nervuré, électrode de masse). Le maillage des
+  champs de distance est réparti sur plusieurs fils. `lathe_soft` arrondit les arêtes des pièces tournées.
+- **Étincelle simulée** : `CylinderSample::sparks` garde les quatre dernières (numéro, instant interpolé dans le pas,
+  angle, allumage ou raté). Affichage seulement. Un raté de richesse donne une étincelle sans flamme ; contact coupé,
+  rupteur ou diesel : aucune.
+- **Arc** (`spark.rs`) : seize lignes brisées entre les électrodes (déplacement du point milieu), choisies, tournées et
+  étirées selon le numéro de l'étincelle : chaque allumage diffère, une image rejouée est identique. Durée de 1,2 ms
+  simulée **[S]** : éclair, puis décharge qui faiblit en se courbant (phases : Heywood 1988, §9.5.1).
+- **Haut régime** : l'étincelle reste 60 ms réelles dans l'œil **[S]**, converties en temps simulé par la vitesse de la
+  vue. La somme des dernières est normalisée : éclairs séparés au ralenti moteur, lueur presque constante à 7000 tr/min
+  (moins de 8 % d'écart entre deux images). À l'arrêt, seule la décharge elle-même est montrée.
+- **Lumière** : `Cyl::spark` porte l'éclat, la teinte, le rayon du halo et la part de flamme. Halo analytique, jamais
+  plus petit que quelques pixels. Vue rapide : lumière sans ombre, limitée à l'intérieur du cylindre. Rayons tracés :
+  un arc tiré selon sa contribution, avec rayon d'ombre ; l'arc n'est compté comme surface émissive que vu directement
+  ou par reflet. La flamme naît au même point et prend le relais pendant la décharge.
+- **Niveau de détail** (`lod.rs`) : les maillages de plus de 4000 triangles ont jusqu'à trois versions allégées, sommets
+  regroupés par cellules de 1, 2 et 5 mm (Rossignac et Borrel 1993). La position ne dépend que de la cellule : un solide
+  fermé le reste, ce qu'exigent les coupes. La vue rapide prend la plus légère dont la cellule couvre moins de deux
+  pixels. Quatre cylindres, 640 × 480 : 2,47 M de triangles de près, 1,07 M moteur cadré, 0,49 M trois fois plus loin
+  (1,7 → 0,9 ms par image). Les rayons tracés gardent les pièces complètes.
+- **Outils** : `examples/parts.rs` (pièces seules, cadrage fixe) et `examples/spark.rs` (âges de l'arc, deux avances).
 
 ## 35. Passe d'optimisation de la simulation
 
