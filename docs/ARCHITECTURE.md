@@ -540,7 +540,7 @@ et du Mach de bout d'aube ; raies « scie » quand le Mach relatif en bout d'aub
 ### 13.5 Micro et mixage
 
 Positions 3D des sources depuis `sim-core` ; micro réglable : retard r/a₀ (Lagrange d'ordre 3) et 1/r, champ libre
-**[S]**. Calibration en Pa, gain maître, limiteur doux final [SE, désactivable] signalé comme non physique.
+**[S]**. Calibration en Pa, gain maître, étage de sortie non physique (voir « Son » au jalon 4) signalé comme tel.
 
 ---
 
@@ -1110,10 +1110,23 @@ L'interface du jalon 4 est fonctionnelle mais brute. Une refonte est demandée :
   - maillage du preset : 30 mm à l'admission, 40 mm à l'échappement (environ 10 cellules par longueur
     d'onde jusqu'à 1,2 kHz et 1,6 kHz).
 - **Son** :
-  - **normalisation automatique** (non physique, désactivable, active par défaut) : gain global lent vers
-    −6 dBFS crête (+40 dB au plus) et limiteur doux. L'équilibre entre pistes et le spectre restent ceux
-    de la simulation. Sans elle, la pleine échelle vaut 200 Pa (au lieu de 2000 Pa, ce qui expliquait le
-    son très faible) ;
+  - **sortie** (non physique, sur le mixage final seul ; les pistes, le moniteur et le spectre restent en Pa) :
+    - **niveau égalisé** (par défaut, désactivable) : coupe-bas du second ordre à 20 Hz, adoucissement des aigus
+      (plateau de −4 dB autour de 5 kHz), puis un **gain fixe par moteur et par point d'écoute**. Il ne suit
+      jamais le signal : l'ancienne normalisation (suiveur de crête, retour en 2 s) faisait pomper le son de
+      10 à 13 dB pendant une montée et montait jusqu'à +40 dB dans les silences ;
+    - le gain vient du niveau perçu à pleine charge (pondération K, UIT-R BS.1770, `sim_audio::loudness`), à
+      mi-régime et à 90 % du régime maximal, le plus fort des deux ramené à −20 LUFS. Moteurs livrés :
+      `crates/app/src/levels.toml`, à réécrire après un changement du son ou d'un moteur
+      (`cargo test --release -p app write_shipped_levels -- --ignored`). Autres moteurs : calcul en arrière-plan
+      à l'ouverture ou à l'enregistrement, gardé dans le dossier des réglages. Pendant la modification d'un
+      moteur, le gain ne bouge pas ;
+    - **niveau calibré** (case décochée) : 200 Pa = pleine échelle, sans filtre ;
+    - dans les deux cas, **limiteur de sécurité** à anticipation (3 ms, −1 dBFS, retour 150 ms), qui baisse le
+      gain sans déformer l'onde ;
+    - la sortie attend 20 ms de réserve avant de commencer, ou de reprendre après un trou ;
+    - contrôle hors ligne de tous les moteurs :
+      `cargo run --release -p sim-audio --example sound_check -- out/son` ;
   - **point d'écoute** au choix : pilote (au-dessus du moteur, près de l'admission, par défaut), bord de
     piste à 4 m, derrière l'échappement, près de l'admission. Le son est recalculé pour ce point
     (distances, retards, réflexion au sol) : c'est la façon physique de rendre l'admission plus présente ;

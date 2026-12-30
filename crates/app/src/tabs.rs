@@ -162,16 +162,18 @@ impl App {
             .response
             .on_hover_text(t!("The sound is computed for this point: distances, propagation delays and reflection on the ground."));
             if ui
-                .checkbox(&mut self.auto_level, t!("Automatic normalisation (not physical)"))
-                .on_hover_text(t!("Slow overall gain that brings the peak level to about −6 dBFS, plus a soft limiter. The balance between tracks and the spectrum stay those of the simulation. Off: calibrated level (200 Pa = full scale)."))
+                .checkbox(&mut self.equalised, t!("Level matched between engines (not physical)"))
+                .on_hover_text(t!("A fixed gain for each engine, computed once from its loudness at full load, with a low cut and slightly softer highs. The volume still follows speed and load. Off: calibrated level (200 Pa = full scale). A safety limiter keeps both below full scale."))
                 .changed()
             {
-                h.runtime.set_auto_level(self.auto_level);
+                h.runtime.set_equalised(self.equalised);
             }
-            if self.auto_level {
-                ui.label(tf!("Applied gain: {:+.1} dB",
-                    h.runtime.auto_gain_db()
-                ));
+            if self.equalised {
+                ui.label(if self.level.measuring() {
+                    t!("Measuring the level of this engine…").to_string()
+                } else {
+                    tf!("Gain of this engine: {:+.1} dB", 20.0 * (h.runtime.level_gain() * crate::host::PA_FULL_SCALE).log10())
+                });
             }
             if ui
                 .add(crate::ui_kit::slider(&mut self.master, 0.0..=2.0).text(t!("Master volume")))
@@ -206,6 +208,7 @@ impl App {
         }
         if let Some(l) = new_listener {
             self.listener = l;
+            self.apply_level();
             if let Some(h) = &mut self.host {
                 // Built for the running model (its sources and rate), not for settings still
                 // waiting to be applied.

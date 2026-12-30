@@ -2,6 +2,74 @@
 //!
 //! The two filters are those tabulated by the recommendation for 48 kHz (annex 1, tables 1 and 2): a high shelf
 //! for the effect of the head, then the RLB high-pass. No gating: the caller chooses what it measures.
+//!
+//! The fixed gain of an engine comes from [`full_load_levels`]: its level at full load, half and 90 % of its top
+//! speed, the louder of the two, brought to [`TARGET_LUFS`]. It is computed once, never from the signal heard.
+
+use crate::engine_model::EngineModel;
+use crate::model::{AcousticFrame, FrameRenderer, ModelCommand, SimModel, SourceLayout};
+use crate::physical::{AcousticOptions, PhysicalRenderer};
+use crate::runtime::Tone;
+use sim_core::engine::{EngineConfig, dyno};
+
+/// Level an engine is brought to at its loudest full-load point, LUFS.
+pub const TARGET_LUFS: f64 = -20.0;
+
+/// Fixed gain (full scale per Pa) of an engine whose full-load level is `level` LUFS re 1 Pa.
+pub fn gain_for(level: f64) -> f32 {
+    10f64.powf((TARGET_LUFS - level) / 20.0) as f32
+}
+
+/// Level of the engine `cfg` at full load for each microphone of `microphones`, LUFS re 1 Pa, through the filters
+/// of the output. Warm engine held at half, then at 90 % of its top speed; the louder of the two points.
+///
+/// Takes a few seconds of computation: not for the audio or interface thread.
+///
+/// # Errors
+/// The message of the engine or of the renderer when the simulation cannot run, or gives no sound.
+pub fn full_load_levels(cfg: &EngineConfig, microphones: impl Fn(&SourceLayout) -> Vec<AcousticOptions>) -> Result<Vec<f64>, String> {
+    let top = dyno::top_speed(cfg);
+    let mut model = EngineModel::new(dyno::full_load(cfg))?;
+    let rate = 1.0 / model.dt();
+    let layout = model.layout();
+    let mut ears = microphones(&layout)
+        .into_iter()
+        .map(|o| PhysicalRenderer::new(&layout, rate, o).map(|r| {
+            let out = vec![0.0f32; r.track_names().len()];
+            (r, out, Tone::new(48_000.0))
+        }))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    let mut levels = vec![f64::NEG_INFINITY; ears.len()];
+    let mut frame = AcousticFrame::default();
+    model.command(&ModelCommand::Throttle(1.0));
+    // (part of the top speed, time to settle, time measured), s.
+    for (part, settle, measure) in [(0.5, 0.8, 0.5), (0.9, 0.5, 0.5)] {
+        model.command(&ModelCommand::HoldSpeed(Some(part * top)));
+        let mut meters = vec![LoudnessMeter::default(); ears.len()];
+        for n in 0..((settle + measure) * rate) as usize {
+            model.step(&mut frame);
+            let measured = n as f64 > settle * rate;
+            for ((renderer, out, tone), meter) in ears.iter_mut().zip(&mut meters) {
+                let mut ready = renderer.push(&frame, out);
+                while ready {
+                    meter.push(tone.process(out.iter().sum()), measured);
+                    ready = renderer.pull(out);
+                }
+            }
+        }
+        for (level, meter) in levels.iter_mut().zip(&meters) {
+            *level = level.max(meter.lufs());
+        }
+    }
+    if let Some(error) = model.telemetry().error {
+        return Err(error);
+    }
+    if levels.iter().any(|l| !l.is_finite()) {
+        return Err(sim_core::t!("no acoustic source given").into());
+    }
+    Ok(levels)
+}
 
 /// Constant of the recommendation: a 997 Hz sine of full scale reads −3.01 LUFS.
 const OFFSET_DB: f64 = -0.691;

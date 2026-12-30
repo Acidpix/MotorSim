@@ -24,6 +24,7 @@ mod host;
 mod input;
 mod iso;
 mod layout;
+mod levels;
 mod library;
 mod lights;
 mod live;
@@ -284,7 +285,9 @@ struct App {
     solos: Vec<bool>,
     master: f32,
     listener: host::Listener,
-    auto_level: bool,
+    /// Fixed gain per engine; off, the calibrated level.
+    equalised: bool,
+    level: levels::Levels,
     spectrum: Spectrum,
     monitor_buf: Vec<f32>,
     // 3D.
@@ -374,7 +377,8 @@ impl App {
             solos: Vec::new(),
             master: 1.0,
             listener: host::Listener::Rider,
-            auto_level: true,
+            equalised: true,
+            level: Default::default(),
             spectrum: Spectrum::new(),
             monitor_buf: Vec::with_capacity(16_384),
             gpu: None,
@@ -395,6 +399,13 @@ impl App {
         app
     }
 
+    /// Sends the gain of the engine at the listening point to the output.
+    fn apply_level(&self) {
+        if let Some(h) = &self.host {
+            h.runtime.set_level_gain(self.level.gain(self.listener));
+        }
+    }
+
     /// (Re)starts the runtime from the current configuration copy.
     fn start_host(&mut self) {
         self.host = None; // shuts the previous runtime down
@@ -407,7 +418,8 @@ impl App {
                 self.mutes = vec![false; n];
                 self.solos = vec![false; n];
                 h.runtime.set_master_gain(if self.muted_all { 0.0 } else { self.master });
-                h.runtime.set_auto_level(self.auto_level);
+                h.runtime.set_equalised(self.equalised);
+                h.runtime.set_level_gain(self.level.gain(self.listener));
                 self.host = Some(h);
             }
             Err(e) => self.banner = Some(tf!("The engine cannot start: {e}")),
@@ -502,6 +514,7 @@ impl App {
                 self.forget_dyno();
                 self.bench_rpm = bench::default_range(&self.cfg);
                 self.library.opened(path, self.ctx.as_ref());
+                self.level.find(std::path::Path::new(path), true, self.use_audio);
                 self.start_host();
             }
             Err(e) => {
@@ -992,6 +1005,9 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.level.poll() {
+            self.apply_level();
+        }
         self.draw(ui);
     }
 
@@ -1062,6 +1078,8 @@ fn main() -> eframe::Result<()> {
         Box::new(|cc| {
             let mut app = App::new(cfg, true);
             app.library.opened(&preset, None);
+            app.level.find(std::path::Path::new(&preset), true, true);
+            app.apply_level();
             theme::apply(&cc.egui_ctx, &app.prefs.colors);
             app.gpu = cc.wgpu_render_state.clone();
             app.render_gpu = render_gpu;

@@ -1,0 +1,17 @@
+# Full-load level of each shipped engine, LUFS re 1 Pa: rider, trackside, behind the exhaust, near the intake.
+# Written by the test `write_shipped_levels`.
+flat2_4t_si = [18.1, 11.4, 21.2, 16.2]
+flat4_4t_si = [15.7, 9.1, 17.4, 13.5]
+inline2_4t_si = [17.6, 8.8, 19.7, 14.9]
+inline3_4t_si = [12.7, 3.7, 12.1, 13.5]
+inline4_4t_si = [18.4, 8.5, 6.7, 16.3]
+inline4_4t_si_turbo = [15.1, 6.2, 15.7, 12.7]
+inline6_4t_si = [17.2, 5.8, 13.6, 17.2]
+single_cylinder_2t_125_gp = [24.5, 13.3, 23.3, 29.8]
+single_cylinder_4t_diesel = [17.1, 6.8, 16.0, 13.9]
+single_cylinder_4t_si_carb = [30.0, 18.3, 29.3, 26.0]
+single_cylinder_4t_si_ducts = [31.1, 19.4, 30.5, 27.1]
+v12_4t_si = [14.9, 5.6, 11.0, 15.7]
+v2_4t_si = [18.1, 11.5, 20.7, 16.2]
+v6_4t_si = [13.6, 8.7, 12.9, 14.6]
+v8_4t_si = [16.5, 9.9, 13.2, 15.0]

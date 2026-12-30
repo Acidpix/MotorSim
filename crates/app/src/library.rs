@@ -898,6 +898,9 @@ impl App {
         write_whole(path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
         self.cfg.name = name.into();
         self.library.saved(path, ctx);
+        // The engine as saved is measured again; its present gain holds meanwhile.
+        self.level.find(path, false, self.use_audio);
+        self.apply_level();
         Ok(())
     }
 
