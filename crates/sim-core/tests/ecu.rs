@@ -268,6 +268,8 @@ fn premixed_engines_are_converted_to_injection() {
             s.spawn(move || {
                 let mut cfg = preset(name);
                 cfg.cyclic_variability = 0.0;
+                // The two-stroke comes with a carburettor: back to a premixed charge first.
+                sim_core::params::set(&mut cfg, "fuel_system.type", 0.0).unwrap();
                 convert_to_injection(&mut cfg).unwrap();
                 cfg.ecu.enabled = true;
                 cfg.ecu.lambda.values_mut().fill(0.95);

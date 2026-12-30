@@ -8,7 +8,7 @@ fn preset() -> EngineConfig {
 }
 
 /// Blair's own engine of Fig. 5.3: the preset with a piston-controlled inlet port instead of the reeds,
-/// and his plain 150 mm inlet tract without a carburettor slide.
+/// and his plain 150 mm inlet tract of premixed charge, without a carburettor.
 fn piston_port() -> EngineConfig {
     let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/single_cylinder_2t_125_gp.toml")).unwrap().replace("\r\n", "\n");
     let mut text: String = text.lines().filter(|l| !l.starts_with("reed_")).map(|l| format!("{l}\n")).collect();
@@ -18,10 +18,11 @@ fn piston_port() -> EngineConfig {
         let b = a + text[a..].find(to).unwrap();
         text.replace_range(a..b, new);
     };
-    put("[[pipe]]\nname = \"carb_bore\"", "[[pipe]]\nname = \"inlet_tract\"", "");
-    put("length = \"120 mm\"", "diameter_left", "length = \"150 mm\"\n");
-    put("port = \"carb_bore:left\"", "track", "port = \"inlet_tract:left\"\n");
-    put("[[link]]\ntype = \"throttle\"", "[[link]]\ntype = \"ports\"", "");
+    put("[[pipe]]\nname = \"carb_inlet\"", "[[pipe]]\nname = \"inlet_tract\"", "");
+    put("length = \"70 mm\"", "diameter_left", "length = \"150 mm\"\n");
+    put("port = \"carb_inlet:left\"", "track", "port = \"inlet_tract:left\"\n");
+    put("[[link]]\ntype = \"junction\"\nports = [\"carb_inlet:right\"", "[[link]]\ntype = \"ports\"", "");
+    put("[fuel_system]", "[inertia]", "");
     put("opens = \"210 deg\"", "top_radius", "opens = \"262 deg\"\n");
     let cfg = EngineConfig::from_toml(&text).unwrap();
     assert!(cfg.two_stroke.as_ref().unwrap().reed.is_none());
@@ -123,7 +124,7 @@ fn reed_valve_lifts_and_the_engine_breathes() {
 #[cfg_attr(debug_assertions, ignore)]
 fn two_stroke_starts_on_the_starter() {
     let mut cfg = preset();
-    cfg.throttle = 0.1;
+    cfg.throttle = 0.0;
     let mut e = Engine::new(cfg, 0.0).unwrap();
     e.load = sim_core::load::Load::Free;
     e.starter.engaged = true;

@@ -243,10 +243,12 @@ pub fn set_cylinders(cfg: &mut EngineConfig, n: usize, arrangement: Arrangement)
     };
     let new = place_cylinders(&firing, arrangement, pitch);
     let mut c = cfg.clone();
-    // Several carburettors come off the pipes and are fitted again to the new engine.
-    let refit = !same && matches!(&c.fuel_system.kind, FuelSystemKind::Carburettor(list) if list.len() > 1);
+    // Several carburettors are fitted again to the new engine.
+    // That of a two-stroke too: its tract has no airbox to cut the ducts at.
+    let refit = !same && matches!(&c.fuel_system.kind, FuelSystemKind::Carburettor(list) if list.len() > 1 || cfg.two_stroke.is_some());
     if refit {
-        remove_carburettors(&mut c)?;
+        // The venturis stay in the ducts, copied with them: the new carburettors are built around them.
+        c.fuel_system.kind = FuelSystemKind::Premixed;
     }
     if !same && let Some(d) = &c.ducts.clone() {
         // Two-stroke ports open for about half a turn; only the shared parts depend on it.
@@ -401,7 +403,13 @@ pub(super) fn carburettor(cfg: &mut EngineConfig) -> Result<(), String> {
         let share = (fed as f64 * if cfg.two_stroke.is_some() { 0.5 } else { cfg.intake_law.duration.si() / cycle }).min(1.0);
         let volume_flow = fed as f64 * cfg.kin.displacement() * top / cycle;
         let throat = (4.0 / PI * volume_flow / share / 100.0).sqrt();
-        let [venturi, inlet, idle_port] = d.insert_venturi(link, (throat / bore).clamp(0.5, 0.85), n).map_err(|e| e.to_string())?;
+        // A two-stroke takes a large carburettor, and a richer idle circuit to start on its weak crankcase
+        // depression: the proportions of the 125 preset [S].
+        let (ratio, idle_more) = if cfg.two_stroke.is_some() { (0.85, [1.75, 2.9]) } else { ((throat / bore).clamp(0.5, 0.85), [1.0, 1.0]) };
+        let [venturi, inlet, idle_port] = match d.venturi_ahead(link) {
+            Some(there) => there,
+            None => d.insert_venturi(link, ratio, n).map_err(|e| e.to_string())?,
+        };
         let throat = d.pipes[venturi.pipe].d_right;
         let main_jet = throat * (cfg.phi / gas.afr_st / jet_cd).sqrt() * (rho_air / cfg.fuel.rho_liquid).powf(0.25);
         // Reference: 0.5 L, gasoline.
@@ -412,8 +420,8 @@ pub(super) fn carburettor(cfg: &mut EngineConfig) -> Result<(), String> {
             inlet,
             idle_port,
             main_jet,
-            idle_jet: 0.40e-3 * idle,
-            idle_screw: 0.11e-3 * idle,
+            idle_jet: 0.40e-3 * idle * idle_more[0],
+            idle_screw: 0.11e-3 * idle * idle_more[1],
             progression: (4, 0.22e-3 * idle, 0.05, 0.25),
             jet_cd,
             float_head: 2e-3,
@@ -434,19 +442,24 @@ pub(super) fn carburettor(cfg: &mut EngineConfig) -> Result<(), String> {
 fn tune_main_jet(cfg: &mut EngineConfig) -> Result<(), String> {
     let top = if cfg.rev_limit.is_finite() { cfg.rev_limit } else { 8000.0 * RPM };
     let omega = 0.5 * top;
+    // The mixture of a two-stroke, part of which goes back and forth through its short intake, takes some thirty
+    // cycles to settle, and keeps the resolution of the engine: at half of it, a twin does not converge.
+    let settle = if cfg.two_stroke.is_some() { 32 } else { 5 };
     for _ in 0..3 {
         let mut trial = cfg.clone();
-        trial.rate_multiplier = 1.0;
+        if trial.two_stroke.is_none() {
+            trial.rate_multiplier = 1.0;
+        }
         trial.throttle = 1.0;
         trial.cyclic_variability = 0.0;
         trial.ecu.enabled = false;
         let mut e = super::Engine::new(trial, omega).map_err(|e| e.to_string())?;
         e.load = crate::load::Load::ImposedSpeed { omega };
-        let cycle = (cfg.cycle_angle() / omega * super::sim::BASE_RATE).ceil() as usize;
+        let cycle = (cfg.cycle_angle() / omega / e.dt()).ceil() as usize;
         let run = |e: &mut super::Engine, cycles: usize| (0..cycles * cycle).try_for_each(|_| e.step().map(|_| ())).map_err(|e| e.to_string());
         let carburettors = e.jet_flows().len();
         let fed: Vec<u64> = e.geometry().carburettors.iter().map(|k| k.cylinders).collect();
-        run(&mut e, 5)?;
+        run(&mut e, settle)?;
         let fuel0: Vec<f64> = (0..carburettors).map(|k| e.carburettor_fuel(k)).collect();
         run(&mut e, 2)?;
         let mut done = true;

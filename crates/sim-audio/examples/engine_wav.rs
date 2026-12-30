@@ -142,7 +142,7 @@ fn main() {
             model.command(&ModelCommand::Throttle(th));
             last_throttle = th;
         }
-        if starter && (model.engine.omega() * RPM > 1000.0 || t > -1.0) {
+        if starter && (model.engine.omega() * RPM > 1500.0 || t > -1.0) {
             model.command(&ModelCommand::Starter(false));
             starter = false;
         }

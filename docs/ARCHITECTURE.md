@@ -1702,11 +1702,15 @@ Source principale : G.P. Blair, *The Basic Design of Two-Stroke Engines*, SAE, 1
   PistonForge reste au niveau des cycles de Blair d'avant la résonance du pot (« uptune »), qu'il décrit
   comme fragile et liée à la montée en température des gaz du pot, peut-être à une post-combustion.
   Elle n'apparaît pas en 30 cycles. L'écart porte sur le piégeage.
-- **Admission du preset** : boisseau de carburateur, boîte à clapets (lames carbone de Blair), puis lumière
-  commandée par la jupe et ses fenêtres (calage long, illustratif) ; clapets et lumière sont traversés l'un
-  après l'autre [S]. À 11 500 tr/min : PMI 7,3 bar et taux de livraison 0,87, contre 8,4 bar et 1,0 pour le
-  moteur de Blair (jupe seule, sans boisseau), qui reste celui de la comparaison ci-dessus. La liaison du
-  boisseau, qui ne transmet pas les ondes des deux côtés [S], en coûte une partie. Non validé avec clapets.
+- **Admission du preset** : carburateur (le même objet que sur les quatre temps : venturi simulé, papillon,
+  gicleurs, pompe), boîte à clapets (lames carbone de Blair), puis lumière commandée par la jupe et ses
+  fenêtres (calage long, illustratif) ; clapets et lumière sont traversés l'un après l'autre [S]. Le col du
+  venturi vaut 0,85 de l'alésage du conduit et les réglages de ralenti sont propres au deux-temps [S]. Au
+  banc, la PMI reste vers 5,5 bar contre 6 à 7 avec un mélange préparé, et le moteur est irrégulier vers
+  11 500 tr/min (du carburant ressort par la bouche). La comparaison avec Blair garde sa configuration
+  (mélange préparé, jupe seule). Non validé avec clapets ni carburateur.
+- **Réglage** : un deux-temps met une trentaine de cycles à se stabiliser ; le réglage du gicleur en tient
+  compte et garde la résolution du preset (à 48 kHz un bicylindre ne converge pas).
 - **Démarrage** : le moteur démarre au démarreur et tourne seul.
 - **Coût** : à 96 kHz avec des mailles de 15 mm, 0,45 fois le temps réel sur une machine chargée
   (le monocylindre quatre temps y était à 0,35). À 48 kHz avec des mailles d'échappement de 25 mm :

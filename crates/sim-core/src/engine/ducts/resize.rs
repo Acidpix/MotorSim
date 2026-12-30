@@ -567,6 +567,22 @@ impl DuctSystem {
         Ok([at(0, End::Right), at(0, End::Left), b])
     }
 
+    /// The venturi already standing just ahead of the throttle `throttle`, as [`DuctSystem::insert_venturi`]
+    /// returns it: a converging pipe joined to a diverging one that ends at the throttle.
+    pub fn venturi_ahead(&self, throttle: usize) -> Option<[PortRef; 3]> {
+        let &DuctLink::Throttle { a, b, .. } = self.links.get(throttle)? else { return None };
+        let out = self.pipes.get(a.pipe)?;
+        if a.end != End::Right || out.d_left >= out.d_right {
+            return None;
+        }
+        let ends = Self::link_ports(&self.links[self.link_at(PortRef { pipe: a.pipe, end: End::Left })?]);
+        let &[x, y] = ends.as_slice() else { return None };
+        let throat = if x.pipe == a.pipe { y } else { x };
+        let inlet = self.pipes.get(throat.pipe)?;
+        let fits = throat.end == End::Right && inlet.d_right < inlet.d_left && (inlet.d_right - out.d_left).abs() < 1e-6;
+        fits.then_some([throat, PortRef { pipe: throat.pipe, end: End::Left }, b])
+    }
+
     /// Removes the venturis whose throats are the pipe ends `throats`: the bodies added by
     /// [`DuctSystem::insert_venturi`] go away, those of a preset become straight tubes.
     pub fn remove_venturis(&mut self, throats: &[PortRef]) -> Result<(), PresetError> {

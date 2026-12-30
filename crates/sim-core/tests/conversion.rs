@@ -10,17 +10,19 @@ fn preset(name: &str) -> EngineConfig {
     EngineConfig::load(format!("{}/../../presets/{name}.toml", env!("CARGO_MANIFEST_DIR"))).unwrap()
 }
 
-/// Runs `cycles` cycles at a held speed, wide open; returns the engine.
+/// Runs `cycles` cycles at a held speed, wide open; returns the engine. A two-stroke keeps its resolution.
 fn run(cfg: &EngineConfig, rpm: f64, cycles: f64) -> Engine {
     let mut cfg = cfg.clone();
-    cfg.rate_multiplier = 1.0;
+    if cfg.two_stroke.is_none() {
+        cfg.rate_multiplier = 1.0;
+    }
     cfg.throttle = 1.0;
     cfg.cyclic_variability = 0.0;
     cfg.threads = 1;
     let w = rpm * TAU / 60.0;
     let mut e = Engine::new(cfg.clone(), w).unwrap();
     e.load = Load::ImposedSpeed { omega: w };
-    let steps = (cycles * cfg.cycle_angle() / w * 48_000.0) as usize;
+    let steps = (cycles * cfg.cycle_angle() / w / e.dt()) as usize;
     for _ in 0..steps {
         e.step().unwrap_or_else(|x| panic!("{}: {x:?}", cfg.name));
     }
@@ -113,8 +115,9 @@ fn engines_run_with_other_cylinder_counts() {
         let c0 = preset(name);
         let mut c = c0.clone();
         set(&mut c, "engine.cylinders", n as f64).unwrap();
-        let rpm = if name.contains("2t") { 11_500.0 } else { 3000.0 };
-        let ((phi0, imep0), (phi, imep)) = (last(&run(&c0, rpm, 8.0)), last(&run(&c, rpm, 8.0)));
+        // The carburettor two-stroke takes longer to settle.
+        let (rpm, cycles) = if name.contains("2t") { (9000.0, 40.0) } else { (3000.0, 8.0) };
+        let ((phi0, imep0), (phi, imep)) = (last(&run(&c0, rpm, cycles)), last(&run(&c, rpm, cycles)));
         println!("{name} × {n}: φ {phi0:.3} → {phi:.3}, IMEP {imep0:.2} → {imep:.2} bar");
         assert!(imep > 0.6 * imep0 && imep < 1.5 * imep0, "{name} × {n}: {imep} vs {imep0} bar");
     });

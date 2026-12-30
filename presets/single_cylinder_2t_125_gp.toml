@@ -35,6 +35,24 @@ fuel = "isooctane"
 phi = 1.26                      # Blair's air-to-fuel ratio 12 (Fig. 5.3), with the iso-octane AFR_st = 15.1
 octane = 98
 
+# Jets sized and set by the program for this engine (mixture of [mixture]); they are tuning settings.
+[fuel_system]
+type = "carburettor"
+venturi = "carb_inlet:right"    # main jet at the throat
+inlet = "carb_inlet:left"
+idle_port = "inlet_tract:left"  # idle discharge just downstream of the slide
+main_jet = "1.57 mm"
+idle_jet = "0.35 mm"             # idle circuit set on the start and idle of this engine
+idle_screw = "0.16 mm"
+progression_holes = 4
+progression_diameter = "0.11 mm"
+progression_from = 0.05
+progression_to = 0.25
+jet_cd = 0.61
+float_head = "2 mm"
+jet_length = "30 mm"
+pump_volume = "0.12 cc"
+
 [inertia]
 flywheel = "0.012 kg*m2"        # illustrative (racing crankshaft and ignition rotor)
 reciprocating_mass = "160 g"    # illustrative (54 mm piston, rings, pin, 1/3 of the rod)
@@ -84,30 +102,38 @@ ambient_pressure = "1.0 atm"
 throttle = 1.0
 idle_throttle = 0.06            # opening left by the idle stop screw
 
-# Inlet tract: 150 mm from the reed block to the carburettor, tapered to the 36 mm carburettor bore
-# (lengths and diameters of Blair Fig. 5.3, drawn for the piston inlet port). Premixed charge [S].
-# The slide of the carburettor is 120 mm from the reed block (illustrative); without a shaft, the
-# whole bore is open at full throttle.
+# Inlet tract: carburettor (venturi, slide) then manifold, 150 mm as Blair's tract (Fig. 5.3, 36 mm bore),
+# plus a 40 mm bellmouth that keeps the fuel the reeds push back (illustrative).
 [[pipe]]
-name = "carb_bore"
-length = "30 mm"
-diameter = "36 mm"
-dx = "15 mm"
+name = "carb_inlet"
+length = "80 mm"
+diameter_left = "36 mm"
+diameter_right = "31 mm"
+dx = "13.3 mm"
+wall = "aluminium"
+wall_thickness = "3 mm"
+
+[[pipe]]
+name = "carb_outlet"
+length = "40 mm"
+diameter_left = "31 mm"
+diameter_right = "36 mm"
+dx = "13.3 mm"
 wall = "aluminium"
 wall_thickness = "3 mm"
 
 [[pipe]]
 name = "inlet_tract"
-length = "120 mm"
+length = "70 mm"
 diameter_left = "36 mm"
 diameter_right = "39 mm"
-dx = "15 mm"
+dx = "14 mm"
 wall = "aluminium"
 wall_thickness = "3 mm"
 
 [[link]]
 type = "open"
-port = "carb_bore:left"
+port = "carb_inlet:left"
 track = "intake"
 end_correction = true
 x = "0.10 m"
@@ -115,8 +141,13 @@ y = "-0.15 m"
 z = "0.10 m"
 
 [[link]]
+type = "junction"
+ports = ["carb_inlet:right", "carb_outlet:left"]
+
+# The slide: the throttle of the carburettor, without a shaft.
+[[link]]
 type = "throttle"
-upstream = "carb_bore:right"
+upstream = "carb_outlet:right"
 downstream = "inlet_tract:left"
 bore = "36 mm"
 shaft_diameter = "0 mm"

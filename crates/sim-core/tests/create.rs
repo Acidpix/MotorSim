@@ -50,12 +50,14 @@ fn a_new_engine_is_built_saved_and_starts() {
                     e.starter.engaged = true;
                     let rpm = std::f64::consts::TAU / 60.0;
                     let mut t = 0.0;
+                    // A carburetted two-stroke stalls if the starter lets go at its first firing.
+                    let release = if n.cycle == Cycle::TwoStroke { 1500.0 } else { 1000.0 };
                     while t < 7.0 {
                         if let Err(x) = e.step() {
                             return Some(format!("{n:?}: at {t:.2} s: {x}"));
                         }
                         t += e.dt();
-                        if e.omega() > 1000.0 * rpm {
+                        if e.omega() > release * rpm {
                             e.starter.engaged = false;
                         }
                     }

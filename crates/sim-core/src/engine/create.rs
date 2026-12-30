@@ -228,6 +228,16 @@ fn resize(cfg: &mut EngineConfig, bore: f64, stroke: f64) -> Result<(), String> 
     if let Some(d) = &mut cfg.ducts {
         scale_ducts(d, kb, ks);
     }
+    // Jets of a carburettor follow its venturi, the idle circuit and the pump the displacement [S].
+    if let crate::fuel::FuelSystemKind::Carburettor(list) = &mut cfg.fuel_system.kind {
+        for k in list {
+            k.main_jet *= kb;
+            for d in [&mut k.idle_jet, &mut k.idle_screw, &mut k.progression.1] {
+                *d *= kv.sqrt();
+            }
+            k.pump_volume *= kv;
+        }
+    }
 
     if crate::ecu::has_ignition(cfg) {
         let axis = if cfg.ecu.load_axis == LoadAxis::Throttle { LoadAxis::Throttle } else { LoadAxis::Pressure };
