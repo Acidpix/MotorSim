@@ -690,9 +690,12 @@ pub fn end_bearing(d: &Dims) -> f32 {
     axial_margin(d) - 0.19 * d.b
 }
 
-/// Places of the camshaft bearings of a bank: axial places, and for each camshaft its lateral place, the radius of its
-/// journals and the half width of the caps, their ears for the screws included.
-fn bearing_places(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize) -> (Vec<f32>, Vec<(f32, f32, f32, f32)>) {
+/// Of the bearings of a camshaft: its lateral place and height, the radius of its journals and the half width of the
+/// caps, their ears for the screws included.
+type Bearing = (f32, f32, f32, f32);
+
+/// Bearings of the camshafts of a bank: axial places, and each camshaft.
+fn bearing_places(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize) -> (Vec<f32>, Vec<Bearing>) {
     let b = d.b;
     let (mut ax, lo, hi) = bank(g, k);
     if ax.is_empty() || plan.cams.is_empty() {

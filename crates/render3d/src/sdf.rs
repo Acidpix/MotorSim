@@ -303,33 +303,34 @@ impl Solid {
         let mut f = vec![f32::MAX; nx * ny * nz];
         const B: usize = 6;
         // Slabs of a block of layers, shared between the cores.
-        let slabs = std::sync::Mutex::new(f.chunks_mut(nx * ny * B).enumerate());
-        let tasks = std::thread::available_parallelism().map_or(1, |n| n.get()).min(nz.div_ceil(B)).min(if nx * ny * nz < 60_000 { 1 } else { 8 });
-        let sample = || loop {
-            let Some((k, slab)) = slabs.lock().unwrap_or_else(|e| e.into_inner()).next() else { break };
-            let bz = k * B;
-            for by in (0..ny).step_by(B) {
-                for bx in (0..nx).step_by(B) {
-                    let c = lo + (Vec3::new(bx as f32, by as f32, bz as f32) + Vec3::splat((B - 1) as f32 * 0.5)) * h;
-                    let reach = 1.3 * h * (B + 1) as f32 * 0.5 * 3f32.sqrt();
-                    let near = self.near(c, reach);
-                    let dc = near.distance(c);
-                    let far = dc.abs() > reach;
-                    for z in bz..(bz + B).min(nz) {
-                        for y in by..(by + B).min(ny) {
-                            for x in bx..(bx + B).min(nx) {
-                                slab[at(x, y, z - bz)] = if far { dc } else { near.distance(pos(x, y, z)) };
+        {
+            let slabs = std::sync::Mutex::new(f.chunks_mut(nx * ny * B).enumerate());
+            let tasks = std::thread::available_parallelism().map_or(1, |n| n.get()).min(nz.div_ceil(B)).min(if nx * ny * nz < 60_000 { 1 } else { 8 });
+            let sample = || loop {
+                let Some((k, slab)) = slabs.lock().unwrap_or_else(|e| e.into_inner()).next() else { break };
+                let bz = k * B;
+                for by in (0..ny).step_by(B) {
+                    for bx in (0..nx).step_by(B) {
+                        let c = lo + (Vec3::new(bx as f32, by as f32, bz as f32) + Vec3::splat((B - 1) as f32 * 0.5)) * h;
+                        let reach = 1.3 * h * (B + 1) as f32 * 0.5 * 3f32.sqrt();
+                        let near = self.near(c, reach);
+                        let dc = near.distance(c);
+                        let far = dc.abs() > reach;
+                        for z in bz..(bz + B).min(nz) {
+                            for y in by..(by + B).min(ny) {
+                                for x in bx..(bx + B).min(nx) {
+                                    slab[at(x, y, z - bz)] = if far { dc } else { near.distance(pos(x, y, z)) };
+                                }
                             }
                         }
                     }
                 }
-            }
-        };
-        std::thread::scope(|s| {
-            (1..tasks).for_each(|_| { s.spawn(sample); });
-            sample();
-        });
-        drop(slabs);
+            };
+            std::thread::scope(|s| {
+                (1..tasks).for_each(|_| { s.spawn(sample); });
+                sample();
+            });
+        }
         // Vertices of the cells, layer by layer: place, normal, normals met when the cell holds an edge of the solid.
         type Cell = (usize, Vec3, Vec3, Vec<Vec3>);
         let layer = |z: usize| {

@@ -52,11 +52,12 @@ fn gather(m: &Mesh, cell: f32) -> Mesh {
         let c = ((p / cell + 0.37).floor().as_ivec3() + (1 << 19)).as_uvec3();
         c.x as u64 | (c.y as u64) << 20 | (c.z as u64) << 40
     };
-    // Places and normals weigh as much as the faces around them: a small rounding must not tilt a large flat face.
-    let mut weight = vec![1e-12f32; m.positions.len()];
+    // Places weigh as much as the faces around them, mm², and normals as its square: a small rounding must not tilt
+    // nor shade a large flat face.
+    let mut weight = vec![1e-6f32; m.positions.len()];
     for t in m.indices.chunks_exact(3) {
         let [a, b, c] = [0, 1, 2].map(|k| m.positions[t[k] as usize]);
-        let area = (b - a).cross(c - a).length();
+        let area = 1e6 * (b - a).cross(c - a).length();
         t.iter().for_each(|&i| weight[i as usize] += area);
     }
     let mut places: Table<Vec4> = Table::default();
@@ -82,7 +83,7 @@ fn gather(m: &Mesh, cell: f32) -> Mesh {
             out.normals.push(Vec3::ZERO);
             out.positions.len() as u32 - 1
         });
-        out.normals[v as usize] += n * weight[i];
+        out.normals[v as usize] += n * weight[i] * weight[i];
         to.push(v);
     }
     out.normals.iter_mut().for_each(|n| *n = n.normalize_or(Vec3::Z));
@@ -184,13 +185,15 @@ mod tests {
         let l = lighter(&m);
         assert!(!l.is_empty());
         for l in &l {
+            // The faces that reach the axis are those of the flat ends.
+            let mut seen = 0;
             for t in l.mesh.indices.chunks_exact(3) {
-                let [a, b, c] = [0, 1, 2].map(|k| l.mesh.positions[t[k] as usize]);
-                let n = (b - a).cross(c - a);
-                if n.length() > 20.0 * l.cell * l.cell {
-                    assert!(t.iter().all(|&i| l.mesh.normals[i as usize].dot(n.normalize()) > 0.995), "cell {}", l.cell);
+                if t.iter().any(|&i| l.mesh.positions[i as usize].truncate().length() < 1e-4) {
+                    seen += 1;
+                    assert!(t.iter().all(|&i| l.mesh.normals[i as usize].z.abs() > 0.9999), "cell {}", l.cell);
                 }
             }
+            assert!(seen > 100);
         }
     }
 

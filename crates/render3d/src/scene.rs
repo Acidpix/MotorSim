@@ -2355,9 +2355,11 @@ pub(crate) mod tests {
         }
     }
 
-    /// Parts of a preset that enter one another at `poses` instants of a cycle: names, depth (m),
-    /// number of vertices, place, crank angle (deg). Pipes are not counted where they are joined to something.
-    fn contacts(name: &str, poses: usize) -> Vec<((String, String), f32, usize, Vec3, f32)> {
+    /// Two parts that enter one another: names, depth (m), number of vertices, place, crank angle (deg).
+    type Contact = ((String, String), f32, usize, Vec3, f32);
+
+    /// Contacts of the parts of a preset at `poses` instants of a cycle. Pipes are not counted where they are joined to something.
+    fn contacts(name: &str, poses: usize) -> Vec<Contact> {
         // The measured engines have their folder.
         let file = if name.starts_with("epa") { format!("validation/{name}/engine") } else { format!("presets/{name}") };
         let path = format!("{}/../../{file}.toml", env!("CARGO_MANIFEST_DIR"));
