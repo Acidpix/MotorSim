@@ -6,6 +6,7 @@
 
 use super::config::{Arrangement, CombustionKind, EngineConfig, place_cylinders};
 use super::ducts::{DuctLink, DuctSystem};
+use super::ducts::draft::Kit;
 use super::ducts::edit::Joint;
 use super::ducts::resize::{Cylinders, port_key};
 use crate::ecu::sensor::{IntakeTap, intake_tap};
@@ -84,6 +85,7 @@ pub fn create_ducts(cfg: &mut EngineConfig) -> Result<(), String> {
     }
     let mut c = cfg.clone();
     c.ducts = Some(d);
+    c.duct_places.clear();
     if c.idle_throttle <= 0.0 && c.combustion != CombustionKind::Diesel {
         c.idle_throttle = source.idle_throttle;
     }
@@ -121,6 +123,92 @@ pub fn add_turbos(cfg: &mut EngineConfig, count: usize) -> Result<(), String> {
     supercharged(cfg, &mut c);
     *cfg = c;
     Ok(())
+}
+
+/// What an edit of the ducts needs to know of the engine: its cylinders, the pipes of its carburettors, and the parts
+/// of a turbocharger for all of it.
+pub fn duct_kit(cfg: &EngineConfig) -> Kit {
+    let kept = match (&cfg.fuel_system.kind, &cfg.ducts) {
+        (FuelSystemKind::Carburettor(list), Some(d)) => list.iter().flat_map(|k| [k.venturi, k.inlet, k.idle_port]).map(|p| d.pipes[p.pipe].name.clone()).collect(),
+        _ => Vec::new(),
+    };
+    let turbo = || {
+        if cfg.two_stroke.is_some() {
+            return Err(t!("the turbocharger model is made for four-stroke engines").to_string());
+        }
+        if matches!(cfg.fuel_system.kind, FuelSystemKind::Carburettor(_)) {
+            return Err(t!("the carburettor model is not made for a turbocharged engine").to_string());
+        }
+        let template = EngineConfig::from_toml(TURBO_PRESET).map_err(|e| e.to_string())?;
+        let d = template.ducts.as_ref().expect("ducted preset");
+        let k = cfg.kin.displacement() * cfg.cylinders.len() as f64 / (template.kin.displacement() * template.cylinders.len() as f64);
+        let mut turbo = d.turbos[0].clone();
+        super::ducts::turbo::scale_turbo(&mut turbo, k);
+        let valve = |blow_off: bool| {
+            let mut l = d.links.iter().find(|l| matches!(l, DuctLink::Valve { reference, .. } if reference.is_some() == blow_off)).expect("template link").clone();
+            if let DuctLink::Valve { diameter, .. } = &mut l {
+                *diameter *= k.sqrt();
+            }
+            l
+        };
+        Ok((turbo, valve(false), valve(true)))
+    };
+    Kit { cylinders: cfg.cylinders.len(), kept, turbo: turbo() }
+}
+
+/// Gives the engine the network finished in the editor. Boost, idle stop and maps follow as with the ready-made
+/// changes ([`add_turbos`], [`set_throttle_layout`]). Returns whether the maps were estimated again.
+pub fn adopt_ducts(cfg: &mut EngineConfig, new: DuctSystem) -> Result<bool, String> {
+    new.validate(cfg.cylinders.len()).map_err(|e| e.to_string())?;
+    let old = cfg.ducts.clone().ok_or(t!("the engine has no ducts"))?;
+    let throttles = |d: &DuctSystem| d.links.iter().filter(|l| matches!(l, DuctLink::Throttle { .. })).count();
+    let mut c = cfg.clone();
+    c.set_ducts(new).map_err(|e| e.to_string())?;
+    let d = c.ducts.as_ref().expect("just set");
+    let (before, after) = (throttles(&old), throttles(d));
+    if before != after && before > 0 && after > 0 && cfg.idle_throttle > 0.0 {
+        c.idle_throttle = idle_for(d, throttle_area(&old, cfg.idle_throttle));
+    }
+    let redo = if (boost(&c) - boost(cfg)).abs() > 1e-9 && old.turbos.len() != c.ducts.as_ref().map_or(0, |d| d.turbos.len()) {
+        supercharged(cfg, &mut c);
+        true
+    } else {
+        let d = c.ducts.as_ref().expect("just set");
+        let moved = std::mem::discriminant(&intake_tap(&old)) != std::mem::discriminant(&intake_tap(d)) || (before == 0) != (after == 0);
+        if moved {
+            estimate_maps(&mut c);
+        }
+        moved
+    };
+    *cfg = c;
+    Ok(redo && crate::ecu::has_ignition(cfg))
+}
+
+/// Runs the engine for a moment: a network can be whole and still beyond the solver (a wide pipe on a very narrow one),
+/// whose state then stops being physical.
+pub fn try_ducts(cfg: &EngineConfig) -> Result<(), String> {
+    let trial = || -> Result<bool, String> {
+        let mut e = super::Engine::new(cfg.clone(), 300.0).map_err(|e| e.to_string())?;
+        for _ in 0..5000 {
+            e.step().map_err(|e| e.to_string())?;
+        }
+        Ok(e.snapshot().pipes.iter().flatten().all(|x| x.p.is_finite() && x.p > 0.0 && x.p < 1e8))
+    };
+    match std::panic::catch_unwind(trial) {
+        Ok(Ok(true)) => Ok(()),
+        Ok(Err(e)) => Err(e),
+        _ => Err(t!("this duct network cannot be computed: look for a wide pipe joined to a very narrow one").into()),
+    }
+}
+
+/// Opening of the throttles of `d` that lets the air of `target` m² through.
+fn idle_for(d: &DuctSystem, target: f64) -> f64 {
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..40 {
+        let mid = 0.5 * (lo + hi);
+        if throttle_area(d, mid) < target { lo = mid } else { hi = mid }
+    }
+    0.5 * (lo + hi)
 }
 
 /// Takes the turbochargers off.
@@ -174,16 +262,11 @@ pub fn set_throttle_layout(cfg: &mut EngineConfig, per_cylinder: bool) -> Result
     let old = bare.ducts.as_ref().ok_or(t!("the engine has no ducts"))?;
     let mut d = old.clone();
     if per_cylinder { d.throttle_per_cylinder(n) } else { d.single_throttle(n) }.map_err(|e| e.to_string())?;
-    let target = throttle_area(old, cfg.idle_throttle);
-    let (mut lo, mut hi) = (0.0, 1.0);
-    for _ in 0..40 {
-        let mid = 0.5 * (lo + hi);
-        if throttle_area(&d, mid) < target { lo = mid } else { hi = mid }
-    }
+    let idle = idle_for(&d, throttle_area(old, cfg.idle_throttle));
     let tapped = std::mem::discriminant(&intake_tap(old));
     let redo = tapped != std::mem::discriminant(&intake_tap(&d));
     let mut c = bare.clone();
-    c.idle_throttle = if c.idle_throttle > 0.0 { 0.5 * (lo + hi) } else { 0.0 };
+    c.idle_throttle = if c.idle_throttle > 0.0 { idle } else { 0.0 };
     if carburetted {
         c.fuel_system = FuelSystem::premixed(c.fuel_system.fuel_temperature);
     }
@@ -269,6 +352,9 @@ pub fn set_cylinders(cfg: &mut EngineConfig, n: usize, arrangement: Arrangement)
         }
         c.ecu.sensor_pipes.retain(|p| r.ducts.pipes.iter().any(|q| q.name == *p));
         c.ducts = Some(r.ducts);
+        c.duct_draft = None;
+        // Another network: drawn afresh.
+        c.duct_places.clear();
     }
     let k = n as f64 / n0 as f64;
     c.crank.j0 *= k;

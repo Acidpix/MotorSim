@@ -180,6 +180,12 @@ pub enum ValveDrive {
 /// Complete description of a four-stroke SI engine with one or more identical cylinders.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct EngineConfig {
+    /// Duct network being drawn, while it is not complete: the engine runs with `ducts` meanwhile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duct_draft: Option<Box<super::ducts::draft::DuctDraft>>,
+    /// Where the elements of the ducts are drawn. The simulation does not read it.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub duct_places: super::ducts::draft::Places,
     /// How the cams drive the valves. It only changes the shapes drawn: the simulated lift is the law of the cam.
     #[serde(default)]
     pub valve_drive: ValveDrive,
@@ -400,6 +406,7 @@ impl EngineConfig {
             if let Some(d) = &c.ducts {
                 d.check_structure(c.cylinders.len())?;
             }
+            c.duct_draft = c.duct_draft.filter(|d| d.is_sound());
             // Saved before the injector was positionable: a direct-injection engine gets one now.
             c.fit_injector();
             return Ok(c);
@@ -589,6 +596,8 @@ impl EngineConfig {
             dissociation: bool_or(&t, "mixture.dissociation", true),
             fuel,
             turbulence: TurbulenceModel::default(),
+            duct_draft: None,
+            duct_places: Default::default(),
             valve_drive: if t.choice_or("valves.drive", &["finger", "bucket"], "finger")? == "bucket" { ValveDrive::Bucket } else { ValveDrive::Finger },
             flame_constant: t.number_or("ignition.flame_speed_constant", ZIMONT_CONSTANT)?,
             flame_prandtl: TURBULENT_PRANDTL,
@@ -772,6 +781,8 @@ impl EngineConfig {
         }
         self.ecu.sensor_pipes.retain(|p| ducts.pipes.iter().any(|q| q.name == *p));
         self.ducts = Some(ducts);
+        // Whatever was being drawn was a change of the former network.
+        self.duct_draft = None;
         Ok(())
     }
 

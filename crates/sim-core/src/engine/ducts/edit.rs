@@ -10,9 +10,9 @@ use crate::preset::PresetError;
 use crate::{t, tf};
 
 /// Length of an added tube, m.
-const TUBE: f64 = 0.1;
+pub(super) const TUBE: f64 = 0.1;
 /// Volume of an added chamber, m³.
-const CHAMBER: f64 = 1.0e-3;
+pub(super) const CHAMBER: f64 = 1.0e-3;
 
 /// What stands between two pipe ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,7 +160,7 @@ impl DuctSystem {
     }
 
     /// A tube like the one of pipe end `p`, straight, at the diameter of that end.
-    fn new_tube(&mut self, p: PortRef) -> usize {
+    pub(super) fn new_tube(&mut self, p: PortRef) -> usize {
         let src = self.pipes[p.pipe].clone();
         let d = self.diameter(p);
         let name = self.free_name("tube");
@@ -213,7 +213,7 @@ impl DuctSystem {
         })
     }
 
-    fn ending(&self, port: PortRef, what: Ending) -> DuctLink {
+    pub(super) fn ending(&self, port: PortRef, what: Ending) -> DuctLink {
         match what {
             Ending::Plug => DuctLink::Closed { port },
             Ending::Mouth => {
