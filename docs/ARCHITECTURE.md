@@ -3671,3 +3671,40 @@ Interface bloquée 500 ms par seconde : même facteur temps réel et mêmes coup
 
 Le V12 reste un peu sous le temps réel : le calcul occupe tout son temps, l'affichage n'y est pour rien. La piste mesurée
 est une copie plus petite aux points de reprise (5 % au mieux).
+
+## 42. Passe d'optimisation pour les gros moteurs (30/12/2026)
+
+Ryzen 5 5600X (6 cœurs, 12 fils), versions alternées. D'autres programmes tournaient : seules les comparaisons d'une même
+série valent, pas les valeurs absolues. Résultats identiques au bit près (`trace`, 5 préréglages, régime imposé et libre, 1 et 6 fils).
+
+### 42.1 Ce qui a été fait
+
+1. **Vilebrequin.** L'inertie variable était recalculée en série, deux fois par pas, pour chaque cylindre. Chaque cylindre la
+   donne maintenant avec sa cinématique. V12 : 25,7 → 25,1 µs par pas (14 essais). Invisible à régime imposé, où ce calcul
+   n'a pas lieu : `realtime … free` mesure le vilebrequin libre.
+2. **Points de reprise.** Les colonnes fixes et la description des conduits sont partagées (`Arc`) ; les colonnes et noyaux
+   recalculés à chaque pas ne sont plus copiés, une copie les refait à son premier pas. V12 : 549 → 283 µs, V8 : 459 → 173 µs.
+3. **7 fils au plus au lieu de 6.** Dans l'application, à 4000 tr/min, pleins gaz, 4 essais de 4 s :
+
+| | Facteur temps réel, 6 → 7 fils | Coupures du son, 6 → 7 fils |
+|---|---|---|
+| 6 cylindres | 1,00 → 1,00 | 0 → 0 |
+| V8 | 0,91 à 0,97 → 1,00 | 34 à 106 → 0 |
+| V12 | 0,71 à 0,80 → 0,78 à 0,81 | 197 à 256 → 192 à 211 |
+
+   Le §41.5 l'avait écarté (+2 % sur le V12, sur une machine calme) : le gain vient surtout quand d'autres programmes prennent
+   des cœurs. Avec 8 fils, le V12 gagne encore, mais l'interface tombe jusqu'à 1 image/s.
+
+Les points 1 et 2 seuls ne changent presque rien dans l'application (V12 : +1 %, V8 : +2 à 3 %).
+
+### 42.2 Mesuré et laissé
+
+- **Réseau thermique** : 0,3 µs par pas sur le V12, moins de 1 % à gagner.
+- **`multirate` sur le V12** : aucun gain mesuré avec 6 ou 8 fils.
+- **Rendu du son** : 1,05 µs par pas sur le V12 (5 %), en série (exemple `step_cost`). Le faire pendant le pas suivant est la
+  prochaine piste, sans effet sur le résultat.
+
+### 42.3 Ce qui reste
+
+Le V12 reste sous le temps réel dans l'application. Son pas demande environ 70 µs de calcul sur un fil, et il en faut 20,8 : le
+partage entre 6 cœurs, l'interface et le son ne laisse pas de marge sur ce processeur.

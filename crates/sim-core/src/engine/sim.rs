@@ -1174,16 +1174,18 @@ impl Engine {
     }
 
     /// Threads for the duct and cylinder work: `requested`, or automatically one per 40 cells, at least
-    /// 3 and at most 6, no more than there are pipes and cylinders to share out, and leaving two
+    /// 3 and at most 7, no more than there are pipes and cylinders to share out, and leaving two
     /// logical cores to the audio and UI threads. Measured on 6 cores / 12 threads (best cycle of three runs, µs
     /// per step at 2, 3, 4, 5, 6, 8 threads): ducted single cylinder 4.6, 3.4, 3.2, 3.3, 3.3, 4.5; inline four
     /// 12.7, 9.0, 7.9, 7.3, 6.9, 7.7; V8 22.6, 16.2, 13.0, 11.9, 11.2, 11.2; V24 (from 5) 25.7, 24.4, 25.9.
+    /// In the application (architecture §42), 7 instead of 6 keep the V8 in real time without a gap in the sound; 8
+    /// starve the interface.
     fn pipe_threads(requested: usize, cells: usize, items: usize) -> usize {
         if requested > 0 {
             return requested;
         }
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-        cells.div_ceil(40).clamp(3, 6).min(items.max(1)).min(cores.saturating_sub(2).max(1))
+        cells.div_ceil(40).clamp(3, 7).min(items.max(1)).min(cores.saturating_sub(2).max(1))
     }
 
     /// Runs the duct and cylinder work on `threads` participants (0: the automatic choice of the
