@@ -41,8 +41,11 @@
 //! Models 7 and 8 are procedural synthesis driven by the simulated state: their frequencies come from it, their
 //! levels and timbre are **not physical** (chosen by ear and against the other tracks).
 //!
-//! Tracks: one per distinct mouth name, then `"jet"`, `"structure"`, `"mechanical"`, and `"turbo"`
-//! with turbochargers. The flutter goes to the track of the first blow-off valve, if there is one. Output rate 48 kHz
+//! 9. **Exhaust walls** of a two-stroke **[SE]**: the sheet metal of each duct rings at its shell modes
+//!    ([`crate::shell_voice`]), driven by the simulated pressure in it. Level and damping are not physical.
+//!
+//! Tracks: one per distinct mouth name, then `"jet"`, `"structure"`, `"mechanical"`, `"turbo"` with
+//! turbochargers and `"shell"` with ringing exhaust walls. The flutter goes to the track of the first blow-off valve, if there is one. Output rate 48 kHz
 //! through [`Decimator`]. [`PhysicalRenderer::push`] does not allocate (all buffers are sized at
 //! construction).
 
@@ -50,6 +53,7 @@ use crate::decimate::{Decimator, Interpolator};
 use crate::discharge_voice::DischargeVoice;
 use crate::dsp::{SplitMix64, Svf};
 use crate::resample::Resampler;
+use crate::shell_voice::{self, ShellDrive};
 use crate::turbo_voice::TurboVoice;
 use crate::model::{AcousticFrame, FrameRenderer, ImpactKind, MouthSample, SourceLayout};
 use crate::radiation::{AIR_GAS_CONSTANT, MIN_DISTANCE_M, MonopoleRadiator, speed_of_sound};
@@ -64,6 +68,9 @@ pub const STRUCTURE_TRACK: &str = "structure";
 pub const MECHANICAL_TRACK: &str = "mechanical";
 /// Track of the turbocharger whistle.
 pub const TURBO_TRACK: &str = "turbo";
+
+/// Track of the ringing exhaust walls of a two-stroke.
+pub const SHELL_TRACK: &str = "shell";
 
 /// Reference frequency of the absorption filter match, Hz [S].
 const ABSORPTION_MATCH_HZ: f64 = 4_000.0;
@@ -542,6 +549,13 @@ struct VentChain {
 /// the massless valve with its ducts.
 const THUMP_HZ: f64 = 250.0;
 
+struct ShellChain {
+    drive: ShellDrive,
+    bank: ModeBank,
+    state: ModalState,
+    out: PointChain,
+}
+
 struct CylChain {
     area_ratio: f64,
     gas: ModalState,
@@ -568,6 +582,7 @@ pub struct PhysicalRenderer {
     turbos: Vec<TurboChain>,
     vents: Vec<VentChain>,
     mouths: Vec<MouthChain>,
+    shells: Vec<ShellChain>,
     cyls: Vec<CylChain>,
     bank: ModeBank,
     conv: Conversion,
@@ -636,6 +651,19 @@ impl PhysicalRenderer {
         if !layout.turbos.is_empty() {
             names.push(TURBO_TRACK.into());
         }
+        let shell_track = names.len();
+        if !layout.shells.is_empty() {
+            names.push(SHELL_TRACK.into());
+        }
+        let shells: Vec<ShellChain> = layout
+            .shells
+            .iter()
+            .map(|s| {
+                let modes: Vec<ModeSpec> = shell_voice::modes(s).into_iter().map(|freq_hz| ModeSpec { freq_hz, zeta: shell_voice::DAMPING, attenuation_db: 0.0 }).collect();
+                let bank = ModeBank::new(&modes, fs);
+                ShellChain { drive: ShellDrive::new(s, fs), state: ModalState::new(bank.b0.len()), bank, out: PointChain::new(shell_track, s.position, fs, a0, &options) }
+            })
+            .collect();
         let mouth_track = |mouth: usize| layout.mouths.get(mouth).and_then(|(m, _)| names.iter().position(|n| n == m));
         let flutter_track = layout.discharges.first().and_then(|d| mouth_track(d.mouth)).unwrap_or(turbo_track);
         let turbos: Vec<TurboChain> = layout
@@ -728,6 +756,7 @@ impl PhysicalRenderer {
             turbos,
             vents,
             mouths,
+            shells,
             cyls,
             bank,
             conv,
@@ -901,6 +930,11 @@ impl FrameRenderer for PhysicalRenderer {
             self.acc[self.mech_track] += cy.mech_abs.process(p, o.absorption);
         }
 
+        for (i, s) in self.shells.iter_mut().enumerate() {
+            let drive = s.drive.step(frame.shell_pressure.get(i).copied());
+            let ring = s.state.process(&s.bank, drive);
+            self.acc[s.out.track] += s.out.process(ring, img, o.absorption);
+        }
         for (i, v) in self.vents.iter_mut().enumerate() {
             let sample = frame.discharges.get(i).copied().unwrap_or_default();
             let (own, back) = v.voice.step(&sample);
@@ -979,6 +1013,7 @@ mod tests {
             bores: if cyl { vec![0.08] } else { vec![] },
             turbos: vec![],
             discharges: vec![],
+            shells: vec![],
         }
     }
 
@@ -1324,6 +1359,34 @@ mod tests {
         lay.discharges = vec![DischargeSource { mouth: 1, diameter: 0.028, outlet_length: 0.06, intake: [0.3, 0.4, 0.4] }];
         let r = PhysicalRenderer::new(&lay, FS, quiet()).unwrap();
         assert_eq!(r.turbos[0].flutter.track, track_index(&r, "blowoff"));
+    }
+
+    #[test]
+    fn exhaust_walls_have_their_track_and_ring_at_every_rate() {
+        for fs in [20_000.0, 48_000.0, 96_000.0, 192_000.0] {
+            let mut l = layout([1.0, 0.0, 0.0], false);
+            assert!(!PhysicalRenderer::new(&l, fs, quiet()).unwrap().track_names().contains(&SHELL_TRACK.to_string()));
+            l.shells = vec![crate::model::ShellSource { length: 0.1, diameter_left: 0.11, diameter_right: 0.11, thickness: 1.0e-3, young: 200.0e9, density: 7832.0, position: [1.0, 0.0, 0.0] }];
+            let mut r = PhysicalRenderer::new(&l, fs, quiet()).unwrap();
+            let i = track_index(&r, SHELL_TRACK);
+            let mut out = vec![0.0f32; r.track_names().len()];
+            let (mut still, mut struck) = (0.0f32, 0.0f32);
+            let steps = (0.4 * fs) as usize;
+            for n in 0..steps {
+                // Steady, then one pressure pulse of 1 ms.
+                let t = n as f64 / fs;
+                let p = if (0.2..0.201).contains(&t) { 2.0e5 } else { 1.0e5 };
+                let frame = AcousticFrame { shell_pressure: vec![p], ..AcousticFrame::default() };
+                let mut ready = r.push(&frame, &mut out);
+                while ready {
+                    assert!(out[i].is_finite());
+                    let peak = if t < 0.19 { &mut still } else { &mut struck };
+                    *peak = peak.max(out[i].abs());
+                    ready = r.pull(&mut out);
+                }
+            }
+            assert!(still == 0.0 && struck > 0.0, "{fs}: {still} {struck}");
+        }
     }
 
     #[test]

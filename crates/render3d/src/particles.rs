@@ -31,6 +31,31 @@ pub const STRETCH: f32 = 0.15;
 /// Bytes of a particle.
 const PARTICLE: u64 = 96;
 
+/// Colours of the lit beads in the real look, by the temperature of the gas **[S]**, linear.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ParticleColours {
+    /// Up to about 330 K.
+    pub fresh: [f32; 3],
+    /// At 590 K.
+    pub warm: [f32; 3],
+    /// From 850 to 1300 K.
+    pub hot: [f32; 3],
+    /// From 2500 K.
+    pub flame: [f32; 3],
+    /// Fuel, vapour and droplets.
+    pub fuel: [f32; 3],
+}
+
+impl Default for ParticleColours {
+    fn default() -> Self {
+        ParticleColours { fresh: [0.02, 0.20, 1.0], warm: [0.45, 0.06, 0.55], hot: [1.0, 0.12, 0.02], flame: [1.0, 0.62 / FLAME, 0.11 / FLAME], fuel: [1.0, 0.72, 0.04] }
+    }
+}
+
+/// How much brighter than its colour the flame is.
+const FLAME: f32 = 1.7;
+
 /// Appearance of the particles.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -53,15 +78,21 @@ pub struct ParticleOptions {
     pub ducts: bool,
     /// The section plane removes them too (by default the flow stays whole).
     pub cut: bool,
-    /// Droplets of the injected fuel, a fifth more particles.
+    /// Droplets of the injected fuel.
     pub spray: bool,
+    /// Share of the particles that are in the cylinders, when the ducts have some too.
+    pub inside: f32,
+    /// Most droplets, as a share of the number of particles, to which they are added.
+    pub droplets: f32,
     /// Lit beads, coloured by the temperature of the gas and by the fuel, instead of faint trails: the air is seen too.
     pub beads: bool,
+    /// Colours of the beads.
+    pub colours: ParticleColours,
 }
 
 impl Default for ParticleOptions {
     fn default() -> Self {
-        ParticleOptions { on: true, count: 100_000, size_mm: 0.45, life: 6.0, turbulence: 1.0, trail: 1.0, cylinders: true, ducts: true, cut: false, spray: true, beads: true }
+        ParticleOptions { on: true, count: 100_000, size_mm: 0.45, life: 6.0, turbulence: 1.0, trail: 1.0, cylinders: true, ducts: true, cut: false, spray: true, inside: 0.35, droplets: 0.2, beads: true, colours: ParticleColours::default() }
     }
 }
 
@@ -414,6 +445,7 @@ struct FlowUniform {
     port: [[f32; 4]; MAX_CYLINDERS],
     spray: [[[f32; 4]; 4]; MAX_CYLINDERS],
     f: [f32; 4],
+    colours: [[f32; 4]; 5],
 }
 
 #[repr(C)]
@@ -547,6 +579,7 @@ impl Particles {
     /// Moves the particles to the instant of `flow`.
     pub fn advance(&mut self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder, flow: &FlowFrame, gas: &GasFrame, o: &ParticleOptions) {
         self.beads = o.beads;
+        let old = [self.count, self.total];
         self.count = if o.on && (o.cylinders || o.ducts) { o.count.min(MAX_PARTICLES) } else { 0 };
         let (Some(nodes), Some(pipes)) = (&self.nodes, &self.pipes) else {
             (self.count, self.total) = (0, 0);
@@ -554,15 +587,22 @@ impl Particles {
         };
         let nozzle = self.paths.nozzle.as_ref().filter(|n| o.spray && gas.cylinders() > 0 && (o.ducts || n.ports.is_empty()));
         let jets: &[(usize, [f32; 4])] = if o.spray && o.ducts { &self.paths.jets } else { &[] };
-        self.total = self.count + if nozzle.is_some() || !jets.is_empty() { self.count / 5 } else { 0 };
+        self.total = self.count + if nozzle.is_some() || !jets.is_empty() { (self.count as f32 * o.droplets.clamp(0.0, 1.0)) as u32 } else { 0 };
         if self.count == 0 {
             self.time = None;
             return;
         }
         if self.parts.as_ref().is_none_or(|p| p.1 < self.total) {
-            let b = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("particles"), size: self.total as u64 * PARTICLE, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
+            let b = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("particles"), size: self.total as u64 * PARTICLE, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+            // Those that are there stay where they are.
+            if let Some((was, _)) = &self.parts && old[0] > 0 {
+                enc.copy_buffer_to_buffer(was, 0, &b, 0, old[0].min(self.count) as u64 * PARTICLE);
+            }
             self.parts = Some((b, self.total));
-            self.time = None;
+        }
+        if old != [self.count, self.total] && let Some((b, _)) = &self.parts {
+            // New ones, or a droplet where there was a particle: born at this step.
+            enc.clear_buffer(b, old[0].min(self.count) as u64 * PARTICLE, None);
         }
         // Going back in time or jumping ahead starts afresh.
         let dt = self.time.map(|t| flow.time - t).filter(|dt| (0.0..0.2).contains(dt));
@@ -602,7 +642,7 @@ impl Particles {
         gpu.queue.write_buffer(cells, 0, bytes);
         gpu.queue.write_buffer(&self.gas, 0, bytemuck::bytes_of(gas));
         let share = match (o.cylinders && gas.cylinders() > 0, o.ducts && !self.paths.pipes.is_empty()) {
-            (true, true) => 0.35,
+            (true, true) => o.inside.clamp(0.0, 1.0),
             (true, false) => 2.0,
             _ => 0.0,
         };
@@ -665,6 +705,7 @@ impl Particles {
             port,
             spray,
             f: [real, 0.0, 0.0, 0.0],
+            colours: [o.colours.fresh, o.colours.warm, o.colours.hot, o.colours.flame.map(|c| FLAME * c), o.colours.fuel].map(|c| [c[0], c[1], c[2], 0.0]),
         };
         gpu.queue.write_buffer(&self.flow, 0, bytemuck::bytes_of(&u));
         let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {

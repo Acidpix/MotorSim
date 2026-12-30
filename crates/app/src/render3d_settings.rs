@@ -9,7 +9,7 @@ use egui_phosphor::regular as ic;
 use render3d::env::EnvPreset;
 use render3d::scene::CutSide;
 use render3d::reconstruct::{METHOD, Method};
-use render3d::{Background, ReconstructionQuality, EnvMap, Fit, Look, Section};
+use render3d::{ParticleOptions, Background, ReconstructionQuality, EnvMap, Fit, Look, Section};
 
 use crate::App;
 use crate::theme::{muted, warn};
@@ -193,7 +193,98 @@ fn background(ui: &mut egui::Ui, p: &mut View3dPrefs, def: &View3dPrefs, thumbs:
     }
 }
 
+/// Number and colours of the particles: what the button of the 3D view offers at once.
+pub(crate) fn particle_look(ui: &mut egui::Ui, q: &mut ParticleOptions, colours: bool) {
+    let d = ParticleOptions::default();
+    group(ui, t!("Number"), |ui| {
+        setting(ui, ic::HASH, t!("Number"), &mut q.count, &d.count, |ui, v| {
+            ui.add(crate::ui_kit::slider(v, 1000..=render3d::particles::MAX_PARTICLES).logarithmic(true));
+        });
+        let mut percent = |icon: &str, label: &str, tip: &str, x: &mut f32, or: f32| {
+            setting(ui, icon, label, x, &or, |ui, v| {
+                let mut p = 100.0 * *v;
+                if ui.add(crate::ui_kit::slider(&mut p, 0.0..=100.0).step_by(1.0).suffix(" %")).on_hover_text(tip).changed() {
+                    *v = p / 100.0;
+                }
+            });
+        };
+        if q.cylinders && q.ducts {
+            percent(ic::ENGINE, t!("Share in the cylinders"), t!("The others are in the ducts"), &mut q.inside, d.inside);
+        }
+        if q.spray {
+            percent(ic::DROP, t!("Fuel droplets"), t!("Most droplets of injected fuel, as a share of the number of particles, to which they are added"), &mut q.droplets, d.droplets);
+        }
+    });
+    if colours && q.beads {
+        group(ui, t!("Colours"), |ui| {
+            let (c, d) = (&mut q.colours, &d.colours);
+            for (icon, label, tip, v, or) in [
+                (ic::SNOWFLAKE, t!("Fresh gas"), t!("Up to about 60 °C"), &mut c.fresh, &d.fresh),
+                (ic::THERMOMETER, t!("Warm gas"), t!("Around 320 °C"), &mut c.warm, &d.warm),
+                (ic::THERMOMETER_HOT, t!("Hot gas"), t!("From about 580 °C"), &mut c.hot, &d.hot),
+                (ic::FIRE, t!("Flame"), t!("Above 2200 °C, brighter than the others"), &mut c.flame, &d.flame),
+                (ic::GAS_PUMP, t!("Fuel"), t!("Droplets, and as many particles as there is fuel vapour in the gas"), &mut c.fuel, &d.fuel),
+            ] {
+                setting(ui, icon, label, v, or, |ui, v| {
+                    colour(ui, v).on_hover_text(tip);
+                });
+            }
+            ui.small(RichText::new(t!("Between two temperatures the colours blend. The “Data” look keeps the colours of its scale.")).color(muted()));
+        });
+    }
+}
+
 impl App {
+    /// "Particles" page of the software settings.
+    pub(crate) fn pane_particles(&mut self, ui: &mut egui::Ui) {
+        let before = self.prefs.view3d.clone();
+        let q = &mut self.prefs.view3d.particles;
+        let d = ParticleOptions::default();
+        group(ui, t!("Display"), |ui| {
+            setting(ui, ic::DOTS_NINE, t!("Particles"), &mut q.on, &d.on, |ui, v| {
+                ui.checkbox(v, t!("carried by the simulated gas velocity (computed on the graphics card)"));
+            });
+            if !q.on {
+                return;
+            }
+            setting(ui, ic::LIGHTBULB, t!("Lit beads"), &mut q.beads, &d.beads, |ui, v| {
+                ui.checkbox(v, t!("solid and lit, coloured by temperature")).on_hover_text(t!("The air is seen too. Without it: faint trails, and invisible air."));
+            });
+            row_with(ui, Some(ic::EYE), t!("Where"), |ui| {
+                ui.checkbox(&mut q.cylinders, t!("cylinders"));
+                ui.checkbox(&mut q.ducts, t!("ducts"));
+                ui.checkbox(&mut q.spray, t!("injected fuel")).on_hover_text(t!("Droplets from the injectors, at the simulated pressure and time. Their size and the shape of the jets are illustrative."));
+            });
+            setting(ui, ic::CIRCLE, t!("Size"), &mut q.size_mm, &d.size_mm, |ui, v| {
+                ui.add(crate::ui_kit::slider(v, 0.1..=3.0).logarithmic(true).suffix(" mm"));
+            });
+        });
+        if q.on {
+            particle_look(ui, q, true);
+            group(ui, t!("Motion"), |ui| {
+                setting(ui, ic::WIND, t!("Trails"), &mut q.trail, &d.trail, |ui, v| {
+                    ui.add(crate::ui_kit::slider(v, 0.0..=4.0)).on_hover_text(t!("How far the particles are drawn out along their way (0: not at all). At full speed only a part of the way of the gas is shown: use slow motion to follow it."));
+                });
+                setting(ui, ic::WAVES, t!("Turbulence"), &mut q.turbulence, &d.turbulence, |ui, v| {
+                    ui.add(crate::ui_kit::slider(v, 0.0..=4.0)).on_hover_text(t!("Mixing by the eddies in the cylinder (1: the simulated turbulence) and in the ducts (illustrative). Swirl and tumble are always the simulated ones."));
+                });
+                setting(ui, ic::CLOCK, t!("Lifetime"), &mut q.life, &d.life, |ui, v| {
+                    ui.add(crate::ui_kit::slider(v, 0.5..=40.0).logarithmic(true).suffix(t!(" turns")));
+                });
+            });
+        }
+        if ui.button(tf!("{}  Reset everything", ic::ARROW_COUNTER_CLOCKWISE)).clicked() {
+            *q = d;
+        }
+        if self.prefs.view3d != before && !ui.input(|i| i.pointer.any_down()) {
+            let _ = self.prefs.save();
+        }
+        // A drag changes the value at every frame: save once it is over.
+        if ui.input(|i| i.pointer.any_released()) {
+            let _ = self.prefs.save();
+        }
+    }
+
     /// Lighting, exposure and display of the 3D view.
     pub(crate) fn pane_render3d(&mut self, ui: &mut egui::Ui) {
         let before = self.prefs.view3d.clone();
@@ -484,38 +575,6 @@ impl App {
             setting(ui, ic::STACK, t!("Computation steps"), &mut m.steps, &d.steps, |ui, v| {
                 ui.add(crate::ui_kit::slider(v, 8..=96).suffix(t!(" steps")));
             });
-        });
-
-        group(ui, t!("Particles"), |ui| {
-            let (q, d) = (&mut p.particles, &def.particles);
-            setting(ui, ic::DOTS_NINE, t!("Particles"), &mut q.on, &d.on, |ui, v| {
-                ui.checkbox(v, t!("carried by the simulated gas velocity (computed on the graphics card)"));
-            });
-            if q.on {
-                setting(ui, ic::LIGHTBULB, t!("Lit beads"), &mut q.beads, &d.beads, |ui, v| {
-                    ui.checkbox(v, t!("solid and lit, coloured by temperature")).on_hover_text(t!("Fresh gas is blue, hot gas red and fuel golden, so that the air is seen too. Without it: faint trails."));
-                });
-                setting(ui, ic::HASH, t!("Number"), &mut q.count, &d.count, |ui, v| {
-                    ui.add(crate::ui_kit::slider(v, 1000..=render3d::particles::MAX_PARTICLES).logarithmic(true));
-                });
-                setting(ui, ic::CIRCLE, t!("Size"), &mut q.size_mm, &d.size_mm, |ui, v| {
-                    ui.add(crate::ui_kit::slider(v, 0.1..=3.0).logarithmic(true).suffix(" mm"));
-                });
-                setting(ui, ic::CLOCK, t!("Lifetime"), &mut q.life, &d.life, |ui, v| {
-                    ui.add(crate::ui_kit::slider(v, 0.5..=40.0).logarithmic(true).suffix(t!(" turns")));
-                });
-                setting(ui, ic::WAVES, t!("Turbulence"), &mut q.turbulence, &d.turbulence, |ui, v| {
-                    ui.add(crate::ui_kit::slider(v, 0.0..=4.0)).on_hover_text(t!("Mixing by the eddies in the cylinder (1: the simulated turbulence) and in the ducts (illustrative). Swirl and tumble are always the simulated ones."));
-                });
-                setting(ui, ic::WIND, t!("Trails"), &mut q.trail, &d.trail, |ui, v| {
-                    ui.add(crate::ui_kit::slider(v, 0.0..=4.0)).on_hover_text(t!("Length, as a share of the way covered between two images. In real time the gas is too fast to follow: use slow motion."));
-                });
-                row_with(ui, Some(ic::EYE), t!("Where"), |ui| {
-                    ui.checkbox(&mut q.cylinders, t!("cylinders"));
-                    ui.checkbox(&mut q.ducts, t!("ducts"));
-                    ui.checkbox(&mut q.spray, t!("injected fuel")).on_hover_text(t!("Droplets from the injectors, at the simulated pressure and time. Their size and the shape of the jets are illustrative."));
-                });
-            }
         });
 
         group(ui, t!("Shapes"), |ui| {

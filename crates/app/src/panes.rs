@@ -284,6 +284,7 @@ impl App {
                 match self.pref_page {
                     PrefPage::Simulation => self.pane_sim_settings(ui),
                     PrefPage::Render3d => self.pane_render3d(ui),
+                    PrefPage::Particles => self.pane_particles(ui),
                     PrefPage::General => self.pref_general(ui),
                     PrefPage::Controls => self.pane_controls(ui),
                     PrefPage::Colors => self.pref_colors(ui),

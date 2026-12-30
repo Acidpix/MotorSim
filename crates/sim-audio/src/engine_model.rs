@@ -1,6 +1,7 @@
 //! [`SimModel`] adapter for the `sim-core` engine.
 
-use crate::model::{AcousticFrame, DischargeSample, DischargeSource, Impact, ImpactKind, ModelCommand, MouthSample, SimModel, SourceLayout, TurboSample, TurboSource};
+use crate::model::{AcousticFrame, DischargeSample, DischargeSource, Impact, ImpactKind, ModelCommand, MouthSample, ShellSource, SimModel, SourceLayout, TurboSample, TurboSource};
+use sim_core::engine::duct_runtime::DuctSide;
 use sim_core::engine::ducts::{DuctLink, PortRef};
 use sim_core::engine::dyno::{DynoEnd, DynoRun};
 use sim_core::engine::sim::{ImpactKind as CoreImpact, MouthState};
@@ -8,6 +9,7 @@ use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot};
 use sim_core::engine::{EngineConfig, Engine, TracePoint};
 use std::sync::Arc;
 use sim_core::load::Load;
+use sim_core::thermal::materials::Material;
 
 /// Height of the cylinder head above the crankshaft centre, used as the structure-borne radiation
 /// centre, m (order of magnitude for a 500 cc single) **[S]**.
@@ -37,6 +39,8 @@ pub struct EngineModel {
     mouths: Vec<MouthState>,
     /// Blow-off valves with a mouth: link and pipe end in front of the valve.
     vents: Vec<(usize, PortRef)>,
+    /// Exhaust ducts of a two-stroke whose sheet metal is heard.
+    shells: Vec<usize>,
     error: Option<String>,
     trace: Arc<Vec<TracePoint>>,
     trace_cycle: usize,
@@ -58,7 +62,12 @@ impl EngineModel {
             let vent = |(i, l): (usize, &DuctLink)| if let DuctLink::Valve { a, .. } = l { d.sys.vent_mouth(i).map(|_| (i, *a)) } else { None };
             d.sys.links.iter().enumerate().filter_map(vent).collect()
         });
-        EngineModel { engine, mouths: Vec::new(), vents, error: None, trace: Arc::new(Vec::new()), trace_cycle: usize::MAX, dyno: None }
+        let two_stroke = engine.cfg.two_stroke.is_some();
+        let shells = engine.ducts.as_ref().filter(|_| two_stroke).map_or(Vec::new(), |d| {
+            // The head port is cast, not sheet metal.
+            (0..d.pipes.len()).filter(|&i| d.side[i] == DuctSide::Exhaust && d.sys.pipes[i].head_port.is_none()).collect()
+        });
+        EngineModel { engine, mouths: Vec::new(), vents, shells, error: None, trace: Arc::new(Vec::new()), trace_cycle: usize::MAX, dyno: None }
     }
 
     /// Automatic power-dyno sequence on an engine made ready by [`DynoRun::prepare`]. While it runs, the pedal belongs
@@ -105,7 +114,24 @@ impl SimModel for EngineModel {
         // Compressor noise and recirculated gas leave through the intake: heard at the first intake mouth.
         let intake = mouths.iter().find(|m| m.track == "intake").or(mouths.first()).map(|m| m.position).unwrap_or([0.0; 3]);
         let sys = self.engine.ducts.as_ref().map(|d| &d.sys);
+        // The ducts have no coordinates: heard half way between the engine and the exhaust outlet **[S]**.
+        let outlet = mouths.iter().find(|m| m.track == "exhaust").or(mouths.first()).map(|m| m.position).unwrap_or([0.0; 3]);
+        let shell_position = [0.5 * outlet[0], 0.5 * outlet[1], 0.5 * (outlet[2] + HEAD_HEIGHT)];
         SourceLayout {
+            shells: sys.map_or(Vec::new(), |s| {
+                let source = |&i: &usize| {
+                    let p = &s.pipes[i];
+                    // Young's modulus of each wall metal, Pa (Incropera materials, handbook values) **[S]**.
+                    let young = match p.wall {
+                        Material::CastIron => 110.0e9,
+                        Material::AluminiumAlloy => 70.0e9,
+                        Material::CarbonSteel => 205.0e9,
+                        Material::StainlessSteel => 193.0e9,
+                    };
+                    ShellSource { length: p.length, diameter_left: p.d_left, diameter_right: p.d_right, thickness: p.wall_thickness, young, density: p.wall.density().si(), position: shell_position }
+                };
+                self.shells.iter().map(source).collect()
+            }),
             mouths: mouths.iter().map(|m| (m.track.clone(), m.position)).collect(),
             cylinders: {
                 // Head of each cylinder: along the crankshaft (x), tilted by half the bank angle
@@ -192,6 +218,10 @@ impl SimModel for EngineModel {
                 }
                 _ => DischargeSample::default(),
             }));
+        }
+        frame.shell_pressure.clear();
+        if let Some(d) = self.engine.ducts.as_ref().filter(|_| !stopped) {
+            frame.shell_pressure.extend(self.shells.iter().map(|&i| d.pipes[i].cell(d.pipes[i].n_cells() / 2).p));
         }
         if self.engine.cycles != self.trace_cycle {
             self.trace_cycle = self.engine.cycles;

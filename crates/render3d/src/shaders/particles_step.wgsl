@@ -379,23 +379,21 @@ fn colour_at(pi: u32, s: f32) -> vec3<f32> {
     return mix(flow[a].rgb, flow[b].rgb, fract(x));
 }
 
-const FUEL: vec3<f32> = vec3<f32>(1.0, 0.72, 0.04);
-
 fn beads() -> bool {
     return F.d.w > 1.5;
 }
 
-// Colour of a lit bead in gas at `t`: blue when fresh, violet then red as it heats, orange and brighter in the flame [S].
+// Colour of a lit bead in gas at `t`: that of fresh gas, of warm, of hot, then of the flame [S].
 fn heat(t: f32) -> vec3<f32> {
     let x = clamp((t - 330.0) / 520.0, 0.0, 1.0);
-    let mid = vec3<f32>(0.45, 0.06, 0.55);
-    let red = mix(vec3<f32>(1.0, 0.12, 0.02), vec3<f32>(1.7, 0.62, 0.11), smoothstep(1300.0, 2500.0, t));
-    return select(mix(mid, red, 2.0 * x - 1.0), mix(vec3<f32>(0.02, 0.20, 1.0), mid, 2.0 * x), x < 0.5);
+    let mid = F.colours[1].rgb;
+    let hot = mix(F.colours[2].rgb, F.colours[3].rgb, smoothstep(1300.0, 2500.0, t));
+    return select(mix(mid, hot, 2.0 * x - 1.0), mix(F.colours[0].rgb, mid, 2.0 * x), x < 0.5);
 }
 
 fn fuel_colour() -> vec4<f32> {
     if (beads()) {
-        return vec4<f32>(F.d.z * FUEL, 1.0);
+        return vec4<f32>(F.d.z * F.colours[4].rgb, 1.0);
     }
     return select(vec4<f32>(F.d.z * vec3<f32>(1.0, 0.50, 0.06), 0.95), vec4<f32>(F.d.z * vec3<f32>(1.3), 0.8), F.d.w > 0.5);
 }
@@ -403,7 +401,8 @@ fn fuel_colour() -> vec4<f32> {
 // The new colour of a particle that had the colour `old`: nothing blinks, it comes and changes over a few images.
 fn settle(old: vec4<f32>, now: vec4<f32>) -> vec4<f32> {
     // Slower when only a part of the time is shown: the state of the cylinder is another one at every image.
-    let pace = clamp(F.a.x / max(F.f.x, 1e-12), 0.2, 1.0);
+    // At once in a pause: only the settings change it then.
+    let pace = select(clamp(F.a.x / max(F.f.x, 1e-12), 0.2, 1.0), 2.5, F.f.x <= 0.0);
     let a = clamp(now.a, old.a - 0.25, old.a + 0.25);
     return vec4<f32>(select(now.rgb, mix(old.rgb, now.rgb, 0.4 * pace), old.a > 0.0 && beads()), select(now.a, a, F.a.y > 0.5));
 }
@@ -426,7 +425,7 @@ fn tint(t: f32, yf: f32, yb: f32, u: f32, data: vec3<f32>) -> vec4<f32> {
     if (beads()) {
         // As many beads of fuel as its share, 6 for 1 to be seen; the last ones turn little by little.
         let fuel = smoothstep(-0.01, 0.01, clamp(yf * 6.0, 0.0, 0.5) - 0.01 - fract(u * 57.31)) * f32(yf > 1e-3);
-        return vec4<f32>(amb * mix(heat(t), FUEL, fuel * (1.0 - yb)), 1.0);
+        return vec4<f32>(amb * mix(heat(t), F.colours[4].rgb, fuel * (1.0 - yb)), 1.0);
     }
     var c = vec3<f32>(0.0);
     var a = 0.0;
@@ -843,7 +842,8 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let ncyl = u32(GAS.c.y);
-    let share = f32(i) / max(F.a.z, 1.0);
+    // By its own number, for it to stay where it is when there are more or fewer of them.
+    let share = f32(pcg(i * 1597334677u + 3u) >> 8u) * (1.0 / 16777216.0);
     let in_cyl = ncyl > 0u && (share < F.b.x || F.a.w < 0.5);
     let own = f32(pcg(i * 2654435u + 7u) >> 8u) * (1.0 / 16777216.0);
     // Reset, end of life, or a domain that is gone.

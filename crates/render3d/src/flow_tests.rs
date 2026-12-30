@@ -283,3 +283,35 @@ fn a_still_engine_keeps_its_particles() {
     println!("still engine: {changed} of {} changed in five seconds", a.len());
     assert_eq!(changed, 0);
 }
+
+/// More or fewer particles: those that stay do not move. A colour changes at once in a pause, and starts nothing again.
+#[test]
+fn settings_leave_the_other_particles_in_place() {
+    let Some(mut r) = Run::new(620.0, ParticleOptions { count: 20_000, ..Default::default() }) else { return };
+    for _ in 0..12 {
+        r.run(1e-4);
+        r.image();
+    }
+    let a = r.image();
+    r.options.colours.fresh = [0.0, 1.0, 0.0];
+    r.options.colours.fuel = [0.0, 1.0, 0.0];
+    let b = r.image();
+    let green = |v: &[Particle]| v.iter().take(20_000).filter(|p| p[3][3] > 0.0 && p[3][1] > 5.0 * p[3][0].max(p[3][2])).count();
+    println!("still: {} green of {}, then {}", green(&a), a.len(), green(&b));
+    assert!(green(&a) == 0 && green(&b) > 5000);
+    for count in [50_000, 30_000, 8_000] {
+        r.options.count = count;
+        let c = r.image();
+        // No injector on this engine, no droplet.
+        assert_eq!(c.len(), count as usize);
+        let kept = count.min(20_000) as usize;
+        assert!(a[..kept].iter().zip(&c).all(|(p, q)| place(p).distance(place(q)) < 1e-5), "{count}: some moved");
+        assert!(c[..count as usize].iter().all(|p| p[1][..3].iter().all(|x| x.is_finite()) && place(p).length() < 5.0));
+        let inside = c[..count as usize].iter().filter(|p| p[0][3] < -0.5).count() as f32 / count as f32;
+        assert!((inside - 0.35).abs() < 0.02, "{inside} in the cylinder");
+    }
+    r.options.inside = 0.8;
+    let c = r.image();
+    let inside = c[..8000].iter().filter(|p| p[0][3] < -0.5).count() as f32 / 8000.0;
+    assert!((inside - 0.8).abs() < 0.02, "{inside} in the cylinder");
+}

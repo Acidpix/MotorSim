@@ -77,6 +77,8 @@ struct Flow {
     spray: array<vec4<f32>, 128>,
     // simulated time between the two images (s), of which `a.x` is shown: all of it, unless the gas goes too far
     f: vec4<f32>,
+    // colours of the lit beads: fresh, warm, hot gas, flame, fuel
+    colours: array<vec4<f32>, 5>,
 };
 
 const NODES: u32 = 64u;

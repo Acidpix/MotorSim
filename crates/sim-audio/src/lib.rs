@@ -20,6 +20,7 @@ pub mod model;
 pub mod physical;
 pub mod radiation;
 pub mod resample;
+mod shell_voice;
 pub mod runtime;
 mod turbo_voice;
 pub mod wav;
