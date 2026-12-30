@@ -424,6 +424,11 @@ impl<M: SimModel> Runtime<M> {
         self.mixer.set_equalised(on);
     }
 
+    /// Strength and target of the compressor, see [`MixerShared::set_compression`].
+    pub fn set_compression(&self, amount: f32, target_lufs: f32) {
+        self.mixer.set_compression(amount, target_lufs);
+    }
+
     /// Sets the fixed gain of the equalised level, full scale per Pa (see [`MixerShared::set_level_gain`]).
     pub fn set_level_gain(&self, per_pa: f32) {
         self.mixer.set_level_gain(per_pa);
