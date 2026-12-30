@@ -690,7 +690,7 @@ impl App {
             self.duct_choice(&mut view, &scene, &kit, c, middle);
         }
         // A frame later if something changed; the drawing under way is kept.
-        view.scene = Some(scene).filter(|_| !forget);
+        view.scene = (!forget).then_some(scene);
         self.duct_view = view;
         if let Some(c) = command {
             self.duct_command(&c);

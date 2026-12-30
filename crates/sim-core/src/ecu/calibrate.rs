@@ -277,6 +277,6 @@ fn best_advance(e: &mut Engine, guess: f64, margin: f64, cancel: &AtomicBool) ->
         best -= margin;
     }
     e.cfg.ecu.advance.values_mut().fill(best);
-    settle(e, TRIM)?.0;
+    settle(e, TRIM)?;
     Ok(Some((best, knock)))
 }

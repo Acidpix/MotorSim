@@ -667,7 +667,7 @@ pub struct EngineScene {
     /// Each carburettor: its sizes, its place in the world and its parts (`None`: not placed).
     carburettors: Vec<Option<(crate::carburettor::Venturi, Mat4, Vec<DrawnPart>)>>,
     /// Reed blocks: cylinder, place, parts.
-    reeds: Vec<(usize, Mat4, Vec<(MeshId, Material, Option<crate::reed::Segment>)>)>,
+    reeds: Vec<(usize, Mat4, Vec<ReedPart>)>,
     /// Place of the injector of each cylinder, world frame.
     injectors: Vec<Option<ep::InjectorSite>>,
     /// Heads as closed solids.
@@ -694,6 +694,8 @@ fn follower(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, v: &sim_core::engine:
 
 /// A part of the carburettor.
 type DrawnPart = (MeshId, Material, crate::carburettor::Motion);
+/// One part of a reed block: mesh, material and the reed segment it moves, if any.
+type ReedPart = (MeshId, Material, Option<crate::reed::Segment>);
 
 /// Axial places of the first and last cylinders of a bank (the first larger than the last: none).
 fn bank_span(g: &EngineGeometry, bank: usize) -> (f32, f32) {

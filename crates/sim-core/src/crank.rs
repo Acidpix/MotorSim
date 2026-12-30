@@ -67,7 +67,7 @@ mod tests {
         let mm = Length::from_mm;
         let kin = SliderCrank::new(mm(86.0), mm(86.0), mm(143.0), mm(0.8), 10.0).unwrap();
         let ct = CrankTrain { j0: 0.05, m_alt: 0.6 };
-        let phases: Vec<f64> = (0..12).map(|i| i as f64 * 1.0471).collect();
+        let phases: Vec<f64> = (0..12).map(|i| i as f64 * std::f64::consts::FRAC_PI_3).collect();
         for i in 0..500 {
             let theta = i as f64 * 0.173;
             let terms = phases.iter().map(|ph| {
