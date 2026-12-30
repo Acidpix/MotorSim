@@ -7,6 +7,18 @@ turbocharged) whose sound is synthesized from the simulated physics: no samples,
 - `crates/sim-audio` — real-time runtime, acoustic radiation, mixing, WAV export
 - `crates/app` — egui desktop application
 
+## What it does
+
+- **Engines**: four-stroke spark ignition, two-stroke and diesel; naturally aspirated or turbocharged; from one to
+  32 cylinders. Fifteen engines are supplied in the library, and you can change any of them, or start from a blank sheet.
+- **Ducts**: intake and exhaust drawn as a network of tubes, volumes, throttles, carburettors, injectors and
+  turbochargers, with undo and redo. An assistant builds a whole duct plan in four steps.
+- **Control unit and dyno**: fuel and spark maps, a lambda loop that learns, automatic calibration, and a power
+  curve over the speeds.
+- **Sound**: synthesized from the simulated flows and pressures, with a mixer and a spectrum.
+- **3D view**: real-time path tracing, sections, camera moves and renders. The particles show the simulated flow
+  as a picture; they are not a fluid simulation and do not feed back into the results.
+
 ## Download
 
 [Latest release](https://github.com/Acidpix/MotorSim/releases/latest): Windows, Linux and macOS. Extract the

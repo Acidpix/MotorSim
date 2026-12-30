@@ -2476,6 +2476,7 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
 - **Arbres à cames** (`engine_parts.rs`) : piste rectifiée au profil simulé, flancs évidés, arbre creux brut de fonderie et
   portées rectifiées à la place des paliers **[S]**.
 - **Particules** (`particles.rs`) : jusqu'à 500 000, déplacées par un compute shader.
+  - **Visualisation, pas simulation** : `sim-core` ne dépend pas de `render3d`, donc le calcul ne lit jamais les particules, et aucun résultat n'en dépend. Viennent du calcul : le débit, la vitesse moyenne entre deux images, le swirl, le tumble, la température et les fentes des soupapes. Sont dessinés pour l'œil : le trajet exact de chaque particule, sa forme, sa durée de vie et le relais entre conduit et cylindre [S].
   - Conduits : profil turbulent en puissance 1/7, position le long de l'axe (courbe lisse par 64 points). La vitesse est la
     moyenne simulée entre deux images : la simulation cumule ∫u dt par maille (`CellSample::way`), sans jamais le relire.
   - Bout fermé (soupape au repos, paroi) : la vitesse y tombe à zéro, rien ne traverse (test). Le va-et-vient qui reste est
@@ -2770,6 +2771,12 @@ dessin, la levée reste la loi simulée).
   droites rapprochées, comme sur le monocylindre diesel) gardent les linguets.
 - La largeur de la culasse et le tracé des conduits de culasse ne dépendent pas de la commande. Le §34.13 et les
   « poussoirs à galet » ci-dessus décrivent les versions précédentes.
+
+### 34.21 Deux temps en 3D (réalisé)
+
+- **Bloc à clapets** (`reed.rs`) : lames qui se courbent sous la levée simulée, posées sur leur siège, qui est repéré dans la jupe.
+- **Fenêtres de lumière** : percées dans le fût et la chemise à la place des lumières, sur la hauteur de la jupe [S].
+- **Carburateur du 125** : boisseau, aiguille et cuve comme au §34.9, avec le venturi et le ralenti du préréglage.
 
 ## 35. Passe d'optimisation de la simulation
 
