@@ -1787,18 +1787,24 @@ pub fn wheels(d: &Dims) -> (Mesh, Mesh) {
     let b = d.b;
     let rf = d.r + 0.9 * b;
     let rj = d.rj;
-    let mut fly = Mesh::lathe(&[(0.0, 0.0), (0.97 * rf, 0.0), (0.97 * rf, 0.03 * b), (0.955 * rf, 0.05 * b), (0.955 * rf, 0.21 * b), (0.94 * rf, 0.22 * b), (0.72 * rf, 0.22 * b), (0.66 * rf, 0.12 * b), (rj * 1.75, 0.12 * b), (rj * 1.70, 0.16 * b), (0.0, 0.16 * b)], 120);
-    // Ring gear of the starter.
+    // The disc stops at the seat of the ring gear, behind a shoulder.
+    let (seat, face) = (0.93 * rf, 0.125 * b);
+    let mut fly = Mesh::lathe_soft(&[(0.0, 0.0), (0.955 * rf, 0.0), (0.955 * rf, 0.028 * b), (seat, 0.028 * b), (seat, 0.21 * b), (0.72 * rf, 0.21 * b), (0.66 * rf, 0.12 * b), (rj * 1.75, 0.12 * b), (rj * 1.70, 0.16 * b), (0.0, 0.16 * b)], 180, 0.012 * b);
+    // Friction face of the clutch, ground: a shallow step.
+    fly.append(&Mesh::lathe_soft(&[(0.70 * rf, 0.205 * b), (0.90 * rf, 0.205 * b), (0.90 * rf, 0.216 * b), (0.74 * rf, 0.216 * b), (0.70 * rf, 0.205 * b)], 180, 0.003 * b));
+    // Ring gear of the starter: teeth with sloping flanks on a shrunk ring.
     let teeth = ((TAU * rf / 0.0085) as usize).clamp(60, 160);
-    let gear: Vec<Vec2> = (0..4 * teeth).map(|i| Vec2::from_angle(TAU * i as f32 / (4 * teeth) as f32) * if i % 4 < 2 { rf } else { 0.972 * rf }).collect();
-    fly.append(&Mesh::extrude(&gear, 0.035 * b, 0.13 * b));
+    let root = 0.965 * rf;
+    let gear: Vec<Vec2> = (0..teeth).flat_map(|i| [(0.0, root), (0.22, root), (0.40, rf), (0.68, rf), (0.86, root)].map(|(f, r)| Vec2::from_angle(TAU * (i as f32 + f) / teeth as f32) * r)).collect();
+    fly.append(&Mesh::extrude(&gear, 0.030 * b, face));
+    fly.append(&Mesh::lathe_soft(&[(seat - 0.001 * b, 0.032 * b), (0.958 * rf, 0.032 * b), (0.958 * rf, face + 0.008 * b), (seat - 0.001 * b, face + 0.008 * b)], 180, 0.004 * b));
     for k in 0..8 {
         let c = Vec2::from_angle(TAU * k as f32 / 8.0) * rj * 1.32;
         fly.append(&bolt(0.0125).transformed(Mat4::from_translation(c.extend(0.16 * b))));
     }
     for k in 0..6 {
         let c = Vec2::from_angle(TAU * (k as f32 + 0.5) / 6.0) * rf * 0.86;
-        fly.append(&bolt(0.009).transformed(Mat4::from_translation(c.extend(0.22 * b))));
+        fly.append(&bolt(0.009).transformed(Mat4::from_translation(c.extend(0.216 * b))));
     }
     // Poly-V pulley with a damper ring.
     let r = 0.62 * b;
@@ -1808,10 +1814,10 @@ pub fn wheels(d: &Dims) -> (Mesh, Mesh) {
     for k in 0..v {
         let z = 0.04 * b + (w - 0.08 * b) * k as f32 / v as f32;
         let p = (w - 0.08 * b) / v as f32;
-        prof.extend([(r, z), (r - 0.75 * p, z + 0.5 * p), (r, z + p)]);
+        prof.extend([(r, z + 0.10 * p), (r - 0.70 * p, z + 0.44 * p), (r - 0.70 * p, z + 0.56 * p), (r, z + 0.90 * p)]);
     }
     prof.extend([(r, w), (r - 0.09 * b, w), (r - 0.10 * b, w - 0.07 * b), (0.20 * b, w - 0.07 * b), (0.20 * b, w - 0.02 * b), (0.0, w - 0.02 * b)]);
-    let mut pulley = Mesh::lathe(&prof, 96);
+    let mut pulley = Mesh::lathe_soft(&prof, 128, 0.006 * b);
     pulley.append(&bolt(0.019).transformed(Mat4::from_translation(Vec3::Z * (w - 0.02 * b))));
     (fly, pulley)
 }
