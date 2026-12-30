@@ -493,3 +493,20 @@ fn slower_than_real_time_stays_responsive() {
     rt.set_mode(SpeedMode::Pause).unwrap();
     assert!(wait_until(Duration::from_millis(50), || rt.stats().mode == ModeKind::Pause), "pause not applied");
 }
+
+/// An interface that reads nothing for seconds (window dragged, image that takes long) holds neither the simulation nor
+/// the sound: the telemetry and monitor queues fill up and what does not fit is dropped.
+#[test]
+fn a_frozen_interface_holds_neither_the_simulation_nor_the_sound() {
+    let (mut rt, _rec, _) = start(SpeedMode::RealTime, false);
+    // Longer than both queues hold: 4 telemetries at 60 Hz, 16 384 samples at 48 kHz.
+    std::thread::sleep(Duration::from_millis(1000));
+    in_some_window(&rt, |s0, s1, dt| {
+        let pace = (s1.sim_time - s0.sim_time) / dt;
+        let underruns = s1.underruns - s0.underruns;
+        if (pace - 1.0).abs() < 0.02 && underruns == 0 { Ok(()) } else { Err(format!("pace {pace}, underruns {underruns}")) }
+    });
+    // It answers as soon as the interface is back, with a recent state once the old ones are read.
+    assert!(rt.try_telemetry().is_some());
+    assert!(wait_until(Duration::from_secs(1), || rt.try_telemetry().is_some()));
+}
