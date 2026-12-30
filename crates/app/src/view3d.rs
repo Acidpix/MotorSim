@@ -754,8 +754,9 @@ impl View3d {
     fn sync_scene(&mut self, ctx: &egui::Context, geom: &EngineGeometry, detail: f32, software: bool) {
         if let Some(rx) = &self.building {
             match rx.try_recv() {
-                Ok(b) => {
-                    self.raster.set_meshes(&self.gpu, &b.scene.meshes);
+                Ok(mut b) => {
+                    // The card has them now, and the path tracers have their own (`Built::data`).
+                    self.raster.set_meshes(&self.gpu, &std::mem::take(&mut b.scene.meshes));
                     self.raster.set_flow_paths(&self.gpu, &b.scene.flow_paths());
                     let same_engine = self.scene.as_ref().is_some_and(|s| s.scene.geometry == b.scene.geometry);
                     self.scene = Some(b);
