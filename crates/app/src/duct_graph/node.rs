@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
 use egui_phosphor::regular as ic;
-use sim_core::engine::ducts::draft::{DuctDraft, FREE, NodeRef, Part, link_name};
+use sim_core::engine::ducts::draft::{ALL_CYLINDERS, DuctDraft, FREE, NodeRef, Part, link_name};
 use sim_core::engine::ducts::{DuctLink, DuctSystem, PerforateTarget};
 use sim_core::flow::face::End;
 use sim_core::flow::valve::ValveKind;
@@ -72,6 +72,7 @@ pub(super) fn kind(d: &DuctDraft, n: NodeRef) -> &'static str {
         NodeRef::Pipe(i) if d.net().pipes[i].head_port.is_some() => t!("Head port"),
         NodeRef::Pipe(_) => t!("Tube"),
         NodeRef::Volume(_) => t!("Chamber"),
+        NodeRef::Injector(ALL_CYLINDERS) => t!("Single injector"),
         NodeRef::Injector(_) => t!("Injector"),
         NodeRef::Link(i) if d.carburettor(i).is_some() => t!("Carburettor"),
         NodeRef::Link(i) => link_name(&d.net().links[i]),
@@ -84,6 +85,7 @@ pub(super) fn name(d: &DuctDraft, n: NodeRef) -> String {
     match n {
         NodeRef::Pipe(i) => d.net().pipes[i].name.clone(),
         NodeRef::Volume(v) => d.net().volumes[v].name.clone(),
+        NodeRef::Injector(ALL_CYLINDERS) => String::new(),
         NodeRef::Cylinder(c) | NodeRef::Injector(c) => (c + 1).to_string(),
         NodeRef::Link(i) => match &d.net().links[i] {
             DuctLink::Compressor { turbo, .. } | DuctLink::Turbine { turbo, .. } => d.net().turbos[*turbo].name.clone(),
@@ -109,6 +111,7 @@ pub(super) fn part(p: Part) -> (&'static str, &'static str) {
         Part::Turbine => (t!("Turbine"), ic::FAN),
         Part::Carburettor => (t!("Carburettor"), ic::GAS_PUMP),
         Part::Injector => (t!("Port injector"), ic::SYRINGE),
+        Part::SingleInjector => (t!("Single injector (all cylinders)"), ic::SYRINGE),
         Part::Wastegate => (t!("Wastegate"), ic::ARROW_BEND_RIGHT_UP),
     }
 }

@@ -62,6 +62,7 @@ pub fn create_ducts(cfg: &mut EngineConfig) -> Result<(), String> {
     if cfg.ducts.is_some() {
         return Err(t!("the engine already has ducts").into());
     }
+    cfg.fuel_system.injector_pipes.clear();
     let source = EngineConfig::from_toml(DUCTED[usize::from(cfg.two_stroke.is_some())]).map_err(|e| e.to_string())?;
     let mut d = source.ducts.clone().expect("ducted preset");
     super::create::scale_ducts(&mut d, cfg.kin.bore.si() / source.kin.bore.si(), cfg.kin.stroke.si() / source.kin.stroke.si());
@@ -177,7 +178,7 @@ pub struct Adopted {
 /// ready-made changes ([`set_fuel_system`], [`add_turbos`], [`set_throttle_layout`]).
 pub fn adopt_ducts(cfg: &mut EngineConfig, draft: DuctDraft) -> Result<Adopted, String> {
     let n = cfg.cylinders.len();
-    let (bodies, injectors) = (draft.carburettors(), draft.injector_pipes());
+    let (bodies, injectors) = (draft.carburettors(), draft.injector_pipes(n));
     let (new, renamed) = draft.finish();
     new.validate(n).map_err(|e| e.to_string())?;
     let old = cfg.ducts.clone().ok_or(t!("the engine has no ducts"))?;

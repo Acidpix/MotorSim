@@ -3677,6 +3677,12 @@ l'annulation. La fenêtre garde la même taille d'une étape à l'autre ; les ch
   moteur suit les nœuds : pièces neuves dimensionnées, gicleurs réglés sur un essai, ceux d'avant gardés. Signalés :
   carburateurs et injecteurs ensemble, papillon en trop derrière un carburateur, cylindre sans carburant. La vue 3D et la
   coupe laissent les injecteurs sur le conduit de culasse ; la vue 2D des conduits les montre à leur place.
+- **Injecteur unique** : un seul nœud, posé sur un tube commun à tous les cylindres (avant ou après le papillon). Les
+  impulsions de chaque cylindre y injectent à tour de rôle. Il remplace les injecteurs par cylindre, qui restent possibles.
+- **Pose sur un fil** : un nœud encore libre, lâché sur un fil, s'insère entre les deux nœuds reliés. Avec « Tous les
+  cylindres », un carburateur est posé sur le même fil de chaque cylindre.
+- **Assistant** : ses architectures suivent l'alimentation (un carburateur ou un par cylindre ; injecteur par cylindre
+  ou injection monopoint).
 - **Moteur** : il prend le réseau dès qu'il est complet (`conversion::adopt_ducts` : ralenti à même section d'air,
   injecteurs et cartes si la suralimentation ou la prise de pression change), puis « Appliquer ». Un réseau peut être
   complet et hors de portée du solveur (tube large sur un tube très étroit) : `try_ducts` fait tourner 5000 pas avant

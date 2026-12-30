@@ -38,7 +38,7 @@ fn runs(c: &EngineConfig, what: &str) {
 fn every_preset_takes_every_allowed_plan() {
     for cfg in all() {
         for extent in [Extent::All, Extent::Exhaust, Extent::Intake] {
-            for layout in [Layout::Single, Layout::PerCylinder, Layout::Open] {
+            for layout in [Layout::Single, Layout::SinglePoint, Layout::PerCylinder, Layout::Open] {
                 let what = format!("{} {extent:?} {layout:?}", cfg.name);
                 // The layout is that of the intake: a new exhaust has none.
                 let intake = extent != Extent::Exhaust;
@@ -53,7 +53,7 @@ fn every_preset_takes_every_allowed_plan() {
                     _ if !intake => assert_eq!(throttles(&c), throttles(&cfg), "{what}"),
                     Layout::Open => assert_eq!(throttles(&c), 0, "{what}"),
                     Layout::PerCylinder => assert_eq!(throttles(&c), c.cylinders.len(), "{what}"),
-                    Layout::Single => assert!(throttles(&c) >= 1, "{what}"),
+                    Layout::Single | Layout::SinglePoint => assert!(throttles(&c) >= 1, "{what}"),
                 }
                 let back = EngineConfig::from_toml(&c.to_saved().unwrap()).unwrap_or_else(|e| panic!("{what}: {e}"));
                 assert_eq!(format!("{back:?}"), format!("{c:?}"), "{what}");

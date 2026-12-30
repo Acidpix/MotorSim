@@ -94,6 +94,11 @@ impl View {
     }
 }
 
+/// Colour of what carries fuel.
+pub(crate) fn fuel_ink() -> Color32 {
+    node::fuel_ink()
+}
+
 /// The network of an engine as it is drawn: the unfinished one if there is one.
 fn draft_of(cfg: &EngineConfig) -> Option<DuctDraft> {
     cfg.duct_draft.as_deref().cloned().or_else(|| DuctDraft::of_engine(cfg))
@@ -161,6 +166,22 @@ impl Scene {
             detours.push(rounded(&best.1, 9.0));
         }
         self.detours = detours;
+    }
+
+    /// The wire that runs under a node, the nearest to its middle.
+    fn wire_under(&self, key: &str) -> Option<Wire> {
+        let r = self.rect(self.draft.node(key)?, key);
+        let drawing = Lens { origin: Pos2::ZERO, zoom: 1.0 };
+        let away = |i: usize| {
+            let line = self.line(i, drawing)?;
+            let near = line.windows(2).map(|s| {
+                let (p, q) = (s[0], s[1]);
+                p + (q - p) * ((r.center() - p).dot(q - p) / (q - p).length_sq().max(1e-3)).clamp(0.0, 1.0)
+            });
+            near.filter(|p| r.contains(*p)).map(|p| (p - r.center()).length()).min_by(f32::total_cmp)
+        };
+        let under = (0..self.wires.len()).filter(|&i| !self.wires[i].is_spray() && self.wires[i].a.node != key && self.wires[i].b.node != key);
+        under.filter_map(|i| Some((i, away(i)?))).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| self.wires[i].clone())
     }
 
     /// The line of a wire on the screen.
@@ -496,12 +517,17 @@ impl App {
             }
             _ => None,
         };
+        // A free node moved over a wire goes between what it joins when let go.
+        let drop = match (&view.gesture, view.selected.as_slice()) {
+            (Some(Gesture::Move(by)), [k]) if *by != Vec2::ZERO && scene.draft.can_splice(k) => scene.wire_under(k).map(|w| (k.clone(), w)),
+            _ => None,
+        };
         if resp.drag_stopped() || (view.gesture.is_some() && !ui.input(|i| i.pointer.any_down())) {
             match view.gesture.take() {
-                Some(Gesture::Move(by)) if by != Vec2::ZERO => {
-                    let places = scene.places.clone();
-                    self.move_duct_nodes(places);
-                }
+                Some(Gesture::Move(by)) if by != Vec2::ZERO => match &drop {
+                    Some((k, w)) => self.duct_drop(&mut view, &scene, &kit, k, w),
+                    None => self.move_duct_nodes(scene.places.clone()),
+                },
                 Some(Gesture::Band(from)) => {
                     if let Some(q) = pointer {
                         let r = Rect::from_two_pos(from, lens.from(q));
@@ -595,6 +621,7 @@ impl App {
             faded: !fits(key),
         };
         let lit = match (&view.gesture, &under, &view.menu) {
+            (Some(Gesture::Move(_)), ..) => drop.as_ref().map(|d| &d.1),
             (Some(Gesture::Wire(_, Some(w))), ..) => Some(w),
             (None, _, Some(Menu { on: On::Wire(w), .. })) => Some(w),
             (None, Some(Hit::Wire(w)), None) => Some(w),
@@ -670,6 +697,25 @@ impl App {
         }
     }
 
+    /// A node let go on a wire: between its two ends if it can, else only moved, with the reason.
+    fn duct_drop(&mut self, view: &mut View, scene: &Scene, kit: &Kit, key: &str, wire: &Wire) {
+        if let Err(why) = scene.draft.clone().splice(key, wire, kit) {
+            self.move_duct_nodes(scene.places.clone());
+            view.refused = Some(why);
+            return;
+        }
+        // A carburettor goes to each cylinder with all of them on.
+        let carb = matches!(scene.draft.node(key), Some(NodeRef::Link(i)) if scene.draft.carburettor(i).is_some());
+        let others = if view.all && carb { scene.draft.peer_wires(wire, self.cfg.cylinders.len()) } else { Vec::new() };
+        self.edit_draft(view, scene, None, |d| {
+            d.splice(key, wire, kit)?;
+            for w in others.iter().filter(|w| *w != wire) {
+                d.insert(w, Part::Carburettor, kit)?;
+            }
+            Ok(Vec::new())
+        });
+    }
+
     fn duct_choice(&mut self, view: &mut View, scene: &Scene, kit: &Kit, c: Choice, world: Pos2) {
         let n = self.cfg.cylinders.len();
         let kit = kit.clone();
@@ -694,7 +740,8 @@ impl App {
             Choice::Insert(w, part) => {
                 let mid = |s: &Socket| scene.socket(s).unwrap_or(world);
                 let at = mid(&w.a) + (mid(&w.b) - mid(&w.a)) * 0.5;
-                self.edit_draft(view, scene, Some(at), |d| d.insert(&w, part, &kit).map(one));
+                let peers = if view.all && part == Part::Carburettor { scene.draft.peer_wires(&w, n) } else { vec![w.clone()] };
+                self.edit_draft(view, scene, Some(at), |d| peers.iter().map(|w| d.insert(w, part, &kit)).collect());
             }
             Choice::Disconnect(w) => self.edit_draft(view, scene, None, |d| d.disconnect(&w.a, &kit).map(|()| Vec::new())),
             Choice::Remove(keys) => {
@@ -1182,6 +1229,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A node added aside and let go on a wire goes between the two nodes it joined.
+    #[test]
+    fn a_node_dropped_on_a_wire_is_inserted() {
+        use sim_core::engine::ducts::draft::Part;
+        let mut b = Bench::new("inline4_4t_si");
+        b.choose(Choice::Add(Part::Restriction));
+        let key = b.app.duct_view.selected[0].clone();
+        let on = b.socket("p:runner1", End::Right).lerp(b.socket("p:intake_port1", End::Left), 0.5);
+        let from = b.node(&key);
+        b.drag(from, on);
+        assert!(b.app.duct_view.refused.is_none(), "{:?}", b.app.duct_view.refused);
+        assert!(b.app.cfg.duct_draft.is_none(), "{:?}", b.scene().problems);
+        let wires = &b.scene().wires;
+        assert!(wires.iter().any(|w| w.a.node == "p:runner1" || w.b.node == "p:runner1"));
+        assert!(!wires.iter().any(|w| (w.a.node == "p:runner1" && w.b.node == "p:intake_port1") || (w.b.node == "p:runner1" && w.a.node == "p:intake_port1")));
     }
 
     /// The wheel keeps the point under the pointer where it is.

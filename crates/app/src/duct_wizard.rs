@@ -5,6 +5,7 @@ use eframe::egui::{self, Align2, Color32, Rect, RichText, Sense, Stroke, StrokeK
 use egui_phosphor::regular as ic;
 use sim_core::engine::config::{CombustionKind, EngineConfig};
 use sim_core::engine::plan::{self, Dim, DuctPlan, Extent, Layout};
+use sim_core::fuel::FuelSystemKind;
 use sim_core::{t, tf};
 
 use crate::theme::{self, BODY, BOX_RADIUS, accent, bad, bg, edge, font, line, mix, muted, popup, strong, text, warn};
@@ -28,12 +29,34 @@ pub(crate) struct Wizard {
     built: Option<Result<EngineConfig, String>>,
 }
 
-const LAYOUTS: [Layout; 3] = [Layout::Single, Layout::PerCylinder, Layout::Open];
+const LAYOUTS: [Layout; 4] = [Layout::Single, Layout::PerCylinder, Layout::SinglePoint, Layout::Open];
+
+/// What feeds an engine with fuel, as far as the architectures of intake differ by it.
+#[derive(Clone, Copy, PartialEq)]
+enum Feed {
+    Carburettor,
+    PortInjection,
+    Other,
+}
+
+fn feed(cfg: &EngineConfig) -> Feed {
+    match cfg.fuel_system.kind {
+        FuelSystemKind::Carburettor(_) => Feed::Carburettor,
+        FuelSystemKind::PortInjection => Feed::PortInjection,
+        _ => Feed::Other,
+    }
+}
+
+/// The architectures offered to this engine.
+fn layouts(cfg: &EngineConfig) -> impl Iterator<Item = Layout> {
+    let single_point = feed(cfg) == Feed::PortInjection;
+    LAYOUTS.into_iter().filter(move |l| *l != Layout::SinglePoint || single_point)
+}
 
 impl Wizard {
     fn new(cfg: &EngineConfig) -> Self {
         let extent = if cfg.ducts.is_some() { Extent::Intake } else { Extent::All };
-        let layout = LAYOUTS.into_iter().find(|l| plan::layout_refusal(cfg, *l).is_none()).unwrap_or(Layout::Single);
+        let layout = layouts(cfg).find(|l| plan::layout_refusal(cfg, *l).is_none()).unwrap_or(Layout::Single);
         Wizard { step: 0, extent, layout, suggested: Vec::new(), dims: Vec::new(), built: None }
     }
 
@@ -72,8 +95,13 @@ impl Wizard {
     }
 }
 
-fn layout_texts(layout: Layout) -> (&'static str, &'static str) {
+fn layout_texts(layout: Layout, feed: Feed) -> (&'static str, &'static str) {
     match layout {
+        Layout::Single if feed == Feed::Carburettor => (t!("One carburettor"), t!("A single carburettor feeds a manifold from which each cylinder draws.")),
+        Layout::PerCylinder if feed == Feed::Carburettor => (t!("One carburettor per cylinder"), t!("Each cylinder has its own carburettor, behind a common air box.")),
+        Layout::Single if feed == Feed::PortInjection => (t!("One throttle, one injector per cylinder"), t!("A single throttle and a plenum, with an injector at each intake port.")),
+        Layout::PerCylinder if feed == Feed::PortInjection => (t!("One throttle and injector per cylinder"), t!("Each cylinder has its own throttle and its own injector.")),
+        Layout::SinglePoint => (t!("Single-point injection"), t!("One injector ahead of the throttle feeds all the cylinders.")),
         Layout::Single => (t!("One throttle and a plenum"), t!("A single throttle feeds a plenum from which each cylinder draws.")),
         Layout::PerCylinder => (t!("One throttle per cylinder"), t!("Each cylinder has its own throttle, behind a common air box.")),
         Layout::Open => (t!("Empty plan"), t!("The least that runs: a short open tube per cylinder, without throttle, plenum or filter.")),
@@ -139,18 +167,29 @@ fn extent_drawing(p: &egui::Painter, r: Rect, extent: Extent, ink: Color32) {
 }
 
 /// An architecture of intake: four cylinders at the bottom, what feeds them above.
-fn layout_drawing(p: &egui::Painter, r: Rect, layout: Layout, ink: Color32) {
+fn layout_drawing(p: &egui::Painter, r: Rect, layout: Layout, feed: Feed, ink: Color32) {
     let s = Stroke::new(1.5_f32, ink);
     let x = |c: usize| r.center().x + 36.0 * (c as f32 - 1.5);
     let (top, mid, low) = (r.center().y - 36.0, r.center().y - 6.0, r.center().y + 24.0);
+    // A carburettor is drawn as its venturi, its jet in the colour of the fuel.
     let throttle = |c: egui::Pos2| {
-        p.circle_stroke(c, 7.0, s);
-        p.line_segment([c + vec2(-4.5, 4.5), c + vec2(4.5, -4.5)], s);
+        if feed == Feed::Carburettor {
+            for side in [-1.0f32, 1.0] {
+                p.add(egui::Shape::line(vec![c + vec2(8.0 * side, -9.0), c + vec2(3.5 * side, 0.0), c + vec2(8.0 * side, 9.0)], s));
+            }
+            p.circle_filled(c, 2.0, crate::duct_graph::fuel_ink());
+        } else {
+            p.circle_stroke(c, 7.0, s);
+            p.line_segment([c + vec2(-4.5, 4.5), c + vec2(4.5, -4.5)], s);
+        }
+    };
+    let injector = |c: egui::Pos2| {
+        p.circle_filled(c, 3.5, crate::duct_graph::fuel_ink());
     };
     for c in 0..4 {
         p.rect_stroke(Rect::from_min_size(pos2(x(c) - 11.0, low), vec2(22.0, 18.0)), 3.0, s, StrokeKind::Inside);
         let from = match layout {
-            Layout::Single => mid + 10.0,
+            Layout::Single | Layout::SinglePoint => mid + 10.0,
             Layout::PerCylinder => top + 10.0,
             Layout::Open => mid,
         };
@@ -158,13 +197,19 @@ fn layout_drawing(p: &egui::Painter, r: Rect, layout: Layout, ink: Color32) {
         if layout == Layout::PerCylinder {
             throttle(pos2(x(c), mid + 4.0));
         }
+        if feed == Feed::PortInjection && matches!(layout, Layout::Single | Layout::PerCylinder) {
+            injector(pos2(x(c) + 6.0, low - 6.0));
+        }
     }
     let box_at = |y: f32| Rect::from_min_max(pos2(x(0) - 12.0, y - 10.0), pos2(x(3) + 12.0, y + 10.0));
     match layout {
-        Layout::Single => {
+        Layout::Single | Layout::SinglePoint => {
             p.rect_stroke(box_at(mid), 6.0, s, StrokeKind::Inside);
             p.line_segment([pos2(r.center().x, top - 12.0), pos2(r.center().x, mid - 10.0)], s);
             throttle(pos2(r.center().x, top + 2.0));
+            if layout == Layout::SinglePoint {
+                injector(pos2(r.center().x + 8.0, top - 10.0));
+            }
         }
         Layout::PerCylinder => {
             p.rect_stroke(box_at(top), 6.0, s, StrokeKind::Inside);
@@ -177,7 +222,7 @@ fn layout_drawing(p: &egui::Painter, r: Rect, layout: Layout, ink: Color32) {
 fn card(ui: &mut egui::Ui, width: f32, on: bool, name: &str, note: &str, refusal: Option<&str>, draw: impl FnOnce(&egui::Painter, Rect, Color32)) -> bool {
     let free = refusal.is_none();
     let sense = if free { Sense::click() } else { Sense::hover() };
-    let (r, resp) = ui.allocate_exact_size(vec2(width, 300.0), sense);
+    let (r, resp) = ui.allocate_exact_size(vec2(width, 330.0), sense);
     let p = ui.painter_at(r);
     let on = on && free;
     let fill = if on { mix(popup(), accent(), 0.09) } else if free && resp.hovered() { mix(popup(), text(), 0.05) } else { popup() };
@@ -344,7 +389,8 @@ impl App {
             let height = BODY_H.min(ui.ctx().content_rect().height() - 260.0).max(200.0);
             egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(10.0, 6.0);
-                let width = (WIDTH - 2.0 * CARD_GAP) / 3.0;
+                let across = |n: usize| (WIDTH - (n - 1) as f32 * CARD_GAP) / n as f32;
+                let width = across(3);
                 match w.step {
                     0 => {
                         ui.horizontal(|ui| {
@@ -362,10 +408,11 @@ impl App {
                     1 => {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = CARD_GAP;
-                            for layout in LAYOUTS {
-                                let (name, note) = layout_texts(layout);
+                            let (feed, width) = (feed(&self.cfg), across(layouts(&self.cfg).count()));
+                            for layout in layouts(&self.cfg) {
+                                let (name, note) = layout_texts(layout, feed);
                                 let refusal = plan::layout_refusal(&self.cfg, layout);
-                                if card(ui, width, w.layout == layout, name, note, refusal, |p, r, ink| layout_drawing(p, r, layout, ink)) && w.layout != layout {
+                                if card(ui, width, w.layout == layout, name, note, refusal, |p, r, ink| layout_drawing(p, r, layout, feed, ink)) && w.layout != layout {
                                     w.layout = layout;
                                     w.forget();
                                 }

@@ -32,6 +32,8 @@ pub enum Extent {
 pub enum Layout {
     /// One throttle before a plenum.
     Single,
+    /// The same, with one injector ahead of the throttle for all the cylinders.
+    SinglePoint,
     /// One throttle for each cylinder.
     PerCylinder,
     /// A short open tube for each cylinder, without throttle, plenum or filter.
@@ -103,7 +105,8 @@ pub fn extent_refusal(cfg: &EngineConfig, extent: Extent) -> Option<&'static str
 /// Why this engine cannot take a layout.
 pub fn layout_refusal(cfg: &EngineConfig, layout: Layout) -> Option<&'static str> {
     match layout {
-        Layout::Single | Layout::PerCylinder if cfg.combustion == CombustionKind::Diesel => Some(t!("a diesel has no throttle")),
+        Layout::Single | Layout::SinglePoint | Layout::PerCylinder if cfg.combustion == CombustionKind::Diesel => Some(t!("a diesel has no throttle")),
+        Layout::SinglePoint if !matches!(cfg.fuel_system.kind, FuelSystemKind::PortInjection) => Some(t!("the engine has no port injection")),
         Layout::Open if turbocharged(cfg) => Some(t!("it would remove the turbocharger")),
         Layout::Open if carburetted(cfg) => Some(t!("a carburettor needs a throttle")),
         _ => None,
@@ -235,6 +238,14 @@ impl DuctPlan {
         }
         self.apply_dims(&mut c)?;
         finish(cfg, &mut c, idle);
+        // The new intake has its injectors at the ports, or a single one.
+        c.fuel_system.injector_pipes = Vec::new();
+        if self.layout == Layout::SinglePoint
+            && let Some(d) = &c.ducts
+        {
+            let pipe = d.common_intake(n).ok_or_else(|| t!("no tube is common to all the cylinders").to_string())?;
+            c.fuel_system.injector_pipes = vec![d.pipes[pipe].name.clone(); n];
+        }
         if carb {
             c.fuel_system = cfg.fuel_system.clone();
             conversion::carburettor(&mut c)?;

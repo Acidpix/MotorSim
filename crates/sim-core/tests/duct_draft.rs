@@ -380,7 +380,7 @@ fn fuel_systems_are_swapped_by_hand() {
     let mut c = load("inline4_4t_si");
     let kit = duct_kit(&c);
     let mut d = draft(&c);
-    assert_eq!(d.injector_pipes().len(), 4);
+    assert_eq!(d.injector_pipes(4).len(), 4);
     let injectors: Vec<String> = (0..4).map(|k| format!("i:{k}")).collect();
     assert_eq!(d.siblings("i:0", 4), injectors);
     d.remove(&injectors, &kit).unwrap();
@@ -445,7 +445,7 @@ fn injectors_move_along_the_intake() {
         let back = EngineConfig::from_toml(&e.to_saved().unwrap()).unwrap();
         assert_eq!(back.fuel_system, e.fuel_system);
         // The drawing says where they are.
-        assert_eq!(draft(&back).injector_pipes()[1].1, e.fuel_system.injector_pipes[1]);
+        assert_eq!(draft(&back).injector_pipes(4)[1].1, e.fuel_system.injector_pipes[1]);
         let g = Engine::new(e.clone(), 300.0).unwrap().geometry();
         assert_eq!(e.ducts.as_ref().unwrap().pipes[g.injector_sites[1].0].name, e.fuel_system.injector_pipes[1]);
         let phi = richness(&e);
@@ -455,4 +455,66 @@ fn injectors_move_along_the_intake() {
     let mut e = c.clone();
     adopt_ducts(&mut e, on(&|k| format!("p:intake_port{}", k + 1))).unwrap();
     assert_eq!(e.fuel_system, c.fuel_system);
+}
+
+/// One injector on a common tube feeds all the cylinders, after the throttle or ahead of it.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn a_single_injector_feeds_all_the_cylinders() {
+    let c = load("inline4_4t_si");
+    let kit = duct_kit(&c);
+    let mut d = draft(&c);
+    assert!(d.add(Part::SingleInjector, &kit).is_err(), "not beside those of the cylinders");
+    d.remove(&d.siblings("i:0", 4), &kit).unwrap();
+    let key = d.add(Part::SingleInjector, &kit).unwrap();
+    assert!(d.add(Part::Injector, &kit).is_err());
+    assert_eq!(d.problems(4), vec![]);
+    assert_eq!(d.injector_pipes(4)[3].1, "throttle_body", "ahead of the throttle");
+    // The tube of one cylinder does not do.
+    let mut own = d.clone();
+    own.connect(&at(&key, End::Right), &at("p:runner2", End::Left), &kit).unwrap();
+    assert_eq!(own.problems(4).len(), 1);
+    for tube in ["throttle_body", "plenum_inlet"] {
+        let mut d = d.clone();
+        let _ = d.connect(&at(&key, End::Right), &at(&format!("p:{tube}"), End::Left), &kit);
+        let mut e = c.clone();
+        adopt_ducts(&mut e, d).unwrap();
+        assert_eq!(e.fuel_system.injector_pipes, vec![tube.to_string(); 4]);
+        // Drawn again as one.
+        let back = draft(&e);
+        assert!(back.node(&key).is_some() && back.node("i:0").is_none());
+        let phi = richness(&e);
+        assert!((0.85..1.25).contains(&phi), "{tube}: {phi}");
+    }
+    // The wizard's plan.
+    let planned = plan::DuctPlan { extent: plan::Extent::All, layout: plan::Layout::SinglePoint, dims: Vec::new() }.build(&c).unwrap();
+    assert!(draft(&planned).node(&key).is_some());
+    let phi = richness(&planned);
+    assert!((0.85..1.25).contains(&phi), "plan: {phi}");
+}
+
+/// A carburettor inserted on the runner of each cylinder, after the throttle is taken out.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn a_carburettor_for_each_cylinder_is_put_by_hand() {
+    use sim_core::fuel::FuelSystemKind;
+    let mut c = load("inline4_4t_si");
+    let kit = duct_kit(&c);
+    let mut d = draft(&c);
+    d.remove(&d.siblings("i:0", 4), &kit).unwrap();
+    let throttle = d.nodes().into_iter().find(|n| matches!(n, NodeRef::Link(i) if matches!(d.net().links[*i], DuctLink::Throttle { .. }))).map(|n| d.key(n)).unwrap();
+    d.remove(&[throttle], &kit).unwrap();
+    d.connect(&at("p:throttle_body", End::Right), &at("p:plenum_inlet", End::Left), &kit).unwrap();
+    let wire = wire_at(&d, &at("p:runner1", End::Right)).unwrap();
+    let peers = d.peer_wires(&wire, 4);
+    assert_eq!(peers.len(), 4);
+    for w in &peers {
+        d.insert(w, Part::Carburettor, &kit).unwrap();
+    }
+    assert_eq!(d.problems(4), vec![]);
+    adopt_ducts(&mut c, d).unwrap();
+    let FuelSystemKind::Carburettor(list) = &c.fuel_system.kind else { panic!("{:?}", c.fuel_system.kind) };
+    assert_eq!(list.len(), 4);
+    let phi = richness(&c);
+    assert!((0.8..1.3).contains(&phi), "{phi}");
 }

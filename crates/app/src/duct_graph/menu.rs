@@ -93,7 +93,7 @@ fn parts(ui: &mut egui::Ui, d: &DuctDraft, kit: &Kit, side: Option<ValveKind>, k
 }
 
 fn is_fuel(p: Part) -> bool {
-    matches!(p, Part::Carburettor | Part::Injector)
+    matches!(p, Part::Carburettor | Part::Injector | Part::SingleInjector)
 }
 
 fn blank(ui: &mut egui::Ui, d: &DuctDraft, kit: &Kit) -> Option<Choice> {
@@ -158,7 +158,7 @@ fn wire(ui: &mut egui::Ui, d: &DuctDraft, kit: &Kit, w: &Wire) -> Option<Choice>
     if refusal.is_none() && !w.is_spray() {
         ui.add_space(6.0);
         section(ui, t!("Insert here"));
-        out = out.or(parts(ui, d, kit, d.side_of(&w.a), |p| !matches!(p, Part::Junction | Part::Injector)).map(|p| Choice::Insert(w.clone(), p)));
+        out = out.or(parts(ui, d, kit, d.side_of(&w.a), |p| !matches!(p, Part::Junction | Part::Injector | Part::SingleInjector)).map(|p| Choice::Insert(w.clone(), p)));
     }
     out
 }

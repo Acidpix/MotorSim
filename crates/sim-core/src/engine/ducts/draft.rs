@@ -44,7 +44,10 @@ pub struct DuctDraft {
     fuelled: bool,
 }
 
-/// The port injector of a cylinder.
+/// "Cylinder" of the single injector that feeds them all.
+pub const ALL_CYLINDERS: usize = usize::MAX;
+
+/// The port injector of a cylinder, or the single one of them all.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Nozzle {
     cylinder: usize,
@@ -120,21 +123,23 @@ pub enum Part {
     Wastegate,
     Carburettor,
     Injector,
+    /// One injector on a common tube, for all the cylinders.
+    SingleInjector,
 }
 
 impl Part {
     /// All of them, those of both sides first, then intake, exhaust and fuel.
-    pub const ALL: [Part; 15] = [
+    pub const ALL: [Part; 16] = [
         Part::Tube, Part::Chamber, Part::Junction, Part::Restriction, Part::Mouth, Part::Plug, //
         Part::Throttle, Part::Filter, Part::Compressor, Part::BlowOff, //
         Part::Silencer, Part::Turbine, Part::Wastegate, //
-        Part::Carburettor, Part::Injector,
+        Part::Carburettor, Part::Injector, Part::SingleInjector,
     ];
 
     /// The side it belongs to, if one only.
     pub fn side(self) -> Option<ValveKind> {
         match self {
-            Part::Throttle | Part::Filter | Part::Compressor | Part::BlowOff | Part::Carburettor | Part::Injector => Some(ValveKind::Intake),
+            Part::Throttle | Part::Filter | Part::Compressor | Part::BlowOff | Part::Carburettor | Part::Injector | Part::SingleInjector => Some(ValveKind::Intake),
             Part::Silencer | Part::Turbine | Part::Wastegate => Some(ValveKind::Exhaust),
             _ => None,
         }
@@ -142,7 +147,7 @@ impl Part {
 
     /// Whether gas goes through it from one socket to another.
     pub fn is_through(self) -> bool {
-        !matches!(self, Part::Mouth | Part::Plug | Part::Injector)
+        !matches!(self, Part::Mouth | Part::Plug | Part::Injector | Part::SingleInjector)
     }
 }
 
@@ -211,6 +216,16 @@ impl DuctDraft {
                 d.injectors = (0..cfg.cylinders.len())
                     .filter_map(|c| Some(Nozzle { cylinder: c, pipe: net.pipes[cfg.fuel_system.injector_port(net, c)?.pipe].name.clone() }))
                     .collect();
+                // All on one tube that leads to them all: one injector.
+                let n = cfg.cylinders.len();
+                if n > 1
+                    && let Some(first) = d.injectors.first().map(|i| i.pipe.clone())
+                    && d.injectors.len() == n
+                    && d.injectors.iter().all(|i| i.pipe == first)
+                    && (0..n).all(|c| net.feeds(&first, c, n))
+                {
+                    d.injectors = vec![Nozzle { cylinder: ALL_CYLINDERS, pipe: first }];
+                }
             }
             _ => {}
         }
@@ -247,9 +262,10 @@ impl DuctDraft {
         (0..self.bodies.len()).filter_map(|b| self.throttle_of(b)).filter_map(|l| Some((l, self.carburettor(l)?))).collect()
     }
 
-    /// Pipe of each port injector, by cylinder; empty without any.
-    pub fn injector_pipes(&self) -> Vec<(usize, String)> {
-        self.injectors.iter().map(|i| (i.cylinder, i.pipe.clone())).collect()
+    /// Pipe each of the `cylinders` is injected into, by its own injector or the single one; empty without any.
+    pub fn injector_pipes(&self, cylinders: usize) -> Vec<(usize, String)> {
+        let of = |c: usize| self.injectors.iter().find(|i| i.cylinder == c || i.cylinder == ALL_CYLINDERS);
+        (0..cylinders).filter_map(|c| Some((c, of(c)?.pipe.clone()))).collect()
     }
 
     /// Name of a link after the first pipe end it uses: the same whenever the network is opened again.
@@ -977,6 +993,9 @@ impl DuctDraft {
             _ if blown => kit.turbo.as_ref().err().cloned(),
             Part::Carburettor if !self.net.turbos.is_empty() => Some(t!("the carburettor model is not made for a turbocharged engine").into()),
             Part::Carburettor | Part::Injector if kit.fuel.is_some() => kit.fuel.map(Into::into),
+            Part::SingleInjector if kit.fuel.is_some() => kit.fuel.map(Into::into),
+            Part::Injector | Part::SingleInjector if self.injectors.iter().any(|i| i.cylinder == ALL_CYLINDERS) => Some(t!("one injector already feeds all the cylinders").into()),
+            Part::SingleInjector if !self.injectors.is_empty() => Some(t!("remove the injectors of the cylinders first").into()),
             Part::Injector if self.injectors.len() >= kit.cylinders => Some(t!("each cylinder already has its injector").into()),
             _ => None,
         }
@@ -1015,6 +1034,12 @@ impl DuctDraft {
                 self.injectors.push(Nozzle { cylinder, pipe });
                 self.injectors.sort_by_key(|n| n.cylinder);
                 return Ok(self.key(NodeRef::Injector(cylinder)));
+            }
+            Part::SingleInjector => {
+                let d = self.padded();
+                let pipe = d.common_intake(kit.cylinders).filter(|&i| i < self.net.pipes.len()).map_or(String::new(), |i| self.net.pipes[i].name.clone());
+                self.injectors.push(Nozzle { cylinder: ALL_CYLINDERS, pipe });
+                return Ok(self.key(NodeRef::Injector(ALL_CYLINDERS)));
             }
             Part::Carburettor => {
                 // Two cones of 50 mm around the venturi, as with a ready-made one; sized when the engine takes it.
@@ -1074,18 +1099,43 @@ impl DuctDraft {
     pub fn insert(&mut self, at: &Wire, part: Part, kit: &Kit) -> Result<String, String> {
         let mut s = self.clone();
         let key = s.add(part, kit)?;
-        let new = |side| Socket { node: key.clone(), side };
         if part.is_through() {
-            // The end the gas comes from: the right side of what is drawn on the left.
-            let (up, down) = if at.a.side == End::Right { (&at.a, &at.b) } else { (&at.b, &at.a) };
-            s.disconnect(&at.a, kit)?;
-            s.connect(up, &new(End::Left), kit)?;
-            s.connect(&new(End::Right), down, kit)?;
+            s.splice(&key, at, kit)?;
         } else {
-            s.connect(&at.a, &new(End::Left), kit)?;
+            s.connect(&at.a, &Socket { node: key.clone(), side: End::Left }, kit)?;
         }
         *self = s;
         Ok(key)
+    }
+
+    /// Whether a node can be dropped onto a wire: gas goes through it and nothing is plugged on it yet.
+    pub fn can_splice(&self, key: &str) -> bool {
+        let through = match self.node(key) {
+            Some(NodeRef::Pipe(i)) => self.net.pipes[i].head_port.is_none(),
+            Some(NodeRef::Volume(_)) => true,
+            Some(NodeRef::Link(i)) => !matches!(self.net.links[i], DuctLink::Open { .. } | DuctLink::Closed { .. } | DuctLink::Junction { .. } | DuctLink::Valves { .. }),
+            _ => false,
+        };
+        through && !self.wires().iter().any(|w| w.a.node == key || w.b.node == key)
+    }
+
+    /// Puts a free node between the two ends of wire `at`.
+    pub fn splice(&mut self, key: &str, at: &Wire, kit: &Kit) -> Result<(), String> {
+        let mut s = self.clone();
+        let new = |side| Socket { node: key.to_string(), side };
+        // The end the gas comes from: the right side of what is drawn on the left.
+        let (up, down) = if at.a.side == End::Right { (&at.a, &at.b) } else { (&at.b, &at.a) };
+        s.disconnect(&at.a, kit)?;
+        s.connect(up, &new(End::Left), kit)?;
+        s.connect(&new(End::Right), down, kit)?;
+        *self = s;
+        Ok(())
+    }
+
+    /// The wires that play the same part as `w` for the other cylinders, `w` among them.
+    pub fn peer_wires(&self, w: &Wire, cylinders: usize) -> Vec<Wire> {
+        let (a, b) = (self.siblings(&w.a.node, cylinders), self.siblings(&w.b.node, cylinders));
+        self.wires().into_iter().filter(|x| x.a.side == w.a.side && x.b.side == w.b.side && a.contains(&x.a.node) && b.contains(&x.b.node)).collect()
     }
 
     fn copy_carburettor(&mut self, link: usize) -> String {
@@ -1325,7 +1375,17 @@ impl DuctDraft {
             }
             return;
         }
+        let single = self.injectors.iter().any(|i| i.cylinder == ALL_CYLINDERS);
         for i in &self.injectors {
+            if i.cylinder == ALL_CYLINDERS {
+                let name = &i.pipe;
+                if name.is_empty() {
+                    say(node(i), t!("the injector is on no tube: draw a wire from it to an intake tube").into());
+                } else if !(0..cylinders).all(|c| d.feeds(name, c, cylinders)) {
+                    say(node(i), tf!("the injector is on '{name}', which does not lead to every cylinder: put it on a common tube"));
+                }
+                continue;
+            }
             let k = i.cylinder + 1;
             if i.pipe.is_empty() {
                 say(node(i), tf!("injector {k} is on no tube: draw a wire from it to an intake tube"));
@@ -1343,7 +1403,7 @@ impl DuctDraft {
         }
         for c in 0..cylinders {
             let k = c + 1;
-            if !self.injectors.is_empty() && !self.injectors.iter().any(|i| i.cylinder == c) {
+            if !single && !self.injectors.is_empty() && !self.injectors.iter().any(|i| i.cylinder == c) {
                 say(format!("c:{c}"), tf!("cylinder {k} has no injector: add one"));
             } else if !self.bodies.is_empty() && fed >> c.min(63) & 1 == 0 {
                 say(format!("c:{c}"), tf!("cylinder {k} gets no fuel: put a carburettor on its intake"));
@@ -1355,16 +1415,32 @@ impl DuctDraft {
 impl DuctSystem {
     /// The end of pipe `pipe` nearest the intake valves of cylinder `cylinder`, along the gas.
     pub fn toward_valves(&self, pipe: usize, cylinder: usize) -> Option<End> {
-        let start = self.valve_port(cylinder, ValveKind::Intake)?;
+        self.intake_walk(cylinder).into_iter().find(|p| p.pipe == pipe).map(|p| p.end)
+    }
+
+    /// Where a single injector goes: just ahead of the throttle if it is the only way in of every cylinder, else the
+    /// common pipe nearest to them.
+    pub fn common_intake(&self, cylinders: usize) -> Option<usize> {
+        let all = |i: usize| (0..cylinders).all(|c| self.feeds(&self.pipes[i].name, c, cylinders));
+        let ahead = self.links.iter().find_map(|l| match l {
+            DuctLink::Throttle { a, .. } if live(a) && all(a.pipe) => Some(a.pipe),
+            _ => None,
+        });
+        ahead.or_else(|| self.intake_walk(0).into_iter().map(|p| p.pipe).find(|&i| all(i)))
+    }
+
+    /// The pipes met from the intake valves of cylinder `cylinder` against the gas, nearest first, each with its end
+    /// on the side of the valves.
+    fn intake_walk(&self, cylinder: usize) -> Vec<PortRef> {
+        let mut out = Vec::new();
+        let Some(start) = self.valve_port(cylinder, ValveKind::Intake) else { return out };
         let mut seen = vec![false; self.pipes.len()];
         let mut front = std::collections::VecDeque::from([start]);
         while let Some(p) = front.pop_front() {
-            if p.pipe == pipe {
-                return Some(p.end);
-            }
             if std::mem::replace(&mut seen[p.pipe], true) {
                 continue;
             }
+            out.push(p);
             let far = PortRef { pipe: p.pipe, end: other(p.end) };
             for l in self.links.iter().filter(|l| Self::link_ports(l).contains(&far)) {
                 match l {
@@ -1377,7 +1453,7 @@ impl DuctSystem {
                 }
             }
         }
-        None
+        out
     }
 
     /// Whether what enters pipe `name` can go to a cylinder: it reaches it, and is not the pipe of another one.
