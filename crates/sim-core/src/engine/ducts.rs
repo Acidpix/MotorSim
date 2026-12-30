@@ -54,6 +54,7 @@
 //! absorbent_thickness = "25 mm"
 //! ```
 
+pub mod draft;
 pub mod edit;
 mod graft;
 pub mod resize;
@@ -927,6 +928,12 @@ impl DuctSystem {
         if !self.silencer_sites().iter().any(|s| s.0 == pipe) {
             return Err(invalid("perforate", t!("this pipe cannot carry a silencer")));
         }
+        self.wrap_pipe(pipe);
+        self.validate(cylinders)
+    }
+
+    /// Puts a packed shell around a pipe.
+    fn wrap_pipe(&mut self, pipe: usize) {
         let p = &self.pipes[pipe];
         let (length, temperature) = (p.length, p.initial_temperature);
         let name = self.free_name(&format!("{}_enveloppe", p.name));
@@ -939,7 +946,6 @@ impl DuctSystem {
             target: PerforateTarget::Volume(self.volumes.len() - 1),
             perforate: Perforate { porosity: 0.10, hole_diameter: 3.5e-3, cd: 0.7, absorbent: Some(SILENCER_FIBRE) },
         });
-        self.validate(cylinders)
     }
 
     /// Inserts a silencer after the downstream end of exhaust pipe `after`: a 420 mm core of the same

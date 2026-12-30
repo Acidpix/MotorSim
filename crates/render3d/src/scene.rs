@@ -1201,8 +1201,18 @@ impl EngineScene {
     fn place_injectors(&mut self, layout: &Layout) {
         use sim_core::engine::snapshot::{InjectorPlace, LinkGeom};
         let Some(place) = self.geometry.injector.map(|i| i.place) else { return };
+        // The single injector of them all, on its duct: each cylinder has that one.
+        let single = self.geometry.single_point().filter(|_| matches!(place, InjectorPlace::Port(_))).and_then(|(p, at)| {
+            let pipe = layout.pipes.get(p)?.as_ref()?;
+            // From the end nearest the valves outwards.
+            let path: Vec<_> = pipe.path.iter().rev().copied().collect();
+            ep::port_injector(&path, 0.5 * pipe.d[0].max(pipe.d[1]), at as f32, glam::Vec3::Z)
+        });
         self.injectors = (0..self.geometry.cylinders.len())
             .map(|c| {
+                if single.is_some() {
+                    return single;
+                }
                 let (frame, side) = self.cylinder_frame(c);
                 let site = match place {
                     InjectorPlace::Chamber(_) => {
@@ -1230,7 +1240,7 @@ impl EngineScene {
         let n = self.meshes.len() as MeshId;
         self.meshes.extend([steel, body]);
         self.ids.injector = Some((n, n + 1));
-        for bank in 0..self.dims.tilt.len() {
+        for bank in (0..self.dims.tilt.len()).filter(|_| single.is_none()) {
             let at: Vec<_> = self.injectors.iter().zip(&self.geometry.cylinders).filter(|(_, c)| c.bank == bank).filter_map(|(i, _)| *i).collect();
             if !at.is_empty() {
                 self.ids.rails.push(self.meshes.len() as MeshId);
@@ -1989,6 +1999,7 @@ pub(crate) mod tests {
             }
         }
         EngineGeometry {
+            injector_sites: Vec::new(),
             bore: 0.08,
             dome_height: 0.0,
             valve_drive: Default::default(),

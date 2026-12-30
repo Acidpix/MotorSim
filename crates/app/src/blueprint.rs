@@ -19,8 +19,6 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Shape, Stroke, epaint::TextShape, pos2, vec2};
 use sim_core::engine::config::EngineConfig;
-use sim_core::engine::ducts::{DuctLink, DuctOwner, DuctSystem, PerforateTarget, PortRef};
-use sim_core::flow::face::End;
 use sim_core::flow::valve::ValveKind;
 use sim_core::params::{self, ParamSpec};
 
@@ -85,8 +83,6 @@ struct Drag {
 
 /// Drawing context: world coordinates in millimetres (y up) mapped to the screen.
 struct Sheet<'a> {
-    /// Shapes only, without names or values: a small preview.
-    quiet: bool,
     p: egui::Painter,
     origin: Pos2,
     k: f32,
@@ -103,7 +99,7 @@ struct Sheet<'a> {
 impl<'a> Sheet<'a> {
     /// The same sheet with the world origin moved to (x, y).
     fn shifted(&self, x: f32, y: f32) -> Sheet<'a> {
-        Sheet { quiet: self.quiet, p: self.p.clone(), origin: self.s(x, y), k: self.k, hl: self.hl, t: self.t, cfg: self.cfg, specs: self.specs.clone(), pending: RefCell::default(), hits: self.hits.clone(), handles: self.handles.clone() }
+        Sheet { p: self.p.clone(), origin: self.s(x, y), k: self.k, hl: self.hl, t: self.t, cfg: self.cfg, specs: self.specs.clone(), pending: RefCell::default(), hits: self.hits.clone(), handles: self.handles.clone() }
     }
 
     fn s(&self, x: f32, y: f32) -> Pos2 {
@@ -183,18 +179,7 @@ impl<'a> Sheet<'a> {
         self.label(self.s(x, y), align, &text.to_string(), size, col);
     }
 
-    /// Prints a text at a screen point and registers the values it contains.
-    /// Name of an element, above it.
-    fn name(&self, at: Pos2, name: &str, col: Color32) {
-        if !self.quiet {
-            self.p.text(at, Align2::CENTER_BOTTOM, name, crate::theme::mono(11.0), col);
-        }
-    }
-
     fn label(&self, pos: Pos2, align: Align2, text: &str, size: f32, col: Color32) {
-        if self.quiet {
-            return;
-        }
         let r = self.p.text(pos, align, text, crate::theme::mono(size), col);
         let cw = r.width() / text.chars().count().max(1) as f32;
         for (id, v) in self.pending.take() {
@@ -339,8 +324,6 @@ fn format_value(s: &ParamSpec, si: f64) -> String {
 /// Something the user did on a sheet.
 #[derive(Debug, Clone)]
 pub enum SheetAction {
-    /// The wizard of duct plans is asked for.
-    Wizard,
     /// A parameter zone is hovered (highlight it like a hovered settings row).
     Touch(String),
     /// New parameter values (SI), already checked. A drag gives the configuration it started from:
@@ -351,13 +334,10 @@ pub enum SheetAction {
         /// Configuration at the start of the drag.
         base: Option<Arc<EngineConfig>>,
     },
-    /// A change of the duct network, for every cylinder or one.
-    Ducts(crate::duct_edit::DuctCommand, bool),
 }
 
-/// Draws the sheet of a settings category into the remaining space of `ui`. `cylinder` restricts the
-/// duct sheet to the path of one cylinder.
-pub fn sheet(ui: &mut egui::Ui, cfg: &EngineConfig, group: &str, hl: Option<Highlight>, time: f64, cylinder: Option<usize>) -> Option<SheetAction> {
+/// Draws the sheet of a settings category into the remaining space of `ui`. The ducts have their own editor.
+pub fn sheet(ui: &mut egui::Ui, cfg: &EngineConfig, group: &str, hl: Option<Highlight>, time: f64) -> Option<SheetAction> {
     let rect = ui.available_rect_before_wrap();
     ui.allocate_rect(rect, egui::Sense::hover());
     let p = ui.painter_at(rect);
@@ -392,7 +372,7 @@ pub fn sheet(ui: &mut egui::Ui, cfg: &EngineConfig, group: &str, hl: Option<High
     let list_id = egui::Id::unique(("sheet_list", group));
     let listed: Vec<String> = ui.data(|d| d.get_temp(list_id)).unwrap_or_default();
     let specs = Rc::new(params::registry(cfg));
-    let block_w = title_block(&p, rect, group, cylinder.filter(|_| group == "Conduits").map(|c| tf!("cylinder {}", c + 1)));
+    let block_w = title_block(&p, rect, group);
     let chips = chip_rows(&p, cfg, &specs, &listed, rect.width() - block_w - 60.0);
     let foot = 34.0f32.max(chips.len() as f32 * CHIP_H + 6.0);
     let area = Rect::from_min_max(rect.min + vec2(18.0, 18.0), rect.max - vec2(18.0, 18.0 + foot));
@@ -401,17 +381,10 @@ pub fn sheet(ui: &mut egui::Ui, cfg: &EngineConfig, group: &str, hl: Option<High
     let cx = (bounds[0] + bounds[1]) * 0.5;
     let cy = (bounds[2] + bounds[3]) * 0.5;
     let origin = pos2(area.center().x - cx * k, area.center().y + cy * k);
-    let sh = Sheet { quiet: false, p: p.clone(), origin, k, hl, t, cfg, specs: specs.clone(), pending: RefCell::default(), hits: Rc::default(), handles: Rc::default() };
-    let mut places = crate::duct_sheet::Places::new();
-    if group == "Conduits" {
-        // Room for the commands at the top.
-        ducts(&sh, area.with_min_y(area.min.y + 48.0), cfg, cylinder, &mut places);
-        crate::duct_sheet::pick(ui, &sh.p, &places);
-    } else {
-        draw(&sh);
-    }
+    let sh = Sheet { p: p.clone(), origin, k, hl, t, cfg, specs: specs.clone(), pending: RefCell::default(), hits: Rc::default(), handles: Rc::default() };
+    draw(&sh);
     let shown: Vec<String> = sh.hits.borrow().iter().map(|h| h.id.clone()).chain(sh.handles.borrow().iter().map(|h| h.id.clone())).collect();
-    let missing: Vec<String> = specs.iter().filter(|s| s.group == group && !shown.contains(&s.id) && !s.id.starts_with("plug.") && !(group == "Conduits" && crate::duct_sheet::in_panel(&s.id))).filter(|_| cylinder.is_none() || group != "Conduits").map(|s| s.id.clone()).collect();
+    let missing: Vec<String> = specs.iter().filter(|s| s.group == group && !shown.contains(&s.id) && !s.id.starts_with("plug.")).map(|s| s.id.clone()).collect();
     if missing != listed {
         ui.data_mut(|d| d.insert_temp(list_id, missing));
         ui.ctx().request_repaint();
@@ -435,26 +408,9 @@ pub fn sheet(ui: &mut egui::Ui, cfg: &EngineConfig, group: &str, hl: Option<High
         let m: Vec<(String, Pos2, DragMap)> = sh.handles.borrow().iter().map(|h| (h.id.clone(), h.pos, h.map.clone())).collect();
         d.insert_temp(egui::Id::unique("sheet_maps"), m);
     });
-    let mut action = edit(ui, &sh, rect, bounds, drag, drag_id);
-    if group == "Conduits" {
-        action = crate::duct_sheet::panel(ui, cfg, rect, &places).or_else(|| crate::duct_sheet::toolbar(ui, cfg, rect)).or(action);
-    }
+    let action = edit(ui, &sh, rect, bounds, drag, drag_id);
     crate::layout::round_corners(&p, rect, 8.0);
     action
-}
-
-/// The duct sheet of an engine that is not the running one, to look at only: nothing on it can be clicked or
-/// dragged.
-pub fn duct_preview(ui: &mut egui::Ui, cfg: &EngineConfig, size: egui::Vec2) {
-    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    let p = ui.painter_at(rect);
-    background(&p, rect);
-    let specs = Rc::new(params::registry(cfg));
-    let sh = Sheet { quiet: true, p: p.clone(), origin: rect.center(), k: 1.0, hl: None, t: 0.0, cfg, specs, pending: RefCell::default(), hits: Rc::default(), handles: Rc::default() };
-    // The path of one cylinder for large engines, as on the sheet.
-    let cylinder = (cfg.cylinders.len() > 4).then_some(0);
-    ducts(&sh, rect.shrink(14.0), cfg, cylinder, &mut crate::duct_sheet::Places::new());
-    crate::layout::round_corners(&p, rect, 8.0);
 }
 
 /// Row height of the list of parameters without a drawing.
@@ -693,12 +649,12 @@ pub(crate) fn background(p: &egui::Painter, r: Rect) {
 }
 
 /// Draws the title block in the lower right corner and returns its width.
-fn title_block(p: &egui::Painter, r: Rect, group: &str, note: Option<String>) -> f32 {
+fn title_block(p: &egui::Painter, r: Rect, group: &str) -> f32 {
     // Width from the title so that long category names stay inside their cell.
     let title = format!("PISTONFORGE · {}", params::group_label(group).to_uppercase());
     let tw = p.layout_no_wrap(title.clone(), crate::theme::mono(12.0), ink()).size().x;
-    let note = note.unwrap_or_else(|| t!("underlined values: adjustable").into());
-    let nw = p.layout_no_wrap(note.clone(), crate::theme::mono(10.0), ink()).size().x;
+    let note = t!("underlined values: adjustable");
+    let nw = p.layout_no_wrap(note.into(), crate::theme::mono(10.0), ink()).size().x;
     let w = (tw.max(nw) + 16.0).max(190.0);
     let b = Rect::from_min_max(pos2(r.max.x - w - 10.0, r.max.y - 44.0), pos2(r.max.x - 10.0, r.max.y - 10.0));
     p.rect_filled(b, 0.0, paper());
@@ -2098,314 +2054,6 @@ fn control_unit(sh: &Sheet) {
     sh.text(0.0, -122.0, Align2::CENTER_TOP, tf!("learning: {} · speed {}", sh.val("ecu.learning"), sh.val("ecu.learning_rate")), learn, 10.5);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Conduits: the duct network laid out from the cylinder outwards.
-
-/// A node of the network layout.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum Node {
-    Pipe(usize),
-    Vol(usize),
-}
-
-fn ducts(sh: &Sheet, area: Rect, cfg: &EngineConfig, cylinder: Option<usize>, places: &mut crate::duct_sheet::Places) {
-    let Some(d) = &cfg.ducts else {
-        sh.p.text(area.center(), Align2::CENTER_CENTER, t!("No duct network: valves connected to reservoirs."), crate::theme::mono(13.0), dim_ink());
-        return;
-    };
-    let layout = duct_layout(d, cylinder);
-    let max_rank = layout.iter().map(|(_, (_, r, _))| *r).max().unwrap_or(0) as f32 + 1.0;
-    let rows = |side: i32, rank: usize| layout.iter().filter(|(_, (s, r, _))| *s == side && *r == rank).count().max(1) as f32;
-    let max_rows = layout.iter().map(|(_, (_, _, row))| *row).max().unwrap_or(0) as f32 + 1.0;
-    let area = area.shrink2(vec2(6.0, 16.0));
-    let col_w = area.width() / (2.0 * max_rank + 1.0);
-    let row_h = (area.height() / max_rows).min(110.0);
-    let centre = area.center();
-    // Every column centred on the cylinder block.
-    let place = |side: i32, rank: usize, row: usize| -> Pos2 {
-        let x = centre.x + side as f32 * (rank as f32 + 1.0) * col_w;
-        pos2(x, centre.y + row_h * (row as f32 + 0.5 - rows(side, rank) * 0.5))
-    };
-    let cyl = Rect::from_center_size(centre, vec2(col_w * 0.5, (row_h * max_rows * 0.6).max(60.0)));
-    let centres: std::collections::HashMap<Node, Pos2> = layout.iter().map(|(n, (s, r, row))| (*n, place(*s, *r, *row))).collect();
-    // Connections first, under the elements.
-    for (a, b, orifice) in duct_edges(d) {
-        if let (Some(pa), Some(pb)) = (centres.get(&a), centres.get(&b)) {
-            let id = orifice.as_ref().map(|n| format!("orifice.{n}.diameter"));
-            let hot = id.as_ref().is_some_and(|n| sh.on(&[n.as_str()]));
-            let col = if hot { sh.hot().0 } else { ink().gamma_multiply(0.7) };
-            sh.p.line_segment([*pa, *pb], Stroke::new(if hot { 2.0 } else { 1.0_f32 }, col));
-            if let Some(id) = &id {
-                let m = *pa + (*pb - *pa) * 0.5;
-                sh.p.line_segment([m + vec2(0.0, -7.0), m + vec2(0.0, 7.0)], Stroke::new(2.0_f32, col));
-                let v = sh.val(id);
-                sh.label(m + vec2(0.0, 9.0), Align2::CENTER_TOP, &format!("Ø {v}"), 10.0, col);
-            }
-        }
-    }
-    for (node, (_, rank, _)) in &layout {
-        if *rank == 0 {
-            if let Some(c) = centres.get(node) {
-                sh.p.line_segment([*c, pos2(cyl.center().x, c.y.clamp(cyl.min.y, cyl.max.y))], Stroke::new(1.0_f32, ink().gamma_multiply(0.7)));
-            }
-        }
-    }
-    sh.p.rect_filled(cyl, 6.0, paper());
-    sh.p.rect(cyl, 6.0, ink().gamma_multiply(0.06), Stroke::new(1.2_f32, ink()), egui::StrokeKind::Inside);
-    let n_cyl = cfg.cylinders.len();
-    sh.p.text(cyl.center(), Align2::CENTER_CENTER, cylinder.map_or(format!("{n_cyl} cyl."), |c| format!("cyl. {}", c + 1)), crate::theme::mono(12.0), ink());
-    // Fixed scales (square root of the length against 3 m, diameter against 0.1 m), so that a
-    // dragged end follows the pointer.
-    let small = (row_h / 90.0).min(1.0);
-    let half = move |dia: f32| (2.0 + dia / 0.1 * 16.0) * small.max(0.35);
-    let half_w = move |len: f32| 0.5 * col_w * (0.2 + 0.7 * (len / 3.0).sqrt());
-    // Labels of odd columns stand further out, so that neighbours do not overlap.
-    let stagger = |rank: usize| if rank % 2 == 1 && row_h > 80.0 { (13.0f32, 24.0f32) } else { (0.0, 0.0) };
-    for (node, (_, rank, _)) in &layout {
-        let (up, down) = stagger(*rank);
-        let c = centres[node];
-        match node {
-            Node::Pipe(i) => {
-                let pp = &d.pipes[*i];
-                let (id_len, id_d) = (format!("pipe.{}.length", pp.name), format!("pipe.{}.diameter", pp.name));
-                let hot = sh.on(&[id_len.as_str(), id_d.as_str()]);
-                let w = half_w(pp.length as f32);
-                // Drawn from the cylinder outwards on both sides.
-                let (hl, hr) = (half(pp.d_left as f32), half(pp.d_right as f32));
-                let quad = vec![c + vec2(-w, -hl), c + vec2(w, -hr), c + vec2(w, hr), c + vec2(-w, hl)];
-                if let Some(f) = d.perforates.iter().find(|f| f.pipe == *i) {
-                    // Silencer: shell around the perforated part of the core.
-                    let ids: Vec<String> = ["porosity", "fibre", "resistivity", "thickness"].iter().map(|k| format!("silencer.{}.{k}", pp.name)).collect();
-                    let hot = ids.iter().any(|i| sh.on(&[i.as_str()]));
-                    let l = pp.length.max(1e-3);
-                    let shell = Rect::from_min_max(c + vec2(w * (2.0 * (f.range.0 / l) as f32 - 1.0), -hl - 12.0 * small), c + vec2(w * (2.0 * (f.range.1 / l) as f32 - 1.0), hl + 12.0 * small));
-                    let col = if hot { sh.hot().0 } else { ink() };
-                    sh.p.rect(shell, 5.0, col.gamma_multiply(if f.perforate.absorbent.is_some() { 0.22 } else { 0.06 }), Stroke::new(if hot { 2.0 } else { 1.2_f32 }, col), egui::StrokeKind::Inside);
-                    // Its settings, further below than any other label of the row.
-                    let mut y = c.y + hl + 60.0;
-                    let mut lines = vec![(ids[0].clone(), t!("perforated")), (ids[1].clone(), t!("wool"))];
-                    if f.perforate.absorbent.is_some() {
-                        lines.extend([(ids[2].clone(), ""), (ids[3].clone(), t!("thk."))]);
-                    }
-                    if let PerforateTarget::Volume(v) = f.target {
-                        lines.insert(0, (format!("volume.{}.volume", d.volumes[v].name), t!("shell")));
-                    }
-                    if row_h > 60.0 {
-                        sh.p.line_segment([shell.center_bottom(), pos2(c.x, y - 2.0)], Stroke::new(0.8_f32, dim_ink()));
-                        for (id, name) in lines {
-                            let v = sh.val(&id);
-                            let col = if sh.on(&[id.as_str()]) { sh.hot().0 } else { dim_ink() };
-                            sh.label(pos2(c.x, y), Align2::CENTER_TOP, format!("{name} {v}").trim(), 10.0, col);
-                            y += 13.0;
-                        }
-                    }
-                }
-                sh.p.add(Shape::convex_polygon(quad.clone(), paper(), Stroke::NONE));
-                let (fill, st) = if hot { (hot_ink().gamma_multiply(0.18 * sh.hot().1.max(0.4)), Stroke::new(2.0_f32, sh.hot().0)) } else { (ink().gamma_multiply(0.07), Stroke::new(1.2_f32, ink())) };
-                sh.p.add(Shape::convex_polygon(quad, fill, st));
-                let col = if hot { sh.hot().0 } else { dim_ink() };
-                let shell = if d.perforates.iter().any(|f| f.pipe == *i) { 12.0 * small } else { 0.0 };
-                let top = hl.max(hr) + shell;
-                sh.name(c + vec2(0.0, -top - 4.0 - up), &pp.name, col);
-                let (vl, vd) = (sh.val(&id_len), sh.val(&id_d));
-                if col_w > 118.0 {
-                    sh.label(c + vec2(0.0, top + 3.0 + down), Align2::CENTER_TOP, &format!("{vl} × Ø {vd}"), 10.0, col);
-                } else {
-                    // Narrow column: length and diameter on two lines.
-                    let (a, b) = { let mut p = sh.pending.borrow_mut(); let b = p.pop(); (p.pop(), b) };
-                    sh.pending.borrow_mut().extend(a);
-                    sh.label(c + vec2(0.0, top + 3.0 + down), Align2::CENTER_TOP, &vl, 10.0, col);
-                    sh.pending.borrow_mut().extend(b);
-                    sh.label(c + vec2(0.0, top + 14.0 + down), Align2::CENTER_TOP, &format!("Ø {vd}"), 10.0, col);
-                }
-                if row_h > 34.0 {
-                    let (x0, name) = (c.x, id_len.clone());
-                    sh.handle_at(c + vec2(w, 0.0), 4.0, &id_len, Arc::new(move |p: Pos2| {
-                        let f = ((2.0 * (p.x - x0) / col_w - 0.2) / 0.7).max(0.0);
-                        vec![(name.clone(), (3.0 * f * f) as f64)]
-                    }));
-                    let (y0, name) = (c.y, id_d.clone());
-                    sh.handle_at(c - vec2(0.0, 0.5 * (hl + hr)), 4.0, &id_d, Arc::new(move |p: Pos2| vec![(name.clone(), (((y0 - p.y) / small.max(0.35) - 2.0) / 16.0 * 0.1) as f64)]));
-                }
-            }
-            Node::Vol(j) => {
-                let v = &d.volumes[*j];
-                let id = format!("volume.{}.volume", v.name);
-                let hot = sh.on(&[id.as_str()]);
-                // Side grows with the cube root of the volume.
-                let k = 16.0 * small.max(0.35);
-                let side = ((v.volume as f32 * 1e3).cbrt() * k).max(6.0);
-                let r = Rect::from_center_size(c, vec2((side * 1.6).min(col_w * 0.8), side));
-                sh.p.rect_filled(r, 6.0, paper());
-                let (fill, st) = if hot { (hot_ink().gamma_multiply(0.18 * sh.hot().1.max(0.4)), Stroke::new(2.0_f32, sh.hot().0)) } else { (ink().gamma_multiply(0.07), Stroke::new(1.2_f32, ink())) };
-                sh.p.rect(r, 6.0, fill, st, egui::StrokeKind::Inside);
-                let col = if hot { sh.hot().0 } else { dim_ink() };
-                sh.name(r.center_top() - vec2(0.0, 3.0 + up), &v.name, col);
-                let t = sh.val(&id);
-                sh.label(r.center_bottom() + vec2(0.0, 3.0 + down), Align2::CENTER_TOP, &t, 10.0, col);
-                if row_h > 34.0 {
-                    let (y0, name) = (c.y, id.clone());
-                    sh.handle_at(r.center_bottom(), 4.0, &id, Arc::new(move |p: Pos2| vec![(name.clone(), ((2.0 * (p.y - y0) / k).max(0.0).powi(3) * 1e-3) as f64)]));
-                }
-            }
-        }
-    }
-    duct_elements(sh, d, &centres, &layout, places, &half_w);
-    sh.p.text(area.left_top() - vec2(0.0, 14.0), Align2::LEFT_TOP, t!("← intake"), crate::theme::mono(11.0), dim_ink());
-    sh.p.text(area.right_top() - vec2(0.0, 14.0), Align2::RIGHT_TOP, t!("exhaust →"), crate::theme::mono(11.0), dim_ink());
-}
-
-/// The elements that are not pipes or volumes (throttles, filters, turbochargers, mouths…), and the places that
-/// can be picked.
-fn duct_elements(sh: &Sheet, d: &DuctSystem, centres: &std::collections::HashMap<Node, Pos2>, layout: &[(Node, (i32, usize, usize))], places: &mut crate::duct_sheet::Places, half_w: &dyn Fn(f32) -> f32) {
-    use crate::duct_sheet::Picked;
-    // The bodies first: the markers over them take the click.
-    for (node, _) in layout {
-        let c = centres[node];
-        match node {
-            Node::Pipe(i) => {
-                let w = half_w(d.pipes[*i].length as f32);
-                places.push((Picked::Pipe(d.pipes[*i].name.clone()), Rect::from_center_size(c, vec2(1.6 * w, 16.0))));
-            }
-            Node::Vol(j) => places.push((Picked::Volume(d.volumes[*j].name.clone()), Rect::from_center_size(c, vec2(24.0, 18.0)))),
-        }
-    }
-    for link in &d.links {
-        let ports = DuctSystem::link_ports(link);
-        let Some(&first) = ports.first() else { continue };
-        let Some(&at) = centres.get(&Node::Pipe(first.pipe)) else { continue };
-        let name = d.pipes[first.pipe].name.clone();
-        let other = match link {
-            DuctLink::Volume { volume, .. } => centres.get(&Node::Vol(*volume)),
-            _ => ports.get(1).and_then(|p| centres.get(&Node::Pipe(p.pipe))),
-        };
-        let (pos, what) = match (link, other) {
-            (DuctLink::Open { .. } | DuctLink::Closed { .. }, _) => {
-                // At the far end of the pipe, away from the cylinders.
-                let side = layout.iter().find(|n| n.0 == Node::Pipe(first.pipe)).map_or(1.0, |n| n.1.0 as f32);
-                let pos = at + vec2(side * (half_w(d.pipes[first.pipe].length as f32) + 8.0), 0.0);
-                (pos, Picked::End((name, first.end)))
-            }
-            (DuctLink::Valves { .. }, _) => continue,
-            (DuctLink::Junction { .. }, _) if ports.len() != 2 => continue,
-            (_, Some(&b)) => (at + (b - at) * 0.5, Picked::Joint((name, first.end))),
-            (_, None) => continue,
-        };
-        if !matches!(link, DuctLink::Orifice { .. }) {
-            crate::duct_sheet::marker(&sh.p, pos, link, ink(), paper());
-        }
-        places.push((what, Rect::from_center_size(pos, vec2(18.0, 18.0))));
-    }
-}
-
-/// Other ends reachable from a pipe end through one link, with the name of a fixed restriction on
-/// the way (orifice links).
-fn neighbours(d: &DuctSystem, port: PortRef) -> Vec<(Node, Option<String>)> {
-    let same = |p: &PortRef| p.pipe == port.pipe && p.end == port.end;
-    let mut out = Vec::new();
-    for l in &d.links {
-        match l {
-            DuctLink::Junction { ports } if ports.iter().any(same) => {
-                out.extend(ports.iter().filter(|p| !same(p)).map(|p| (Node::Pipe(p.pipe), None)));
-            }
-            DuctLink::Volume { volume, port: p, .. } if same(p) => out.push((Node::Vol(*volume), None)),
-            DuctLink::Throttle { a, b, .. } | DuctLink::Filter { a, b, .. } | DuctLink::Compressor { a, b, .. } | DuctLink::Turbine { a, b, .. } | DuctLink::Valve { a, b, .. } => {
-                if same(a) {
-                    out.push((Node::Pipe(b.pipe), None));
-                } else if same(b) {
-                    out.push((Node::Pipe(a.pipe), None));
-                }
-            }
-            DuctLink::Orifice { a, b, .. } => {
-                let name = d.pipes[a.pipe].name.clone();
-                if same(a) {
-                    out.push((Node::Pipe(b.pipe), Some(name)));
-                } else if same(b) {
-                    out.push((Node::Pipe(a.pipe), Some(name)));
-                }
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
-/// Every connection between two layout nodes.
-fn duct_edges(d: &DuctSystem) -> Vec<(Node, Node, Option<String>)> {
-    let mut out = Vec::new();
-    for (i, _) in d.pipes.iter().enumerate() {
-        for end in [End::Left, End::Right] {
-            for (n, o) in neighbours(d, PortRef { pipe: i, end }) {
-                if Node::Pipe(i) != n && !out.iter().any(|(a, b, _)| *a == n && *b == Node::Pipe(i)) {
-                    out.push((Node::Pipe(i), n, o));
-                }
-            }
-        }
-    }
-    out
-}
-
-/// Breadth-first layout from the head ports: side (−1 intake, +1 exhaust), rank (distance from
-/// the cylinder) and row within the column. With `only`, the path of one cylinder: elements that
-/// serve another cylinder alone are left out.
-fn duct_layout(d: &DuctSystem, only: Option<usize>) -> Vec<(Node, (i32, usize, usize))> {
-    use std::collections::{HashMap, VecDeque};
-    let mut seen: HashMap<Node, (i32, usize)> = HashMap::new();
-    let mut q = VecDeque::new();
-    let n_cyl = d.links.iter().filter_map(|l| if let DuctLink::Valves { cylinder, .. } = l { Some(cylinder + 1) } else { None }).max().unwrap_or(1);
-    let own = d.ownership(n_cyl);
-    let keep = |n: Node| {
-        let o = match n {
-            Node::Pipe(i) => own.pipes[i],
-            Node::Vol(j) => own.volumes[j],
-        };
-        !matches!((only, o), (Some(c), DuctOwner::Cylinder { cylinder, .. }) if cylinder != c)
-    };
-    for (i, p) in d.pipes.iter().enumerate() {
-        if let Some(kind) = p.head_port.filter(|_| keep(Node::Pipe(i))) {
-            let side = if kind == ValveKind::Intake { -1 } else { 1 };
-            seen.insert(Node::Pipe(i), (side, 0));
-            q.push_back(Node::Pipe(i));
-        }
-    }
-    while let Some(n) = q.pop_front() {
-        let (side, rank) = seen[&n];
-        let next: Vec<Node> = match n {
-            Node::Pipe(i) => [End::Left, End::Right].into_iter().flat_map(|e| neighbours(d, PortRef { pipe: i, end: e })).map(|(n, _)| n).collect(),
-            Node::Vol(j) => d
-                .links
-                .iter()
-                .filter_map(|l| match l {
-                    DuctLink::Volume { volume, port, .. } if *volume == j => Some(Node::Pipe(port.pipe)),
-                    _ => None,
-                })
-                .collect(),
-        };
-        for m in next.into_iter().filter(|m| keep(*m)) {
-            if let std::collections::hash_map::Entry::Vacant(e) = seen.entry(m) {
-                e.insert((side, rank + 1));
-                q.push_back(m);
-            }
-        }
-    }
-    // Rows in order of discovery within each column.
-    let mut count: HashMap<(i32, usize), usize> = HashMap::new();
-    let mut nodes: Vec<(Node, (i32, usize))> = seen.into_iter().collect();
-    nodes.sort_by_key(|(n, (s, r))| (*s, *r, match n {
-        Node::Pipe(i) => *i,
-        Node::Vol(j) => 1000 + *j,
-    }));
-    nodes
-        .into_iter()
-        .map(|(n, (s, r))| {
-            let c = count.entry((s, r)).or_insert(0);
-            let row = *c;
-            *c += 1;
-            (n, (s, r, row))
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2428,7 +2076,7 @@ mod tests {
     fn run(ctx: &egui::Context, cfg: &EngineConfig, g: &str, events: Vec<egui::Event>) -> Option<SheetAction> {
         let mut out = None;
         let _ = crate::tests::run_ui(ctx, input(events), |ui| {
-            egui::CentralPanel::default().show(ui, |ui| out = sheet(ui, cfg, g, None, 0.4, None));
+            egui::CentralPanel::default().show(ui, |ui| out = sheet(ui, cfg, g, None, 0.4));
         });
         out
     }
@@ -2447,7 +2095,7 @@ mod tests {
         for cfg in presets() {
             for g in groups(&cfg) {
                 let found = targets(&cfg, g);
-                for s in params::registry(&cfg).iter().filter(|s| s.group == g && !(g == "Conduits" && crate::duct_sheet::in_panel(&s.id))) {
+                for s in params::registry(&cfg).iter().filter(|s| s.group == g) {
                     // The y of a plug moves with its x handle.
                     let id = if s.id.starts_with("plug.") { s.id.replace(".y", ".x") } else { s.id.clone() };
                     assert!(found.iter().any(|f| f.0 == id), "{}: '{}' cannot be edited on the sheet {g}", cfg.name, s.id);
@@ -2536,7 +2184,7 @@ mod tests {
         // The sheet is drawn twice: the language must not change in between, labels move the handles.
         let _alone = crate::tests::LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let cfg = crate::host::load_config(concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/inline4_4t_si.toml")).unwrap();
-        for g in ["Géométrie", "Distribution", "Allumage", "Carburant", "Conduits"] {
+        for g in ["Géométrie", "Distribution", "Allumage", "Carburant"] {
             for t in targets(&cfg, g).into_iter().filter(|t| !t.2 && !t.0.starts_with("plug.")) {
                 let (v0, s) = (params::get(&cfg, &t.0).unwrap(), params::registry(&cfg).into_iter().find(|s| s.id == t.0).unwrap());
                 let ctx = egui::Context::default();
@@ -2549,18 +2197,5 @@ mod tests {
                 assert!((v - v0).abs() < 0.02 * (s.max - s.min), "{}: handle gives {v}, value is {v0}", t.0);
             }
         }
-    }
-
-    #[test]
-    fn duct_layout_reaches_every_pipe_of_the_turbo_preset() {
-        let cfg = crate::host::load_config(concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/inline4_4t_si_turbo.toml")).unwrap();
-        let d = cfg.ducts.as_ref().unwrap();
-        let lay = duct_layout(d, None);
-        let pipes = lay.iter().filter(|(n, _)| matches!(n, Node::Pipe(_))).count();
-        assert_eq!(pipes, d.pipes.len(), "every pipe is placed");
-        // One cylinder's path: its own runner, nobody else's.
-        let one = duct_layout(d, Some(1));
-        let names: Vec<&str> = one.iter().filter_map(|(n, _)| if let Node::Pipe(i) = n { Some(d.pipes[*i].name.as_str()) } else { None }).collect();
-        assert!(names.contains(&"runner2") && !names.contains(&"runner1"), "{names:?}");
     }
 }

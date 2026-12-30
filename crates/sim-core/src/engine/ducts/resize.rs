@@ -67,7 +67,7 @@ fn unsupported(what: &str) -> PresetError {
 }
 
 impl DuctSystem {
-    pub(super) fn valve_port(&self, cylinder: usize, kind: ValveKind) -> Option<PortRef> {
+    pub(crate) fn valve_port(&self, cylinder: usize, kind: ValveKind) -> Option<PortRef> {
         self.links.iter().find_map(|l| match l {
             DuctLink::Valves { cylinder: c, kind: k, port } if *c == cylinder && *k == kind => Some(*port),
             _ => None,
@@ -661,5 +661,5 @@ impl DuctSystem {
     }
 }
 
-const VENTURI_IN: &str = "carburettor_in";
-const VENTURI_OUT: &str = "carburettor_out";
+pub(super) const VENTURI_IN: &str = "carburettor_in";
+pub(super) const VENTURI_OUT: &str = "carburettor_out";

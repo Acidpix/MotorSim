@@ -109,7 +109,7 @@ impl DuctSystem {
 
     /// Where the blow-off valve reads the manifold pressure: the volume behind a throttle, or the pipe itself.
     /// `None` without a throttle: there is nothing to blow off.
-    fn manifold(&self) -> Option<Sense> {
+    pub(super) fn manifold(&self) -> Option<Sense> {
         let b = self.links.iter().find_map(|l| if let DuctLink::Throttle { b, .. } = l { Some(*b) } else { None })?;
         let flow = self.adjacency(false);
         let toward = self.from_intake_valves(b.pipe);

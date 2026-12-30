@@ -5,7 +5,7 @@ use std::f32::consts::PI;
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, UiBuilder, Vec2};
 
-use crate::theme::{self, BODY, BUTTON_RADIUS, CARD_RADIUS, accent, bad, bg, edge, font, light, line, medium, muted, soft, strong, text, warn};
+use crate::theme::{self, BODY, BUTTON_RADIUS, CARD_RADIUS, accent, bad, bg, edge, font, light, line, medium, mix, muted, soft, strong, text, warn};
 
 /// Number padded to `width` characters with figure spaces (as wide as a digit): the text keeps its
 /// width while the value changes.
@@ -150,7 +150,8 @@ pub fn text_button(ui: &mut egui::Ui, label: &str, tooltip: &str, selected: bool
     let p = ui.painter_at(r);
     p.rect(r.shrink(1.0), BUTTON_RADIUS as f32, fill, stroke, StrokeKind::Inside);
     p.galley(r.center() - g.size() / 2.0, g, col);
-    resp.on_hover_text(tooltip).on_hover_cursor(egui::CursorIcon::PointingHand)
+    let resp = if tooltip.is_empty() { resp } else { resp.on_hover_text(tooltip) };
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Entry of a vertical side menu, as that of the documentation of the web site: a line at the left, light beside
@@ -281,6 +282,35 @@ fn level_bar(p: &egui::Painter, r: Rect, level: f32) {
         accent()
     };
     p.rect_filled(f, 1.0, col);
+}
+
+/// Height of an entry of a panel or a menu of actions.
+const ACTION_H: f32 = 32.0;
+
+/// Entry of a panel of actions: a whole row with its icon, lit under the pointer. A removal turns to the colour of
+/// faults there. Greyed, with its reason as tooltip, when `refusal` says why it cannot be done.
+pub fn action(ui: &mut egui::Ui, icon: &str, label: &str, removes: bool, refusal: Option<&str>) -> egui::Response {
+    let sense = if refusal.is_none() { Sense::click() } else { Sense::hover() };
+    let w = ui.available_width();
+    let g = ui.painter().layout(label.into(), font(BODY), Color32::PLACEHOLDER, (w - 46.0).max(40.0));
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(w, ACTION_H.max(g.size().y + 12.0)), sense);
+    let lit = refusal.is_none() && resp.hovered();
+    let ink = match (refusal.is_none(), lit && removes) {
+        (false, _) => mix(bg(), muted(), 0.6),
+        (true, true) => bad(),
+        (true, false) => text(),
+    };
+    let p = ui.painter_at(r);
+    if lit {
+        p.rect_filled(r, 8.0, mix(bg(), ink, 0.1));
+    }
+    let faint = if refusal.is_none() && !lit { muted() } else { ink };
+    p.text(Pos2::new(r.min.x + 18.0, r.center().y), Align2::CENTER_CENTER, icon, font(16.0), faint);
+    p.galley(Pos2::new(r.min.x + 38.0, r.center().y - g.size().y / 2.0), g, ink);
+    match refusal {
+        Some(why) => resp.on_hover_text(why),
+        None => resp.on_hover_cursor(egui::CursorIcon::PointingHand),
+    }
 }
 
 /// Section title: spaced capitals in the accent colour, thin rule below.

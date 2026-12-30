@@ -968,7 +968,7 @@ impl Engine {
             };
             match &cfg.fuel_system.kind {
                 FuelSystemKind::PortInjection => {
-                    fuel.injector_cell = (0..n_cyl).map(|c| cell(d.valve_port[c][0], cfg.fuel_system.injector_distance)).collect();
+                    fuel.injector_cell = (0..n_cyl).map(|c| cell(cfg.fuel_system.injector_port(&d.sys, c).unwrap_or(d.valve_port[c][0]), cfg.fuel_system.injector_distance)).collect();
                     fuel.film = vec![0.0; n_cyl];
                 }
                 FuelSystemKind::Carburettor(list) => {

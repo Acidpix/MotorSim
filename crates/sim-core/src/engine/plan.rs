@@ -1,7 +1,7 @@
 //! A whole duct plan from a few choices, for the wizard (architecture §40).
 //!
 //! A complete network is the one [`conversion::create_ducts`] makes for this engine. A new plan takes all of it,
-//! a replacement its intake only.
+//! a replacement its intake or its exhaust only.
 
 use super::config::{CombustionKind, EngineConfig};
 use super::conversion;
@@ -20,9 +20,11 @@ const OPEN_LENGTH: f64 = 0.1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Extent {
     /// Intake and exhaust.
-    New,
+    All,
+    /// The exhaust; the intake stays.
+    Exhaust,
     /// The intake; the exhaust stays.
-    Replace,
+    Intake,
 }
 
 /// Architecture of the intake.
@@ -30,6 +32,8 @@ pub enum Extent {
 pub enum Layout {
     /// One throttle before a plenum.
     Single,
+    /// The same, with one injector ahead of the throttle for all the cylinders.
+    SinglePoint,
     /// One throttle for each cylinder.
     PerCylinder,
     /// A short open tube for each cylinder, without throttle, plenum or filter.
@@ -70,7 +74,7 @@ impl Dim {
 pub struct DuctPlan {
     /// What it replaces.
     pub extent: Extent,
-    /// Architecture of the intake.
+    /// Architecture of the intake; unused when the intake stays.
     pub layout: Layout,
     /// Dimensions that differ from the suggested ones, SI.
     pub dims: Vec<(Dim, f64)>,
@@ -91,9 +95,9 @@ fn throttled(d: &DuctSystem) -> bool {
 /// Why this engine cannot take an extent, whatever the layout.
 pub fn extent_refusal(cfg: &EngineConfig, extent: Extent) -> Option<&'static str> {
     match extent {
-        Extent::New if turbocharged(cfg) => Some(t!("it would remove the turbocharger")),
-        Extent::New if cfg.two_stroke.is_some() && cfg.ducts.is_some() => Some(t!("it would replace the tuned exhaust of the two-stroke")),
-        Extent::Replace if cfg.ducts.is_none() => Some(t!("the engine has no ducts yet")),
+        Extent::Exhaust | Extent::Intake if cfg.ducts.is_none() => Some(t!("the engine has no ducts yet")),
+        Extent::All | Extent::Exhaust if turbocharged(cfg) => Some(t!("it would remove the turbocharger")),
+        Extent::All | Extent::Exhaust if cfg.two_stroke.is_some() && cfg.ducts.is_some() => Some(t!("it would replace the tuned exhaust of the two-stroke")),
         _ => None,
     }
 }
@@ -101,7 +105,8 @@ pub fn extent_refusal(cfg: &EngineConfig, extent: Extent) -> Option<&'static str
 /// Why this engine cannot take a layout.
 pub fn layout_refusal(cfg: &EngineConfig, layout: Layout) -> Option<&'static str> {
     match layout {
-        Layout::Single | Layout::PerCylinder if cfg.combustion == CombustionKind::Diesel => Some(t!("a diesel has no throttle")),
+        Layout::Single | Layout::SinglePoint | Layout::PerCylinder if cfg.combustion == CombustionKind::Diesel => Some(t!("a diesel has no throttle")),
+        Layout::SinglePoint if !matches!(cfg.fuel_system.kind, FuelSystemKind::PortInjection) => Some(t!("the engine has no port injection")),
         Layout::Open if turbocharged(cfg) => Some(t!("it would remove the turbocharger")),
         Layout::Open if carburetted(cfg) => Some(t!("a carburettor needs a throttle")),
         _ => None,
@@ -156,8 +161,8 @@ impl DuctPlan {
     pub fn suggest(cfg: &EngineConfig, extent: Extent, layout: Layout) -> Result<Vec<(Dim, f64)>, String> {
         let built = DuctPlan { extent, layout, dims: Vec::new() }.build(cfg)?;
         // Not on a two-stroke: what follows its port is a cone of the tuned pipe.
-        let exhaust: &[Dim] = if extent == Extent::New && cfg.two_stroke.is_none() { &[Dim::PrimaryLength, Dim::PrimaryDiameter] } else { &[] };
-        let intake = [Dim::RunnerLength, Dim::RunnerDiameter, Dim::ThrottleBore, Dim::Plenum];
+        let exhaust: &[Dim] = if extent != Extent::Intake && cfg.two_stroke.is_none() { &[Dim::PrimaryLength, Dim::PrimaryDiameter] } else { &[] };
+        let intake: &[Dim] = if extent == Extent::Exhaust { &[] } else { &[Dim::RunnerLength, Dim::RunnerDiameter, Dim::ThrottleBore, Dim::Plenum] };
         Ok(intake
             .iter()
             .chain(exhaust)
@@ -167,7 +172,12 @@ impl DuctPlan {
                 // many throttles as before: otherwise it feeds another number of cylinders.
                 let count = |c: &EngineConfig| c.ducts.as_ref().map_or(0, |d| d.links.iter().filter(|l| matches!(l, DuctLink::Throttle { .. })).count());
                 let same = matches!(dim, Dim::RunnerLength | Dim::RunnerDiameter) || count(cfg) == count(&built);
-                let kept = (extent == Extent::Replace && layout != Layout::Open && same).then(|| dimension(cfg, dim)).flatten();
+                let stays = match extent {
+                    Extent::All => false,
+                    Extent::Exhaust => true,
+                    Extent::Intake => layout != Layout::Open && same,
+                };
+                let kept = stays.then(|| dimension(cfg, dim)).flatten();
                 Some((dim, kept.unwrap_or(proposed)))
             })
             .collect())
@@ -175,8 +185,12 @@ impl DuctPlan {
 
     /// The engine with this plan. `cfg` is left alone; a refusal says why.
     pub fn build(&self, cfg: &EngineConfig) -> Result<EngineConfig, String> {
-        if let Some(why) = extent_refusal(cfg, self.extent).or_else(|| layout_refusal(cfg, self.layout)) {
+        let layout = (self.extent != Extent::Exhaust).then(|| layout_refusal(cfg, self.layout)).flatten();
+        if let Some(why) = extent_refusal(cfg, self.extent).or(layout) {
             return Err(why.into());
+        }
+        if self.extent == Extent::Exhaust {
+            return self.build_exhaust(cfg);
         }
         let n = cfg.cylinders.len();
         let text = |e: crate::preset::PresetError| e.to_string();
@@ -209,9 +223,9 @@ impl DuctPlan {
             idle = fresh.idle_throttle;
             let fresh = fresh.ducts.expect("created");
             let mut d = match (self.extent, &c.ducts) {
-                (Extent::Replace, Some(old)) => {
+                (Extent::Intake, Some(old)) => {
                     let mut d = old.clone();
-                    d.replace_intake(&fresh, n).map_err(text)?;
+                    d.replace_side(&fresh, ValveKind::Intake, n).map_err(text)?;
                     d
                 }
                 _ => fresh.clone(),
@@ -222,16 +236,50 @@ impl DuctPlan {
             }
             c.set_ducts(d).map_err(text)?;
         }
-        for &(dim, v) in &self.dims {
-            for id in ids(&c, dim) {
-                params::set(&mut c, &id, v)?;
-            }
-        }
+        self.apply_dims(&mut c)?;
         finish(cfg, &mut c, idle);
+        // The new intake has its injectors at the ports, or a single one.
+        c.fuel_system.injector_pipes = Vec::new();
+        if self.layout == Layout::SinglePoint
+            && let Some(d) = &c.ducts
+        {
+            let pipe = d.common_intake(n).ok_or_else(|| t!("no tube is common to all the cylinders").to_string())?;
+            c.fuel_system.injector_pipes = vec![d.pipes[pipe].name.clone(); n];
+        }
         if carb {
             c.fuel_system = cfg.fuel_system.clone();
             conversion::carburettor(&mut c)?;
         }
+        c.ducts.as_ref().expect("planned").validate(n).map_err(text)?;
+        Ok(c)
+    }
+}
+
+impl DuctPlan {
+    fn apply_dims(&self, c: &mut EngineConfig) -> Result<(), String> {
+        for &(dim, v) in &self.dims {
+            for id in ids(c, dim) {
+                params::set(c, &id, v)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A new exhaust: the intake, its throttles, its carburettors and the control unit stay as they are.
+    fn build_exhaust(&self, cfg: &EngineConfig) -> Result<EngineConfig, String> {
+        let n = cfg.cylinders.len();
+        let text = |e: crate::preset::PresetError| e.to_string();
+        let mut fresh = cfg.clone();
+        fresh.ducts = None;
+        // A carburettor comes with its pipes: the network is made without it.
+        fresh.fuel_system = FuelSystem::premixed(cfg.fuel_system.fuel_temperature);
+        conversion::create_ducts(&mut fresh)?;
+        let mut c = cfg.clone();
+        let mut d = cfg.ducts.clone().ok_or_else(|| t!("the engine has no ducts yet").to_string())?;
+        d.replace_side(&fresh.ducts.expect("created"), ValveKind::Exhaust, n).map_err(text)?;
+        c.ecu.sensor_pipes.retain(|p| d.pipes.iter().any(|q| q.name == *p));
+        c.set_ducts(d).map_err(text)?;
+        self.apply_dims(&mut c)?;
         c.ducts.as_ref().expect("planned").validate(n).map_err(text)?;
         Ok(c)
     }

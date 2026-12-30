@@ -257,6 +257,10 @@ pub struct FuelSystem {
     pub injector: Injector,
     /// Port injection: injector distance from the intake-valve end of the port pipe, m.
     pub injector_distance: f64,
+    /// Port injection: name of the pipe each cylinder's injector sprays into. Its intake port where none is given, or
+    /// where that pipe is gone. The distance is then measured from the end of the pipe nearest the valves.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub injector_pipes: Vec<String>,
     /// Fuel rail pressure difference over the nozzle, Pa: across the nozzle for port injection
     /// (regulator referenced to the manifold), rail pressure above the cylinder pressure for direct
     /// injection (`rail_pressure − p_cyl`).
@@ -278,6 +282,14 @@ pub struct FuelSystem {
     pub film: WallFilm,
     /// Liquid fuel temperature, K.
     pub fuel_temperature: f64,
+}
+
+impl FuelSystem {
+    /// Where the port injector of cylinder `c` is: the end of its pipe nearest the valves.
+    pub fn injector_port(&self, ducts: &DuctSystem, c: usize) -> Option<PortRef> {
+        let chosen = self.injector_pipes.get(c).and_then(|n| ducts.pipes.iter().position(|p| p.name == *n)).and_then(|pipe| Some(PortRef { pipe, end: ducts.toward_valves(pipe, c)? }));
+        chosen.or_else(|| ducts.valve_port(c, crate::flow::valve::ValveKind::Intake))
+    }
 }
 
 impl Carburettor {
@@ -304,6 +316,7 @@ impl FuelSystem {
             kind: FuelSystemKind::Premixed,
             injector: Injector { static_flow: 0.0, dp_rated: 3e5, dead_time: 0.0 },
             injector_distance: 0.0,
+            injector_pipes: Vec::new(),
             rail_pressure: 3e5,
             start_of_injection: 0.0,
             pulse_width: None,

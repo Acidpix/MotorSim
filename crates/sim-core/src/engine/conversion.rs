@@ -6,6 +6,7 @@
 
 use super::config::{Arrangement, CombustionKind, EngineConfig, place_cylinders};
 use super::ducts::{DuctLink, DuctSystem};
+use super::ducts::draft::{DuctDraft, Kit};
 use super::ducts::edit::Joint;
 use super::ducts::resize::{Cylinders, port_key};
 use crate::ecu::sensor::{IntakeTap, intake_tap};
@@ -61,6 +62,7 @@ pub fn create_ducts(cfg: &mut EngineConfig) -> Result<(), String> {
     if cfg.ducts.is_some() {
         return Err(t!("the engine already has ducts").into());
     }
+    cfg.fuel_system.injector_pipes.clear();
     let source = EngineConfig::from_toml(DUCTED[usize::from(cfg.two_stroke.is_some())]).map_err(|e| e.to_string())?;
     let mut d = source.ducts.clone().expect("ducted preset");
     super::create::scale_ducts(&mut d, cfg.kin.bore.si() / source.kin.bore.si(), cfg.kin.stroke.si() / source.kin.stroke.si());
@@ -84,6 +86,7 @@ pub fn create_ducts(cfg: &mut EngineConfig) -> Result<(), String> {
     }
     let mut c = cfg.clone();
     c.ducts = Some(d);
+    c.duct_places.clear();
     if c.idle_throttle <= 0.0 && c.combustion != CombustionKind::Diesel {
         c.idle_throttle = source.idle_throttle;
     }
@@ -121,6 +124,177 @@ pub fn add_turbos(cfg: &mut EngineConfig, count: usize) -> Result<(), String> {
     supercharged(cfg, &mut c);
     *cfg = c;
     Ok(())
+}
+
+/// What an edit of the ducts needs to know of the engine: its cylinders, the pipes of the carburettors that are not one
+/// node, what fuel system it can take, and the parts of a turbocharger for all of it.
+pub fn duct_kit(cfg: &EngineConfig) -> Kit {
+    let kept = match (&cfg.fuel_system.kind, &cfg.ducts) {
+        (FuelSystemKind::Carburettor(list), Some(d)) => {
+            let bodies = DuctDraft::of_engine(cfg).map_or(Vec::new(), |x| x.carburettors());
+            let loose = list.iter().filter(|k| !bodies.iter().any(|b| b.1[0] == k.venturi.pipe));
+            loose.flat_map(|k| [k.venturi, k.inlet, k.idle_port]).map(|p| d.pipes[p.pipe].name.clone()).collect()
+        }
+        _ => Vec::new(),
+    };
+    let fuel = if cfg.combustion == CombustionKind::Diesel {
+        Some(t!("a diesel engine needs direct injection"))
+    } else if !crate::ecu::has_ignition(cfg) {
+        Some(t!("the engine is not fired"))
+    } else {
+        None
+    };
+    let turbo = || {
+        if cfg.two_stroke.is_some() {
+            return Err(t!("the turbocharger model is made for four-stroke engines").to_string());
+        }
+        let template = EngineConfig::from_toml(TURBO_PRESET).map_err(|e| e.to_string())?;
+        let d = template.ducts.as_ref().expect("ducted preset");
+        let k = cfg.kin.displacement() * cfg.cylinders.len() as f64 / (template.kin.displacement() * template.cylinders.len() as f64);
+        let mut turbo = d.turbos[0].clone();
+        super::ducts::turbo::scale_turbo(&mut turbo, k);
+        let valve = |blow_off: bool| {
+            let mut l = d.links.iter().find(|l| matches!(l, DuctLink::Valve { reference, .. } if reference.is_some() == blow_off)).expect("template link").clone();
+            if let DuctLink::Valve { diameter, .. } = &mut l {
+                *diameter *= k.sqrt();
+            }
+            l
+        };
+        Ok((turbo, valve(false), valve(true)))
+    };
+    Kit { cylinders: cfg.cylinders.len(), kept, fuel, turbo: turbo() }
+}
+
+/// What came with a network taken from the editor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Adopted {
+    /// The maps of the control unit were estimated again.
+    pub redone: bool,
+    /// New keys of the nodes whose name follows their pipes.
+    pub renamed: Vec<(String, String)>,
+}
+
+/// Gives the engine the network finished in the editor. Fuel system, boost, idle stop and maps follow as with the
+/// ready-made changes ([`set_fuel_system`], [`add_turbos`], [`set_throttle_layout`]).
+pub fn adopt_ducts(cfg: &mut EngineConfig, draft: DuctDraft) -> Result<Adopted, String> {
+    let n = cfg.cylinders.len();
+    let (bodies, injectors) = (draft.carburettors(), draft.injector_pipes(n));
+    let (new, renamed) = draft.finish();
+    new.validate(n).map_err(|e| e.to_string())?;
+    let old = cfg.ducts.clone().ok_or(t!("the engine has no ducts"))?;
+    let throttles = |d: &DuctSystem| d.links.iter().filter(|l| matches!(l, DuctLink::Throttle { .. })).count();
+    let mut c = cfg.clone();
+    if !bodies.is_empty() {
+        keep_carburettors(cfg, &mut c, new, &bodies)?;
+    } else if !injectors.is_empty() {
+        if !matches!(cfg.fuel_system.kind, FuelSystemKind::PortInjection) {
+            c.fuel_system = FuelSystem::premixed(cfg.fuel_system.fuel_temperature);
+            c.set_ducts(new).map_err(|e| e.to_string())?;
+            convert_to_injection(&mut c).map_err(|_| t!("port injection needs a fired engine with intake ducts"))?;
+            fitted(cfg, &mut c);
+        } else {
+            c.set_ducts(new).map_err(|e| e.to_string())?;
+        }
+        // Said only when they are not all at the ports.
+        let d = c.ducts.as_ref().expect("just set");
+        let at_port = |(k, name): &(usize, String)| d.valve_port(*k, crate::flow::valve::ValveKind::Intake).is_some_and(|p| d.pipes[p.pipe].name == *name);
+        c.fuel_system.injector_pipes = if injectors.iter().all(at_port) { Vec::new() } else { injectors.into_iter().map(|i| i.1).collect() };
+    } else {
+        c.set_ducts(new).map_err(|e| e.to_string())?;
+    }
+    let d = c.ducts.as_ref().expect("just set");
+    let (before, after) = (throttles(&old), throttles(d));
+    if before != after && before > 0 && after > 0 && cfg.idle_throttle > 0.0 {
+        c.idle_throttle = idle_for(d, throttle_area(&old, cfg.idle_throttle));
+    }
+    let redo = if (boost(&c) - boost(cfg)).abs() > 1e-9 && old.turbos.len() != c.ducts.as_ref().map_or(0, |d| d.turbos.len()) {
+        supercharged(cfg, &mut c);
+        true
+    } else {
+        let d = c.ducts.as_ref().expect("just set");
+        let moved = std::mem::discriminant(&intake_tap(&old)) != std::mem::discriminant(&intake_tap(d)) || (before == 0) != (after == 0);
+        if moved {
+            estimate_maps(&mut c);
+        }
+        moved
+    };
+    let refuelled = fuel_system_index(&cfg.fuel_system.kind) != fuel_system_index(&c.fuel_system.kind);
+    *cfg = c;
+    Ok(Adopted { redone: (redo || refuelled) && crate::ecu::has_ignition(cfg), renamed })
+}
+
+/// The carburettors of `bodies` (throttle and cones in `new`): those the engine had keep their jets, the others are
+/// sized for the cylinders they feed. A test run sets the main jets when there is a new one or when one feeds other
+/// cylinders than before.
+fn keep_carburettors(cfg: &EngineConfig, c: &mut EngineConfig, new: DuctSystem, bodies: &[(usize, [usize; 2])]) -> Result<(), String> {
+    use crate::engine::ducts::PortRef;
+    use crate::flow::face::End;
+    let n = cfg.cylinders.len();
+    let mut d = new;
+    if !d.turbos.is_empty() {
+        return Err(t!("the carburettor model is not made for a turbocharged engine").into());
+    }
+    let had: Vec<(String, u64, Carburettor)> = match (&cfg.fuel_system.kind, &cfg.ducts) {
+        (FuelSystemKind::Carburettor(list), Some(o)) => {
+            let service = o.throttle_service(n);
+            let fed = |k: &Carburettor| service.iter().find(|s| matches!(o.links[s.0], DuctLink::Throttle { b, .. } if b == k.idle_port)).map_or(0, |s| s.1);
+            list.iter().map(|k| (o.pipes[k.venturi.pipe].name.clone(), fed(k), k.clone())).collect()
+        }
+        _ => Vec::new(),
+    };
+    let service = d.throttle_service(n);
+    let (mut list, mut retune) = (Vec::new(), false);
+    for &(link, [inlet, outlet]) in bodies {
+        let DuctLink::Throttle { bore, b, .. } = d.links[link] else { continue };
+        let fed = service.iter().find(|s| s.0 == link).map_or(0, |s| s.1);
+        let (venturi, entry) = (PortRef { pipe: inlet, end: End::Right }, PortRef { pipe: inlet, end: End::Left });
+        if let Some((_, before, k)) = had.iter().find(|h| h.0 == d.pipes[inlet].name) {
+            retune |= *before != fed;
+            list.push(Carburettor { venturi, inlet: entry, idle_port: b, ..k.clone() });
+            continue;
+        }
+        let count = (fed.count_ones() as usize).max(1);
+        let throat = bore * venturi_ratio(cfg, count, bore);
+        (d.pipes[inlet].d_right, d.pipes[outlet].d_left) = (throat, throat);
+        list.push(sized_carburettor(cfg, count, throat, [venturi, entry, b]));
+        retune = true;
+    }
+    if had.is_empty() {
+        c.fuel_system = FuelSystem::premixed(cfg.fuel_system.fuel_temperature);
+        fitted(cfg, c);
+    }
+    c.fuel_system.kind = FuelSystemKind::Carburettor(list);
+    c.ecu.sensor_pipes.retain(|p| d.pipes.iter().any(|q| q.name == *p));
+    c.ducts = Some(d);
+    c.duct_draft = None;
+    if retune { tune_main_jet(c) } else { Ok(()) }
+}
+
+/// Runs the engine for a moment: a network can be whole and still beyond the solver (a wide pipe on a very narrow one),
+/// whose state then stops being physical.
+pub fn try_ducts(cfg: &EngineConfig) -> Result<(), String> {
+    let trial = || -> Result<bool, String> {
+        let mut e = super::Engine::new(cfg.clone(), 300.0).map_err(|e| e.to_string())?;
+        for _ in 0..5000 {
+            e.step().map_err(|e| e.to_string())?;
+        }
+        Ok(e.snapshot().pipes.iter().flatten().all(|x| x.p.is_finite() && x.p > 0.0 && x.p < 1e8))
+    };
+    match std::panic::catch_unwind(trial) {
+        Ok(Ok(true)) => Ok(()),
+        Ok(Err(e)) => Err(e),
+        _ => Err(t!("this duct network cannot be computed: look for a wide pipe joined to a very narrow one").into()),
+    }
+}
+
+/// Opening of the throttles of `d` that lets the air of `target` m² through.
+fn idle_for(d: &DuctSystem, target: f64) -> f64 {
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..40 {
+        let mid = 0.5 * (lo + hi);
+        if throttle_area(d, mid) < target { lo = mid } else { hi = mid }
+    }
+    0.5 * (lo + hi)
 }
 
 /// Takes the turbochargers off.
@@ -174,16 +348,11 @@ pub fn set_throttle_layout(cfg: &mut EngineConfig, per_cylinder: bool) -> Result
     let old = bare.ducts.as_ref().ok_or(t!("the engine has no ducts"))?;
     let mut d = old.clone();
     if per_cylinder { d.throttle_per_cylinder(n) } else { d.single_throttle(n) }.map_err(|e| e.to_string())?;
-    let target = throttle_area(old, cfg.idle_throttle);
-    let (mut lo, mut hi) = (0.0, 1.0);
-    for _ in 0..40 {
-        let mid = 0.5 * (lo + hi);
-        if throttle_area(&d, mid) < target { lo = mid } else { hi = mid }
-    }
+    let idle = idle_for(&d, throttle_area(old, cfg.idle_throttle));
     let tapped = std::mem::discriminant(&intake_tap(old));
     let redo = tapped != std::mem::discriminant(&intake_tap(&d));
     let mut c = bare.clone();
-    c.idle_throttle = if c.idle_throttle > 0.0 { 0.5 * (lo + hi) } else { 0.0 };
+    c.idle_throttle = if c.idle_throttle > 0.0 { idle } else { 0.0 };
     if carburetted {
         c.fuel_system = FuelSystem::premixed(c.fuel_system.fuel_temperature);
     }
@@ -271,6 +440,9 @@ pub fn set_cylinders(cfg: &mut EngineConfig, n: usize, arrangement: Arrangement)
         }
         c.ecu.sensor_pipes.retain(|p| r.ducts.pipes.iter().any(|q| q.name == *p));
         c.ducts = Some(r.ducts);
+        c.duct_draft = None;
+        // Another network: drawn afresh.
+        c.duct_places.clear();
     }
     let k = n as f64 / n0 as f64;
     c.crank.j0 *= k;
@@ -318,17 +490,26 @@ pub fn set_fuel_system(cfg: &mut EngineConfig, kind: usize) -> Result<(), String
         _ => return Err(t!("unknown fuel system").into()),
     }
     if kind != 0 {
-        if !c.fuel_system.fuel_cut_speed.is_finite() {
-            c.fuel_system.fuel_cut_speed = 1500.0 * RPM;
-        }
-        c.fuel_system.film = cfg.fuel_system.film;
-        c.fuel_system.fuel_temperature = cfg.fuel_system.fuel_temperature;
+        fitted(cfg, &mut c);
     }
     // Placed afresh for the new delivery (kept only when it was a direct injection already).
     c.layout.injector = None;
     c.fit_injector();
+    // What was being drawn had the former fuel system.
+    c.duct_draft = None;
     *cfg = c;
     Ok(())
+}
+
+/// What a new fuel system keeps of that of `before`.
+fn fitted(before: &EngineConfig, c: &mut EngineConfig) {
+    if !c.fuel_system.fuel_cut_speed.is_finite() {
+        c.fuel_system.fuel_cut_speed = 1500.0 * RPM;
+    }
+    c.fuel_system.film = before.fuel_system.film;
+    c.fuel_system.fuel_temperature = before.fuel_system.fuel_temperature;
+    c.layout.injector = None;
+    c.fit_injector();
 }
 
 /// Air of a full cylinder at the highest manifold pressure the engine knows, kg.
@@ -383,16 +564,11 @@ pub(super) fn remove_carburettors(cfg: &mut EngineConfig) -> Result<(), String> 
 /// ([`tune_main_jet`]).
 pub(super) fn carburettor(cfg: &mut EngineConfig) -> Result<(), String> {
     let n = cfg.cylinders.len();
-    let cycle = cfg.cycle_angle();
-    let gas = GasModel::new(cfg.fuel.clone());
-    let d = cfg.ducts.as_mut().ok_or(t!("a carburettor needs intake ducts"))?;
+    let d = cfg.ducts.as_ref().ok_or(t!("a carburettor needs intake ducts"))?;
     if !d.turbos.is_empty() {
         return Err(t!("the carburettor model is not made for a turbocharged engine").into());
     }
-    let top = if cfg.rev_limit.is_finite() { cfg.rev_limit } else { 8000.0 * RPM };
-    // First guess, `C_j A_j √ρ_f = φ/AFR · A_v √ρ_a` (Heywood 1988 §7.2).
-    let rho_air = cfg.ambient_pressure / (gas.r(&[1.0, 0.0, 0.0]) * cfg.ambient_temperature);
-    let jet_cd = 0.61;
+    let mut d = d.clone();
     let mut list = Vec::new();
     for (link, fed) in d.throttle_service(n) {
         let fed = fed.count_ones() as usize;
@@ -400,40 +576,58 @@ pub(super) fn carburettor(cfg: &mut EngineConfig) -> Result<(), String> {
             continue;
         }
         let DuctLink::Throttle { bore, .. } = d.links[link] else { continue };
-        let share = (fed as f64 * if cfg.two_stroke.is_some() { 0.5 } else { cfg.intake_law.duration.si() / cycle }).min(1.0);
-        let volume_flow = fed as f64 * cfg.kin.displacement() * top / cycle;
-        let throat = (4.0 / PI * volume_flow / share / 100.0).sqrt();
-        // A two-stroke takes a large carburettor, and a richer idle circuit to start on its weak crankcase
-        // depression: the proportions of the 125 preset [S].
-        let (ratio, idle_more) = if cfg.two_stroke.is_some() { (0.85, [1.75, 2.9]) } else { ((throat / bore).clamp(0.5, 0.85), [1.0, 1.0]) };
-        let [venturi, inlet, idle_port] = match d.venturi_ahead(link) {
+        let ends = match d.venturi_ahead(link) {
             Some(there) => there,
-            None => d.insert_venturi(link, ratio, n).map_err(|e| e.to_string())?,
+            None => d.insert_venturi(link, venturi_ratio(cfg, fed, bore), n).map_err(|e| e.to_string())?,
         };
-        let throat = d.pipes[venturi.pipe].d_right;
-        let main_jet = throat * (cfg.phi / gas.afr_st / jet_cd).sqrt() * (rho_air / cfg.fuel.rho_liquid).powf(0.25);
-        // Reference: 0.5 L, gasoline.
-        let size = cfg.kin.displacement() * fed as f64 / 0.4996e-3;
-        let idle = (size * jet_ratio(&FuelSpec::isooctane(), &cfg.fuel)).sqrt();
-        list.push(Carburettor {
-            venturi,
-            inlet,
-            idle_port,
-            main_jet,
-            idle_jet: 0.40e-3 * idle * idle_more[0],
-            idle_screw: 0.11e-3 * idle * idle_more[1],
-            progression: (4, 0.22e-3 * idle, 0.05, 0.25),
-            jet_cd,
-            float_head: 2e-3,
-            jet_length: 0.03,
-            pump_volume: 0.5e-6 * size,
-        });
+        list.push(sized_carburettor(cfg, fed, d.pipes[ends[0].pipe].d_right, ends));
     }
     if list.is_empty() {
         return Err(t!("a carburettor needs a throttle").into());
     }
+    cfg.ducts = Some(d);
     cfg.fuel_system.kind = FuelSystemKind::Carburettor(list);
     tune_main_jet(cfg)
+}
+
+/// Venturi over throttle bore of a carburettor that feeds `fed` cylinders ([`carburettor`]).
+fn venturi_ratio(cfg: &EngineConfig, fed: usize, bore: f64) -> f64 {
+    // A two-stroke takes a large carburettor: the proportion of the 125 preset [S].
+    if cfg.two_stroke.is_some() {
+        return 0.85;
+    }
+    let cycle = cfg.cycle_angle();
+    let top = if cfg.rev_limit.is_finite() { cfg.rev_limit } else { 8000.0 * RPM };
+    let share = (fed as f64 * cfg.intake_law.duration.si() / cycle).min(1.0);
+    let volume_flow = fed as f64 * cfg.kin.displacement() * top / cycle;
+    ((4.0 / PI * volume_flow / share / 100.0).sqrt() / bore).clamp(0.5, 0.85)
+}
+
+/// Jets of a carburettor of venturi `throat` m that feeds `fed` cylinders. Ends: venturi, inlet, downstream of the plate.
+fn sized_carburettor(cfg: &EngineConfig, fed: usize, throat: f64, [venturi, inlet, idle_port]: [super::ducts::PortRef; 3]) -> Carburettor {
+    let gas = GasModel::new(cfg.fuel.clone());
+    // First guess, `C_j A_j √ρ_f = φ/AFR · A_v √ρ_a` (Heywood 1988 §7.2).
+    let rho_air = cfg.ambient_pressure / (gas.r(&[1.0, 0.0, 0.0]) * cfg.ambient_temperature);
+    let jet_cd = 0.61;
+    let main_jet = throat * (cfg.phi / gas.afr_st / jet_cd).sqrt() * (rho_air / cfg.fuel.rho_liquid).powf(0.25);
+    // Reference: 0.5 L, gasoline.
+    let size = cfg.kin.displacement() * fed as f64 / 0.4996e-3;
+    let idle = (size * jet_ratio(&FuelSpec::isooctane(), &cfg.fuel)).sqrt();
+    // A richer idle circuit for a two-stroke to start on its weak crankcase depression: the 125 preset [S].
+    let idle_more = if cfg.two_stroke.is_some() { [1.75, 2.9] } else { [1.0, 1.0] };
+    Carburettor {
+        venturi,
+        inlet,
+        idle_port,
+        main_jet,
+        idle_jet: 0.40e-3 * idle * idle_more[0],
+        idle_screw: 0.11e-3 * idle * idle_more[1],
+        progression: (4, 0.22e-3 * idle, 0.05, 0.25),
+        jet_cd,
+        float_head: 2e-3,
+        jet_length: 0.03,
+        pump_volume: 0.5e-6 * size,
+    }
 }
 
 /// Sets each main jet for the wanted equivalence ratio on short runs, wide open at half the rev limiter, as a

@@ -16,7 +16,7 @@ mod blueprint;
 mod camera_rig;
 mod cinema;
 mod duct_edit;
-mod duct_sheet;
+mod duct_graph;
 mod duct_wizard;
 mod dyno_pane;
 mod ecu_pane;
@@ -314,6 +314,9 @@ struct App {
     settings_error: Option<String>,
     /// What the user should know about the last change of the ducts.
     duct_note: Option<&'static str>,
+    duct_view: duct_graph::View,
+    /// Connections of the ducts last found within reach of the solver.
+    tried_ducts: Vec<sim_core::engine::ducts::DuctLink>,
     duct_wizard: Option<duct_wizard::Wizard>,
     rebuild_pending: bool,
     // Bench.
@@ -365,6 +368,7 @@ impl App {
     fn new(cfg: EngineConfig, use_audio: bool) -> Self {
         let load = load_pane::LoadState::new(&cfg);
         let bench_rpm = bench::default_range(&cfg);
+        let tried_ducts = cfg.ducts.as_ref().map_or(Vec::new(), |d| d.links.clone());
         let mut app = App {
             throttle: cfg.throttle,
             cfg,
@@ -411,6 +415,8 @@ impl App {
             history_cfg: history::History::default(),
             settings_error: None,
             duct_note: None,
+            duct_view: duct_graph::View::default(),
+            tried_ducts,
             duct_wizard: None,
             rebuild_pending: false,
             bench: None,
@@ -493,6 +499,14 @@ impl App {
     fn rebuild(&mut self) {
         // What the control unit has learned goes on in the new engine.
         self.sync_learned();
+        // Ducts wired anew are tried first: some networks are beyond the solver.
+        if let Some(d) = self.cfg.ducts.as_ref().filter(|d| d.links != self.tried_ducts) {
+            if let Err(e) = sim_core::engine::conversion::try_ducts(&self.cfg) {
+                self.settings_error = Some(e);
+                return;
+            }
+            self.tried_ducts = d.links.clone();
+        }
         let model = match host::build_model(&self.cfg) {
             Ok(m) => m,
             Err(e) => {
@@ -560,6 +574,8 @@ impl App {
                 self.history.clear();
                 self.history_cfg = history::History::default();
                 self.duct_note = None;
+                self.duct_view = duct_graph::View::default();
+                self.tried_ducts = self.cfg.ducts.as_ref().map_or(Vec::new(), |d| d.links.clone());
                 self.duct_wizard = None;
                 self.ecu_ui.forget();
                 (self.calibration, self.ecu_msg) = (None, None);
@@ -890,7 +906,7 @@ impl App {
                 }
             }
             if let Ok(name) = std::env::var("PISTONFORGE_SHOT_PICK") {
-                duct_sheet::select(ctx, &name);
+                self.duct_view.shot(&name);
             }
             if std::env::var_os("PISTONFORGE_SHOT_SILENCERS").is_some() {
                 self.duct_tab = settings::DuctTab::Silencers;

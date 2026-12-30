@@ -529,19 +529,20 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
         ui.interact(area, resp.id.with(("carburettor", i)), Sense::hover()).on_hover_text(tf!("Slide carburettor\nslide open at {:.0} % · main jet {:.2} mm · fuel {:.2} g/s", state.opening.clamp(0.0, 1.0) * 100.0, k.main_jet * 1e3, finite(flow, 0.0) * 1e3));
     }
     // Injectors: on the intake pipe of each cylinder, or in its chamber (drawn with the cylinder below).
-    if let Some(InjectorPlace::Port(distance)) = geom.injector.map(|i| i.place) {
-        for l in &geom.links {
-            let LinkGeom::Valves { cylinder, exhaust: false, port, .. } = l else { continue };
-            if !shown.contains(cylinder) {
+    if let Some(InjectorPlace::Port(_)) = geom.injector.map(|i| i.place) {
+        // A single injector is drawn once, and sprays whenever a cylinder asks for fuel.
+        let single = geom.single_point().is_some();
+        for (cylinder, &(pipe, at)) in geom.injector_sites.iter().enumerate().take(if single { 1 } else { usize::MAX }) {
+            if !single && !shown.contains(&cylinder) {
                 continue;
             }
-            let Some(k) = placed_pipe(port.0) else { continue };
+            let Some(k) = placed_pipe(pipe) else { continue };
             let r = boxes[k];
-            let f = (finite(distance, 0.05) / geom.pipes[port.0].length.max(1e-3)).clamp(0.05, 0.95) as f32;
+            let f = (finite(at, 0.05) / geom.pipes[pipe].length.max(1e-3)).clamp(0.05, 0.95) as f32;
             let tip = pos2(r.max.x - f * r.width(), r.min.y);
             let size = (row_h * 0.3).clamp(10.0, 34.0);
             fuel_parts::injector(&painter, tip, vec2(-0.42, -0.91), size);
-            if snap.injecting(*cylinder) {
+            if if single { (0..n_cyl).any(|c| snap.injecting(c)) } else { snap.injecting(cylinder) } {
                 fuel_parts::drops(&painter, tip, vec2(0.7 * size, 0.9 * r.height()), 0.25, 24, finite(snap.time, 0.0), 1.4);
             }
         }

@@ -3628,13 +3628,12 @@ de décharge). Il est complété, sans second format.
 - Un préréglage et une modification passent les deux. Un moteur enregistré s'ouvre dès que la structure tient ; le reste
   est signalé à l'écran.
 
-### 40.2 Opérations (`engine/ducts/edit.rs`)
+### 40.2 Opérations d'ensemble (`engine/ducts/edit.rs`)
 
-- Entre deux extrémités de tube se trouve un **raccord** : simple, papillon, filtre, restriction ou chambre. On l'ajoute,
-  le retire ou le remplace ; on ajoute et retire des tubes à côté ; on ouvre ou bouche une extrémité, on ajoute un piquage,
-  on déplace une extrémité.
-- Tout ou rien : l'opération travaille sur une copie et n'est gardée que si le réseau reste valide.
-- « Tous les cylindres » applique la même opération à l'élément de même rôle de chaque cylindre (`ownership`).
+Entre deux extrémités de tubes se tient un joint : simple, papillon, filtre, restriction ou chambre. `set_joint` change
+l'élément, `insert_tube` pose un tube droit de 100 mm (au moins quatre mailles : deux sont instables sous pression). Ces
+opérations servent aux montages tout prêts ; chacune travaille sur une copie, gardée si le réseau reste valide. À la main,
+le réseau se modifie dans l'éditeur (§40.8).
 
 ### 40.3 Papillons et carburateurs
 
@@ -3674,22 +3673,56 @@ enlève tous les turbos. Les places des pièces ajoutées en 3D sont inventées,
 
 ### 40.7 Assistant de plan de conduits (`engine/plan.rs`, `duct_wizard.rs`)
 
-Quatre étapes : étendue, architecture, dimensions principales, aperçu. Le moteur ne change qu'à la validation, qui compte
-pour une étape de l'annulation.
+Quatre étapes : ce qu'on renouvelle, architecture de l'admission, dimensions principales, aperçu. Un échappement seul n'a
+pas d'architecture à choisir : trois étapes. Le moteur ne change qu'à la validation, qui compte pour une étape de
+l'annulation. La fenêtre garde la même taille d'une étape à l'autre ; les choix sont de grandes cartes dessinées.
 
 - **Réseau neuf** : celui de « Créer le réseau » (§40.5), tiré d'un monocylindre à conduits, mis à l'alésage et à la
-  course du moteur puis à son nombre de cylindres (§37.1). **Nouveau plan** : ce réseau entier. **Remplacement** : son
-  admission seule, greffée sur les conduits aux soupapes d'admission (`ducts/graft.rs`) ; l'échappement reste.
+  course du moteur puis à son nombre de cylindres (§37.1). **Tout nouveau** : ce réseau entier. **Admission seule** ou
+  **échappement seul** : ce côté seul, greffé sur les conduits aux soupapes (`ducts/graft.rs`) ; l'autre reste, avec pour
+  l'échappement neuf les papillons, les carburateurs et le calculateur inchangés.
 - **Architectures** : un papillon avant un plénum, un par cylindre derrière une boîte à air, ou le plan vide (un tube de
   100 mm ouvert par cylindre). Un réseau sans papillon (deux temps) en reçoit un.
 - **Moteur turbo** : le compresseur et sa ligne restent, seuls les papillons changent. **Carburateur** : retiré puis
   remonté devant chaque papillon, gicleurs réglés à nouveau.
-- **Valeurs proposées** : celles du réseau neuf. En remplacement, les longueurs et diamètres actuels sont gardés ;
+- **Valeurs proposées** : celles du réseau neuf. Quand un seul côté est refait, les longueurs et diamètres actuels sont gardés ;
   l'alésage du papillon et le volume du plénum seulement si le nombre de papillons ne change pas **[S]**.
-- **Refus** : nouveau plan ou plan vide sur un turbo ; nouveau plan sur un deux temps qui a son échappement accordé ;
+- **Refus** : tout nouveau, échappement seul ou plan vide sur un turbo ; tout nouveau et échappement seul sur un deux
+  temps qui a son échappement accordé ;
   papillons sur un diesel ; plan vide avec un carburateur.
 - **Ralenti et calculateur** : la butée laisse la même section d'air qu'avant ; les cartes sont réestimées si le lieu de
   mesure de la pression change (axe pression sans papillon).
+
+### 40.8 Éditeur nodal (`engine/ducts/draft.rs`, `app/src/duct_graph/`)
+
+- **Brouillon** (`DuctDraft`) : le `DuctSystem` lui-même, dont les liaisons peuvent avoir des prises libres (`FREE`). Un
+  réseau non modifié ressort identique. Rien n'est refusé parce qu'il manque autre chose ; `problems` dit tout ce qui
+  manque, et `validate` a le dernier mot. `padded` met un tube fictif sur chaque prise libre : tout ce qui lit un réseau
+  (réglages, propriété des cylindres) lit ainsi un brouillon.
+- **Nœuds** : tubes, volumes, éléments, cylindres. Leurs clés survivent aux modifications. Deux tubes bout à bout sont un
+  fil ; leur jonction devient un nœud si elle a une place. Une enveloppe de silencieux fait partie de son tube.
+- **Branchements** : un second fil sur une prise y crée une jonction ; deux éléments sans tube entre eux en reçoivent un
+  de 100 mm, que le calcul exige. Refusés, avec la raison : admission sur échappement, élément du mauvais côté, soupapes,
+  pièces d'un carburateur. Un tube neuf prend la paroi et les lois du côté où il est branché.
+- **Carburant** : un carburateur est un seul nœud (son papillon et les deux cônes de son venturi) ; un injecteur indirect
+  est un nœud par cylindre, posé sur un tube d'admission qui mène à son cylindre. `FuelSystem::injector_pipes` garde ce
+  tube et la simulation y injecte, à la distance réglée depuis l'extrémité côté soupapes. Le système d'alimentation du
+  moteur suit les nœuds : pièces neuves dimensionnées, gicleurs réglés sur un essai, ceux d'avant gardés. Signalés :
+  carburateurs et injecteurs ensemble, papillon en trop derrière un carburateur, cylindre sans carburant. La vue 2D des conduits les montre à leur place ; la vue 3D et la coupe laissent ceux des cylindres sur le conduit de culasse, mais dessinent l'injecteur unique une seule fois, sur son tube (sans rampe).
+- **Injecteur unique** : un seul nœud, posé sur un tube commun à tous les cylindres (avant ou après le papillon). Les
+  impulsions de chaque cylindre y injectent à tour de rôle. Il remplace les injecteurs par cylindre, qui restent possibles.
+- **Pose sur un fil** : un nœud encore libre, lâché sur un fil, s'insère entre les deux nœuds reliés. Avec « Tous les
+  cylindres », un carburateur est posé sur le même fil de chaque cylindre.
+- **Assistant** : ses architectures suivent l'alimentation (un carburateur ou un par cylindre ; injecteur par cylindre
+  ou injection monopoint).
+- **Moteur** : il prend le réseau dès qu'il est complet (`conversion::adopt_ducts` : ralenti à même section d'air,
+  injecteurs et cartes si la suralimentation ou la prise de pression change), puis « Appliquer ». Un réseau peut être
+  complet et hors de portée du solveur (tube large sur un tube très étroit) : `try_ducts` fait tourner 5000 pas avant
+  d'appliquer, et refuse avec un message.
+- **Enregistrement** : `duct_draft` (réseau en cours, absent s'il est complet) et `duct_places` (places des nœuds) avec le
+  moteur ; la simulation ne les lit pas.
+- **Vue** : rangement selon la distance aux cylindres, le tronc commun replié au-dessus (admission) et au-dessous
+  (échappement). Un nœud ajouté se pose sous le pointeur ; les autres ne bougent jamais.
 
 ## 41. Passe d'optimisation de l'application entière
 
