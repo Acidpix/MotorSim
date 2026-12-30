@@ -143,7 +143,7 @@ fn main() {
     e.run_cycles(2).unwrap();
     let mut f = std::fs::File::create("out/trace_3000rpm.csv").unwrap();
     writeln!(f, "angle_deg,p_bar,v_cc,t_u_k,t_b_k,x_b,flame_radius_mm,lift_in_mm,lift_ex_mm,mdot_in_g_s,mdot_ex_g_s").unwrap();
-    for p in &e.last_trace {
+    for p in e.last_trace.iter() {
         writeln!(f, "{:.3},{:.4},{:.3},{:.1},{:.1},{:.4},{:.2},{:.3},{:.3},{:.3},{:.3}", p.angle_deg, p.p / 1e5, p.v * 1e6, p.t_u, p.t_b, p.x_b, p.flame_radius * 1e3, p.lift_intake * 1e3, p.lift_exhaust * 1e3, p.mdot_intake * 1e3, p.mdot_exhaust * 1e3).unwrap();
     }
     println!("trace written to out/trace_3000rpm.csv ({} points)\n", e.last_trace.len());

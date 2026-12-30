@@ -19,6 +19,7 @@
 
 use crate::{t, tf};
 use std::f64::consts::{PI, TAU};
+use std::sync::Arc;
 
 use super::config::{CombustionKind, EngineConfig, Reservoir, ThermalStart};
 use super::duct_runtime::{DuctRuntime, Mouth, ValveCoupling};
@@ -758,7 +759,8 @@ pub struct Engine {
     pub walls: EngineWalls,
     /// Load on the crankshaft.
     pub load: Load,
-    flame: Option<FlameTables>,
+    /// Shared by the copies of the engine (a checkpoint at every cycle): it never changes.
+    flame: Option<Arc<FlameTables>>,
     cyl: Vec<Cyl>,
     phases: Vec<f64>,
     theta: f64,
@@ -792,8 +794,8 @@ pub struct Engine {
     /// Cylinder whose trace is recorded (0-based).
     pub trace_cylinder: usize,
     trace: Vec<TracePoint>,
-    /// Trace of the last completed cycle (if recording).
-    pub last_trace: Vec<TracePoint>,
+    /// Trace of the last completed cycle (if recording), shared by the copies of the engine.
+    pub last_trace: Arc<Vec<TracePoint>>,
     node_energy: Vec<f64>,
     /// Per wall node, since the last reset in `warm_up`: in-cylinder gas heat (J), `∫h·A dt` (J/K) and
     /// `∫h·A·T_gas dt` (J), for the effective gas temperature and conductance.
@@ -860,7 +862,7 @@ impl Engine {
             .collect();
         let stroke = cfg.kin.s_max() - cfg.kin.s_min();
         let flame = (!points.is_empty()).then(|| {
-            FlameTables::compute(&cfg.chamber, &points, deck_gap, deck_gap + stroke, cfg.flame_table_size.0, cfg.flame_table_size.1)
+            Arc::new(FlameTables::compute(&cfg.chamber, &points, deck_gap, deck_gap + stroke, cfg.flame_table_size.0, cfg.flame_table_size.1))
         });
         let mut comb = Combustion::default();
         if cfg.combustion == CombustionKind::Wiebe && !points.is_empty() {
@@ -1105,7 +1107,7 @@ impl Engine {
             record_trace: false,
             trace_cylinder: 0,
             trace: Vec::new(),
-            last_trace: Vec::new(),
+            last_trace: Arc::default(),
             node_energy: Vec::new(),
             wall_gas: Vec::new(),
             seated_time: vec![vec![0.0; cfg.layout.valves.len()]; n_cyl],
@@ -2034,7 +2036,7 @@ impl Engine {
                     })?;
                     cy.hints = w.a.hints;
                     time(Slot::CylEvents, || {
-                        this.charge_motion(cy, &w.a, k.theta - cy.phase, k.omega, dt);
+                        time(Slot::ChargeMotion, || this.charge_motion(cy, &w.a, k.theta - cy.phase, k.omega, dt));
                         this.book_cylinder(cy, w, k.theta, dt, seated.get(c));
                         let p_in = match (&this.ducts, &duct_step) {
                             (Some(d), Some(st)) => st.new_end(d.valve_port[c][0]).p,
@@ -2573,7 +2575,9 @@ impl Engine {
         let c = self.trace_cylinder;
         let m_in = self.work[c].a.m_in;
         if self.cyl[c].cycle_closed {
-            self.last_trace = std::mem::take(&mut self.trace);
+            // Room for a cycle as long as the last one.
+            let next = Vec::with_capacity(self.trace.len() + self.trace.len() / 16);
+            self.last_trace = Arc::new(std::mem::replace(&mut self.trace, next));
         }
         let omega = self.omega;
         let t1 = self.theta - self.cyl[c].phase;

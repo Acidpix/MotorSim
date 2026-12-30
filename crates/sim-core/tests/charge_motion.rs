@@ -18,7 +18,7 @@ fn run(c: EngineConfig) -> (CycleResult, Vec<TracePoint>) {
     let mut e = Engine::new(c, RPM * TAU / 60.0).unwrap();
     e.record_trace = true;
     let r = e.run_cycles(6).unwrap().unwrap();
-    (r, e.last_trace)
+    (r, e.last_trace.to_vec())
 }
 
 fn at(t: &[TracePoint], deg: f64) -> TracePoint {

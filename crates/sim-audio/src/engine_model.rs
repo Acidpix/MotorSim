@@ -194,7 +194,7 @@ impl SimModel for EngineModel {
         }
         if self.engine.cycles != self.trace_cycle {
             self.trace_cycle = self.engine.cycles;
-            self.trace = Arc::new(self.engine.last_trace.clone());
+            self.trace = self.engine.last_trace.clone();
         }
     }
 
