@@ -61,6 +61,27 @@ pub struct SourceLayout {
     pub turbos: Vec<TurboSource>,
     /// Blow-off valves with a mouth of their own, in the order of [`AcousticFrame::discharges`].
     pub discharges: Vec<DischargeSource>,
+    /// Exhaust ducts whose sheet metal rings (two-strokes), in the order of [`AcousticFrame::shell_pressure`].
+    pub shells: Vec<ShellSource>,
+}
+
+/// Thin wall of an exhaust duct as a sound source.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShellSource {
+    /// Length, m.
+    pub length: f64,
+    /// Diameter at each end, m.
+    pub diameter_left: f64,
+    /// See `diameter_left`.
+    pub diameter_right: f64,
+    /// Wall thickness, m.
+    pub thickness: f64,
+    /// Young's modulus of the wall, Pa.
+    pub young: f64,
+    /// Density of the wall, kg/m³.
+    pub density: f64,
+    /// Where it is heard, m.
+    pub position: [f64; 3],
 }
 
 /// Compressor of a turbocharger as a sound source.
@@ -128,6 +149,8 @@ pub struct AcousticFrame {
     pub turbos: Vec<TurboSample>,
     /// Blow-off valves, in the order of [`SourceLayout::discharges`].
     pub discharges: Vec<DischargeSample>,
+    /// Gas pressure at mid length of each duct of [`SourceLayout::shells`], Pa (empty on a still engine).
+    pub shell_pressure: Vec<f64>,
 }
 
 /// Turns acoustic frames into microphone pressure.
