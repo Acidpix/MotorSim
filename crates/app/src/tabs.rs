@@ -163,7 +163,7 @@ impl App {
             .on_hover_text(t!("The sound is computed for this point: distances, propagation delays and reflection on the ground."));
             if ui
                 .checkbox(&mut self.equalised, t!("Level matched between engines (not physical)"))
-                .on_hover_text(t!("A fixed gain for each engine, computed once from its loudness at full load, with a low cut and slightly softer highs. The volume still follows speed and load. Off: calibrated level (200 Pa = full scale). A safety limiter keeps both below full scale."))
+                .on_hover_text(t!("A fixed gain for each engine, computed once from its loudness at full load, with a low cut and slightly softer highs; a compressor then brings quiet passages closer. The volume still follows speed and load. Off: calibrated level (200 Pa = full scale). A safety limiter keeps both below full scale."))
                 .changed()
             {
                 h.runtime.set_equalised(self.equalised);

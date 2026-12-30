@@ -4,7 +4,7 @@
 //! buffer it needs (allocated in [`CallbackMixer::new`]), reads controls from atomics and pops
 //! frames from an `rtrb` ring: no allocation, no lock, no syscall.
 
-use super::stage::{Limiter, Tone};
+use super::stage::{Compressor, Limiter, Tone};
 use rtrb::Consumer;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -35,6 +35,7 @@ pub struct MixerShared {
     equalised: AtomicBool,
     level_gain: AtomicU32,
     limiter_gain: AtomicU32,
+    compressor_db: AtomicU32,
     /// Audio gate: `true` lets the ring content through, `false` fades to silence.
     pub(crate) gate: AtomicBool,
     /// Flush requested by the simulation thread (epoch counter).
@@ -58,6 +59,7 @@ impl MixerShared {
             equalised: AtomicBool::new(true),
             level_gain: AtomicU32::new((1.0 / pa_per_full_scale.max(1e-9)).to_bits()),
             limiter_gain: AtomicU32::new(1.0f32.to_bits()),
+            compressor_db: AtomicU32::new(0),
             gate: AtomicBool::new(false),
             flush_req: AtomicU64::new(0),
             flush_ack: AtomicU64::new(0),
@@ -97,8 +99,8 @@ impl MixerShared {
         self.master.store(gain.to_bits(), Ordering::Relaxed);
     }
 
-    /// Chooses the equalised level (**non-physical**, on by default): low cut, softened highs and the fixed gain
-    /// of the engine ([`MixerShared::set_level_gain`]). Off: the output is the calibrated pressure
+    /// Chooses the equalised level (**non-physical**, on by default): low cut, softened highs, the fixed gain
+    /// of the engine ([`MixerShared::set_level_gain`]) and a compressor that raises quiet passages. Off: the output is the calibrated pressure
     /// (`pa_per_full_scale`) times the master gain. Both go through the safety limiter.
     pub fn set_equalised(&self, on: bool) {
         self.equalised.store(on, Ordering::Relaxed);
@@ -113,6 +115,11 @@ impl MixerShared {
     /// Fixed gain of the equalised level, full scale per Pa.
     pub fn level_gain(&self) -> f32 {
         f32::from_bits(self.level_gain.load(Ordering::Relaxed))
+    }
+
+    /// Gain of the compressor at the end of the last callback, dB (0: it did nothing).
+    pub fn compressor_db(&self) -> f32 {
+        f32::from_bits(self.compressor_db.load(Ordering::Relaxed))
     }
 
     /// Lowest gain the safety limiter applied during the last callback, linear (1: it did nothing).
@@ -172,10 +179,13 @@ pub struct CallbackMixer {
     underrun_gain: f32,
     underrun_step: f32,
     last: f32,
-    /// Gain from Pa to output units, smoothed (not while the gate is closed).
+    /// Gain from Pa to the input of the compressor, smoothed (not while the gate is closed).
     level: f32,
+    /// Master gain, smoothed likewise; after the compressor, which would undo it.
+    master: f32,
     level_coeff: f32,
     tone: Tone,
+    compressor: Compressor,
     limiter: Limiter,
     started: bool,
     in_underrun: bool,
@@ -205,8 +215,10 @@ impl CallbackMixer {
             underrun_step: 1.0 / (rate * UNDERRUN_FADE_SECONDS),
             last: 0.0,
             level: 0.0,
+            master: 0.0,
             level_coeff: 1.0 - (-1.0 / (rate * LEVEL_SECONDS)).exp(),
             tone: Tone::new(rate),
+            compressor: Compressor::new(rate),
             limiter: Limiter::new(rate),
             started: false,
             in_underrun: false,
@@ -235,6 +247,7 @@ impl CallbackMixer {
             self.in_underrun = false;
             self.primed = false;
             self.tone.reset();
+            self.compressor.reset();
             self.limiter.reset();
             self.ack = req;
             sh.flush_ack.store(req, Ordering::Release);
@@ -247,9 +260,8 @@ impl CallbackMixer {
         let pa = f32::from_bits(sh.pa_per_full_scale.load(Ordering::Relaxed)).max(1e-9);
         let equalised = sh.equalised.load(Ordering::Relaxed);
         let level = if equalised { sh.level_gain() } else { 1.0 / pa };
-        let target_level = level * master;
         if self.gate_gain == 0.0 {
-            self.level = target_level; // nothing is heard: no ramp
+            (self.level, self.master) = (level, master); // nothing is heard: no ramp
         }
         let mut least = 1.0f32;
         for t in 0..tracks {
@@ -282,6 +294,7 @@ impl CallbackMixer {
                 self.underrun_gain = 0.0;
                 self.primed = false;
                 self.tone.reset();
+                self.compressor.reset();
                 self.limiter.reset();
                 continue;
             }
@@ -310,12 +323,19 @@ impl CallbackMixer {
                 self.last * self.underrun_gain
             };
             // A master gain at zero silences at once; other changes are ramped.
-            let step = if target_level == 0.0 { self.smooth_coeff } else { self.level_coeff };
-            self.level += (target_level - self.level) * step;
-            let (v, gain) = self.limiter.process(value * self.level * self.gate_gain);
+            let step = if master == 0.0 { self.smooth_coeff } else { self.level_coeff };
+            self.level += (level - self.level) * self.level_coeff;
+            self.master += (master - self.master) * step;
+            let mut x = value * self.level;
+            if equalised {
+                x = self.compressor.process(x);
+            }
+            let (v, gain) = self.limiter.process(x * self.master * self.gate_gain);
             least = least.min(gain);
             frame.fill(v);
         }
+        let compression = if equalised { self.compressor.gain_db() } else { 0.0 };
+        sh.compressor_db.store(compression.to_bits(), Ordering::Relaxed);
         sh.limiter_gain.store(least.to_bits(), Ordering::Relaxed);
         sh.frames_out.fetch_add(written, Ordering::Relaxed);
     }

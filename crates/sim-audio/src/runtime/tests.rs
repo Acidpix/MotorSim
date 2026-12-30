@@ -409,8 +409,8 @@ fn monitor_delivers_the_mix() {
 /// Equalised level: the gain is the one given, whatever the signal does, so the output follows the level of
 /// the engine; only the limiter acts, and only on what would exceed full scale.
 #[test]
-fn equalised_level_is_fixed_and_limited() {
-    let (mut prod, cons) = RingBuffer::<f32>::new(48_000 * 4);
+fn equalised_level_is_compressed_and_limited() {
+    let (mut prod, cons) = RingBuffer::<f32>::new(48_000 * 8);
     let shared = Arc::new(MixerShared::new(1, 200.0));
     shared.set_level_gain(0.1);
     let mut mixer = CallbackMixer::new(cons, Arc::clone(&shared), 1, 48_000);
@@ -424,10 +424,13 @@ fn equalised_level_is_fixed_and_limited() {
         mixer.process(&mut out);
         (out[n - 4800..].iter().fold(0.0f32, |m, v| m.max(v.abs())), shared.limiter_gain())
     };
-    let (quiet, g) = run(0.2, 2);
-    assert!((quiet - 0.02).abs() < 2e-3 && g == 1.0, "quiet {quiet} {g}");
+    // 0.02 of full scale is raised; 0.4 is above the target of the compressor and keeps the gain of the engine.
+    let (quiet, g) = run(0.2, 6);
+    assert!(quiet > 0.04 && g == 1.0, "quiet {quiet} {g}");
+    // A sudden step is caught by the limiter while the compressor comes down; measured once settled.
+    run(4.0, 2);
     let (mid, g) = run(4.0, 2);
-    assert!((mid / quiet - 20.0).abs() < 0.2 && g == 1.0, "mid {mid} {g}");
+    assert!((mid - 0.4).abs() < 0.02 && mid / quiet < 20.0 && g > 0.99, "mid {mid} {quiet} {g}");
     let (loud, g) = run(200.0, 2);
     assert!(loud <= super::CEILING + 1e-6 && loud > 0.8 && g < 0.1, "loud {loud} {g}");
 }

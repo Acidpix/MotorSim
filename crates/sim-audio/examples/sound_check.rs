@@ -115,22 +115,23 @@ fn real_time(path: &Path) {
 
 /// Runs the output stage with the level gain `level` (full scale per Pa): samples at the device, and the gain of
 /// the limiter (dB) for each block of 10 ms.
-fn play(tracks: usize, frames: &[f32], level: f32) -> (Vec<f32>, Vec<f64>) {
+fn play(tracks: usize, frames: &[f32], level: f32) -> (Vec<f32>, Vec<f64>, Vec<f64>) {
     const BLOCK: usize = FS / 100;
     let (mut prod, cons) = RingBuffer::<f32>::new(4 * BLOCK * tracks);
     let shared = Arc::new(MixerShared::new(tracks, 200.0));
     let mut mixer = CallbackMixer::new(cons, Arc::clone(&shared), 1, FS as u32);
     shared.set_level_gain(level);
     shared.open_gate();
-    let (mut y, mut gains) = (Vec::new(), Vec::new());
+    let (mut y, mut gains, mut raised) = (Vec::new(), Vec::new(), Vec::new());
     for block in frames.chunks_exact(BLOCK * tracks) {
         block.iter().for_each(|&x| prod.push(x).expect("ring"));
         let mut out = [0f32; BLOCK];
         mixer.process(&mut out);
         y.extend_from_slice(&out);
         gains.push(20.0 * f64::from(shared.limiter_gain()).log10());
+        raised.push(f64::from(shared.compressor_db()));
     }
-    (y, gains)
+    (y, gains, raised)
 }
 
 fn main() {
@@ -146,7 +147,7 @@ fn main() {
         presets.iter().filter(|p| p.to_string_lossy().contains(&filter)).for_each(|p| real_time(p));
         return;
     }
-    println!("engine\tpoint\tmix_Pa_lufs\tout_lufs\tout_peak\tabove_0.7_%\tlimiter_min_dB\tlimiter_max_dB\tlimited_%");
+    println!("engine\tpoint\tmix_Pa_lufs\tout_lufs\tout_peak\tabove_0.7_%\tlimiter_min_dB\tlimiter_max_dB\tlimited_%\tcomp_min_dB\tcomp_max_dB");
     // One thread per engine (the result does not depend on the number of threads), a few engines at a time.
     let next = std::sync::Mutex::new(presets.into_iter());
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(4).clamp(1, 8);
@@ -182,7 +183,7 @@ fn check(path: &Path, dir: &Path, filter: &str, rate: Option<f64>, reuse: bool) 
     // Rider's place, as the frames were rendered; measured on a run of its own.
     let rider = |_: &_| vec![AcousticOptions { mic: [-0.3, 0.0, 0.9], ground_z: -0.6, ..AcousticOptions::default() }];
     let level = full_load_levels(&EngineConfig::load(path).expect("preset"), rider).expect("level")[0];
-    let (y, gains) = play(names.len(), &frames, gain_for(level));
+    let (y, gains, raised) = play(names.len(), &frames, gain_for(level));
     eprintln!("{stem}: full load {level:.1} LUFS re 1 Pa, gain {:.1} dB re 1/200 Pa", 20.0 * (f64::from(gain_for(level)) * 200.0).log10());
     write_mono_f32(&dir.join(format!("{stem}.wav")), &y).expect("wav");
     let mut report = String::new();
@@ -195,7 +196,9 @@ fn check(path: &Path, dir: &Path, filter: &str, rate: Option<f64>, reuse: bool) 
         let loud = 100.0 * part.iter().filter(|v| v.abs() > 0.7).count() as f64 / part.len() as f64;
         let (lo, hi) = g.iter().fold((f64::MAX, f64::MIN), |(l, h), &x| (l.min(x), h.max(x)));
         let limited = 100.0 * g.iter().filter(|&&x| x < -0.5).count() as f64 / g.len().max(1) as f64;
-        report += &format!("{stem}\t{name}\t{:.1}\t{:.1}\t{peak:.3}\t{loud:.2}\t{lo:.1}\t{hi:.1}\t{limited:.1}\n", lufs(source), lufs(part));
+        let c = &raised[cut(a, 100.0, raised.len())..cut(b, 100.0, raised.len())];
+        let (cl, ch) = c.iter().fold((f64::MAX, f64::MIN), |(l, h), &x| (l.min(x), h.max(x)));
+        report += &format!("{stem}\t{name}\t{:.1}\t{:.1}\t{peak:.3}\t{loud:.2}\t{lo:.1}\t{hi:.1}\t{limited:.1}\t{cl:.1}\t{ch:.1}\n", lufs(source), lufs(part));
     }
     print!("{report}");
 }

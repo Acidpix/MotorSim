@@ -91,16 +91,14 @@ impl Biquad {
     }
 }
 
-/// Mean K-weighted power of a 48 kHz mono signal pushed sample by sample.
+/// The two filters of the recommendation, one sample at a time.
 #[derive(Debug, Clone)]
-pub struct LoudnessMeter {
+pub(crate) struct KWeighting {
     shelf: Biquad,
     high_pass: Biquad,
-    sum: f64,
-    count: u64,
 }
 
-impl Default for LoudnessMeter {
+impl Default for KWeighting {
     fn default() -> Self {
         Self {
             shelf: Biquad {
@@ -109,17 +107,34 @@ impl Default for LoudnessMeter {
                 z: [0.0; 2],
             },
             high_pass: Biquad { b: [1.0, -2.0, 1.0], a: [-1.990_047_454_833_98, 0.990_072_250_366_21], z: [0.0; 2] },
-            sum: 0.0,
-            count: 0,
         }
     }
+}
+
+impl KWeighting {
+    pub(crate) fn process(&mut self, x: f32) -> f64 {
+        self.high_pass.process(self.shelf.process(f64::from(x)))
+    }
+
+    /// Level of a mean weighted power, LUFS.
+    pub(crate) fn lufs(mean_square: f64) -> f64 {
+        OFFSET_DB + 10.0 * mean_square.log10()
+    }
+}
+
+/// Mean K-weighted power of a 48 kHz mono signal pushed sample by sample.
+#[derive(Debug, Clone, Default)]
+pub struct LoudnessMeter {
+    weighting: KWeighting,
+    sum: f64,
+    count: u64,
 }
 
 impl LoudnessMeter {
     /// Adds one sample; it counts in the level only if `measured` (the filters always run, so that they are
     /// settled when the measurement starts).
     pub fn push(&mut self, x: f32, measured: bool) {
-        let y = self.high_pass.process(self.shelf.process(f64::from(x)));
+        let y = self.weighting.process(x);
         if measured {
             self.sum += y * y;
             self.count += 1;
@@ -128,7 +143,7 @@ impl LoudnessMeter {
 
     /// Level of what was measured, LUFS (relative to an amplitude of 1); −∞ for silence.
     pub fn lufs(&self) -> f64 {
-        OFFSET_DB + 10.0 * (self.sum / self.count.max(1) as f64).log10()
+        KWeighting::lufs(self.sum / self.count.max(1) as f64)
     }
 }
 
