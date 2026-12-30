@@ -18,6 +18,35 @@ fn disc() -> vec2<f32> {
     return vec2<f32>(cos(a), sin(a)) * r;
 }
 
+// Three normal numbers, within 2.5.
+fn normals() -> vec3<f32> {
+    let r = sqrt(-2.0 * log(max(vec2<f32>(rand(), rand()), vec2<f32>(1e-6))));
+    let a = 6.2831853 * vec2<f32>(rand(), rand());
+    return clamp(vec3<f32>(r.x * cos(a.x), r.x * sin(a.x), r.y * cos(a.y)), vec3<f32>(-2.5), vec3<f32>(2.5));
+}
+
+// An eddy of life `life` carries the particle for `time` (Langevin equation, solved exactly by G. E. Uhlenbeck,
+// L. S. Ornstein, Phys. Rev. 36, 1930): the way done, for an intensity of 1 m/s. Smooth over short times, the diffusion
+// life·intensity² over long ones, whatever the time between two images.
+fn swept(e: ptr<function, vec4<f32>>, life: f32, time: f32) -> vec3<f32> {
+    if ((*e).w < 0.5) {
+        *e = vec4<f32>(normals(), 1.0);
+    }
+    if (time <= 0.0 || life <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let x = time / life;
+    let left = exp(-x);
+    let lost = 1.0 - left;
+    let vv = max(1.0 - left * left, 1e-12);
+    let xv = lost * lost;
+    let xx = select(2.0 * x - 3.0 + 4.0 * left - left * left, x * x * x * (2.0 / 3.0 - 0.5 * x), x < 0.05);
+    let a = normals();
+    let way = life * ((*e).xyz * lost + a * xv / sqrt(vv) + normals() * sqrt(max(xx - xv * xv / vv, 0.0)));
+    *e = vec4<f32>((*e).xyz * left + a * sqrt(vv), 1.0);
+    return way;
+}
+
 fn cell_at(pi: u32, s: f32) -> vec4<f32> {
     let i = pipes[pi].info;
     let y = clamp(s, 0.0, 1.0) * i.z - 0.5;
@@ -285,7 +314,7 @@ fn contain(c: Cyl, l0: vec3<f32>, v0: vec3<f32>) -> Hit {
 }
 
 // Carries the relative place `q` in the simulated motion of the charge for `time`; local metres.
-fn stir(k: u32, c: Cyl, q0: vec3<f32>, time: f32) -> vec3<f32> {
+fn stir(k: u32, c: Cyl, q0: vec3<f32>, eddy: ptr<function, vec4<f32>>, time: f32) -> vec3<f32> {
     let m = F.motion[k];
     var q = q0;
     // Tumble: circles of the simulated cell, over the chord at this place.
@@ -302,9 +331,9 @@ fn stir(k: u32, c: Cyl, q0: vec3<f32>, time: f32) -> vec3<f32> {
     // Swirl: the charge turns as a whole about the cylinder axis.
     let a = m.x * time;
     q = vec3<f32>(q.x * cos(a) - q.y * sin(a), q.x * sin(a) + q.y * cos(a), q.z);
-    // Eddies: σ² = 2 ν_t dt, no faster than u′.
-    let sigma = F.b.y * min(m.z * time, sqrt(2.0 * m.w * time));
-    return to_local(c, q) + (vec3<f32>(rand(), rand(), rand()) - 0.5) * min(3.46 * sigma, 0.7 * c.dims.x);
+    // Eddies of speed u′ that live ν_t/u′²: the diffusion ν_t.
+    let way = F.b.y * m.z * swept(eddy, m.w / max(m.z * m.z, 1e-6), time);
+    return to_local(c, q) + way * min(1.0, 0.35 * c.dims.x / max(length(way), 1e-9));
 }
 
 // Velocity of the charge at the relative place `r`, local place `l`: cell, swirl and piston.
@@ -667,7 +696,9 @@ fn droplet(i: u32, p0: Particle, dt: f32) -> Particle {
                         break;
                     }
                 }
-                l = contain(c, stir(k, c, to_rel(c, l), time * carried), vec3<f32>(0.0)).l;
+                var eddy = p.eddy;
+                l = contain(c, stir(k, c, to_rel(c, l), &eddy, time * carried), vec3<f32>(0.0)).l;
+                p.eddy = eddy;
                 p.aux = vec4<f32>(turned(p.aux.xyz, F.motion[k].x * time * carried), p.aux.w + time);
             }
             l = contain(c, l, vec3<f32>(0.0)).l;
@@ -747,13 +778,15 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
         } else {
             p.q.x += ds;
         }
-        // Cross-stream mixing at a tenth of the velocity.
-        let x0 = info.x;
-        let mixing = sqrt(min(0.1 * abs(g.x) * dt * F.b.y / max(nodes[u32(x0)].p.w, 1e-3), 0.5)) * 0.35;
-        var o = p.q.yz + (vec2<f32>(rand(), rand()) - 0.5) * 2.0 * mixing;
+        // Cross-stream mixing: eddies of a twentieth of the velocity, as long as the radius [S]. Still gas is not mixed.
+        let turn = abs(g.x) / max(nodes[u32(info.x)].p.w, 1e-3);
+        var eddy = p.eddy;
+        var o = p.q.yz + clamp(0.05 * F.b.y * turn * swept(&eddy, 0.8 / max(turn, 1e-3), dt).xy, vec2<f32>(-0.4), vec2<f32>(0.4));
         if (length(o) > 0.95) {
-            o = o * (0.95 / length(o)) * (0.9 + 0.1 * rand());
+            o = o * (0.95 / length(o));
+            eddy = vec4<f32>(-eddy.xyz, 1.0);
         }
+        p.eddy = eddy;
         p.q.y = o.x;
         p.q.z = o.y;
         p = pass_on(p);
@@ -837,8 +870,14 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
         if (p.aux.w == 0.0) {
             var q = p.q.xyz;
             if (time > 0.0) {
-                l = stir(k, c, q, time);
+                var eddy = p.eddy;
+                l = stir(k, c, q, &eddy, time);
                 var h = contain(c, l, p.aux.xyz);
+                if (distance(h.l, l) > 1e-5) {
+                    // Thrown back by the wall.
+                    eddy = vec4<f32>(-eddy.xyz, 1.0);
+                }
+                p.eddy = eddy;
                 // Jet of the valve it came through, in short steps along the walls.
                 let speed = length(h.v);
                 if (speed > 0.5) {
@@ -903,7 +942,7 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
             }
             if (p.aux.w == 0.0) {
                 // Velocity for the trail: jet, cell, swirl and piston.
-                vl += p.aux.xyz + stream(k, c, p.q.xyz, l);
+                vl += p.aux.xyz + stream(k, c, p.q.xyz, l) + F.b.y * F.motion[k].z * p.eddy.xyz;
             }
         }
         let world = to_world(c, l);

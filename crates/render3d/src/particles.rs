@@ -25,7 +25,7 @@ pub const OVER_SAMPLES: u32 = 4;
 /// Share of the way done in one image that a lit bead is drawn out along, for a trail of 1 **[S]**.
 pub const STRETCH: f32 = 0.15;
 /// Bytes of a particle.
-const PARTICLE: u64 = 80;
+const PARTICLE: u64 = 96;
 
 /// Appearance of the particles.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -700,8 +700,8 @@ impl Particles {
 
     /// Reads the particles back, the fuel droplets after the [`ParticleOptions::count`] first: place in the duct or
     /// cylinder, world position and temperature, velocity and life left, colour and opacity, and what
-    /// `particles.wgsl` keeps in `aux`.
-    pub fn read(&self, gpu: &Gpu) -> Vec<[[f32; 4]; 5]> {
+    /// `particles.wgsl` keeps in `aux` and `eddy`.
+    pub fn read(&self, gpu: &Gpu) -> Vec<[[f32; 4]; 6]> {
         let Some((b, _)) = &self.parts else { return Vec::new() };
         let size = self.total as u64 * PARTICLE;
         let out = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("particle readback"), size, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });

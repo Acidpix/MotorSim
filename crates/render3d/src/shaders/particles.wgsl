@@ -24,6 +24,9 @@ struct Particle {
     // Fuel droplets, in a duct or a cylinder: direction of their hole (local) or scatter in the section, and age (s);
     // a droplet passing valve k has -k - 1 there, and its way round it as above. In a cylinder their `q` is in metres.
     aux: vec4<f32>,
+    // Its eddy: turbulent velocity over its simulated intensity, along x, y, z in a cylinder, in the section of a duct;
+    // w: 1 once drawn.
+    eddy: vec4<f32>,
 };
 
 struct Pipe {
