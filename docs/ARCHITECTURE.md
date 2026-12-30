@@ -2450,16 +2450,24 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
 - **Arbres à cames** (`engine_parts.rs`) : piste rectifiée au profil simulé, flancs évidés, arbre creux brut de fonderie et
   portées rectifiées à la place des paliers **[S]**.
 - **Particules** (`particles.rs`) : jusqu'à 500 000, déplacées par un compute shader.
-  - Conduits : vitesse 1D simulée, profil turbulent en puissance 1/7, position le long de l'axe.
+  - Conduits : profil turbulent en puissance 1/7, position le long de l'axe (courbe lisse par 64 points). La vitesse est la
+    moyenne simulée entre deux images : la simulation cumule ∫u dt par maille (`CellSample::way`), sans jamais le relire.
+  - Bout fermé (soupape au repos, paroi) : la vitesse y tombe à zéro, rien ne traverse (test). Le va-et-vient qui reste est
+    celui des ondes.
   - Au bout d'un conduit : passage au suivant, à la même place dans la section (jonction de deux bouts, papillon, filtre,
     turbo). Aux autres bouts la particule sort, et revient avec le gaz qui entre, là où il entre (test).
   - Cylindres : mouvement simulé, voir §34.18.
   - Billes éclairées (`ParticleOptions.beads`, par défaut) : opaques, bleues à froid, rouges à chaud, dorées pour le
-    carburant **[S]** ; elles naissent, changent de couleur et s'effacent en quelques images. Sans elles : traînées fines,
-    air invisible.
+    carburant, couleurs réglables **[S]** ; elles naissent, changent de couleur et s'effacent en quelques images. Sans elles :
+    traînées fines, air invisible.
+  - Forme : étirée de 15 % du chemin d'une image, deux fois plus longue que large au plus **[S]**. Jamais plus fine qu'un pixel
+    et demi : elle en couvre alors une part. En temps réel leur couche a quatre échantillons et ne suit pas le décalage des
+    rayons : une image en pause ne change plus d'un pixel (test).
+  - Vie : comptée en tours du moteur, donc sans fin quand il est arrêté (test).
   - Vue photoréaliste et films : `beads.rs` relit les particules et les ajoute aux instances, que les rayons rencontrent.
   - L'horloge est le temps simulé : arrêt en pause, retour en cas de reflux (tests).
-  - Au-delà d'un demi-conduit par image, seule la statistique de l'écoulement est montrée : passer au ralenti.
+  - Au-delà de 5 cm ou d'un demi-radian par image, seule une part du temps est montrée **[S]** : les billes vont dans le bon
+    sens, plus lentement que le gaz. Passer au ralenti pour le suivre.
   - Transparence sans tri : les traînées sont faibles et l'ordre se voit peu [S].
   - Coût mesuré : environ 0,1 à 0,2 ms pour 100 000 particules (RTX 3080, 1280 × 800). Vue temps réel seulement
     à ce stade.
@@ -2625,13 +2633,17 @@ La simulation ne change pas : `CylinderSample` et `EngineGeometry` montrent des 
 - **Swirl et tumble** (`particles_step.wgsl`) : vitesse angulaire et amplitude de la cellule du §38.
   - Swirl : rotation en bloc, exacte quel que soit le pas d'image.
   - Tumble : champ de ψ = A sin(πx/B) sin(πz/H), ramené à la corde du cylindre ; vers l'échappement sous la culasse.
-  - Turbulence : marche aléatoire √(2ν_t dt), bornée par u′ dt.
+  - Turbulence : chaque particule garde un tourbillon d'intensité u′ et de durée ν_t/u′² (Uhlenbeck et Ornstein, Phys. Rev. 36,
+    1930, solution exacte) : trajectoire lisse au ralenti, diffusion ν_t aux temps longs, quel que soit le pas d'image (test).
+    Conduits : u/20 pendant 0,8 r/u **[S]**.
   - Modèle du §38 coupé : pas de tourbillons, turbulence de la corrélation.
 - **Soupapes** : une particule passe par une soupape ouverte, tirée selon son débit. Elle contourne la tête dans la fente
   que laisse la levée, à la vitesse simulée (débit / aire effective, au plus sonique), dans les deux sens.
   - Forme du trajet, décroissance du jet et rebond sur le piston : illustratifs [S].
   - Aspiration vers une soupape qui laisse sortir le gaz : puits, r³ = r₀³ − 3Qt/2π.
   - Le gaz sorti n'est plus montré ; il revient avec celui qui entre.
+  - Entre conduit et cylindre, les particules de l'un relaient celles de l'autre, une par une, autour de la soupape ; la
+    température passe de l'un à l'autre le long de ce trajet **[S]**.
   - Deux temps : lumières comme avant, illustratives [S].
 - **Bol** : piston creusé aux dimensions simulées, couronne relevée pour laisser tourner le pied de bielle [S]. Le rayon des
   particules est placé par fraction de volume : elles y entrent quand le piston monte (chasse).

@@ -7,7 +7,9 @@
       "added": [],
       "improved": [
         "Library: each engine has a short name, in your language, such as “2.0 L turbo four-cylinder”",
-        "Library: two near-duplicate engines removed (the second 500 cc injected single and the V24)"
+        "Library: two near-duplicate engines removed (the second 500 cc injected single and the V24)",
+        "Particles: smoother and rounder, no more blinking or trembling, still when the engine is at rest, stopped by closed valves",
+        "Particles: a settings page of their own, with their number and their colours"
       ]
     },
     "fr": {
@@ -15,7 +17,9 @@
       "added": [],
       "improved": [
         "Bibliothèque : chaque moteur porte un nom court, dans votre langue, comme « 4 cylindres turbo 2,0 L »",
-        "Bibliothèque : deux moteurs quasi identiques retirés (le second monocylindre 500 cm³ à injection et le V24)"
+        "Bibliothèque : deux moteurs quasi identiques retirés (le second monocylindre 500 cm³ à injection et le V24)",
+        "Particules : plus fluides et plus rondes, sans clignotement ni tremblement, immobiles moteur arrêté, retenues par les soupapes fermées",
+        "Particules : leur propre page de réglages, avec leur nombre et leurs couleurs"
       ]
     }
   },
