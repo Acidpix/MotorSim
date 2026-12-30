@@ -85,6 +85,8 @@ struct Drag {
 
 /// Drawing context: world coordinates in millimetres (y up) mapped to the screen.
 struct Sheet<'a> {
+    /// Shapes only, without names or values: a small preview.
+    quiet: bool,
     p: egui::Painter,
     origin: Pos2,
     k: f32,
@@ -101,7 +103,7 @@ struct Sheet<'a> {
 impl<'a> Sheet<'a> {
     /// The same sheet with the world origin moved to (x, y).
     fn shifted(&self, x: f32, y: f32) -> Sheet<'a> {
-        Sheet { p: self.p.clone(), origin: self.s(x, y), k: self.k, hl: self.hl, t: self.t, cfg: self.cfg, specs: self.specs.clone(), pending: RefCell::default(), hits: self.hits.clone(), handles: self.handles.clone() }
+        Sheet { quiet: self.quiet, p: self.p.clone(), origin: self.s(x, y), k: self.k, hl: self.hl, t: self.t, cfg: self.cfg, specs: self.specs.clone(), pending: RefCell::default(), hits: self.hits.clone(), handles: self.handles.clone() }
     }
 
     fn s(&self, x: f32, y: f32) -> Pos2 {
@@ -182,7 +184,17 @@ impl<'a> Sheet<'a> {
     }
 
     /// Prints a text at a screen point and registers the values it contains.
+    /// Name of an element, above it.
+    fn name(&self, at: Pos2, name: &str, col: Color32) {
+        if !self.quiet {
+            self.p.text(at, Align2::CENTER_BOTTOM, name, crate::theme::mono(11.0), col);
+        }
+    }
+
     fn label(&self, pos: Pos2, align: Align2, text: &str, size: f32, col: Color32) {
+        if self.quiet {
+            return;
+        }
         let r = self.p.text(pos, align, text, crate::theme::mono(size), col);
         let cw = r.width() / text.chars().count().max(1) as f32;
         for (id, v) in self.pending.take() {
@@ -327,6 +339,8 @@ fn format_value(s: &ParamSpec, si: f64) -> String {
 /// Something the user did on a sheet.
 #[derive(Debug, Clone)]
 pub enum SheetAction {
+    /// The wizard of duct plans is asked for.
+    Wizard,
     /// A parameter zone is hovered (highlight it like a hovered settings row).
     Touch(String),
     /// New parameter values (SI), already checked. A drag gives the configuration it started from:
@@ -387,7 +401,7 @@ pub fn sheet(ui: &mut egui::Ui, cfg: &EngineConfig, group: &str, hl: Option<High
     let cx = (bounds[0] + bounds[1]) * 0.5;
     let cy = (bounds[2] + bounds[3]) * 0.5;
     let origin = pos2(area.center().x - cx * k, area.center().y + cy * k);
-    let sh = Sheet { p: p.clone(), origin, k, hl, t, cfg, specs: specs.clone(), pending: RefCell::default(), hits: Rc::default(), handles: Rc::default() };
+    let sh = Sheet { quiet: false, p: p.clone(), origin, k, hl, t, cfg, specs: specs.clone(), pending: RefCell::default(), hits: Rc::default(), handles: Rc::default() };
     let mut places = crate::duct_sheet::Places::new();
     if group == "Conduits" {
         // Room for the commands at the top.
@@ -427,6 +441,20 @@ pub fn sheet(ui: &mut egui::Ui, cfg: &EngineConfig, group: &str, hl: Option<High
     }
     crate::layout::round_corners(&p, rect, 8.0);
     action
+}
+
+/// The duct sheet of an engine that is not the running one, to look at only: nothing on it can be clicked or
+/// dragged.
+pub fn duct_preview(ui: &mut egui::Ui, cfg: &EngineConfig, size: egui::Vec2) {
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let p = ui.painter_at(rect);
+    background(&p, rect);
+    let specs = Rc::new(params::registry(cfg));
+    let sh = Sheet { quiet: true, p: p.clone(), origin: rect.center(), k: 1.0, hl: None, t: 0.0, cfg, specs, pending: RefCell::default(), hits: Rc::default(), handles: Rc::default() };
+    // The path of one cylinder for large engines, as on the sheet.
+    let cylinder = (cfg.cylinders.len() > 4).then_some(0);
+    ducts(&sh, rect.shrink(14.0), cfg, cylinder, &mut crate::duct_sheet::Places::new());
+    crate::layout::round_corners(&p, rect, 8.0);
 }
 
 /// Row height of the list of parameters without a drawing.
@@ -2178,7 +2206,7 @@ fn ducts(sh: &Sheet, area: Rect, cfg: &EngineConfig, cylinder: Option<usize>, pl
                 let col = if hot { sh.hot().0 } else { dim_ink() };
                 let shell = if d.perforates.iter().any(|f| f.pipe == *i) { 12.0 * small } else { 0.0 };
                 let top = hl.max(hr) + shell;
-                sh.p.text(c + vec2(0.0, -top - 4.0 - up), Align2::CENTER_BOTTOM, &pp.name, crate::theme::mono(11.0), col);
+                sh.name(c + vec2(0.0, -top - 4.0 - up), &pp.name, col);
                 let (vl, vd) = (sh.val(&id_len), sh.val(&id_d));
                 if col_w > 118.0 {
                     sh.label(c + vec2(0.0, top + 3.0 + down), Align2::CENTER_TOP, &format!("{vl} × Ø {vd}"), 10.0, col);
@@ -2212,7 +2240,7 @@ fn ducts(sh: &Sheet, area: Rect, cfg: &EngineConfig, cylinder: Option<usize>, pl
                 let (fill, st) = if hot { (hot_ink().gamma_multiply(0.18 * sh.hot().1.max(0.4)), Stroke::new(2.0_f32, sh.hot().0)) } else { (ink().gamma_multiply(0.07), Stroke::new(1.2_f32, ink())) };
                 sh.p.rect(r, 6.0, fill, st, egui::StrokeKind::Inside);
                 let col = if hot { sh.hot().0 } else { dim_ink() };
-                sh.p.text(r.center_top() - vec2(0.0, 3.0 + up), Align2::CENTER_BOTTOM, &v.name, crate::theme::mono(11.0), col);
+                sh.name(r.center_top() - vec2(0.0, 3.0 + up), &v.name, col);
                 let t = sh.val(&id);
                 sh.label(r.center_bottom() + vec2(0.0, 3.0 + down), Align2::CENTER_TOP, &t, 10.0, col);
                 if row_h > 34.0 {
