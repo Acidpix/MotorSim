@@ -175,7 +175,8 @@ impl SimModel for EngineModel {
                 });
             }
         }
-        frame.omega = self.engine.omega();
+        // A stopped simulation is a still engine: a kept speed would hold its tones forever.
+        frame.omega = if stopped { 0.0 } else { self.engine.omega() };
         frame.turbos.clear();
         if let Some(d) = self.engine.ducts.as_ref() {
             frame.turbos.extend(d.turbos.iter().map(|t| {
@@ -251,6 +252,19 @@ impl SimModel for EngineModel {
 mod tests {
     use super::*;
     use sim_core::engine::dyno::DynoPhase;
+
+    #[test]
+    fn a_stopped_simulation_sends_a_still_engine() {
+        let cfg = EngineConfig::load(concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/single_cylinder_4t_si_ducts.toml")).unwrap();
+        let mut m = EngineModel::from_engine(Engine::new(cfg, 300.0).unwrap());
+        let mut f = AcousticFrame::default();
+        m.step(&mut f);
+        assert!(f.omega != 0.0);
+        m.error = Some("stopped".into());
+        m.step(&mut f);
+        assert_eq!(f.omega, 0.0);
+        assert!(f.mouths.iter().all(|m| *m == MouthSample::default()));
+    }
 
     /// The sequence keeps the pedal, publishes its points as they come, and gives way to another load.
     #[test]
