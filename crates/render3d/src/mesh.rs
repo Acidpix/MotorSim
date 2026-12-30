@@ -122,6 +122,78 @@ impl Mesh {
         m
     }
 
+    /// Surface of revolution about +z, as [`Mesh::lathe`], whose corners are rounded to about `round`: machined parts
+    /// have no sharp edges, and the rounding catches the light. A profile that ends where it starts is closed.
+    pub fn lathe_soft(profile: &[(f32, f32)], segments: usize, round: f32) -> Mesh {
+        let mut q: Vec<Vec2> = Vec::with_capacity(profile.len());
+        for &(r, z) in profile {
+            if q.last().is_none_or(|p| p.distance(Vec2::new(r, z)) > 1e-7) {
+                q.push(Vec2::new(r, z));
+            }
+        }
+        let mut m = Mesh::default();
+        if q.len() < 2 {
+            return m;
+        }
+        let closed = q[0].distance(q[q.len() - 1]) < 1e-7;
+        let n = q.len();
+        let normal = |a: Vec2, b: Vec2| { let e = (b - a).normalize_or_zero(); Vec2::new(e.y, -e.x) };
+        // Points of the rounded profile with their normals.
+        let mut line: Vec<(Vec2, Vec2)> = Vec::new();
+        for i in 0..n {
+            let before = if i > 0 { Some(q[i - 1]) } else if closed { Some(q[n - 2]) } else { None };
+            let after = if i + 1 < n { Some(q[i + 1]) } else if closed { Some(q[1]) } else { None };
+            let p = q[i];
+            match (before, after) {
+                // Not on the axis, where there is no edge.
+                (Some(a), Some(b)) if p.x > 1e-6 => {
+                    let (na, nb) = (normal(a, p), normal(p, b));
+                    let c = round.min(0.45 * p.distance(a)).min(0.45 * p.distance(b)).min(0.45 * p.x);
+                    let (from, to) = (p + (a - p).normalize_or_zero() * c, p + (b - p).normalize_or_zero() * c);
+                    if c < 1e-8 {
+                        // No rounding: the surface is smooth where the edges turn little, sharp elsewhere.
+                        if na.dot(nb) > 0.7 { line.push((p, (na + nb).normalize_or(nb))) } else { line.extend([(p, na), (p, nb)]) }
+                        continue;
+                    }
+                    let steps = if na.dot(nb) > 0.98 { 1 } else { 4 };
+                    for k in 0..=steps {
+                        let t = k as f32 / steps as f32;
+                        // Quadratic arc, tangent to both edges.
+                        let at = from * (1.0 - t) * (1.0 - t) + p * 2.0 * t * (1.0 - t) + to * t * t;
+                        let way = (p - from) * (1.0 - t) + (to - p) * t;
+                        line.push((at, normal(Vec2::ZERO, way)));
+                    }
+                }
+                (Some(a), Some(b)) => line.extend([(p, normal(a, p)), (p, normal(p, b))]),
+                (Some(a), None) => line.push((p, normal(a, p))),
+                (None, Some(b)) => line.push((p, normal(p, b))),
+                (None, None) => {}
+            }
+        }
+        if closed {
+            // The rounding of the join was made at both ends.
+            let k = line.len() - line.iter().rposition(|l| l.0.distance(line[0].0) < 1e-7).unwrap_or(line.len() - 1) - 1;
+            line.truncate(line.len() - k);
+        }
+        let seg = segments.max(3);
+        for k in 0..=seg {
+            let (s, c) = (TAU * k as f32 / seg as f32).sin_cos();
+            for &(p, n) in &line {
+                m.vertex(Vec3::new(p.x * c, p.x * s, p.y), Vec3::new(n.x * c, n.x * s, n.y));
+            }
+        }
+        let row = line.len() as u32;
+        for k in 0..seg as u32 {
+            for i in 0..row - 1 {
+                if line[i as usize].0.distance(line[i as usize + 1].0) > 1e-8 {
+                    let v = k * row + i;
+                    m.quad(v, v + row, v + row + 1, v + 1);
+                }
+            }
+        }
+        m
+    }
+
     /// Surface of revolution with normals averaged at the profile points (smooth along the
     /// profile), for fillets, tori and spheres.
     pub fn lathe_smooth(profile: &[(f32, f32)], segments: usize) -> Mesh {
@@ -453,5 +525,21 @@ mod tests {
     fn mirroring_keeps_outward_winding() {
         let m = Mesh::cylinder(32).transformed(Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0)));
         assert!(volume(&m) > 0.0 && winding_matches_normals(&m));
+    }
+
+    /// Rounded corners take a little matter off and leave the surface closed, its normals outwards.
+    #[test]
+    fn soft_lathe_is_closed_and_a_little_smaller() {
+        let volume = |m: &Mesh| m.indices.chunks(3).map(|t| { let [a, b, c] = [t[0], t[1], t[2]].map(|i| m.positions[i as usize]); a.dot(b.cross(c)) }).sum::<f32>() / 6.0;
+        for profile in [&[(0.0, 0.0), (1.0, 0.0), (1.0, 2.0), (0.0, 2.0)][..], &[(0.5, 0.0), (1.0, 0.0), (1.0, 2.0), (0.5, 2.0), (0.5, 0.0)]] {
+            let (hard, soft) = (Mesh::lathe(profile, 64), Mesh::lathe_soft(profile, 64, 0.05));
+            let (a, b) = (volume(&hard), volume(&soft));
+            assert!(b < a && b > 0.98 * a, "{a} {b}");
+            for t in soft.indices.chunks(3) {
+                let [p, q, r] = [t[0], t[1], t[2]].map(|i| soft.positions[i as usize]);
+                let n = (q - p).cross(r - p);
+                assert!(n.length() < 1e-9 || t.iter().all(|&i| n.normalize().dot(soft.normals[i as usize]) > 0.5));
+            }
+        }
     }
 }

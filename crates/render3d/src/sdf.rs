@@ -132,6 +132,8 @@ pub struct Solid {
     pub hollow: Vec<Cavity>,
     /// Joined after the removal (bosses inside a cavity).
     pub then: Vec<Prim>,
+    /// Joined after that without any fillet: faces in the same plane stay flat.
+    pub plain: Vec<Prim>,
     /// Removed last (bores through the bosses).
     pub last: Vec<Prim>,
     /// Fillet size, m.
@@ -195,6 +197,9 @@ impl Solid {
         for q in &self.then {
             d = smin(d, q.distance(p), 0.5 * self.blend);
         }
+        for q in &self.plain {
+            d = d.min(q.distance(p));
+        }
         for q in &self.last {
             d = d.max(-q.distance(p));
         }
@@ -238,6 +243,7 @@ impl Solid {
                 })
                 .collect(),
             then: self.then.iter().filter(|q| q.distance(p) <= limit.max(0.0) + self.blend + 2.0 * r).copied().collect(),
+            plain: self.plain.iter().filter(|q| q.distance(p) <= limit.max(0.0) + self.blend + 2.0 * r).copied().collect(),
             last: self.last.iter().filter(|q| q.distance(p) <= 2.0 * r).copied().collect(),
             blend: self.blend,
         }
@@ -250,7 +256,7 @@ impl Solid {
     }
 
     /// Meshes the zero level with cells of about `cell` metres (coarser if the grid would exceed
-    /// four million points). Triangles lying on one of the `open` discs (centre, outward unit
+    /// nine million points). Triangles lying on one of the `open` discs (centre, outward unit
     /// normal, radius) are left out: that is where pipes connect.
     pub fn mesh(&self, cell: f32, open: &[(Vec3, Vec3, f32)]) -> Mesh {
         let mut out = Mesh::default();
@@ -258,7 +264,7 @@ impl Solid {
             return out;
         }
         let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-        for q in self.add.iter().chain(&self.then).chain(self.branches.iter().flat_map(|b| &b.parts)) {
+        for q in self.add.iter().chain(&self.then).chain(&self.plain).chain(self.branches.iter().flat_map(|b| &b.parts)) {
             let (a, b) = q.bounds();
             lo = lo.min(a);
             hi = hi.max(b);
@@ -267,7 +273,7 @@ impl Solid {
         if !ext.is_finite() {
             return out;
         }
-        let h = cell.max((ext.x * ext.y * ext.z / 4.0e6).cbrt()).max(1e-4);
+        let h = cell.max((ext.x * ext.y * ext.z / 9.0e6).cbrt()).max(1e-4);
         // Offset by an irrational fraction so flat faces do not fall on grid points.
         let lo = lo - Vec3::splat(2.37 * h) - Vec3::splat(self.blend * 0.25);
         let n = ((hi + Vec3::splat(2.0 * h + self.blend * 0.25) - lo) / h).ceil().as_uvec3() + glam::UVec3::ONE;
@@ -277,7 +283,12 @@ impl Solid {
         // Blocks far from the surface get the distance of their centre.
         let mut f = vec![f32::MAX; nx * ny * nz];
         const B: usize = 6;
-        for bz in (0..nz).step_by(B) {
+        // Slabs of a block of layers, shared between the cores.
+        let slabs = std::sync::Mutex::new(f.chunks_mut(nx * ny * B).enumerate());
+        let tasks = std::thread::available_parallelism().map_or(1, |n| n.get()).min(nz.div_ceil(B)).min(if nx * ny * nz < 60_000 { 1 } else { 8 });
+        let sample = || loop {
+            let Some((k, slab)) = slabs.lock().unwrap_or_else(|e| e.into_inner()).next() else { break };
+            let bz = k * B;
             for by in (0..ny).step_by(B) {
                 for bx in (0..nx).step_by(B) {
                     let c = lo + (Vec3::new(bx as f32, by as f32, bz as f32) + Vec3::splat((B - 1) as f32 * 0.5)) * h;
@@ -288,18 +299,22 @@ impl Solid {
                     for z in bz..(bz + B).min(nz) {
                         for y in by..(by + B).min(ny) {
                             for x in bx..(bx + B).min(nx) {
-                                f[at(x, y, z)] = if far { dc } else { near.distance(pos(x, y, z)) };
+                                slab[at(x, y, z - bz)] = if far { dc } else { near.distance(pos(x, y, z)) };
                             }
                         }
                     }
                 }
             }
-        }
-        let mut vid = vec![u32::MAX; nx * ny * nz];
-        // Normals met in the cells that hold an edge of the solid: `(first, count)` per vertex.
-        let mut sharp: Vec<(u32, u32)> = Vec::new();
-        let mut facets: Vec<Vec3> = Vec::new();
-        for z in 0..nz - 1 {
+        };
+        std::thread::scope(|s| {
+            (1..tasks).for_each(|_| { s.spawn(sample); });
+            sample();
+        });
+        drop(slabs);
+        // Vertices of the cells, layer by layer: place, normal, normals met when the cell holds an edge of the solid.
+        type Cell = (usize, Vec3, Vec3, Vec<Vec3>);
+        let layer = |z: usize| {
+            let mut cells: Vec<Cell> = Vec::new();
             for y in 0..ny - 1 {
                 for x in 0..nx - 1 {
                     let mut c = [0.0f32; 8];
@@ -354,13 +369,37 @@ impl Solid {
                         let g = local.gradient(p, 0.05 * h);
                         p = (p - g * (local.distance(p) / g.length_squared().max(0.25))).clamp(cell_lo - Vec3::splat(0.2 * h), cell_lo + Vec3::splat(1.2 * h));
                     }
-                    vid[at(x, y, z)] = out.vertex(p, local.gradient(p, 0.25 * h));
-                    sharp.push((facets.len() as u32, if edge { m as u32 } else { 0 }));
-                    if edge {
-                        facets.extend(hits.iter().map(|q| q.1));
-                    }
+                    cells.push((at(x, y, z), p, local.gradient(p, 0.25 * h), if edge { hits.iter().map(|q| q.1).collect() } else { Vec::new() }));
                 }
             }
+            cells
+        };
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let work = || {
+            let mut done = Vec::new();
+            loop {
+                let z = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if z >= nz - 1 {
+                    return done;
+                }
+                done.push((z, layer(z)));
+            }
+        };
+        let mut layers = std::thread::scope(|s| {
+            let others: Vec<_> = (1..tasks).map(|_| s.spawn(work)).collect();
+            let mut v = work();
+            others.into_iter().for_each(|t| v.extend(t.join().unwrap_or_default()));
+            v
+        });
+        layers.sort_by_key(|l| l.0);
+        let mut vid = vec![u32::MAX; nx * ny * nz];
+        // Normals met in the cells that hold an edge of the solid: `(first, count)` per vertex.
+        let mut sharp: Vec<(u32, u32)> = Vec::new();
+        let mut facets: Vec<Vec3> = Vec::new();
+        for (i, p, n, met) in layers.into_iter().flat_map(|l| l.1) {
+            vid[i] = out.vertex(p, n);
+            sharp.push((facets.len() as u32, met.len() as u32));
+            facets.extend(met);
         }
         let closed = |out: &mut Mesh, q: [u32; 4]| {
             let p = q.map(|i| out.positions[i as usize]);

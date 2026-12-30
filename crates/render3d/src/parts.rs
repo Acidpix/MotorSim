@@ -142,10 +142,24 @@ pub(crate) fn ring(r_in: f32, r_out: f32, h: f32, segs: usize) -> Mesh {
 /// Hexagon-head screw: washer face at z = 0, across flats `af`.
 pub(crate) fn bolt(af: f32) -> Mesh {
     let r = af / 3f32.sqrt();
-    let hex: Vec<Vec2> = (0..6).map(|k| Vec2::from_angle(TAU * k as f32 / 6.0) * r).collect();
-    let mut m = Mesh::lathe(&[(0.0, 0.0), (1.15 * r, 0.0), (1.15 * r, 0.12 * af), (0.0, 0.12 * af)], 18);
-    m.append(&Mesh::extrude(&hex, 0.12 * af, 0.62 * af));
-    m.append(&Mesh::lathe(&[(0.0, 0.6 * af), (0.42 * af, 0.6 * af), (0.36 * af, 0.72 * af), (0.0, 0.72 * af)], 12));
+    // Head: a hexagon whose corners are turned off by the 30° chamfer of every standard head.
+    let (n, zt) = (24usize, 0.62 * af);
+    let hex = |k: usize| { let a = TAU * k as f32 / n as f32; let c = 0.5 * af / (((a + TAU / 12.0) % (TAU / 6.0)) - TAU / 12.0).cos(); (Vec2::from_angle(a) * c, c) };
+    let mut m = Mesh::lathe_soft(&[(0.0, 0.0), (1.18 * r, 0.0), (1.18 * r, 0.07 * af), (0.95 * r, 0.14 * af), (0.0, 0.14 * af)], 24, 0.03 * af);
+    let top = |c: f32| zt - (c - 0.47 * af).max(0.0) * 0.577;
+    let flat = |k: usize| Vec2::from_angle(((k as f32 + 0.5) / 4.0 + 0.5).floor() * TAU / 6.0);
+    for k in 0..n {
+        let ((p, cp), (q, cq)) = (hex(k), hex(k + 1));
+        let side = flat(k).extend(0.0);
+        let v = [p.extend(0.12 * af), q.extend(0.12 * af), q.extend(top(cq)), p.extend(top(cp))].map(|x| m.vertex(x, side));
+        m.quad(v[0], v[1], v[2], v[3]);
+        let (pi, qi) = (p.normalize() * 0.47 * af, q.normalize() * 0.47 * af);
+        let slope = |u: Vec2| (u.normalize() * 0.5).extend(0.866);
+        let v = [(p.extend(top(cp)), slope(p)), (q.extend(top(cq)), slope(q)), (qi.extend(zt), slope(q)), (pi.extend(zt), slope(p))].map(|(x, n)| m.vertex(x, n));
+        m.quad(v[0], v[1], v[2], v[3]);
+        let v = [Vec2::ZERO.extend(zt), pi.extend(zt), qi.extend(zt)].map(|x| m.vertex(x, Vec3::Z));
+        m.tri(v[0], v[1], v[2]);
+    }
     m
 }
 
