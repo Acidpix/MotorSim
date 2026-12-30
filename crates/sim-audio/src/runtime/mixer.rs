@@ -143,6 +143,11 @@ impl MixerShared {
         sum
     }
 
+    /// Lets the sound through. The runtime does it itself; for a mixer driven by hand (offline rendering).
+    pub fn open_gate(&self) {
+        self.gate.store(true, Ordering::Release);
+    }
+
     /// Number of underrun events since the start.
     pub fn underruns(&self) -> u64 {
         self.underruns.load(Ordering::Relaxed)

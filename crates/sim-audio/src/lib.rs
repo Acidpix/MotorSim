@@ -15,6 +15,7 @@ pub mod decimate;
 mod discharge_voice;
 mod dsp;
 pub mod engine_model;
+pub mod loudness;
 pub mod mixer;
 pub mod model;
 pub mod physical;
