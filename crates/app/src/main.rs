@@ -30,6 +30,7 @@ mod live;
 mod load_pane;
 mod panels;
 mod panes;
+mod perf;
 mod plots;
 mod render3d_settings;
 mod settings;
@@ -309,6 +310,8 @@ struct App {
     /// A light or a keyframe was moved: saved once the mouse is released.
     prefs_dragged: bool,
     timeline: timeline::Timeline,
+    /// Performance measure in progress.
+    perf: Option<perf::Perf>,
 }
 
 impl App {
@@ -390,6 +393,7 @@ impl App {
             magic_undo: None,
             prefs_dragged: false,
             timeline: Default::default(),
+            perf: None,
         };
         app.start_host();
         app
@@ -731,7 +735,21 @@ impl App {
         // Telemetry arrives at about 60 Hz: drawing faster (high-refresh screens) only takes CPU
         // from the simulation. Input and animations still repaint at once (egui does it), and the
         // path tracer asks for its own repaints while it refines.
-        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        if perf::free_running() {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
+        if let Some(p) = &mut self.perf {
+            if loaded >= 1.0 {
+                p.mark("3D ready");
+            }
+            let live = self.view3d.as_ref().and_then(|v| v.live_info.clone()).and_then(Result::ok);
+            if p.image(ms, self.splash.is_some(), self.host.as_ref().map(|h| h.runtime.stats()), live) {
+                self.perf = None;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
     }
 
     /// Builds the 3D model behind the start-up screen. Returns the share of the work done.
@@ -754,7 +772,11 @@ impl App {
     /// `PISTONFORGE_SHOT_PICK=<pipe>[:left|right]` opens the panel of an element of the ducts.
     /// `PISTONFORGE_SHOT_SPLASH` keeps the start-up screen, left out of the screenshots otherwise.
     fn dev_shot(&mut self, ctx: &egui::Context) {
-        let Ok(path) = std::env::var("PISTONFORGE_SHOT") else { return };
+        // The measuring mode is set up by the same variables, without a picture.
+        let path = std::env::var("PISTONFORGE_SHOT").ok();
+        if path.is_none() && self.perf.is_none() {
+            return;
+        }
         let frame = ctx.cumulative_frame_nr();
         if frame == 2 {
             if let Ok(ws) = std::env::var("PISTONFORGE_SHOT_WS") {
@@ -859,7 +881,7 @@ impl App {
         {
             v.look_from(view3d::Eye::Free, &self.prefs.view3d);
         }
-        if frame == frames {
+        if frame == frames && let Some(path) = path {
             let ctx2 = ctx.clone();
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
                 let [w, h] = img.resolution();
@@ -1019,6 +1041,7 @@ fn window_icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result<()> {
+    let mut perf = perf::Perf::from_env();
     layout::adopt_former_config();
     // Screenshots leave the preferences of the user as they are.
     if std::env::var_os("PISTONFORGE_SHOT").is_none() {
@@ -1041,6 +1064,9 @@ fn main() -> eframe::Result<()> {
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
+    if perf::free_running() {
+        options.wgpu_options.surface.present_mode = eframe::wgpu::PresentMode::AutoNoVsync;
+    }
     // One device for the interface and the 3D view, made here to have hardware ray tracing on it.
     let mut render_gpu = None;
     match render3d::gpu::GpuSetup::new() {
@@ -1061,6 +1087,10 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| {
             let mut app = App::new(cfg, true);
+            if let Some(p) = &mut perf {
+                p.mark("engine ready");
+            }
+            app.perf = perf;
             app.library.opened(&preset, None);
             theme::apply(&cc.egui_ctx, &app.prefs.colors);
             app.gpu = cc.wgpu_render_state.clone();
