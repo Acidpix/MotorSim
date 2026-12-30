@@ -362,6 +362,27 @@ pub trait Palette {
     fn wall(&self, t: f64) -> [f32; 3];
 }
 
+/// Part shown alone by [`EngineScene::keep_part`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartView {
+    /// First head, with its seats and guides.
+    Head,
+    /// Valves of the first cylinder, with their springs.
+    Valves,
+    /// First piston, with its rings and pin.
+    Piston,
+    /// First connecting rod.
+    Rod,
+    /// Crankshaft, flywheel and pulley.
+    Crank,
+    /// First spark plug.
+    Plug,
+    /// Camshafts.
+    Camshafts,
+    /// Block, liners and bearing walls.
+    Block,
+}
+
 /// A posed scene.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Frame {
@@ -1266,6 +1287,32 @@ impl EngineScene {
         let shaft = |m: MeshId| ids.cam_flanks.contains(&m) || ids.cam_shafts.iter().any(|s| s.0 == m || s.1 == m);
         let spring = |m: MeshId| ids.springs.iter().any(|&s| (s..s + SPRING_POSES).contains(&m));
         frame.instances.retain(|i| parts.contains(&i.mesh) || shaft(i.mesh) || ids.valves.contains(&i.mesh) || ids.cams.contains(&i.mesh) || spring(i.mesh) || ids.cups.iter().any(|c| c.0 == i.mesh) || pin(i));
+    }
+
+    /// Keeps of `frame` one part of the first cylinder (or of the whole engine), for close views.
+    pub fn keep_part(&self, frame: &mut Frame, part: PartView) {
+        let ids = &self.ids;
+        let any = |l: &[MeshId], m: MeshId| l.contains(&m);
+        let spring = |m: MeshId| ids.springs.iter().any(|&s| (s..s + SPRING_POSES).contains(&m)) || ids.cups.iter().any(|c| c.0 == m || c.1 == m);
+        let mut seen = Vec::new();
+        // The cylinders come in order; their springs may share a mesh.
+        let mut springs = 0;
+        frame.instances.retain(|i| {
+            let m = i.mesh;
+            let first = !seen.contains(&m);
+            seen.push(m);
+            springs += usize::from(spring(m));
+            match part {
+                PartView::Head => first && (any(&ids.head[..1], m) || any(&ids.chambers[..1], m) || self.ducts.iter().any(|d| d.mesh == m && d.in_head)) || ids.seats.iter().any(|s| s.0 == m || s.1 == m),
+                PartView::Valves => first && any(&ids.valves, m) || spring(m) && springs <= 3 * ids.valves.len(),
+                PartView::Piston => first && [ids.piston, ids.rings, ids.cylinder_lo].contains(&m),
+                PartView::Rod => first && [ids.rod, ids.rod_bolts].contains(&m),
+                PartView::Crank => [ids.throw, ids.flywheel, ids.pulley].contains(&m) || m == ids.cylinder_lo && i.material.roughness > 0.2,
+                PartView::Plug => first && [ids.plug_metal, ids.plug_ceramic].contains(&m),
+                PartView::Camshafts => any(&ids.cams, m) || any(&ids.cam_flanks, m) || ids.cam_shafts.iter().any(|s| s.0 == m || s.1 == m),
+                PartView::Block => [ids.block, ids.bulkheads, ids.bore, ids.screws].contains(&m),
+            }
+        });
     }
 
     /// Poses every object for `snap`.
