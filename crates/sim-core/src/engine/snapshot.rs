@@ -209,6 +209,8 @@ pub struct EngineGeometry {
     pub injector: Option<InjectorGeom>,
     /// Carburettors.
     pub carburettors: Vec<CarburettorGeom>,
+    /// Reed valve block of each cylinder (two-strokes).
+    pub reed: Option<ReedGeom>,
     /// Valves.
     pub valves: Vec<ValveGeom>,
     /// Spark plug positions in the head plane, m.
@@ -287,6 +289,17 @@ pub struct InjectorGeom {
     pub full_mass: f64,
 }
 
+/// Reed valve block on a two-stroke crankcase inlet.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReedGeom {
+    /// Number of petals.
+    pub petals: usize,
+    /// Width of a petal, m.
+    pub width: f64,
+    /// Free length of a petal, m.
+    pub length: f64,
+}
+
 /// Carburettor on the intake duct.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CarburettorGeom {
@@ -327,6 +340,8 @@ pub struct CylinderGeom {
 /// Instantaneous state of one cylinder.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CylinderSample {
+    /// Tip lift of the reed petals of a two-stroke, m (0 without reeds).
+    pub reed_lift: f64,
     /// Local crank angle relative to this cylinder's firing TDC, deg in (−360, 360].
     pub angle_atdc_deg: f64,
     /// Piston distance from TDC, m.
@@ -540,6 +555,7 @@ impl Engine {
             bowl: cfg.chamber.bowl_dims(),
             injector: self.injector_geometry(),
             carburettors: self.carburettor_geometry(),
+            reed: cfg.two_stroke.as_ref().and_then(|t| t.reed.as_ref()).map(|r| ReedGeom { petals: r.petals, width: r.width, length: r.length }),
             valves: cfg
                 .layout
                 .valves
@@ -704,6 +720,7 @@ impl Engine {
             shut: self.ducts.as_ref().and_then(|d| d.valve_flux_mean.get(c)).map_or([false; 2], |f| [f[0].mass == 0.0, f[1].mass == 0.0]),
             sprays: self.sprays(c),
             sparks: self.sparks(c),
+            reed_lift: self.reed_lift(c),
             angle_atdc_deg: self.angle_deg_pub(local),
             piston_from_tdc: self.cfg.kin.distance_from_tdc(local),
             valve_lifts: (0..self.cfg.layout.valves.len()).map(|i| self.cylinder_valve_lift(c, i)).collect(),

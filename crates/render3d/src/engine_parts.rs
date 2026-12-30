@@ -650,10 +650,13 @@ pub fn port_ends(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, side: f32, exhau
     let v: Vec<_> = g.valves.iter().filter(|v| v.exhaust == exhaust).collect();
     let lat = if exhaust { side } else { -side };
     // Piston-ported engines breathe through the barrel, not through the head.
-    let w = if g.valves.is_empty() { 0.78 * d.b } else { plan.half_w };
+    // A reed block stands between the barrel and its duct.
+    let reeds = !exhaust && g.reed.is_some();
+    let w = if reeds { 0.5 * d.b + crate::reed::DEPTH } else if g.valves.is_empty() { 0.78 * d.b } else { plan.half_w };
     let out = Vec3::new(lat, 0.0, 0.0);
     if v.is_empty() {
-        let z = d.deck - 0.9 * d.r;
+        // Behind reeds, the inlet port is low in the barrel, where the skirt uncovers it.
+        let z = d.deck - if reeds { 1.5 * d.r } else { 0.9 * d.r };
         return (Vec3::new(d.e + lat * 0.5 * d.b, 0.0, z), out, Vec3::new(d.e + lat * w, 0.0, z), out);
     }
     let n = v.len() as f32;

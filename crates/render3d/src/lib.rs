@@ -32,6 +32,7 @@ pub mod pathtrace;
 pub mod raster;
 pub mod realtime;
 pub mod reconstruct;
+pub mod reed;
 pub mod route;
 pub mod scene;
 pub mod surfaces;

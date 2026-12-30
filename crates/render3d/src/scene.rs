@@ -666,6 +666,8 @@ pub struct EngineScene {
     spring_len: Vec<(f32, f32)>,
     /// Each carburettor: its sizes, its place in the world and its parts (`None`: not placed).
     carburettors: Vec<Option<(crate::carburettor::Venturi, Mat4, Vec<DrawnPart>)>>,
+    /// Reed blocks: cylinder, place, parts.
+    reeds: Vec<(usize, Mat4, Vec<(MeshId, Material, Option<crate::reed::Segment>)>)>,
     /// Place of the injector of each cylinder, world frame.
     injectors: Vec<Option<ep::InjectorSite>>,
     /// Heads as closed solids.
@@ -998,6 +1000,7 @@ impl EngineScene {
             spring_len,
             injectors: Vec::new(),
             carburettors: Vec::new(),
+            reeds: Vec::new(),
             #[cfg(test)]
             solid_heads: Vec::new(),
             boxes: Vec::new(),
@@ -1077,6 +1080,7 @@ impl EngineScene {
         let mut merged: Vec<(DuctPart, Mesh)> = Vec::new();
         // A carburettor is drawn whole, in place of the two pipes of its venturi.
         scene.place_carburettors(&layout);
+        scene.place_reeds(&layout);
         let mut bare = layout.clone();
         for (k, placed) in scene.geometry.carburettors.iter().zip(&scene.carburettors) {
             if placed.is_some() {
@@ -1149,6 +1153,33 @@ impl EngineScene {
             })
             .collect();
         Some((v, frame, parts))
+    }
+
+    /// Stands a reed block where each intake duct of a two-stroke meets its cylinder.
+    fn place_reeds(&mut self, layout: &Layout) {
+        let Some(reed) = self.geometry.reed else { return };
+        let ends: Vec<(usize, usize, bool)> = self.geometry.links.iter().filter_map(|l| match l {
+            sim_core::engine::snapshot::LinkGeom::Valves { cylinder, exhaust: false, port: (p, right) } => Some((*cylinder, *p, *right)),
+            _ => None,
+        }).collect();
+        for (c, p, right) in ends {
+            let Some(Some(pipe)) = layout.pipes.get(p) else { continue };
+            let (Some(&first), Some(&last)) = (pipe.path.first(), pipe.path.last()) else { continue };
+            let end = if right { last } else { first };
+            // Towards the barrel: across the cylinder axis.
+            let (frame, side) = self.cylinder_frame(c);
+            let along = frame.transform_vector3(Vec3::X * side).normalize_or(Vec3::X);
+            let up = frame.transform_vector3(Vec3::Z).normalize_or(Vec3::Z);
+            let place = Mat4::from_cols(along.cross(up).extend(0.0), along.extend(0.0), up.extend(0.0), end.extend(1.0));
+            let parts = crate::reed::parts(&reed)
+                .into_iter()
+                .map(|p| {
+                    self.meshes.push(p.mesh);
+                    ((self.meshes.len() - 1) as MeshId, p.material, p.segment)
+                })
+                .collect();
+            self.reeds.push((c, place, parts));
+        }
     }
 
     /// Sphere of radius 1 that draws a particle in the traced views (see [`crate::beads`]).
@@ -1700,6 +1731,22 @@ impl EngineScene {
                     m.flags |= flags::GHOST;
                     (m.alpha, m.ior) = (su.glass.opacity, su.glass.ior);
                 }
+                if opens {
+                    m.flags |= cut;
+                } else {
+                    on_ducts.push((mesh, transform));
+                }
+                out.push(Instance { mesh, transform, material: m, clip: None, cells: None, bore: [0.0; 2] });
+            }
+        }
+        for (c, place, parts) in self.reeds.iter().filter(|_| opt.visible.ducts) {
+            let lift = snap.cylinders.get(*c).map_or(0.0, |s| s.reed_lift as f32);
+            let lift = if lift.is_finite() { lift } else { 0.0 };
+            for &(mesh, material, segment) in parts {
+                let transform = segment.map_or(*place, |s| *place * s.pose(lift));
+                let mut m = material;
+                let opens = m.flags & flags::CUT != 0;
+                m.flags &= !flags::CUT;
                 if opens {
                     m.flags |= cut;
                 } else {
