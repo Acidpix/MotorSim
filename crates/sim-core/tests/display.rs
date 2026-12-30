@@ -79,3 +79,93 @@ fn shown_flow_has_the_sign_of_the_stroke() {
     assert!((20.0..400.0).contains(&intake), "{intake} m/s");
     assert!((-700.0..-20.0).contains(&exhaust), "{exhaust} m/s");
 }
+
+/// Sparks of every cylinder over some cycles: `(cylinder, number, time, angle, lit)` in the order of their times.
+fn sparks(e: &mut Engine, cycles: usize) -> Vec<(usize, u32, f64, f64, bool)> {
+    let mut seen = std::collections::BTreeMap::new();
+    let end = e.cycles + cycles;
+    while e.cycles < end {
+        for _ in 0..20 {
+            e.step().unwrap();
+        }
+        for c in 0..e.n_cylinders() {
+            for s in e.cylinder_sample(c).sparks.iter().filter(|s| s.number > 0) {
+                seen.insert((c, s.number), (s.time, s.angle_deg, s.lit));
+            }
+        }
+    }
+    let mut v: Vec<_> = seen.into_iter().map(|((c, n), (t, a, l))| (c, n, t, a, l)).collect();
+    v.sort_by(|a, b| a.2.total_cmp(&b.2));
+    v
+}
+
+/// The spark shown is the simulated one: at its advance, in the firing order, at the time when the crankshaft is there;
+/// the flame starts with it. More advance moves it earlier by as much.
+#[test]
+fn shown_sparks_follow_the_advance() {
+    let path = format!("{}/../../presets/inline4_4t_si.toml", env!("CARGO_MANIFEST_DIR"));
+    let mut angles = Vec::new();
+    for more in [0.0f64, 10.0] {
+        let mut cfg = EngineConfig::load(&path).unwrap();
+        cfg.ecu.enabled = false;
+        cfg.advance += more.to_radians();
+        // Above the end of the advance curve.
+        let mut e = Engine::new(cfg.clone(), 1.2 * cfg.advance_full_speed).unwrap();
+        // Flame and spark of the first cylinder: when the two zones appear.
+        let (mut before, mut lit_at, mut step) = (false, None, 0.0);
+        while lit_at.is_none() {
+            let theta = e.theta();
+            e.step().unwrap();
+            step = (e.theta() - theta).to_degrees();
+            let s = e.cylinder_sample(0);
+            if s.burning && !before {
+                lit_at = Some((e.time(), s.sparks.iter().map(|s| s.time).fold(0.0, f64::max), s.angle_atdc_deg));
+            }
+            before = s.burning;
+        }
+        let (now, spark, angle) = lit_at.unwrap();
+        assert!(now - spark >= 0.0 && now - spark <= e.dt() * 1.001, "flame {now}, spark {spark}");
+        let advance = cfg.advance.to_degrees();
+        // The sample is that of the end of the step in which the plug fired.
+        let turned = step * (now - spark) / e.dt();
+        assert!((angle + advance - turned).abs() < 0.02, "flame at {angle}, advance {advance}, {turned} since the spark");
+        let all = sparks(&mut e, 3);
+        // The first charge of a cylinder may have come before any fuel.
+        assert!(all.len() >= 12 && all.iter().all(|s| (s.4 || s.1 == 1) && (s.3 + advance).abs() < 1e-9), "{all:?}");
+        // One after the other, evenly, as the cylinders fire.
+        let mut order: Vec<_> = cfg.cylinders.iter().enumerate().map(|(i, c)| (c.firing_angle, i)).collect();
+        order.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let first = order.iter().position(|o| o.1 == all[0].0).unwrap();
+        for (k, s) in all.iter().enumerate() {
+            assert_eq!(s.0, order[(first + k) % order.len()].1, "firing order: {all:?}");
+        }
+        angles.push(all[0].3);
+    }
+    assert!((angles[1] - angles[0] + 10.0).abs() < 1e-9, "{angles:?}");
+}
+
+/// With the control unit the spark is where the map puts it. Nothing is shown without ignition or in a diesel, and a
+/// charge that cannot burn still has its spark.
+#[test]
+fn shown_sparks_exist_only_where_plugs_fire() {
+    let load = |p: &str| EngineConfig::load(format!("{}/../../presets/{p}.toml", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let mut cfg = load("inline4_4t_si");
+    cfg.ecu.enabled = true;
+    let mut e = Engine::new(cfg, 300.0).unwrap();
+    let all = sparks(&mut e, 2);
+    let shown = e.snapshot().advance_deg;
+    assert!(!all.is_empty() && (all.last().unwrap().3 + shown).abs() < 1.0, "{all:?}, map {shown}");
+
+    let mut off = Engine::new(load("single_cylinder_4t_si_ducts"), 300.0).unwrap();
+    off.ignition = false;
+    assert!(sparks(&mut off, 2).is_empty());
+    let mut diesel = Engine::new(load("single_cylinder_4t_diesel"), 200.0).unwrap();
+    assert!(sparks(&mut diesel, 2).is_empty());
+
+    let mut lean = load("single_cylinder_4t_si_ducts");
+    lean.misfire = true;
+    lean.phi = 0.25;
+    let mut lean = Engine::new(lean, 300.0).unwrap();
+    let all = sparks(&mut lean, 3);
+    assert!(all.iter().any(|s| !s.4), "{all:?}");
+}
