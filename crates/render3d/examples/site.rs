@@ -53,7 +53,7 @@ const SHOTS: [Shot; 3] = [
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let folder = args.first().expect("usage: site <out folder> [samples] [shot…]");
-    let spp: u32 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(1536);
+    let spp: u32 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(768);
     std::fs::create_dir_all(folder).expect("folder");
     let gpu = Gpu::headless().expect("gpu");
     let env = EnvPreset::BlackRim;

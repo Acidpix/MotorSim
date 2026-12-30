@@ -18,7 +18,7 @@ use sim_core::engine::{Engine, EngineConfig};
 const SIZE: [u32; 2] = [1920, 1080];
 const FRAMES: usize = 210;
 /// Samples per pixel of one image.
-const SPP: u32 = 768;
+const SPP: u32 = 256;
 /// Image at which the camera is aimed (its height stays the same for the whole film).
 const CAMERA_REFERENCE: f64 = 170.0;
 /// Poses inside the shutter interval.

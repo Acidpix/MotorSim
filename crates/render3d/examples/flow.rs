@@ -54,7 +54,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [shot, folder] = [0, 1].map(|i| args.get(i).expect("usage: flow <particles|valves|direct|carburettor> <out folder> [samples] [first] [last]").clone());
     let number = |i: usize, or: usize| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(or);
-    let (spp, first, last) = (number(2, 128) as u32, number(3, 0), number(4, CYCLE + BLEND));
+    let (spp, first, last) = (number(2, 32) as u32, number(3, 0), number(4, CYCLE + BLEND));
     let (direct, carb) = (shot == "direct", shot == "carburettor");
     // Cut through the axis of an intake valve, seen close.
     let valves = shot == "valves" || direct || carb;
