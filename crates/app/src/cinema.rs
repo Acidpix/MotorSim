@@ -217,6 +217,7 @@ fn run(inp: Inputs, progress: &Mutex<Progress>, cancel: &AtomicBool) -> Result<S
             let ts = t_film + exposure * (s as f32 + 0.5) / slices as f32;
             st.advance_to(ts as f64 * speed);
             let mut opts = prefs.scene_options(cam.position, lux, wall_colors);
+            opts.spark_persistence = render3d::spark::PERSISTENCE * speed;
             if let Some(c) = shot.cut_at(ts) {
                 c.apply(&mut opts.cut);
             }

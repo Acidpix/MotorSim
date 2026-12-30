@@ -35,6 +35,7 @@ pub mod scene;
 pub mod surfaces;
 pub mod xray;
 pub mod sdf;
+pub mod spark;
 
 #[cfg(test)]
 mod gpu_tests;

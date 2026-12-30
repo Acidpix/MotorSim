@@ -37,6 +37,8 @@ pub mod flags {
     pub const LIQUID: u32 = 16;
     /// Coloured film: opaque to its `alpha` only.
     pub const FILM: u32 = 32;
+    /// Electric arc: it lights through its own sampling, not when a scattered ray meets it.
+    pub const ARC: u32 = 64;
     /// Bits of the surface finish ([`super::finish`]).
     pub const FINISH: u32 = 0xf00;
 }
@@ -334,6 +336,8 @@ pub struct SceneOptions {
     pub glow: bool,
     /// Draw the flame fronts.
     pub flame: bool,
+    /// How long a spark stays in the eye, s of simulated time (see [`crate::spark::glow`]).
+    pub spark_persistence: f64,
     /// Opacity of the data colours in clear ducts and cylinders.
     pub colour_opacity: f32,
     /// Surface states.
@@ -347,7 +351,7 @@ pub struct SceneOptions {
 
 impl Default for SceneOptions {
     fn default() -> Self {
-        SceneOptions { section: Section::Longitudinal, cut: SectionCut::default(), look: Look::Data, medium: GasOptions::default(), particles: ParticleOptions::default(), camera: Vec3::new(0.5, 1.0, 0.5), gas: true, wall_colors: false, glow: true, flame: true, colour_opacity: 0.35, surfaces: Surfaces::default(), visible: Visible::default(), reference_luminance: 100.0 }
+        SceneOptions { section: Section::Longitudinal, cut: SectionCut::default(), look: Look::Data, medium: GasOptions::default(), particles: ParticleOptions::default(), camera: Vec3::new(0.5, 1.0, 0.5), gas: true, wall_colors: false, glow: true, flame: true, spark_persistence: 0.0, colour_opacity: 0.35, surfaces: Surfaces::default(), visible: Visible::default(), reference_luminance: 100.0 }
     }
 }
 
@@ -571,6 +575,8 @@ struct Ids {
     plug_metal: MeshId,
     plug_ceramic: MeshId,
     plug_tips: MeshId,
+    /// First of the [`crate::spark::SHAPES`] shapes of the arc.
+    arcs: MeshId,
     /// Steel parts and moulded body of an injector, fuel rail of each bank (world frame).
     injector: Option<(MeshId, MeshId)>,
     rails: Vec<MeshId>,
@@ -646,6 +652,8 @@ pub struct EngineScene {
     crank_x: [f32; 2],
     /// Head and valve gear dimensions.
     plan: HeadPlan,
+    /// Middle of the spark gaps of a head of side +1, from the centre of its deck.
+    gaps: Vec<Vec3>,
     /// Stem length of each valve, m.
     stem: Vec<f32>,
     /// Closed spring height and largest lift of each valve, m.
@@ -910,6 +918,9 @@ impl EngineScene {
         ids.plug_metal = add(metal);
         ids.plug_ceramic = add(ceramic);
         ids.plug_tips = add(tips);
+        ids.arcs = crate::spark::shapes().into_iter().map(&mut add).min().unwrap_or(0);
+        // Middle of the gaps, from the centre of the deck.
+        let gaps = geometry.plugs.iter().map(|p| { let (tip, u) = ep::plug_frame(geometry, &d, &plan, 1.0, 0.0, p); tip - u * ep::GAP_DEPTH - Vec3::new(d.e, 0.0, d.deck) }).collect();
 
         // Bore liner (local: bore axis, deck at z = 0).
         let (bz, ro) = (d.bore_bottom - d.deck, 0.5 * b + ep::LINER);
@@ -964,6 +975,7 @@ impl EngineScene {
             ducts: Vec::new(),
             crank_x,
             plan,
+            gaps,
             stem,
             spring_len,
             injectors: Vec::new(),
@@ -1703,7 +1715,25 @@ impl EngineScene {
             let crown = ((d.r + d.l).powi(2) - d.e * d.e).max(0.0).sqrt() - (s.piston_from_tdc as f32).max(0.0) + d.pin_to_crown;
             let crown = if crown.is_finite() { crown } else { d.deck - 0.01 };
             let hidden = engine && !opt.cut.moving && plane.is_some_and(|p| pistons.get(c).is_some_and(|t| !reaches(p, ids.piston, t)));
-            gases.push(&self.geometry, d, s, frame, side, crown, hidden);
+            gases.push(&self.geometry, d, &self.gaps, s, frame, side, crown, hidden);
+            let glow = if opt.flame && (data || opt.medium.combustion) { crate::spark::glow(&s.sparks, snap.time, opt.spark_persistence) } else { Default::default() };
+            if glow.level > 0.0 && !hidden {
+                let at = frame * Mat4::from_translation(Vec3::new(d.e, 0.0, d.deck));
+                // The halo grows with the flame kernel, and is never smaller than a few pixels.
+                let far = at.transform_point3(Vec3::Z * d.roof_h).distance(opt.camera);
+                let kernel = if s.burning && s.flame_radius.is_finite() { 0.8 * s.flame_radius.clamp(0.0, 0.004) as f32 } else { 0.0 };
+                gases.light_plugs(glow.level, glow.age, 0.0009f32.max(kernel).max(0.0032 * far));
+                for (k, p) in self.geometry.plugs.iter().enumerate() {
+                    let (tip, ax) = ep::plug_frame(&self.geometry, d, &self.plan, side, 0.0, p);
+                    let (shape, pose) = crate::spark::arc(&glow, c, k);
+                    let l = 70.0 * glow.level * opt.reference_luminance;
+                    let mut m = Material::dielectric([0.0; 3], 1.0);
+                    m.emission = [0.9 * l, 0.85 * l, 1.2 * l];
+                    m.alpha = 0.99;
+                    m.flags = flags::ARC;
+                    transparent.push(Instance { mesh: ids.arcs + shape as MeshId, transform: frame * Mat4::from_translation(tip - ax * ep::GAP_DEPTH) * z_to(ax) * pose, material: m, clip: None, cells: None, bore: [0.0; 2] });
+                }
+            }
             if hidden {
                 continue;
             }
@@ -1734,9 +1764,8 @@ impl EngineScene {
             }
             let rf = s.flame_radius as f32;
             if opt.flame && data && s.burning && rf.is_finite() && rf > 0.0 {
-                for p in &self.geometry.plugs {
-                    let (x, y) = (side * p[0] as f32, p[1] as f32);
-                    let tip = Vec3::new(d.e + x, y, d.deck + d.roof_at(self.geometry.roof, p[0] as f32, y));
+                for p in &self.gaps {
+                    let tip = Vec3::new(d.e + side * p.x, p.y, d.deck + p.z);
                     let mut m = Material::dielectric([1.0, 0.55, 0.15], 0.9);
                     // Data colour: not a physical flame luminance [S].
                     m.emission = [opt.reference_luminance * 0.8, opt.reference_luminance * 0.35, opt.reference_luminance * 0.08];
@@ -2289,6 +2318,9 @@ pub(crate) mod tests {
             }
             if i.springs.iter().any(|&s| (s..s + SPRING_POSES).contains(&m)) || i.cups.iter().any(|c| c.0 == m || c.1 == m) {
                 return "spring".into();
+            }
+            if (i.arcs..i.arcs + crate::spark::SHAPES as MeshId).contains(&m) {
+                return "ceiling".into();
             }
             if i.oil.is_some_and(|s| (s..s + ep::OIL_POSES).contains(&m)) {
                 return "oil".into();
