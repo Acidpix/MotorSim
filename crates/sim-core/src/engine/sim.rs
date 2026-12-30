@@ -1475,7 +1475,10 @@ impl Engine {
                 _ => y,
             };
             let ex_vs = VolumeState { p: th.p, t: th.t_u, y: y_ex, r: gas.r(&y_ex), gamma: gas.gamma(&y_ex, th.t_u), h: gas.h(&y_ex, th.t_u) };
+            // Reeds and a skirt-controlled port are crossed one after the other; without either, the
+            // other alone. The reeds see the crankcase pressure even while the port is shut [S].
             let a_in = match &ts.reed {
+                Some(r) if ts.ports.iter().any(|p| p.kind == PortKind::Intake) => crate::fuel::series_area(r.effective_area(cy.reed.y), ts.port_area(PortKind::Intake, xp, omega)),
                 Some(r) => r.effective_area(cy.reed.y),
                 None => ts.port_area(PortKind::Intake, xp, omega),
             };

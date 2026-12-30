@@ -7,6 +7,27 @@ fn preset() -> EngineConfig {
     EngineConfig::load(concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/single_cylinder_2t_125_gp.toml")).unwrap()
 }
 
+/// Blair's own engine of Fig. 5.3: the preset with a piston-controlled inlet port instead of the reeds,
+/// and his plain 150 mm inlet tract without a carburettor slide.
+fn piston_port() -> EngineConfig {
+    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/single_cylinder_2t_125_gp.toml")).unwrap().replace("\r\n", "\n");
+    let mut text: String = text.lines().filter(|l| !l.starts_with("reed_")).map(|l| format!("{l}\n")).collect();
+    // Replaces what lies from `from` up to `to`.
+    let mut put = |from: &str, to: &str, new: &str| {
+        let a = text.find(from).unwrap();
+        let b = a + text[a..].find(to).unwrap();
+        text.replace_range(a..b, new);
+    };
+    put("[[pipe]]\nname = \"carb_bore\"", "[[pipe]]\nname = \"inlet_tract\"", "");
+    put("length = \"120 mm\"", "diameter_left", "length = \"150 mm\"\n");
+    put("port = \"carb_bore:left\"", "track", "port = \"inlet_tract:left\"\n");
+    put("[[link]]\ntype = \"throttle\"", "[[link]]\ntype = \"ports\"", "");
+    put("opens = \"210 deg\"", "top_radius", "opens = \"262 deg\"\n");
+    let cfg = EngineConfig::from_toml(&text).unwrap();
+    assert!(cfg.two_stroke.as_ref().unwrap().reed.is_none());
+    cfg
+}
+
 fn rpm(v: f64) -> f64 {
     AngularVelocity::from_rpm(v).0
 }
@@ -55,7 +76,7 @@ fn crankcase_work(e: &Engine) -> f64 {
 #[test]
 #[cfg_attr(debug_assertions, ignore)]
 fn blair_125_grand_prix_in_the_range_of_his_simulation() {
-    let mut e = Engine::new(preset(), rpm(11500.0)).unwrap();
+    let mut e = Engine::new(piston_port(), rpm(11500.0)).unwrap();
     e.warm_up(2).unwrap();
     let mut acc = [0.0; 4];
     let n = 4;
@@ -75,15 +96,13 @@ fn blair_125_grand_prix_in_the_range_of_his_simulation() {
     assert!((7.5e5..=12.5e5).contains(&imep), "IMEP {imep}");
 }
 
-/// Reed valve inlet (Blair's carbon-fibre design for this engine, Fig. 6.18: six 0.6 × 23 × 38 mm
+/// Reed valve inlet of the preset (Blair's carbon-fibre design for this engine, Fig. 6.18: six 0.6 × 23 × 38 mm
 /// petals, 1468 mm² of reed port): the petals lift within Blair's recommended range (tip lift up to
 /// 0.15–0.25 of the length, stop plate at 0.3) and the engine breathes.
 #[test]
 #[cfg_attr(debug_assertions, ignore)]
 fn reed_valve_lifts_and_the_engine_breathes() {
-    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/single_cylinder_2t_125_gp.toml")).unwrap();
-    let text = text.replace("crankcase_compression_ratio = 1.5   # Blair Fig. 5.3", "crankcase_compression_ratio = 1.5\nreed_petals = 6\nreed_material = \"carbon_fibre\"\nreed_thickness = \"0.6 mm\"\nreed_width = \"23 mm\"\nreed_length = \"38 mm\"\nreed_port_area = \"1468 mm2\"");
-    let cfg = EngineConfig::from_toml(&text).unwrap();
+    let cfg = preset();
     assert!(cfg.two_stroke.as_ref().unwrap().reed.is_some());
     let mut e = Engine::new(cfg, rpm(11500.0)).unwrap();
     e.run_cycles(2).unwrap();

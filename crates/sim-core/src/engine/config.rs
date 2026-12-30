@@ -821,7 +821,7 @@ impl EngineConfig {
 /// power_valve_drop = "4 mm"       # optional exhaust power valve
 /// power_valve_from = "6000 rpm"
 /// power_valve_to = "9000 rpm"
-/// reed_petals = 6                 # optional reed valve (without: piston-controlled inlet port)
+/// reed_petals = 6                 # optional reed valve; with an intake port, both in series
 /// reed_material = "carbon_fibre"  # steel | glass_fibre | carbon_fibre (Fleck et al. via Blair 1990 §6.3.1)
 /// reed_thickness = "0.6 mm"
 /// reed_width = "23 mm"
