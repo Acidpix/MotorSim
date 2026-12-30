@@ -93,6 +93,18 @@ fn smooth(a: f64, b: f64, x: f64) -> f32 {
     (t * t * (3.0 - 2.0 * t)) as f32
 }
 
+/// Way of the camera towards the piston at an image, 0..1. It slows down very gradually as the piston comes to the top,
+/// goes on gently while the charge burns, and settles on the last images.
+fn approach(image: f64) -> f32 {
+    let speed = |i: f64| f64::from((1.0 - 0.8 * smooth(75.0, 180.0, i)) * (1.0 - smooth(185.0, 209.0, i)));
+    // Midpoints, four to an image.
+    let way = |to: f64| {
+        let n = (4.0 * to).ceil().max(1.0);
+        (0..n as usize).map(|k| speed((k as f64 + 0.5) * to / n)).sum::<f64>() * to / n
+    };
+    (way(image) / way((FRAMES - 1) as f64)) as f32
+}
+
 /// Light of the combustion at a crank angle, 0..1: rises from the spark, stays, and dims a little as
 /// the gas expands.
 fn fire(angle: f64) -> f32 {
@@ -138,12 +150,11 @@ impl Shot {
     /// middle of what lies between the skirt and the camshafts stays in the middle of the image.
     fn camera(&self, image: f64) -> Camera {
         let d = &self.scene.dims;
-        let u = (image / (FRAMES - 1) as f64) as f32;
-        // Fixed for the whole film: the height of the crown at the reference image, so that the
+        // Fixed height for the whole film: the height of the crown at the reference image, so that the
         // piston moves in the picture as it does in the engine, the camera does not follow it.
         let crown = self.crown(angle_at(CAMERA_REFERENCE));
         let target = Vec3::new(0.0, d.e, d.deck + 0.3 * d.b + 0.5 * (crown - d.deck));
-        let orbit = Orbit { target, yaw: 30f32.to_radians(), pitch: -22f32.to_radians(), distance: (11.2 - 2.2 * (1.4 * u).min(1.0)) * d.b, focal_mm: 85.0 };
+        let orbit = Orbit { target, yaw: 30f32.to_radians(), pitch: -22f32.to_radians(), distance: (11.2 - 2.3 * approach(image)) * d.b, focal_mm: 85.0 };
         Camera { f_number: 8.0, ..orbit.camera() }
     }
 

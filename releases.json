@@ -10,7 +10,8 @@
         "Library: two near-duplicate engines removed (the second 500 cc injected single and the V24)",
         "Sound: a two-stroke now has the metallic ring of its expansion chamber, on its own mixer track",
         "Particles: smoother and rounder, no more blinking or trembling, still when the engine is at rest, stopped by closed valves",
-        "Particles: a settings page of their own, with their number and their colours"
+        "Particles: a settings page of their own, with their number and their colours",
+        "Start-up film: the camera slows down gently as the piston reaches the top, and goes on slowly"
       ]
     },
     "fr": {
@@ -21,7 +22,8 @@
         "Bibliothèque : deux moteurs quasi identiques retirés (le second monocylindre 500 cm³ à injection et le V24)",
         "Son : un deux-temps fait entendre le tintement métallique de son pot de détente, sur sa propre piste du mixage",
         "Particules : plus fluides et plus rondes, sans clignotement ni tremblement, immobiles moteur arrêté, retenues par les soupapes fermées",
-        "Particules : leur propre page de réglages, avec leur nombre et leurs couleurs"
+        "Particules : leur propre page de réglages, avec leur nombre et leurs couleurs",
+        "Film d’ouverture : la caméra ralentit en douceur quand le piston arrive en haut, puis continue d’avancer lentement"
       ]
     }
   },
