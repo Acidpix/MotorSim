@@ -231,7 +231,7 @@ checksum = "6c7a9e344b352bef7873e51ff425c2f90d5aa2a252db2b84289c93ff30beb3d7"
 
 [[package]]
 name = "app"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "eframe",
  "egui-phosphor",
@@ -1774,7 +1774,7 @@ checksum = "62adaabb884c94955b19907d60019f4e145d091c75345379e70d1ee696f7854f"
 
 [[package]]
 name = "i18n"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3292,7 +3292,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "render3d"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "ash",
  "bytemuck",
@@ -3581,7 +3581,7 @@ dependencies = [
 
 [[package]]
 name = "sim-audio"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "cpal",
  "hound",
@@ -3593,7 +3593,7 @@ dependencies = [
 
 [[package]]
 name = "sim-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "criterion",
  "i18n",

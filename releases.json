@@ -1,29 +1,51 @@
 [
   {
-    "version": "0.5.1",
-    "date": "2026-12-29",
+    "version": "0.6.0",
+    "date": "2026-12-30",
     "en": {
-      "summary": "Engines of the library with clearer names.",
-      "added": [],
+      "summary": "The duct editor, turbochargers and the two-stroke carburettor.",
+      "added": [
+        "Duct editor: intake and exhaust drawn as a network of tubes, volumes, throttles, carburettors, injectors and turbochargers",
+        "Duct assistant: a whole duct plan in four steps, nothing changed before the last one",
+        "Turbochargers: fit one or two to an engine, and take them off",
+        "Undo and redo of every change of the engine (Ctrl+Z, Ctrl+Y)",
+        "Two-stroke: carburettor, reed valve block and exhaust port windows in 3D",
+        "Spark plugs: an electric arc at each ignition, lighting the chamber",
+        "Camera moves: ready-made orbit and travels, with a gentle start and stop; soft boxes for the 3D lights"
+      ],
       "improved": [
         "Library: each engine has a short name, in your language, such as “2.0 L turbo four-cylinder”",
         "Library: two near-duplicate engines removed (the second 500 cc injected single and the V24)",
         "Sound: a two-stroke now has the metallic ring of its expansion chamber, on its own mixer track",
         "Particles: smoother and rounder, no more blinking or trembling, still when the engine is at rest, stopped by closed valves",
         "Particles: a settings page of their own, with their number and their colours",
-        "Start-up film: the camera slows down gently as the piston reaches the top, and goes on slowly"
+        "Start-up film: the camera slows down gently as the piston reaches the top, and goes on slowly",
+        "Sound: fixed gain per engine with low cut, softer highs and a safety limiter; quieter turbo",
+        "Larger engines: up to seven simulation threads, the V8 keeps real time in the application",
+        "Parts: crankshaft forged in one piece, finer camshafts, valves and head; lighter meshes for distant views"
       ]
     },
     "fr": {
-      "summary": "Des noms plus clairs pour les moteurs de la bibliothèque.",
-      "added": [],
+      "summary": "L’éditeur de conduits, les turbos et le carburateur du deux-temps.",
+      "added": [
+        "Éditeur de conduits : admission et échappement se dessinent en réseau de tubes, volumes, papillons, carburateurs, injecteurs et turbos",
+        "Assistant de conduits : un plan complet en quatre étapes, rien ne change avant la dernière",
+        "Turbos : un ou deux sur un moteur, et leur retrait",
+        "Annuler et rétablir chaque modification du moteur (Ctrl+Z, Ctrl+Y)",
+        "Deux temps : carburateur à boisseau, bloc à clapets et lumières d’échappement visibles en 3D",
+        "Bougies : un arc électrique à chaque allumage, qui éclaire la chambre",
+        "Mouvements de caméra prêts à l’emploi, orbite et travellings, avec départ et arrêt en douceur ; lumières 3D en boîtes à lumière"
+      ],
       "improved": [
         "Bibliothèque : chaque moteur porte un nom court, dans votre langue, comme « 4 cylindres turbo 2,0 L »",
         "Bibliothèque : deux moteurs quasi identiques retirés (le second monocylindre 500 cm³ à injection et le V24)",
         "Son : un deux-temps fait entendre le tintement métallique de son pot de détente, sur sa propre piste du mixage",
         "Particules : plus fluides et plus rondes, sans clignotement ni tremblement, immobiles moteur arrêté, retenues par les soupapes fermées",
         "Particules : leur propre page de réglages, avec leur nombre et leurs couleurs",
-        "Film d’ouverture : la caméra ralentit en douceur quand le piston arrive en haut, puis continue d’avancer lentement"
+        "Film d’ouverture : la caméra ralentit en douceur quand le piston arrive en haut, puis continue d’avancer lentement",
+        "Son : gain fixe par moteur, coupure des graves, aigus plus doux et limiteur de sécurité ; turbo plus discret",
+        "Gros moteurs : jusqu’à sept fils de calcul, le V8 reste en temps réel dans l’application",
+        "Pièces : vilebrequin forgé d’un bloc, arbres à cames, culasse et soupapes plus fins ; maillages plus légers pour les vues lointaines"
       ]
     }
   },
