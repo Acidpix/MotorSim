@@ -201,6 +201,9 @@ impl Prefs {
     }
 }
 
+/// Time between two images of the interface: the pace of the telemetry.
+const IMAGE_TIME: std::time::Duration = std::time::Duration::from_nanos(1_000_000_000 / 60);
+
 /// Seconds of real-time history kept for the scrolling plot.
 const HISTORY_SECONDS: f64 = 60.0;
 
@@ -240,6 +243,8 @@ struct App {
     /// Interface context, for the threads that ask for a repaint.
     ctx: Option<egui::Context>,
     last_frame: Instant,
+    /// When the next image is due (see [`IMAGE_TIME`]).
+    next_image: Instant,
     /// CPU time of one interface frame, ms (smoothed).
     frame_ms: f64,
     muted_all: bool,
@@ -346,6 +351,7 @@ impl App {
             library: library::Library::new(),
             ctx: None,
             last_frame: Instant::now(),
+            next_image: Instant::now(),
             frame_ms: 0.0,
             muted_all: std::env::args().any(|a| a == "--mute"), // `--mute`: start silent (tests, screenshots)
             themed: false,
@@ -738,7 +744,11 @@ impl App {
         if perf::free_running() {
             ctx.request_repaint();
         } else {
-            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            // Counted from the time this image was due, not from now: the time it took to draw would lower the pace.
+            let now = Instant::now();
+            self.next_image = (self.next_image + IMAGE_TIME).max(now);
+            // No pause at all would ask for two images.
+            ctx.request_repaint_after((self.next_image - now).max(std::time::Duration::from_millis(1)));
         }
         if let Some(p) = &mut self.perf {
             if loaded >= 1.0 {
