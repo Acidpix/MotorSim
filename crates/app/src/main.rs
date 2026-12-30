@@ -204,6 +204,13 @@ impl Prefs {
 /// Time between two images of the interface: the pace of the telemetry.
 const IMAGE_TIME: std::time::Duration = std::time::Duration::from_nanos(1_000_000_000 / 60);
 
+/// When the image after the one drawn at `now`, due at `due`, is due: counted from `due`, not from `now`, or the time it
+/// takes to draw would lower the pace. An image drawn before its time (mouse, animations) does not push the next one
+/// away, and a late one is not caught up.
+fn next_due(due: Instant, now: Instant) -> Instant {
+    (due + IMAGE_TIME).clamp(now, now + IMAGE_TIME)
+}
+
 /// Seconds of real-time history kept for the scrolling plot.
 const HISTORY_SECONDS: f64 = 60.0;
 
@@ -744,9 +751,8 @@ impl App {
         if perf::free_running() {
             ctx.request_repaint();
         } else {
-            // Counted from the time this image was due, not from now: the time it took to draw would lower the pace.
             let now = Instant::now();
-            self.next_image = (self.next_image + IMAGE_TIME).max(now);
+            self.next_image = next_due(self.next_image, now);
             // No pause at all would ask for two images.
             ctx.request_repaint_after((self.next_image - now).max(std::time::Duration::from_millis(1)));
         }
@@ -1123,6 +1129,18 @@ pub(crate) mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn images_drawn_early_never_put_the_next_one_off() {
+        let start = Instant::now();
+        let ms = |t: u64| start + std::time::Duration::from_millis(t);
+        // A minute at 144 images/s, as during the start-up film or while the mouse moves.
+        let due = (0..8640).fold(start, |due, k| next_due(due, ms(k * 7)));
+        assert!(due <= ms(8639 * 7) + IMAGE_TIME);
+        // On time: 60 images/s whatever the drawing took. After a stop: at once, without catching up.
+        assert_eq!(next_due(start, ms(5)), start + IMAGE_TIME);
+        assert_eq!(next_due(start, ms(500)), ms(500));
+    }
 
     #[test]
     fn headless_smoke() {

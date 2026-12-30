@@ -35,6 +35,8 @@ pub struct Perf {
     /// Start of the measure and counters at that instant.
     from: Option<(Instant, RuntimeStats)>,
     last: Instant,
+    /// Longest wait for an image since the start-up screen, ms, the time before the measure included.
+    gap: f64,
     /// Time between two images, and computation of an image, ms.
     interval: Vec<f64>,
     cpu: Vec<f64>,
@@ -69,6 +71,7 @@ impl Perf {
             shown: None,
             from: None,
             last: now,
+            gap: 0.0,
             interval: Vec::new(),
             cpu: Vec::new(),
             load: Vec::new(),
@@ -95,6 +98,9 @@ impl Perf {
         let (false, Some(s)) = (splash, stats) else { return false };
         self.mark("start-up screen over");
         let shown = *self.shown.get_or_insert(now);
+        if now > shown {
+            self.gap = self.gap.max(since);
+        }
         if !self.stall.is_zero() && self.last_stall.elapsed() >= Duration::from_secs(1) {
             std::thread::sleep(self.stall);
             self.last_stall = Instant::now();
@@ -122,11 +128,12 @@ impl Perf {
         let marks: Vec<String> = self.marks.iter().map(|(n, t)| format!("\"{n}\": {t}")).collect();
         let (trace, rebuild): (Vec<f64>, Vec<f64>) = self.gpu.iter().copied().unzip();
         let text = format!(
-            "{{\"marks\": {{{}}}, \"images\": {}, \"fps\": {}, \"interval_ms\": {}, \"cpu_ms\": {}, \"sim_load\": {}, \"rtf\": {}, \"rtf_overall\": {}, \"steps\": {}, \"fill_ms\": {}, \"underruns\": {}, \"overflows\": {}, \"traced\": {:?}, \"gpu_trace_ms\": {}, \"gpu_reconstruct_ms\": {}}}\n",
+            "{{\"marks\": {{{}}}, \"images\": {}, \"fps\": {}, \"interval_ms\": {}, \"longest_gap_ms\": {}, \"cpu_ms\": {}, \"sim_load\": {}, \"rtf\": {}, \"rtf_overall\": {}, \"steps\": {}, \"fill_ms\": {}, \"underruns\": {}, \"overflows\": {}, \"traced\": {:?}, \"gpu_trace_ms\": {}, \"gpu_reconstruct_ms\": {}}}\n",
             marks.join(", "),
             self.interval.len(),
             self.interval.len() as f64 / wall,
             spread(&self.interval),
+            self.gap,
             spread(&self.cpu),
             spread(&self.load),
             spread(&self.rtf),
