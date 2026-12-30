@@ -495,8 +495,14 @@ fn valve_of(pi: u32, own: f32) -> u32 {
 }
 
 // Those of the port go out along the way round the valve while those of the cylinder come up, and the other way round:
-// at each place, there are as many of them. Share of the size of those of the cylinder.
+// at each place, there are as many of them.
 const SHARED: f32 = 0.6;
+
+// How much a particle of the cylinder is there at the fraction `s` of the way in; one of the port: the rest of 1.
+fn relay(own: f32, s: f32) -> f32 {
+    let at = 0.1 + (SHARED - 0.2) * fract(own * 313.7);
+    return smoothstep(at - 0.1, at + 0.1, s);
+}
 
 // Temperature, fuel and burned fractions of the gas at the fraction `s` of the way into cylinder `k` on side `side`,
 // from those of the port to those of the cylinder.
@@ -889,7 +895,7 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
             p.pos = vec4<f32>(to_world(c, l), g.x);
             p.vel = vec4<f32>(dir_world(c, vl), p.vel.w);
             var now = tint(g.x, g.y, g.z, own, F.tone[2u * k + u32(g.z > 0.5)].rgb);
-            now.a *= 1.0 - smoothstep(0.0, SHARED, p.aux.x);
+            now.a *= 1.0 - relay(own, p.aux.x);
             p.color = settle(before, now);
             parts[i] = p;
             return;
@@ -1094,7 +1100,7 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
         if (p.aux.w > 0.0) {
             g = between(k, side_of(u32(p.aux.w) - 1u), p.aux.x, g);
             // Without the port there is nothing to take over from.
-            shown = select(smoothstep(0.0, SHARED, p.aux.x), 1.0, F.a.w < 0.5);
+            shown = select(relay(own, p.aux.x), 1.0, F.a.w < 0.5);
         }
         p.pos = vec4<f32>(world, g.x);
         p.vel = vec4<f32>(dir_world(c, vl), p.vel.w);
