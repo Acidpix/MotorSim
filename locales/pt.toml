@@ -1188,7 +1188,6 @@
 "left trigger" = "gatilho esquerdo"
 "length" = "comprimento"
 "length and diameters must be positive" = "o comprimento e os diâmetros têm de ser positivos"
-"length mismatch: expected {expected}, got {got}" = "comprimentos diferentes: esperado {expected}, recebido {got}"
 "lever {rest}" = "alavanca {rest}"
 "library not found" = "biblioteca não encontrada"
 "lift" = "elevação"

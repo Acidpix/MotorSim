@@ -333,6 +333,7 @@ impl View3dPrefs {
             wall_colors,
             glow: self.glow,
             flame: self.flame,
+            spark_persistence: 0.0,
             colour_opacity: self.colour_opacity,
             surfaces: self.surfaces,
             visible: self.visible,
@@ -519,6 +520,8 @@ pub struct View3d {
     pub progress: Option<(u32, u32)>,
     /// Last export message.
     pub export_msg: Option<String>,
+    /// Simulated time per real time, 0 when paused: how long a spark stays in the eye.
+    pub speed: f64,
     /// Camera imposed for the next image (shot preview) instead of the orbit.
     pub override_camera: Option<Camera>,
     /// Section plane imposed for the next image (shot preview).
@@ -583,6 +586,7 @@ impl View3d {
             progress: None,
             export_msg: None,
             override_camera: None,
+            speed: 1.0,
             override_cut: None,
             dragged_cut: None,
             dragging_cut: false,
@@ -754,8 +758,10 @@ impl View3d {
     fn sync_scene(&mut self, ctx: &egui::Context, geom: &EngineGeometry, detail: f32, software: bool) {
         if let Some(rx) = &self.building {
             match rx.try_recv() {
-                Ok(b) => {
-                    self.raster.set_meshes(&self.gpu, &b.scene.meshes);
+                Ok(mut b) => {
+                    self.raster.set_scene(&self.gpu, &b.scene);
+                    // The card has them now, and the path tracers have their own (`Built::data`).
+                    (b.scene.meshes, b.scene.lighter) = Default::default();
                     self.raster.set_flow_paths(&self.gpu, &b.scene.flow_paths());
                     let same_engine = self.scene.as_ref().is_some_and(|s| s.scene.geometry == b.scene.geometry);
                     self.scene = Some(b);
@@ -911,6 +917,7 @@ impl View3d {
         let preview = self.override_camera.is_some();
         let cam = self.override_camera.take().unwrap_or(self.orbit_camera(prefs));
         let mut opts = prefs.scene_options(cam.position, self.lux, wall_colors);
+        opts.spark_persistence = render3d::spark::PERSISTENCE * self.speed;
         if let Some(c) = self.override_cut.take() {
             c.apply(&mut opts.cut);
         }

@@ -59,6 +59,17 @@ impl App {
         10f64.powf(self.slow_exp).clamp(1e-5, 0.999)
     }
 
+    /// Simulated time per real time, 0 when paused.
+    pub(crate) fn time_speed(&self) -> f64 {
+        let Some(stats) = self.host.as_ref().map(|h| h.runtime.stats()) else { return 0.0 };
+        match stats.mode {
+            ModeKind::RealTime => 1.0,
+            ModeKind::SlowMotion => self.slow_k(),
+            ModeKind::Pause | ModeKind::Step => 0.0,
+            ModeKind::Maximum => stats.rtf_achieved.max(1.0),
+        }
+    }
+
     fn set_mode(&mut self, mode: SpeedMode) {
         if let Some(h) = &mut self.host {
             let _ = h.runtime.set_mode(mode);

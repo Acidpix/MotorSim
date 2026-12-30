@@ -21,6 +21,17 @@ pub enum Prim {
         /// Radius at `b`.
         rb: f32,
     },
+    /// Disc from `a` to `b` whose edges are rounded to `round`.
+    Disc {
+        /// Centre of a face.
+        a: Vec3,
+        /// Centre of the other.
+        b: Vec3,
+        /// Radius.
+        r: f32,
+        /// Edge radius.
+        round: f32,
+    },
     /// Capsule-like cone with spherical ends (`ra` at `a`, `rb` at `b`).
     Round {
         /// First centre.
@@ -79,6 +90,13 @@ impl Prim {
                 let s = if cbx < 0.0 && cay < 0.0 { -1.0 } else { 1.0 };
                 s * (cax * cax + cay * cay * baba).min(cbx * cbx + cby * cby * baba).sqrt()
             }
+            Prim::Disc { a, b, r, round } => {
+                let e = b - a;
+                let l = e.length().max(1e-9);
+                let t = (p - a).dot(e) / l;
+                let q = glam::Vec2::new((p - a - e * (t / l)).length() - r, (t - 0.5 * l).abs() - 0.5 * l) + round;
+                q.max(glam::Vec2::ZERO).length() + q.max_element().min(0.0) - round
+            }
             Prim::Round { a, b, ra, rb } => {
                 let ba = b - a;
                 let t = ((p - a).dot(ba) / ba.length_squared().max(1e-12)).clamp(0.0, 1.0);
@@ -100,6 +118,7 @@ impl Prim {
     pub fn bounds(&self) -> (Vec3, Vec3) {
         match *self {
             Prim::Cone { a, b, ra, rb } | Prim::Round { a, b, ra, rb } => ((a - Vec3::splat(ra)).min(b - Vec3::splat(rb)), (a + Vec3::splat(ra)).max(b + Vec3::splat(rb))),
+            Prim::Disc { a, b, r, .. } => (a.min(b) - r, a.max(b) + r),
             Prim::Slab { inv, half, .. } => {
                 let m = inv.inverse();
                 let c = m.transform_point3(Vec3::ZERO);
@@ -132,6 +151,8 @@ pub struct Solid {
     pub hollow: Vec<Cavity>,
     /// Joined after the removal (bosses inside a cavity).
     pub then: Vec<Prim>,
+    /// Joined after that without any fillet: faces in the same plane stay flat.
+    pub plain: Vec<Prim>,
     /// Removed last (bores through the bosses).
     pub last: Vec<Prim>,
     /// Fillet size, m.
@@ -178,6 +199,35 @@ fn smin(a: f32, b: f32, k: f32) -> f32 {
     a.min(b) - h * h * k * 0.25
 }
 
+/// Runs `work` on each item, on several threads when there are more than a few (`count`, about), and returns the results
+/// in the order of the items.
+fn in_order<I: Send, R: Send>(items: impl Iterator<Item = I> + Send, count: usize, work: impl Fn(I) -> R + Sync) -> Vec<R> {
+    // Half of the threads of the machine: the others belong to the simulation.
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).min(count / 2);
+    if threads < 2 {
+        return items.map(work).collect();
+    }
+    let items = std::sync::Mutex::new(items.enumerate());
+    let mut done: Vec<(usize, R)> = std::thread::scope(|s| {
+        let run = || {
+            let mut mine = Vec::new();
+            loop {
+                // Released before the work.
+                let Some((i, item)) = items.lock().ok().and_then(|mut n| n.next()) else { return mine };
+                mine.push((i, work(item)));
+            }
+        };
+        let others: Vec<_> = (1..threads).map(|_| s.spawn(run)).collect();
+        let mut done = run();
+        for t in others {
+            done.extend(t.join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
+        }
+        done
+    });
+    done.sort_unstable_by_key(|d| d.0);
+    done.into_iter().map(|d| d.1).collect()
+}
+
 impl Solid {
     /// Signed distance, negative inside.
     pub fn distance(&self, p: Vec3) -> f32 {
@@ -194,6 +244,9 @@ impl Solid {
         }
         for q in &self.then {
             d = smin(d, q.distance(p), 0.5 * self.blend);
+        }
+        for q in &self.plain {
+            d = d.min(q.distance(p));
         }
         for q in &self.last {
             d = d.max(-q.distance(p));
@@ -238,6 +291,7 @@ impl Solid {
                 })
                 .collect(),
             then: self.then.iter().filter(|q| q.distance(p) <= limit.max(0.0) + self.blend + 2.0 * r).copied().collect(),
+            plain: self.plain.iter().filter(|q| q.distance(p) <= limit.max(0.0) + self.blend + 2.0 * r).copied().collect(),
             last: self.last.iter().filter(|q| q.distance(p) <= 2.0 * r).copied().collect(),
             blend: self.blend,
         }
@@ -250,7 +304,7 @@ impl Solid {
     }
 
     /// Meshes the zero level with cells of about `cell` metres (coarser if the grid would exceed
-    /// four million points). Triangles lying on one of the `open` discs (centre, outward unit
+    /// nine million points). Triangles lying on one of the `open` discs (centre, outward unit
     /// normal, radius) are left out: that is where pipes connect.
     pub fn mesh(&self, cell: f32, open: &[(Vec3, Vec3, f32)]) -> Mesh {
         let mut out = Mesh::default();
@@ -258,7 +312,7 @@ impl Solid {
             return out;
         }
         let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-        for q in self.add.iter().chain(&self.then).chain(self.branches.iter().flat_map(|b| &b.parts)) {
+        for q in self.add.iter().chain(&self.then).chain(&self.plain).chain(self.branches.iter().flat_map(|b| &b.parts)) {
             let (a, b) = q.bounds();
             lo = lo.min(a);
             hi = hi.max(b);
@@ -267,17 +321,22 @@ impl Solid {
         if !ext.is_finite() {
             return out;
         }
-        let h = cell.max((ext.x * ext.y * ext.z / 4.0e6).cbrt()).max(1e-4);
+        let h = cell.max((ext.x * ext.y * ext.z / 9.0e6).cbrt()).max(1e-4);
         // Offset by an irrational fraction so flat faces do not fall on grid points.
         let lo = lo - Vec3::splat(2.37 * h) - Vec3::splat(self.blend * 0.25);
         let n = ((hi + Vec3::splat(2.0 * h + self.blend * 0.25) - lo) / h).ceil().as_uvec3() + glam::UVec3::ONE;
         let (nx, ny, nz) = (n.x as usize, n.y as usize, n.z as usize);
         let at = |x: usize, y: usize, z: usize| x + nx * (y + ny * z);
         let pos = |x: usize, y: usize, z: usize| lo + Vec3::new(x as f32, y as f32, z as f32) * h;
-        // Blocks far from the surface get the distance of their centre.
-        let mut f = vec![f32::MAX; nx * ny * nz];
+        // Slices of the grid one block thick, shared out between threads: each writes its own part, joined in order.
         const B: usize = 6;
-        for bz in (0..nz).step_by(B) {
+        let blocks = [nx.div_ceil(B), ny.div_ceil(B)];
+        // Blocks far from the surface get the distance of their centre; the others keep the primitives that shape
+        // them.
+        let mut f = vec![f32::MAX; nx * ny * nz];
+        let near: Vec<Option<Solid>> = in_order(f.chunks_mut(nx * ny * B).enumerate(), nz.div_ceil(B), |(slice, f)| {
+            let bz = slice * B;
+            let mut kept = Vec::with_capacity(blocks[0] * blocks[1]);
             for by in (0..ny).step_by(B) {
                 for bx in (0..nx).step_by(B) {
                     let c = lo + (Vec3::new(bx as f32, by as f32, bz as f32) + Vec3::splat((B - 1) as f32 * 0.5)) * h;
@@ -288,79 +347,106 @@ impl Solid {
                     for z in bz..(bz + B).min(nz) {
                         for y in by..(by + B).min(ny) {
                             for x in bx..(bx + B).min(nx) {
-                                f[at(x, y, z)] = if far { dc } else { near.distance(pos(x, y, z)) };
+                                f[at(x, y, z - bz)] = if far { dc } else { near.distance(pos(x, y, z)) };
                             }
+                        }
+                    }
+                    kept.push((!far).then_some(near));
+                }
+            }
+            kept
+        })
+        .into_iter()
+        .flatten()
+        .collect();
+        // The vertex of a cell, its normal, and the normals met there if the cell holds an edge of the solid.
+        let place = |x: usize, y: usize, z: usize, facets: &mut Vec<Vec3>| -> Option<(Vec3, Vec3)> {
+            let mut c = [0.0f32; 8];
+            let mut inside = 0;
+            for (k, v) in c.iter_mut().enumerate() {
+                *v = f[at(x + (k & 1), y + (k >> 1 & 1), z + (k >> 2 & 1))];
+                inside += (*v < 0.0) as u32;
+            }
+            if inside == 0 || inside == 8 {
+                return None;
+            }
+            let cell_lo = pos(x, y, z);
+            // Those of the block hold all that shape the cell, well inside its reach.
+            let block = near[x / B + blocks[0] * (y / B + blocks[1] * (z / B))].as_ref().unwrap_or(self);
+            let local = block.near(cell_lo + Vec3::splat(0.5 * h), 1.5 * h);
+            let corner = |k: usize| cell_lo + Vec3::new((k & 1) as f32, (k >> 1 & 1) as f32, (k >> 2 & 1) as f32) * h;
+            // Crossings of the edges of the cell, with the normals there.
+            let mut hits = [(Vec3::ZERO, Vec3::ZERO); 12];
+            let mut m = 0;
+            for a in 0..8usize {
+                for bit in [1usize, 2, 4] {
+                    let b = a | bit;
+                    if a & bit == 0 && (c[a] < 0.0) != (c[b] < 0.0) {
+                        let (pa, pb) = (corner(a), corner(b));
+                        let (mut t0, mut t1, mut f0, mut f1) = (0.0f32, 1.0f32, c[a], c[b]);
+                        let mut t = f0 / (f0 - f1);
+                        for _ in 0..3 {
+                            let v = local.distance(pa.lerp(pb, t));
+                            if v.abs() < 1e-3 * h {
+                                break;
+                            }
+                            if (v < 0.0) == (f0 < 0.0) { (t0, f0) = (t, v) } else { (t1, f1) = (t, v) }
+                            t = t0 + (t1 - t0) * f0 / (f0 - f1);
+                        }
+                        let p = pa.lerp(pb, t);
+                        hits[m] = (p, local.gradient(p, 0.02 * h).normalize_or_zero());
+                        m += 1;
+                    }
+                }
+            }
+            let hits = &hits[..m];
+            let mean = hits.iter().map(|q| q.0).sum::<Vec3>() / m as f32;
+            let edge = hits.iter().any(|a| hits.iter().any(|b| a.1.dot(b.1) < 0.8));
+            // Least squares of the distances to the tangent planes, drawn a little to the
+            // mean of the crossings where the planes leave a direction free.
+            let w = 0.02 * m as f32;
+            let (mut q, mut r) = (glam::Mat3::from_diagonal(Vec3::splat(w)), Vec3::ZERO);
+            for &(p, n) in hits {
+                q += glam::Mat3::from_cols(n * n.x, n * n.y, n * n.z);
+                r += n * n.dot(p - mean);
+            }
+            let mut p = (mean + q.inverse() * r).clamp(cell_lo, cell_lo + Vec3::splat(h));
+            if !edge {
+                let g = local.gradient(p, 0.05 * h);
+                p = (p - g * (local.distance(p) / g.length_squared().max(0.25))).clamp(cell_lo - Vec3::splat(0.2 * h), cell_lo + Vec3::splat(1.2 * h));
+            }
+            if edge {
+                facets.extend(hits.iter().map(|q| q.1));
+            }
+            Some((p, local.gradient(p, 0.25 * h)))
+        };
+        type Slice = (Vec<(usize, Vec3, Vec3, u32)>, Vec<Vec3>);
+        let slices: Vec<Slice> = in_order((0..nz - 1).step_by(B), nz.div_ceil(B), |bz| {
+            let (mut vertices, mut facets) = (Vec::new(), Vec::new());
+            for z in bz..(bz + B).min(nz - 1) {
+                for y in 0..ny - 1 {
+                    for x in 0..nx - 1 {
+                        let before = facets.len();
+                        if let Some((p, n)) = place(x, y, z, &mut facets) {
+                            vertices.push((at(x, y, z), p, n, (facets.len() - before) as u32));
                         }
                     }
                 }
             }
-        }
+            (vertices, facets)
+        });
         let mut vid = vec![u32::MAX; nx * ny * nz];
         // Normals met in the cells that hold an edge of the solid: `(first, count)` per vertex.
         let mut sharp: Vec<(u32, u32)> = Vec::new();
         let mut facets: Vec<Vec3> = Vec::new();
-        for z in 0..nz - 1 {
-            for y in 0..ny - 1 {
-                for x in 0..nx - 1 {
-                    let mut c = [0.0f32; 8];
-                    let mut inside = 0;
-                    for (k, v) in c.iter_mut().enumerate() {
-                        *v = f[at(x + (k & 1), y + (k >> 1 & 1), z + (k >> 2 & 1))];
-                        inside += (*v < 0.0) as u32;
-                    }
-                    if inside == 0 || inside == 8 {
-                        continue;
-                    }
-                    let cell_lo = pos(x, y, z);
-                    let local = self.near(cell_lo + Vec3::splat(0.5 * h), 1.5 * h);
-                    let corner = |k: usize| cell_lo + Vec3::new((k & 1) as f32, (k >> 1 & 1) as f32, (k >> 2 & 1) as f32) * h;
-                    // Crossings of the edges of the cell, with the normals there.
-                    let mut hits = [(Vec3::ZERO, Vec3::ZERO); 12];
-                    let mut m = 0;
-                    for a in 0..8usize {
-                        for bit in [1usize, 2, 4] {
-                            let b = a | bit;
-                            if a & bit == 0 && (c[a] < 0.0) != (c[b] < 0.0) {
-                                let (pa, pb) = (corner(a), corner(b));
-                                let (mut t0, mut t1, mut f0, mut f1) = (0.0f32, 1.0f32, c[a], c[b]);
-                                let mut t = f0 / (f0 - f1);
-                                for _ in 0..3 {
-                                    let v = local.distance(pa.lerp(pb, t));
-                                    if v.abs() < 1e-3 * h {
-                                        break;
-                                    }
-                                    if (v < 0.0) == (f0 < 0.0) { (t0, f0) = (t, v) } else { (t1, f1) = (t, v) }
-                                    t = t0 + (t1 - t0) * f0 / (f0 - f1);
-                                }
-                                let p = pa.lerp(pb, t);
-                                hits[m] = (p, local.gradient(p, 0.02 * h).normalize_or_zero());
-                                m += 1;
-                            }
-                        }
-                    }
-                    let hits = &hits[..m];
-                    let mean = hits.iter().map(|q| q.0).sum::<Vec3>() / m as f32;
-                    let edge = hits.iter().any(|a| hits.iter().any(|b| a.1.dot(b.1) < 0.8));
-                    // Least squares of the distances to the tangent planes, drawn a little to the
-                    // mean of the crossings where the planes leave a direction free.
-                    let w = 0.02 * m as f32;
-                    let (mut q, mut r) = (glam::Mat3::from_diagonal(Vec3::splat(w)), Vec3::ZERO);
-                    for &(p, n) in hits {
-                        q += glam::Mat3::from_cols(n * n.x, n * n.y, n * n.z);
-                        r += n * n.dot(p - mean);
-                    }
-                    let mut p = (mean + q.inverse() * r).clamp(cell_lo, cell_lo + Vec3::splat(h));
-                    if !edge {
-                        let g = local.gradient(p, 0.05 * h);
-                        p = (p - g * (local.distance(p) / g.length_squared().max(0.25))).clamp(cell_lo - Vec3::splat(0.2 * h), cell_lo + Vec3::splat(1.2 * h));
-                    }
-                    vid[at(x, y, z)] = out.vertex(p, local.gradient(p, 0.25 * h));
-                    sharp.push((facets.len() as u32, if edge { m as u32 } else { 0 }));
-                    if edge {
-                        facets.extend(hits.iter().map(|q| q.1));
-                    }
-                }
+        for (vertices, met) in slices {
+            let mut first = facets.len() as u32;
+            for (i, p, n, count) in vertices {
+                vid[i] = out.vertex(p, n);
+                sharp.push((first, count));
+                first += count;
             }
+            facets.extend(met);
         }
         let closed = |out: &mut Mesh, q: [u32; 4]| {
             let p = q.map(|i| out.positions[i as usize]);

@@ -23,6 +23,7 @@ const F_PASS: u32 = 8u;
 const F_GAS: u32 = 16u;
 const F_FILM: u32 = 32u;
 const F_LIQUID: u32 = 64u;
+const F_ARC: u32 = 128u;
 // Bits 8 to 11: surface finish (`surface.wgsl`).
 
 struct Node {
@@ -345,6 +346,10 @@ fn path(ro0: vec3<f32>, rd0: vec3<f32>, ndc: vec2<f32>, slice: u32) -> vec3<f32>
             if (span.y > span.x) {
                 let m = cyl_march(k, ro, rd, span, rand());
                 radiance += thr * m.e;
+                if (specular) {
+                    // Elsewhere the arc is sampled as a light.
+                    radiance += thr * spark_halo(k, ro, rd, span);
+                }
                 thr *= m.t;
             }
         }
@@ -387,7 +392,9 @@ fn path(ro0: vec3<f32>, rd0: vec3<f32>, ndc: vec2<f32>, slice: u32) -> vec3<f32>
         let p = ro + rd * h.t;
         if ((I.flags & F_PASS) != 0u) {
             // Glowing data surface (flame front): emits and lets the ray through.
-            radiance += thr * I.emission.rgb * I.base.a;
+            if (specular || (I.flags & F_ARC) == 0u) {
+                radiance += thr * I.emission.rgb * I.base.a;
+            }
             ro = p + rd * 1e-4;
             passes += 1u;
             if (passes > 6u) {
@@ -559,6 +566,42 @@ fn path(ro0: vec3<f32>, rd0: vec3<f32>, ndc: vec2<f32>, slice: u32) -> vec3<f32>
                 if (fl.w > 0.0 && trace(po, ld, dist, slice, true).inst == NONE) {
                     let e = L.radiance.rgb * light_profile(q, L.centre.w > 0.5, L.radiance.w);
                     radiance += thr * fl.rgb * dot(ns, ld) * e * (pl / (pl * pl + fl.w * fl.w));
+                }
+            }
+        }
+        // One of the arcs of the plugs, in proportion to what it sends here.
+        if (GAS.a.z > 0.5) {
+            var total = 0.0;
+            var kept = 0.0;
+            var at = vec3<f32>(0.0);
+            var hue = vec3<f32>(0.0);
+            for (var k = 0u; k < u32(GAS.c.y); k += 1u) {
+                let c = GAS.cyl[k];
+                if (c.spark.x <= 0.0 || c.plugs[3].w > 0.5) {
+                    continue;
+                }
+                let q = cyl_local(c, po, 1.0);
+                for (var j = 0u; j < min(u32(c.state.w), 4u); j += 1u) {
+                    let to = c.plugs[j].xyz - q;
+                    let w = c.spark.x / (dot(to, to) + SPARK_SIZE2);
+                    total += w;
+                    if (rand() * total <= w) {
+                        kept = w;
+                        // Rows of a rigid transform: the inverse is the transpose.
+                        at = c.w0.xyz * to.x + c.w1.xyz * to.y + c.w2.xyz * to.z;
+                        hue = spark_colour(c);
+                    }
+                }
+            }
+            if (kept > 0.0) {
+                at += 0.0004 * (vec3<f32>(rand(), rand(), rand()) - 0.5);
+                let dist = length(at);
+                let ld = at / max(dist, 1e-9);
+                if (dot(ns, ld) > 0.0 && dot(ng, ld) > 0.0) {
+                    let fl = bsdf_eval(s, ns, v, ld);
+                    if (fl.w > 0.0 && trace(po, ld, dist, slice, true).inst == NONE) {
+                        radiance += thr * fl.rgb * dot(ns, ld) * hue * (total * GAS.b.w * SPARK_POWER * PI);
+                    }
                 }
             }
         }

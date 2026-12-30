@@ -31,6 +31,7 @@ mod live;
 mod load_pane;
 mod panels;
 mod panes;
+mod perf;
 mod plots;
 mod render3d_settings;
 mod settings;
@@ -201,6 +202,16 @@ impl Prefs {
     }
 }
 
+/// Time between two images of the interface: the pace of the telemetry.
+const IMAGE_TIME: std::time::Duration = std::time::Duration::from_nanos(1_000_000_000 / 60);
+
+/// When the image after the one drawn at `now`, due at `due`, is due: counted from `due`, not from `now`, or the time it
+/// takes to draw would lower the pace. An image drawn before its time (mouse, animations) does not push the next one
+/// away, and a late one is not caught up.
+fn next_due(due: Instant, now: Instant) -> Instant {
+    (due + IMAGE_TIME).clamp(now, now + IMAGE_TIME)
+}
+
 /// Seconds of real-time history kept for the scrolling plot.
 const HISTORY_SECONDS: f64 = 60.0;
 
@@ -240,6 +251,8 @@ struct App {
     /// Interface context, for the threads that ask for a repaint.
     ctx: Option<egui::Context>,
     last_frame: Instant,
+    /// When the next image is due (see [`IMAGE_TIME`]).
+    next_image: Instant,
     /// CPU time of one interface frame, ms (smoothed).
     frame_ms: f64,
     muted_all: bool,
@@ -311,6 +324,8 @@ struct App {
     /// A light or a keyframe was moved: saved once the mouse is released.
     prefs_dragged: bool,
     timeline: timeline::Timeline,
+    /// Performance measure in progress.
+    perf: Option<perf::Perf>,
 }
 
 impl App {
@@ -345,6 +360,7 @@ impl App {
             library: library::Library::new(),
             ctx: None,
             last_frame: Instant::now(),
+            next_image: Instant::now(),
             frame_ms: 0.0,
             muted_all: std::env::args().any(|a| a == "--mute"), // `--mute`: start silent (tests, screenshots)
             themed: false,
@@ -393,6 +409,7 @@ impl App {
             magic_undo: None,
             prefs_dragged: false,
             timeline: Default::default(),
+            perf: None,
         };
         app.start_host();
         app
@@ -736,7 +753,24 @@ impl App {
         // Telemetry arrives at about 60 Hz: drawing faster (high-refresh screens) only takes CPU
         // from the simulation. Input and animations still repaint at once (egui does it), and the
         // path tracer asks for its own repaints while it refines.
-        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        if perf::free_running() {
+            ctx.request_repaint();
+        } else {
+            let now = Instant::now();
+            self.next_image = next_due(self.next_image, now);
+            // No pause at all would ask for two images.
+            ctx.request_repaint_after((self.next_image - now).max(std::time::Duration::from_millis(1)));
+        }
+        if let Some(p) = &mut self.perf {
+            if loaded >= 1.0 {
+                p.mark("3D ready");
+            }
+            let live = self.view3d.as_ref().and_then(|v| v.live_info.clone()).and_then(Result::ok);
+            if p.image(ms, self.splash.is_some(), self.host.as_ref().map(|h| h.runtime.stats()), live) {
+                self.perf = None;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
     }
 
     /// Builds the 3D model behind the start-up screen. Returns the share of the work done.
@@ -759,7 +793,11 @@ impl App {
     /// `PISTONFORGE_SHOT_PICK=<pipe>[:left|right]` opens the panel of an element of the ducts.
     /// `PISTONFORGE_SHOT_SPLASH` keeps the start-up screen, left out of the screenshots otherwise.
     fn dev_shot(&mut self, ctx: &egui::Context) {
-        let Ok(path) = std::env::var("PISTONFORGE_SHOT") else { return };
+        // The measuring mode is set up by the same variables, without a picture.
+        let path = std::env::var("PISTONFORGE_SHOT").ok();
+        if path.is_none() && self.perf.is_none() {
+            return;
+        }
         let frame = ctx.cumulative_frame_nr();
         if frame == 2 {
             if let Ok(ws) = std::env::var("PISTONFORGE_SHOT_WS") {
@@ -871,7 +909,7 @@ impl App {
         {
             v.look_from(view3d::Eye::Free, &self.prefs.view3d);
         }
-        if frame == frames {
+        if frame == frames && let Some(path) = path {
             let ctx2 = ctx.clone();
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
                 let [w, h] = img.resolution();
@@ -1031,6 +1069,7 @@ fn window_icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result<()> {
+    let mut perf = perf::Perf::from_env();
     layout::adopt_former_config();
     // Screenshots leave the preferences of the user as they are.
     if std::env::var_os("PISTONFORGE_SHOT").is_none() {
@@ -1053,6 +1092,9 @@ fn main() -> eframe::Result<()> {
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
+    if perf::free_running() {
+        options.wgpu_options.surface.present_mode = eframe::wgpu::PresentMode::AutoNoVsync;
+    }
     // One device for the interface and the 3D view, made here to have hardware ray tracing on it.
     let mut render_gpu = None;
     match render3d::gpu::GpuSetup::new() {
@@ -1073,6 +1115,10 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| {
             let mut app = App::new(cfg, true);
+            if let Some(p) = &mut perf {
+                p.mark("engine ready");
+            }
+            app.perf = perf;
             app.library.opened(&preset, None);
             theme::apply(&cc.egui_ctx, &app.prefs.colors);
             app.gpu = cc.wgpu_render_state.clone();
@@ -1095,6 +1141,18 @@ pub(crate) mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn images_drawn_early_never_put_the_next_one_off() {
+        let start = Instant::now();
+        let ms = |t: u64| start + std::time::Duration::from_millis(t);
+        // A minute at 144 images/s, as during the start-up film or while the mouse moves.
+        let due = (0..8640).fold(start, |due, k| next_due(due, ms(k * 7)));
+        assert!(due <= ms(8639 * 7) + IMAGE_TIME);
+        // On time: 60 images/s whatever the drawing took. After a stop: at once, without catching up.
+        assert_eq!(next_due(start, ms(5)), start + IMAGE_TIME);
+        assert_eq!(next_due(start, ms(500)), ms(500));
+    }
 
     #[test]
     fn headless_smoke() {

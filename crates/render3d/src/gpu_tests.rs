@@ -177,6 +177,130 @@ fn the_flame_is_seen_where_the_pistons_are() {
     }
 }
 
+/// The arc lights the chamber of the plug that fires, and that one only, the same in the three renderers; nothing
+/// shows before the spark, nor once it is over.
+#[test]
+fn the_arc_lights_its_own_chamber() {
+    use crate::pathtrace::{PathTracer, TraceSettings};
+    use crate::raster::Background;
+    use crate::scene::Look;
+    let Some(gpu) = device() else { return };
+    // A bank of a V hides the other: one cylinder on each in turn.
+    for (bank, n) in [(0.0, 3), (0.8, 1), (-0.8, 1)] {
+        let mut g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35, 0.35), n, bank);
+        g.pipes.clear();
+        g.links.clear();
+        let scene = EngineScene::new(&g);
+        let mut orbit = Orbit { yaw: 1.3, pitch: 0.15, ..Orbit::default() };
+        let (lo, hi) = scene.core_bounds();
+        orbit.frame(lo, hi);
+        let cam = orbit.camera();
+        let size = [210u32, 140];
+        let set = RenderSettings { ev100: 8.0, background: Background::Black, ..Default::default() };
+        let mut raster = RasterRenderer::new(&gpu);
+        raster.set_meshes(&gpu, &scene.meshes);
+        let mut tracers: Vec<PathTracer> = [false, true].into_iter().filter(|&hw| !hw || gpu.ray_query).map(|hw| PathTracer::with_backend(&gpu, hw)).collect();
+        tracers.iter_mut().for_each(|t| t.set_meshes(&gpu, &scene.meshes));
+        // Light added by a spark of cylinder `c` of age `age`: total, share within 0.7 bore of its gap, for each renderer.
+        let mut added = |c: usize, age: f64| -> Vec<(f32, f32)> {
+            let shots = [false, true].map(|lit| {
+                let mut snap = crate::scene::tests::snapshot(&g, 10.0);
+                snap.cylinders.iter_mut().for_each(|s| s.burning = false);
+                if lit {
+                    snap.cylinders[c].sparks[0] = sim_core::engine::sim::Spark { number: 1, time: snap.time - age, angle_deg: 0.0, lit: true };
+                }
+                let mut opt = SceneOptions { section: Section::Longitudinal, look: Look::Real, camera: cam.position, reference_luminance: 0.72 * 256.0, ..SceneOptions::default() };
+                opt.particles.on = false;
+                let frame = scene.frame(&snap, &opt, &Grey);
+                let mut out = vec![raster.render(&gpu, size, &cam, &frame, &set).read(&gpu).unwrap()];
+                for t in &mut tracers {
+                    t.set_frames(&gpu, std::slice::from_ref(&frame));
+                    out.push(t.render(&gpu, size, &cam, &TraceSettings { render: set, max_bounces: 3 }, 48).read(&gpu).unwrap());
+                }
+                out
+            });
+            let (m, _) = scene.cylinder_frame(c);
+            let gap = m.transform_point3(glam::Vec3::new(scene.dims.e, 0.0, scene.dims.deck));
+            let vp = cam.projection(size[0] as f32 / size[1] as f32) * cam.view();
+            let px = |p: glam::Vec3| { let q = vp.project_point3(p); glam::Vec2::new((0.5 + 0.5 * q.x) * size[0] as f32, (0.5 - 0.5 * q.y) * size[1] as f32) };
+            let r = 0.7 * scene.dims.b * (px(gap + glam::Vec3::Z * 0.01) - px(gap)).length() / 0.01;
+            shots[0].iter().zip(&shots[1]).map(|(out, lit)| {
+                let (mut all, mut here) = (0.0f32, 0.0f32);
+                for (i, (a, b)) in lit.chunks(4).zip(out.chunks(4)).enumerate() {
+                    let e = (0..3).map(|k| a[k] as f32 - b[k] as f32).sum::<f32>() / 3.0;
+                    let at = glam::Vec2::new((i as u32 % size[0]) as f32, (i as u32 / size[0]) as f32);
+                    all += e;
+                    if at.distance(px(gap)) < r { here += e }
+                }
+                (all, here / all.max(1.0))
+            }).collect()
+        };
+        for c in 0..n {
+            let on = added(c, 1e-4);
+            println!("bank {bank}, cylinder {c}: {on:.2?}");
+            // Traced light also goes out of the cut chamber, on the parts around.
+            assert!(on.iter().all(|s| s.0 > 600.0) && on[0].1 > 0.9 && on[1..].iter().all(|s| s.1 > 0.5), "bank {bank}, cylinder {c}: {on:?}");
+            if let [_, sw, hw] = on[..] {
+                assert!((sw.0 / hw.0 - 1.0).abs() < 0.03, "software {sw:?}, hardware {hw:?}");
+            }
+        }
+        for age in [-1e-3, 2e-3] {
+            assert!(added(0, age).iter().all(|s| s.0.abs() < 1.0), "bank {bank}, age {age}");
+        }
+    }
+}
+
+/// From afar the lighter meshes are drawn, whole or cut, and nobody sees it; from near the whole ones are.
+#[test]
+fn far_views_draw_lighter_meshes_unseen() {
+    let Some(gpu) = device() else { return };
+    let g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35, 0.35), 4, 0.0);
+    let scene = EngineScene::new(&g);
+    let snap = crate::scene::tests::snapshot(&g, 30.0);
+    let (lo, hi) = scene.core_bounds();
+    let (mut whole, mut light) = (RasterRenderer::new(&gpu), RasterRenderer::new(&gpu));
+    whole.set_meshes(&gpu, &scene.meshes);
+    light.set_scene(&gpu, &scene);
+    let size = [640u32, 480];
+    for section in [Section::Closed, Section::Longitudinal, Section::Transverse] {
+        for far in [0.1, 1.0, 3.0] {
+            let mut orbit = Orbit { yaw: 1.2, pitch: 0.3, ..Orbit::default() };
+            orbit.frame(lo, hi);
+            orbit.distance *= far;
+            let cam = orbit.camera();
+            let mut opt = SceneOptions { section, look: crate::scene::Look::Real, camera: cam.position, ..SceneOptions::default() };
+            opt.particles.on = false;
+            let frame = scene.frame(&snap, &opt, &Grey);
+            let shoot = |r: &mut RasterRenderer| {
+                let px = r.render(&gpu, size, &cam, &frame, &RenderSettings::default()).read(&gpu).unwrap();
+                let t = std::time::Instant::now();
+                for _ in 0..9 {
+                    r.render(&gpu, size, &cam, &frame, &RenderSettings::default());
+                }
+                r.render(&gpu, size, &cam, &frame, &RenderSettings::default()).read(&gpu).unwrap();
+                (px, r.triangles_drawn(), t.elapsed().as_secs_f64() * 100.0)
+            };
+            let ((a, na, ta), (b, nb, tb)) = (shoot(&mut whole), shoot(&mut light));
+            // Seen over 2 × 2 pixels.
+            let at = |v: &[u8], x: usize, y: usize| (0..4).map(|k| v[4 * ((y + k / 2) * size[0] as usize + x + k % 2) + 1] as f32).sum::<f32>() / 4.0;
+            let mut off = 0;
+            let mut mean = 0.0;
+            for y in (0..480).step_by(2) {
+                for x in (0..640).step_by(2) {
+                    let e = (at(&a, x, y) - at(&b, x, y)).abs();
+                    mean += e / 76800.0;
+                    off += (e > 40.0) as u32;
+                }
+            }
+            println!("{section:?} ×{far}: {na} -> {nb} triangles, {ta:.2} -> {tb:.2} ms, mean {mean:.2}, {off} blocks off");
+            assert!(mean < 1.5 && off < 400, "{section:?} ×{far}: mean {mean}, {off} blocks");
+            if far > 1.0 {
+                assert!(nb * 4 < na, "{nb} of {na} triangles");
+            }
+        }
+    }
+}
+
 /// A picture comes out with its own colours, the right way up, in both renderers, and another
 /// environment than the one that lights the engine does not depend on the exposure.
 #[test]

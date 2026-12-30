@@ -180,7 +180,7 @@ fn run(inp: Inputs, progress: &Mutex<Progress>, cancel: &AtomicBool) -> Result<S
         tracer = Some(t);
     } else {
         let mut r = RasterRenderer::new(&gpu);
-        r.set_meshes(&gpu, &scene.meshes);
+        r.set_scene(&gpu, &scene);
         r.set_flow_paths(&gpu, &scene.flow_paths());
         r.set_environment(EnvTexture::new(&gpu, &env));
         if let Some(b) = backdrop {
@@ -217,6 +217,7 @@ fn run(inp: Inputs, progress: &Mutex<Progress>, cancel: &AtomicBool) -> Result<S
             let ts = t_film + exposure * (s as f32 + 0.5) / slices as f32;
             st.advance_to(ts as f64 * speed);
             let mut opts = prefs.scene_options(cam.position, lux, wall_colors);
+            opts.spark_persistence = render3d::spark::PERSISTENCE * speed;
             if let Some(c) = shot.cut_at(ts) {
                 c.apply(&mut opts.cut);
             }
@@ -381,7 +382,7 @@ mod tests {
         film.film_look();
         magic.magic();
         let mut raster = RasterRenderer::new(&gpu);
-        raster.set_meshes(&gpu, &scene.meshes);
+        raster.set_scene(&gpu, &scene);
         let mut pt = PathTracer::new(&gpu);
         pt.set_meshes(&gpu, &scene.meshes);
         let mut all = Vec::new();

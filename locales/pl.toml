@@ -1188,7 +1188,6 @@
 "left trigger" = "lewy spust"
 "length" = "długość"
 "length and diameters must be positive" = "długość i średnice muszą być dodatnie"
-"length mismatch: expected {expected}, got {got}" = "niezgodność długości: oczekiwano {expected}, otrzymano {got}"
 "lever {rest}" = "dźwignia {rest}"
 "library not found" = "nie znaleziono biblioteki"
 "lift" = "wznios"

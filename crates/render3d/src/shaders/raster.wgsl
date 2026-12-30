@@ -278,6 +278,35 @@ fn fs_main(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32
             color += L.radiance.rgb * (base * (1.0 - metallic) * light_diffuse(L, i.world, n) + (f0 * ab.x + ab.y) * light_glossy(L, i.world, r, rough));
         }
     }
+    // Arcs of the plugs, on what stands in their chamber: no shadows here, so no farther.
+    if (GAS.a.z > 0.5) {
+        for (var k = 0u; k < u32(GAS.c.y); k += 1u) {
+            let c = GAS.cyl[k];
+            if (c.spark.x <= 0.0 || c.plugs[3].w > 0.5) {
+                continue;
+            }
+            let p = cyl_local(c, i.world, 1.0);
+            if (length(p.xy) > c.dims.x + 0.0015 || p.z < crown_z(c, length(p.xy)) - 0.0015 || p.z > roof_z(c, p.xy) + 0.004) {
+                continue;
+            }
+            let nl = cyl_local(c, n, 0.0);
+            let vl = cyl_local(c, v, 0.0);
+            for (var j = 0u; j < min(u32(c.state.w), 4u); j += 1u) {
+                let to = c.plugs[j].xyz - p;
+                let d2 = dot(to, to);
+                let l = to / sqrt(max(d2, 1e-12));
+                let cosl = max(dot(nl, l), 0.0);
+                let h = normalize(l + vl);
+                let nh = max(dot(nl, h), 0.0);
+                // GGX lobe, no narrower than a small source looks from here.
+                let a = max(rough * rough, 0.06);
+                let q = nh * nh * (a * a - 1.0) + 1.0;
+                let lobe = a * a / (PI * q * q) / (4.0 * max(mix(1.0, nv, 0.5), 0.2));
+                let light = spark_colour(c) * (c.spark.x * GAS.b.w * SPARK_POWER * PI / (d2 + SPARK_SIZE2));
+                color += light * cosl * (base * (1.0 - metallic) / PI + f0 * min(lobe, 4.0));
+            }
+        }
+    }
     if ((flags & 8u) != 0u && front) {
         // Inside of a duct, through its gas. Axis of the tube: the direction along the surface in
         // which the cell coordinate grows.
@@ -404,7 +433,7 @@ fn fs_gas(i: GasOut) -> GasPixel {
     // Interleaved gradient noise (J. Jimenez, SIGGRAPH 2014) hides the steps.
     let j = fract(52.9829189 * fract(dot(i.pos.xy, vec2<f32>(0.06711056, 0.00583715))));
     let m = cyl_march(i.k, g.camera.xyz, rd, span, j);
-    o.color = vec4<f32>(m.e, 1.0 - m.t);
+    o.color = vec4<f32>(m.e + spark_halo(i.k, g.camera.xyz, rd, span), 1.0 - m.t);
     let p = g.view_proj * vec4<f32>(g.camera.xyz + rd * (span.x + 2e-4), 1.0);
     o.depth = clamp(p.z / p.w, 0.0, 1.0);
     return o;
