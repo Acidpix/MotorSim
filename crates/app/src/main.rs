@@ -1154,6 +1154,24 @@ pub(crate) mod tests {
         assert_eq!(next_due(start, ms(500)), ms(500));
     }
 
+    /// Cam settings reach the drawn geometry without « Apply », undo included.
+    #[test]
+    fn cam_settings_reshape_the_views_at_once() {
+        let cfg = host::load_config(&host::default_preset()).expect("preset");
+        let mut app = App::new(cfg, false);
+        let drawn = |app: &App| app.host.as_ref().unwrap().geometry.clone();
+        let before = drawn(&app);
+        let lift = app.cfg.intake_law.max_lift.si();
+        app.apply_param("valves.intake_max_lift", lift - 2e-3);
+        let after = drawn(&app);
+        assert!(!app.rebuild_pending);
+        assert_ne!(after.lift_curves, before.lift_curves);
+        assert!(after.same_but_cams(&before));
+        assert_eq!(after, host::build_model(&app.cfg).unwrap().geometry());
+        app.step_history(false);
+        assert_eq!(drawn(&app), before);
+    }
+
     #[test]
     fn headless_smoke() {
         let cfg = host::load_config(&host::default_preset()).expect("preset");
