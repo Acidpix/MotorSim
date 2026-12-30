@@ -1,0 +1,47 @@
+name: Physics
+
+# The whole-engine suites (crates/sim-core/tests): only when what they simulate can have changed.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/sim-core/**"
+      - "presets/**"
+      - "validation/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/**"
+      - ".github/workflows/physics.yml"
+  pull_request:
+    paths:
+      - "crates/sim-core/**"
+      - "presets/**"
+      - "validation/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/**"
+      - ".github/workflows/physics.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: physics (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Tests
+        run: cargo test -p sim-core --profile ci --test "*"

@@ -14,7 +14,8 @@ fn box_hit(ro: vec3<f32>, inv: vec3<f32>, bmin: vec3<f32>, bmax: vec3<f32>, tmax
     let t1 = (bmax - ro) * inv;
     let tn = max(max(min(t0.x, t1.x), min(t0.y, t1.y)), min(t0.z, t1.z));
     let tf = min(min(max(t0.x, t1.x), max(t0.y, t1.y)), max(t0.z, t1.z));
-    return tf >= max(tn, 0.0) && tn < tmax;
+    // The root of an empty scene has an inverted box: taken as a box, it would be its own child for ever.
+    return tf >= max(tn, 0.0) && tn < tmax && bmin.x <= bmax.x;
 }
 
 // Tests the triangles of instance `ii`; updates `h` with the closest acceptable hit.

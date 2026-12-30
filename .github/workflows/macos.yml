@@ -23,7 +23,7 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Tests
-        run: cargo test --workspace --release --no-fail-fast
+        run: cargo test --workspace --profile ci --no-fail-fast
 
   package:
     runs-on: macos-latest
