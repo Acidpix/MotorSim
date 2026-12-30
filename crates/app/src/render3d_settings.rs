@@ -660,6 +660,10 @@ impl App {
             ui.colored_label(muted(), tf!("{n} / {t} samples per pixel"));
         }
         if frame_lights && let Some(v) = &mut self.view3d {
+            // From outside: the camera of the film stays where it is.
+            if studio {
+                v.look_from(crate::view3d::Eye::Free, &self.prefs.view3d);
+            }
             v.frame_lights(&self.prefs.view3d.lights);
         }
         if reframe && let Some(v) = &mut self.view3d {

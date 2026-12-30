@@ -41,7 +41,7 @@ const MAX_SIZE: f32 = 30.0;
 const REACH: f32 = 11.0;
 
 /// The image of a camera on the screen.
-struct Screen {
+pub(crate) struct Screen {
     rect: Rect,
     vp: Mat4,
     camera: Camera,
@@ -51,24 +51,24 @@ struct Screen {
 }
 
 impl Screen {
-    fn new(rect: Rect, camera: Camera) -> Screen {
+    pub(crate) fn new(rect: Rect, camera: Camera) -> Screen {
         let fwd = (camera.target - camera.position).normalize_or(Vec3::X);
         let right = fwd.cross(Vec3::Z).normalize_or(Vec3::Y);
         Screen { rect, vp: camera.projection(rect.width() / rect.height().max(1.0)) * camera.view(), camera, right, up: right.cross(fwd), fwd }
     }
 
-    fn point(&self, p: Vec3) -> Option<Pos2> {
+    pub(crate) fn point(&self, p: Vec3) -> Option<Pos2> {
         let c = self.vp * p.extend(1.0);
         (c.w > 1e-3).then(|| Pos2::new(self.rect.min.x + (c.x / c.w * 0.5 + 0.5) * self.rect.width(), self.rect.min.y + (0.5 - c.y / c.w * 0.5) * self.rect.height()))
     }
 
     /// World length of one point of the screen at `p`.
-    fn scale(&self, p: Vec3) -> f32 {
+    pub(crate) fn scale(&self, p: Vec3) -> f32 {
         2.0 * (p - self.camera.position).dot(self.fwd).max(1e-3) * (0.5 * self.camera.vfov()).tan() / self.rect.height().max(1.0)
     }
 
     /// World move of a move `d` of the mouse in the plane of the image through `p`.
-    fn slide(&self, p: Vec3, d: Vec2) -> Vec3 {
+    pub(crate) fn slide(&self, p: Vec3, d: Vec2) -> Vec3 {
         (self.right * d.x - self.up * d.y) * self.scale(p)
     }
 
