@@ -6,11 +6,13 @@
 //! Castings are single closed solids with their cavities (bores, chambers, ports, spring wells),
 //! so a section shows them as they are.
 
+use crate::finger::{self, Bucket, Finger};
 use crate::mesh::Mesh;
 use crate::parts::{Detail, bolt, pose, ring};
 use crate::scene::{Dims, bank_frame, lobe_width};
 use crate::sdf::{Cavity, Prim, Solid};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
+use sim_core::engine::config::ValveDrive;
 use sim_core::engine::snapshot::{EngineGeometry, InjectorPlace, RoofGeom, ValveGeom};
 use std::f32::consts::{PI, TAU};
 
@@ -41,13 +43,65 @@ pub struct HeadPlan {
     pub top: f32,
     /// Camshafts (none for a piston-ported engine).
     pub cams: Vec<Cam>,
+    /// The adjusters of the fingers stand between the camshafts, not on the outer sides.
+    pub inside: bool,
+    /// The cams run on bucket tappets, not on fingers.
+    pub buckets: bool,
 }
 
 impl HeadPlan {
-    /// Plans the head of `g`.
+    /// Plans the head of `g`. The adjusters of the fingers stand between the camshafts, which keeps the head narrow,
+    /// or else on its outer sides when a well, a spring or a camshaft is in the way.
     pub fn new(g: &EngineGeometry, d: &Dims) -> HeadPlan {
+        if g.valve_drive == ValveDrive::Bucket && let Some(plan) = Self::with_buckets(g, d) {
+            return plan;
+        }
+        let inside = Self::with_adjusters(g, d, true);
+        if inside.fingers_clear(g, d) { inside } else { Self::with_adjusters(g, d, false) }
+    }
+
+    /// Camshafts straight over the valves, on their buckets; `None` when two camshafts would stand too close for that
+    /// (upright valves close together), which leaves such a head its fingers.
+    fn with_buckets(g: &EngineGeometry, d: &Dims) -> Option<HeadPlan> {
         let b = d.b;
-        let mut cams = Vec::new();
+        // Of each side: its axis, the tip of its valves, their diameter and lift.
+        let mut sides = Vec::new();
+        for exhaust in [false, true] {
+            let v: Vec<_> = g.valves.iter().filter(|v| v.exhaust == exhaust).collect();
+            if v.is_empty() {
+                continue;
+            }
+            let n = v.len() as f32;
+            let (x, y) = (v.iter().map(|v| v.x as f32).sum::<f32>() / n, v.iter().map(|v| v.y as f32).sum::<f32>() / n);
+            let ax = d.roof_axis(g.roof, x, y);
+            let axis = Vec2::new(ax.x, ax.z).normalize_or(Vec2::Y);
+            let seat = Vec2::new(d.e + x, d.deck + d.roof_at(g.roof, x, y));
+            let tip = seat + axis * (v.iter().map(|v| d.stem(g.roof, v)).sum::<f32>() / n);
+            let lift = g.lift_curves[usize::from(exhaust)].iter().fold(0.0, |a: f64, &l| a.max(l)) as f32;
+            sides.push((exhaust, axis, tip, v[0], lift));
+        }
+        // Two camshafts that stand close together need smaller lobes to pass each other.
+        let gap = if let [a, b] = &sides[..] { b.2.x - a.2.x } else { f32::MAX };
+        // A base circle smaller than this would leave a hollow cam.
+        if sides.iter().any(|s| gap / 1.75 - s.4 < 0.0085) {
+            return None;
+        }
+        let cams: Vec<Cam> = sides.iter().map(|&(exhaust, axis, tip, v, lift)| {
+            let base = (0.15 * b).clamp(0.008, 0.022).min(gap / 1.75 - lift).max(0.0055);
+            let c = tip + axis * (bucket(g, v, base).top + base);
+            Cam { exhaust, x: c.x, z: c.y, base, axis }
+        }).collect();
+        let reach = cams.iter().map(|c| (c.x - d.e).abs() + c.base + 0.28 * b).fold(port_width(g, d), f32::max);
+        let half_w = (0.5 * d.width).max(reach);
+        let rim = d.head_top - 0.08 * b;
+        let top = cams.iter().map(|c| c.z + c.base + 0.20 * b).fold(d.head_top, f32::max);
+        Some(HeadPlan { half_w, rim, top, cams, inside: false, buckets: true })
+    }
+
+    fn with_adjusters(g: &EngineGeometry, d: &Dims, inside: bool) -> HeadPlan {
+        let b = d.b;
+        // Of each side: its axis, the centre of its rollers and their radius, the lift there, the ends of its gear.
+        let mut sides = Vec::new();
         for exhaust in [false, true] {
             let v: Vec<_> = g.valves.iter().filter(|v| v.exhaust == exhaust).collect();
             if v.is_empty() {
@@ -59,31 +113,133 @@ impl HeadPlan {
             let axis = Vec2::new(ax.x, ax.z).normalize_or(Vec2::Y);
             let seat = Vec2::new(d.e + x, d.deck + d.roof_at(g.roof, x, y));
             let dh = v.iter().map(|v| v.head_diameter as f32).sum::<f32>() / n;
-            // Two camshafts over valves that stand close together need smaller lobes to pass each
-            // other (they are never both at full lift).
-            let other: Vec<_> = g.valves.iter().filter(|v| v.exhaust != exhaust).collect();
-            let gap = if other.is_empty() { f32::MAX } else { (x - other.iter().map(|v| v.x as f32).sum::<f32>() / other.len() as f32).abs() };
             let lift = g.lift_curves[usize::from(exhaust)].iter().fold(0.0, |a: f64, &l| a.max(l)) as f32;
-            let base = (0.15 * b).clamp(0.008, 0.022).min(gap / 1.75 - lift).max(0.0055);
-            // Tip of the closed valve (same length as in the scene) and its bucket, then the cam.
-            let len = v.iter().map(|v| d.stem(g.roof, v)).sum::<f32>() / n;
-            let c = seat + axis * (len + BUCKET * dh + base);
-            cams.push(Cam { exhaust, x: c.x, z: c.y, base, axis });
+            // Tip of the closed valve (same length as in the scene) and the roller of its finger.
+            let tip = seat + axis * (v.iter().map(|v| d.stem(g.roof, v)).sum::<f32>() / n);
+            let finger = Finger::new(dh, lobe_width(v[0]));
+            let at = finger::frame(Vec3::new(tip.x, 0.0, tip.y), Vec3::new(axis.x, 0.0, axis.y), out(exhaust, inside));
+            let ends = [finger.reach(), -0.45 * dh, 0.45 * dh].map(|x| (at.transform_point3(Vec3::X * x).x - d.e).abs());
+            sides.push((exhaust, axis, at.transform_point3(Vec3::new(finger.roller.x, 0.0, finger.roller.y)), finger.r, finger.roller_at(0.0).distance(finger.roller_at(lift)), ends.into_iter().fold(0.0, f32::max)));
         }
-        let reach = cams.iter().map(|c| (c.x - d.e).abs() + c.base + 0.28 * b).fold(0.0, f32::max);
+        // Two camshafts that stand close together need smaller lobes to pass each other.
+        let gap = if let [a, b] = &sides[..] { b.2.x - a.2.x } else { f32::MAX };
+        let cams: Vec<Cam> = sides.iter().map(|&(exhaust, axis, roller, r, lift, ..)| {
+            let base = (0.15 * b).clamp(0.008, 0.022).min(0.5 * gap - lift).max(0.0055);
+            let c = Vec2::new(roller.x, roller.z) + axis * (r + base);
+            Cam { exhaust, x: c.x, z: c.y, base, axis }
+        }).collect();
+        let reach = cams.iter().map(|c| (c.x - d.e).abs() + c.base + 0.28 * b).chain(sides.iter().map(|s| s.5 + 0.17 * b)).fold(port_width(g, d), f32::max);
         let half_w = (0.5 * d.width).max(reach);
         let rim = d.head_top - 0.08 * b;
         let top = cams.iter().map(|c| c.z + c.base + 0.20 * b).fold(d.head_top, f32::max);
-        HeadPlan { half_w, rim, top, cams }
+        HeadPlan { half_w, rim, top, cams, inside, buckets: false }
     }
+
+    /// Whether the fingers and their adjusters keep clear of the wells, of the gear of the other side and of one
+    /// another, and the camshafts of the wells.
+    fn fingers_clear(&self, g: &EngineGeometry, d: &Dims) -> bool {
+        const FREE: f32 = 0.0012;
+        if let [a, b] = &self.cams[..] && b.x - a.x < 0.45 * d.b {
+            return false;
+        }
+        // Capsules of each finger: its arms, then its cup with the adjuster under it; and of its spring.
+        let gear: Vec<_> = g.valves.iter().map(|v| {
+            let (f, at) = finger_place(g, d, self, 1.0, 0.0, v);
+            let p = |x: f32, z: f32| at.transform_point3(Vec3::new(x, 0.0, z));
+            let (cup, half) = f.sizes();
+            let dh = v.head_diameter as f32;
+            let arms = (p(0.0, 0.1 * dh), p(f.pivot.x, 0.1 * dh), half);
+            let foot = (p(f.pivot.x, f.pivot.y), p(f.pivot.x, f.pivot.y - f.depth()), cup);
+            (v, [arms, foot], (p(0.0, 0.0), p(0.0, -(SPRING + RETAINER) * dh), POCKET * dh))
+        }).collect();
+        let near = |a: &(Vec3, Vec3, f32), b: &(Vec3, Vec3, f32)| {
+            let on = |s: &(Vec3, Vec3, f32), t: f32| s.0.lerp(s.1, t);
+            (0..=16).map(|i| {
+                let q = on(a, i as f32 / 16.0);
+                let e = b.1 - b.0;
+                q.distance(on(b, ((q - b.0).dot(e) / e.length_squared().max(1e-12)).clamp(0.0, 1.0)))
+            }).fold(f32::MAX, f32::min) - a.2 - b.2 < FREE
+        };
+        for (i, (v, finger, spring)) in gear.iter().enumerate() {
+            for (w, other, coil) in &gear[..i] {
+                if finger.iter().any(|a| other.iter().any(|b| near(a, b))) || v.exhaust != w.exhaust && (finger.iter().any(|a| near(a, coil)) || other.iter().any(|a| near(a, spring))) {
+                    return false;
+                }
+            }
+        }
+        for well in wells(g, d, self, 1.0, 0.0) {
+            let up = |z: f32| well.tip + well.axis * ((z - well.tip.z) / well.axis.z.max(0.3));
+            let tube = (up(cam_floor(g, d, self)), up(self.top), well.r + TUBE);
+            if gear.iter().any(|(_, finger, _)| finger.iter().any(|a| near(a, &tube))) {
+                return false;
+            }
+            for (v, ..) in &gear {
+                let Some(c) = self.cams.iter().find(|c| c.exhaust == v.exhaust) else { continue };
+                let lift = g.lift_curves[usize::from(v.exhaust)].iter().fold(0.0, |a: f64, &l| a.max(l)) as f32;
+                let p = up(c.z);
+                let (across, along) = ((p.x - c.x).abs() - tube.2 - FREE, (p.y - v.y as f32).abs() - tube.2 - FREE - 0.5 * lobe_width(v));
+                if across < c.base || across < c.base + 0.6 * lift && along < 0.0 {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+/// Least half width of a head, whatever drives its valves: the intake ports and their injectors keep this room beside
+/// the gear **[S]**. The ports are routed from the faces of the head, so this also keeps their paths, and with them the
+/// height of the head.
+fn port_width(g: &EngineGeometry, d: &Dims) -> f32 {
+    let b = d.b;
+    let base = (0.15 * b).clamp(0.008, 0.022);
+    [false, true].into_iter().fold(0.0, |most, exhaust| {
+        let v: Vec<_> = g.valves.iter().filter(|v| v.exhaust == exhaust).collect();
+        if v.is_empty() {
+            return most;
+        }
+        let n = v.len() as f32;
+        let (x, y) = (v.iter().map(|v| v.x as f32).sum::<f32>() / n, v.iter().map(|v| v.y as f32).sum::<f32>() / n);
+        let ax = d.roof_axis(g.roof, x, y);
+        let dh = v.iter().map(|v| v.head_diameter as f32).sum::<f32>() / n;
+        let up = v.iter().map(|v| d.stem(g.roof, v)).sum::<f32>() / n + 0.44 * dh + base;
+        most.max((x + Vec2::new(ax.x, ax.z).normalize_or(Vec2::Y).x * up).abs() + base + 0.28 * b)
+    })
 }
 
 /// Radius of the pocket of a valve spring in the head over the valve head diameter **[S]**: just around its cup.
 const POCKET: f32 = 0.41;
 
-/// Height of the roller tappet above the valve tip over the valve head diameter **[S]**: enough for
-/// the flanks of the cam to pass over the spring retainer.
-pub const BUCKET: f32 = 0.44;
+/// Bucket of a valve under a cam of base radius `base`: as wide as its neighbours of the same side allow.
+pub fn bucket(g: &EngineGeometry, v: &ValveGeom, base: f32) -> Bucket {
+    let near = g.valves.iter().filter(|o| !std::ptr::eq(*o, v) && o.exhaust == v.exhaust).map(|o| (o.x - v.x).hypot(o.y - v.y) as f32);
+    let room = near.fold(f32::MAX, |m, l| m.min(0.5 * l - 0.0006));
+    Bucket::new(v.head_diameter as f32, room, base, &g.lift_curves[usize::from(v.exhaust)])
+}
+
+/// Bucket of a valve and its place in the frame of its bank: origin at the tip of the closed valve, z along it.
+pub fn bucket_place(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, side: f32, axial: f32, v: &ValveGeom) -> (Bucket, Mat4) {
+    let (seat, u) = seat_frame(g, d, side, axial, v);
+    let base = plan.cams.iter().find(|c| c.exhaust == v.exhaust).map_or(0.01, |c| c.base);
+    (bucket(g, v, base), pose(seat + u * d.stem(g.roof, v), u))
+}
+
+/// Radius of what moves about a valve above its seat: the retainer of its spring, or its bucket.
+fn gear_radius(plan: &HeadPlan, v: &ValveGeom) -> f32 {
+    let dh = v.head_diameter as f32;
+    if plan.buckets { 0.50 * dh } else { 0.385 * dh }
+}
+
+/// Direction along x from a valve to its adjuster, in a head of side +1.
+fn out(exhaust: bool, inside: bool) -> f32 {
+    if exhaust == inside { -1.0 } else { 1.0 }
+}
+
+/// Finger of a valve and its place in the frame of its bank.
+pub fn finger_place(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, side: f32, axial: f32, v: &ValveGeom) -> (Finger, Mat4) {
+    let (seat, u) = seat_frame(g, d, side, axial, v);
+    (Finger::new(v.head_diameter as f32, lobe_width(v)), finger::frame(seat + u * d.stem(g.roof, v), u, side * out(v.exhaust, plan.inside)))
+}
 
 /// Free height between the seat of a valve spring and its retainer, valve closed, over the valve
 /// head diameter **[S]**.
@@ -106,11 +262,6 @@ pub fn cam_floor(g: &EngineGeometry, d: &Dims, plan: &HeadPlan) -> f32 {
         d.deck + d.roof_at(g.roof, x, y) + d.roof_axis(g.roof, x, y).z * spring_place(len, v.head_diameter as f32).0
     });
     (low.fold(f32::MAX, f32::min) + 0.06 * d.b).min(plan.rim - 0.15 * d.b)
-}
-
-/// Radius of the rollers of the tappets, m **[S]**.
-pub fn roller(b: f32) -> f32 {
-    0.055 * b
 }
 
 /// Everything built once per engine. World frame unless noted.
@@ -194,7 +345,7 @@ pub fn plug_size(g: &EngineGeometry, d: &Dims, plan: &HeadPlan) -> f32 {
             let len = d.stem(g.roof, v);
             let (foot, _) = spring_place(len, dh);
             let near = (0..=12).map(|i| off(seat + w * (foot + (len - foot) * i as f32 / 12.0))).fold(f32::MAX, f32::min);
-            k = k.min((near - 0.385 * dh - 0.0009 - TUBE) / PLUG[2]);
+            k = k.min((near - gear_radius(plan, v) - 0.0009 - TUBE) / PLUG[2]);
         }
         if let Some(i) = chamber_injector(g, d, plan, 1.0, 0.0).filter(|i| i.well) {
             let near = (0..=12).map(|n| off(i.tip + i.axis * ((i.nose + i.body) * n as f32 / 12.0))).fold(f32::MAX, f32::min);
@@ -348,6 +499,8 @@ pub struct InjectorSite {
 
 /// Radii of the nose, of the body and of the fuel rail of an injector, m **[S]**.
 pub const INJECTOR: [f32; 3] = [0.0037, 0.0088, 0.0085];
+/// Reach of the connector of a port injector from its axis, m **[S]**.
+const CONNECTOR: f32 = 0.018;
 /// Slope of an injector that lies under a port, rad **[S]**.
 const LYING: f32 = 0.17;
 
@@ -361,7 +514,7 @@ fn lying(g: &EngineGeometry, d: &Dims) -> Option<bool> {
 }
 
 /// Axis (head side +1) of a well of radius `r` from the place `p` of the roof to the cover, that passes beside the
-/// springs, the tappets and the lobes: the least tilted one, or the one with the most room.
+/// springs, the fingers and the lobes: the least tilted one, or the one with the most room.
 fn clear_axis(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, p: &[f64; 2], r: f32) -> Vec3 {
     let (tip, rest) = plug_frame(g, d, plan, 1.0, 0.0, p);
     let Some(top) = plan.cams.iter().map(|c| c.z).reduce(f32::max) else { return rest };
@@ -370,7 +523,7 @@ fn clear_axis(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, p: &[f64; 2], r: f3
         let (seat, w) = seat_frame(g, d, 1.0, 0.0, v);
         let len = d.stem(g.roof, v);
         let lift = g.lift_curves[usize::from(v.exhaust)].iter().fold(0.0, |m: f64, &l| m.max(l)) as f32;
-        (seat + w * spring_place(len, dh).0, seat + w * (len + 0.3 * dh), 0.385 * dh, v, lift)
+        (seat + w * spring_place(len, dh).0, seat + w * (len + 0.3 * dh), gear_radius(plan, v), v, lift)
     }).collect();
     let room = |axis: Vec3| {
         let mut m = f32::MAX;
@@ -517,11 +670,13 @@ pub fn fit_head(g: &EngineGeometry, d: &mut Dims) -> HeadPlan {
     let limit = d.head_top + 1.2 * d.b;
     for _ in 0..8 {
         let mut need = d.head_top;
+        // The ports leave from the common width: the gear does not move them before the head has its height.
+        let routed = HeadPlan { half_w: (0.5 * d.width).max(port_width(g, d)), ..plan.clone() };
         for l in &g.links {
             let sim_core::engine::snapshot::LinkGeom::Valves { exhaust, port, .. } = l else { continue };
             let Some(p) = g.pipes.get(port.0) else { continue };
             let r = 0.5 * p.d_left.max(p.d_right) as f32;
-            let (a, u, c, out) = port_ends(g, d, &plan, 1.0, *exhaust, r);
+            let (a, u, c, out) = port_ends(g, d, &routed, 1.0, *exhaust, r);
             if !p.head_port {
                 continue;
             }
@@ -530,7 +685,7 @@ pub fn fit_head(g: &EngineGeometry, d: &mut Dims) -> HeadPlan {
             let frame = bank_frame(d.tilt[0], 0.0);
             let n = line.len();
             let port = Port { bank: 0, axial: 0.0, exhaust: *exhaust, path: line.iter().map(|&q| frame.transform_point3(q)).collect(), s: vec![0.0; n], r, n_cells: 1 };
-            let cavity = port_cavity(g, d, &plan, 0, &port);
+            let cavity = port_cavity(g, d, &routed, 0, &port);
             for v in g.valves.iter().filter(|v| v.exhaust == *exhaust) {
                 let dh = v.head_diameter as f32;
                 let (s, u) = seat_frame(g, d, 1.0, 0.0, v);
@@ -1011,7 +1166,7 @@ pub const LINER: f32 = 0.0035;
 
 /// Play between a part and its place in a casting, m: solids that overlapped would hide each other's
 /// cut face in a section.
-const FIT: f32 = 0.0002;
+pub(crate) const FIT: f32 = 0.0002;
 
 fn bulkheads(g: &EngineGeometry, d: &Dims, crank_x: [f32; 2]) -> Mesh {
     let b = d.b;
@@ -1098,6 +1253,16 @@ fn head(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, ports: &[Port])
             let rs = 0.5 * v.stem_diameter as f32 + 0.0015 + FIT;
             s.last.push(Prim::Cone { a: seat, b: seat + u * len, ra: rs, rb: rs });
             s.last.push(Prim::Cone { a: seat + u * foot, b: seat + u * (len + 0.4 * b), ra: POCKET * dh, rb: POCKET * dh });
+            // Boss and bore of the hydraulic adjuster, or guide of the bucket.
+            let [boss, bore] = if plan.buckets {
+                let (bucket, at) = bucket_place(g, d, plan, side, a, v);
+                bucket.housing(at)
+            } else {
+                let (finger, at) = finger_place(g, d, plan, side, a, v);
+                finger.housing(at)
+            };
+            s.then.push(boss);
+            s.last.push(bore);
         }
         for Well { tip, axis: u, nose: thread, r: well, seat } in wells(g, d, plan, side, a) {
             if !plan.cams.is_empty() {
@@ -1129,6 +1294,8 @@ fn head(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, ports: &[Port])
                 s.then.push(Prim::Cone { a: i.tip + i.axis * 0.004, b: i.tip + i.axis * 0.024, ra: boss, rb: boss });
                 s.last.push(Prim::Cone { a: i.tip - i.axis * 0.006, b: i.tip + i.axis * 0.3, ra: INJECTOR[0] + FIT, rb: INJECTOR[0] + FIT });
                 s.last.push(Prim::Cone { a: i.tip + i.axis * (i.nose - 0.001), b: i.tip + i.axis * 0.3, ra: INJECTOR[1] + FIT, rb: INJECTOR[1] + FIT });
+                // Spot face for its connector, which stands out of the body.
+                s.last.push(Prim::Cone { a: i.tip + i.axis * (i.nose + 0.015), b: i.tip + i.axis * 0.3, ra: CONNECTOR, rb: CONNECTOR });
             }
         }
     }
@@ -1826,20 +1993,19 @@ pub fn wheels(d: &Dims) -> (Mesh, Mesh) {
 }
 
 /// Cam lobe (axis z, width `w` centred on z = 0): the simulated lift law, sampled over one cycle,
-/// wrapped once around the base circle, so that the tappet always touches it. `angle` 0 is the
+/// wrapped once around the base circle, so that the roller always touches it. `angle` 0 is the
 /// firing TDC.
 ///
-/// `rest`: place of the centre of the roller seen from the camshaft, valve closed: along
-/// the valve axis, and across it (the valves of a side need not be in line).
+/// `centre`: place of the centre of the roller seen from the camshaft for a lift of the valve: along the axis of the
+/// valve, and across it (the valves of a side need not be in line).
 ///
 /// Returns the ground track with its rounded edges, then the flanks: a machined land, a shallow recess and the boss
 /// that joins the shaft **[S]**.
-pub fn lobe(rest: Vec2, roller: f32, curve: &[f64], w: f32, base: f32) -> (Mesh, Mesh) {
+pub fn lobe(centre: impl Fn(f32) -> Vec2, roller: f32, curve: &[f64], w: f32, base: f32) -> (Mesh, Mesh) {
     let n = curve.len().max(3);
     let lift = |i: usize| curve.get(i % n).copied().unwrap_or(0.0).max(0.0) as f32;
-    // The centre of the roller follows the lift; the cam is that curve moved inwards by the radius
-    // of the roller, so it touches it on its flanks too.
-    let centre = |i: usize| { let u = Vec2::from_angle(TAU * i as f32 / n as f32); u * (rest.x + lift(i)) + u.perp() * rest.y };
+    // The cam is the path of the centre of the roller moved inwards by its radius, so it touches it on its flanks too.
+    let centre = |i: usize| Vec2::from_angle(TAU * i as f32 / n as f32).rotate(centre(lift(i)));
     let outline: Vec<Vec2> = (0..n).map(|i| centre(i) + (centre(i + 1) - centre(i + n - 1)).perp().normalize_or_zero() * roller).collect();
     let outline = outline.as_slice();
     let normal = move |i: usize| (outline[(i + 1) % n] - outline[(i + n - 1) % n]).perp().normalize_or_zero() * -1.0;
@@ -2033,8 +2199,8 @@ pub fn spring_height(dh: f32, length: f32) -> f32 {
 }
 
 /// Valve (local: face at z = 0, stem along +z) of head diameter `dh`, stem diameter `ds` and length `len`, then its
-/// retainer with the collets and the roller tappet (camshaft parallel to y, lobe width `w`, roller radius `r`).
-pub fn valve(dh: f32, ds: f32, len: f32, w: f32, r: f32) -> (Mesh, Mesh) {
+/// retainer with the collets.
+pub fn valve(dh: f32, ds: f32, len: f32) -> (Mesh, Mesh) {
     let (rh, rs) = (0.5 * dh, 0.5 * ds);
     // Head: face with a shallow turned recess, margin, 45° seat face, tulip to the stem.
     let prof = [(0.0, 0.012 * dh), (0.30 * dh, 0.012 * dh), (0.33 * dh, 0.0), (rh, 0.0), (rh, 0.05 * dh), (rh - 0.06 * dh, 0.11 * dh)];
@@ -2070,23 +2236,6 @@ pub fn valve(dh: f32, ds: f32, len: f32, w: f32, r: f32) -> (Mesh, Mesh) {
             if out < 0.0 { m.quad(q[0], q[1], q[2], q[3]) } else { m.quad(q[3], q[2], q[1], q[0]) }
         }
     }
-    // Tappet: a block on the stem tip that carries the roller between two cheeks.
-    let zc = len + BUCKET * dh - r;
-    let half = 0.5 * w + 0.0005;
-    let t = 0.0026f32.min(0.2 * w);
-    let cyc = Mat4::from_cols(Vec4::Z, Vec4::X, Vec4::Y, Vec4::W);
-    let (low, top) = (len - 0.03 * dh, (zc - r - 0.0006).max(len + 0.02 * dh));
-    let e = 0.4 * (top - low).min(r);
-    let corner = |z: f32, x: f32| (Vec2::new(z, x), e);
-    m.append(&bevelled(&disc_hull(&[corner(low + e, -0.7 * r), corner(low + e, 0.7 * r), corner(top - e, -0.9 * r), corner(top - e, 0.9 * r)]), -half - t, half + t, 0.0004).transformed(cyc));
-    for s in [-1.0f32, 1.0] {
-        let c = s * (half + 0.5 * t);
-        let cheek = disc_hull(&[(Vec2::new(zc, 0.0), 0.62 * r), corner(low + e, -0.7 * r), corner(low + e, 0.7 * r)]);
-        m.append(&bevelled(&cheek, c - 0.5 * t, c + 0.5 * t, 0.0004).transformed(cyc));
-    }
-    let along = |ra: f32, h: f32, c: f32| Mesh::lathe_soft(&[(0.0, -h), (ra, -h), (ra, h), (0.0, h)], 56, 1.4 * c).transformed(pose(Vec3::Z * zc, Vec3::Y));
-    m.append(&along(r, half - 0.0002, 0.0005));
-    m.append(&along(0.36 * r, half + t + 0.0004, 0.0003));
     (head, m)
 }
 

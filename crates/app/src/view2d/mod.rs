@@ -70,6 +70,7 @@ mod tests {
         EngineGeometry {
             bore: 0.08,
             dome_height: 0.0,
+            valve_drive: Default::default(),
             silencers: vec![],
             stroke: 0.09,
             rod_length: 0.15,

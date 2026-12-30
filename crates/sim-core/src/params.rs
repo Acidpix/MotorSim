@@ -190,6 +190,7 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
         p("geometry.compression_ratio", "Géométrie", t!("Compression ratio (geometry)"), "", 1.0, 6.0, if cfg.combustion == crate::engine::config::CombustionKind::Diesel { 24.0 } else { 16.0 }, Rebuild, "(V_d + V_c)/V_c."),
         count("valves.n_intake", "Distribution", t!("Intake valves"), 1.0, 5.0, t!("Intake valves per cylinder.")),
         count("valves.n_exhaust", "Distribution", t!("Exhaust valves"), 1.0, 4.0, t!("Exhaust valves per cylinder.")),
+        choice("valves.drive", "Distribution", t!("Valve drive"), &[t!("roller finger"), t!("bucket tappet")], t!("Part between a cam and its valve. Roller finger on a hydraulic adjuster: current car engines. Bucket tappet straight on the stem: motorcycle engines. It changes the 3D view only, not the simulation. A head whose camshafts would touch keeps the fingers.")),
         p("valves.intake_diameter", "Distribution", t!("Intake valve diameter"), "mm", 1e3, 10e-3, 70e-3, Rebuild, t!("Head diameter of the intake valves. Valves and plugs stay in place as long as the minimum bridges hold, otherwise the head is laid out again. The mass of the valves does not change.")),
         p("valves.exhaust_diameter", "Distribution", t!("Exhaust valve diameter"), "mm", 1e3, 10e-3, 70e-3, Rebuild, t!("Head diameter of the exhaust valves. Valves and plugs stay in place as long as the minimum bridges hold, otherwise the head is laid out again. The mass of the valves does not change.")),
         p("valves.intake_opening", "Distribution", t!("Intake cam opening"), "°", DEG, 0.0, 720f64.to_radians(), Hot, t!("Angle (0 = firing TDC) at which the intake cam starts, ramps included.")),
@@ -435,6 +436,7 @@ pub fn get(cfg: &EngineConfig, id: &str) -> Option<f64> {
             if axis { pl.y.si() } else { pl.x.si() }
         }
         "ignition.cyclic_variability" => cfg.cyclic_variability,
+        "valves.drive" => f64::from(cfg.valve_drive == crate::engine::config::ValveDrive::Bucket),
         "charge_motion.model" => f64::from(cfg.charge_motion.enabled),
         "mixture.dissociation" => f64::from(cfg.dissociation),
         "ignition.flame_speed_constant" => cfg.flame_constant,
@@ -869,6 +871,7 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
         "ignition.cranking_advance" => cfg.cranking_advance = v,
         "ignition.rev_limit" => cfg.rev_limit = v,
         "ignition.cyclic_variability" => cfg.cyclic_variability = v.max(0.0),
+        "valves.drive" => cfg.valve_drive = if v > 0.5 { crate::engine::config::ValveDrive::Bucket } else { crate::engine::config::ValveDrive::Finger },
         "charge_motion.model" => cfg.charge_motion.enabled = v > 0.5,
         "mixture.dissociation" => cfg.dissociation = v > 0.5,
         "ignition.flame_speed_constant" => cfg.flame_constant = v,

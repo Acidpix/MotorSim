@@ -206,6 +206,7 @@ impl App {
         match action {
             Some(crate::blueprint::SheetAction::Touch(id)) => self.param_touch = Some((id, std::time::Instant::now())),
             Some(crate::blueprint::SheetAction::Ducts(cmd, all)) => self.duct_command(&cmd, all),
+            Some(crate::blueprint::SheetAction::Wizard) => self.open_duct_wizard(),
             Some(crate::blueprint::SheetAction::Set { values, base }) => {
                 self.param_touch = values.first().map(|v| (v.0.clone(), std::time::Instant::now()));
                 let values = values.into_iter().flat_map(|(id, v)| self.same_on_all_cylinders(id).into_iter().map(move |i| (i, v))).collect();

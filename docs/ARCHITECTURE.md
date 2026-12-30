@@ -2721,6 +2721,18 @@ La simulation ne change pas : `CylinderSample` et `EngineGeometry` montrent des 
   (1,7 → 0,9 ms par image). Les rayons tracés gardent les pièces complètes.
 - **Outils** : `examples/parts.rs` (pièces seules, cadrage fixe) et `examples/spark.rs` (âges de l'arc, deux avances).
 
+**Commande des soupapes** (`finger.rs`, réglage `valves.drive`, enregistré avec le moteur ; il ne change que le
+dessin, la levée reste la loi simulée).
+- **Linguet à galet** (défaut, moteurs de voiture actuels) : butée hydraulique fixe, linguet qui appuie son patin
+  sur la queue, galet attaqué par la came. Le basculement du linguet est résolu pour la levée simulée, et la came est
+  l'enveloppe du galet. Les butées se logent entre les arbres à cames, sinon à l'extérieur quand un puits, un
+  ressort ou un arbre gêne.
+- **Poussoir** (motos) : godet à dessus bombé qui coiffe le ressort et coulisse dans la culasse. Le bombé est le
+  plus grand qui laisse la came sans creux ni repli, calculé sur la levée. Deux arbres à cames trop proches (soupapes
+  droites rapprochées, comme sur le monocylindre diesel) gardent les linguets.
+- La largeur de la culasse et le tracé des conduits de culasse ne dépendent pas de la commande. Le §34.13 et les
+  « poussoirs à galet » ci-dessus décrivent les versions précédentes.
+
 ## 35. Passe d'optimisation de la simulation
 
 Mesures sur Ryzen 5 5600X (6 cœurs, 12 fils) : µs par pas interne, meilleur de trois, exemple `realtime`.
@@ -3625,6 +3637,26 @@ de décharge). Il est complété, sans second format.
 
 Tous les papillons suivent la même commande. Pas de carburateur sur un moteur turbo, ni de turbos étagés. Retirer le turbo
 enlève tous les turbos. Les places des pièces ajoutées en 3D sont inventées, comme les autres **[S]**.
+
+
+### 40.7 Assistant de plan de conduits (`engine/plan.rs`, `duct_wizard.rs`)
+
+Quatre étapes : étendue, architecture, dimensions principales, aperçu. Le moteur ne change qu'à la validation, qui compte
+pour une étape de l'annulation.
+
+- **Réseau neuf** : celui de « Créer le réseau » (§40.5), tiré d'un monocylindre à conduits, mis à l'alésage et à la
+  course du moteur puis à son nombre de cylindres (§37.1). **Nouveau plan** : ce réseau entier. **Remplacement** : son
+  admission seule, greffée sur les conduits aux soupapes d'admission (`ducts/graft.rs`) ; l'échappement reste.
+- **Architectures** : un papillon avant un plénum, un par cylindre derrière une boîte à air, ou le plan vide (un tube de
+  100 mm ouvert par cylindre). Un réseau sans papillon (deux temps) en reçoit un.
+- **Moteur turbo** : le compresseur et sa ligne restent, seuls les papillons changent. **Carburateur** : retiré puis
+  remonté devant chaque papillon, gicleurs réglés à nouveau.
+- **Valeurs proposées** : celles du réseau neuf. En remplacement, les longueurs et diamètres actuels sont gardés ;
+  l'alésage du papillon et le volume du plénum seulement si le nombre de papillons ne change pas **[S]**.
+- **Refus** : nouveau plan ou plan vide sur un turbo ; nouveau plan sur un deux temps qui a son échappement accordé ;
+  papillons sur un diesel ; plan vide avec un carburateur.
+- **Ralenti et calculateur** : la butée laisse la même section d'air qu'avant ; les cartes sont réestimées si le lieu de
+  mesure de la pression change (axe pression sans papillon).
 
 ## 41. Passe d'optimisation de l'application entière
 

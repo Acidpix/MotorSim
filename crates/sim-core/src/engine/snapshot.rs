@@ -5,7 +5,7 @@ use super::ducts::{DuctHeat, DuctLink};
 use super::sim::{CycleResult, Engine, SPARKS, SPRAYS, Spark, SprayPulse};
 use crate::cylinder::ZoneMode;
 use crate::flow::face::End;
-use crate::flow::valve::ValveKind;
+use crate::flow::valve::{LiftLaw, ValveKind};
 use crate::fuel::FuelSystemKind;
 use crate::head::chamber::RoofShape;
 use crate::head::chamber::PentProfile;
@@ -185,6 +185,8 @@ pub enum LinkGeom {
 /// Static geometry (constant until the engine is rebuilt).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct EngineGeometry {
+    /// How the cams drive the valves.
+    pub valve_drive: crate::engine::config::ValveDrive,
     /// Bore, m.
     pub bore: f64,
     /// Stroke, m.
@@ -239,6 +241,28 @@ pub struct EngineGeometry {
     /// Valve events in degrees relative to firing TDC: (intake opening, intake closing, exhaust
     /// opening, exhaust closing), as lift-off / seating angles.
     pub valve_events_deg: [f64; 4],
+}
+
+impl EngineGeometry {
+    /// Takes the cam laws of the engine: its lift curves and valve events. The only part of the
+    /// geometry that changes on a running engine, the cam settings being applied at once.
+    pub fn set_cam_laws(&mut self, intake: &LiftLaw, exhaust: &LiftLaw) {
+        let cycle = self.cycle_angle;
+        self.lift_curves = if self.valves.is_empty() { Default::default() } else { [intake, exhaust].map(|law| (0..240).map(|i| law.lift(cycle * i as f64 / 240.0)).collect()) };
+        let deg = |theta: f64| {
+            let a = theta.rem_euclid(cycle);
+            (if a > 0.5 * cycle { a - cycle } else { a }).to_degrees()
+        };
+        self.valve_events_deg = [intake.valve_opening(), intake.closing(), exhaust.valve_opening(), exhaust.closing()].map(|a| deg(a.si()));
+    }
+
+    /// Whether `other` is the same engine, its cam settings aside.
+    pub fn same_but_cams(&self, other: &EngineGeometry) -> bool {
+        let mut g = other.clone();
+        g.lift_curves = self.lift_curves.clone();
+        g.valve_events_deg = self.valve_events_deg;
+        *self == g
+    }
 }
 
 /// Place of an injector.
@@ -496,10 +520,8 @@ impl Engine {
     /// Static geometry for drawing.
     pub fn geometry(&self) -> EngineGeometry {
         let cfg = &self.cfg;
-        let deg = |x: f64| self.angle_deg_pub(x);
-        let il = &cfg.intake_law;
-        let el = &cfg.exhaust_law;
-        EngineGeometry {
+        let mut geometry = EngineGeometry {
+            valve_drive: cfg.valve_drive,
             bore: cfg.kin.bore.si(),
             stroke: cfg.kin.stroke.si(),
             rod_length: cfg.kin.rod_length.si(),
@@ -612,7 +634,7 @@ impl Engine {
                         .collect()
                 })
                 .unwrap_or_default(),
-            lift_curves: if cfg.layout.valves.is_empty() { Default::default() } else { [il, el].map(|law| (0..240).map(|i| law.lift(self.cycle_angle() * i as f64 / 240.0)).collect()) },
+            lift_curves: Default::default(),
             diesel: cfg.combustion == super::config::CombustionKind::Diesel,
             air_cooled: matches!(cfg.cooling.cooling, Cooling::Air(_)),
             cylinders: cfg.cylinders.iter().map(|c| CylinderGeom { firing_angle: c.firing_angle, bank: c.bank, axial: c.axial }).collect(),
@@ -622,8 +644,10 @@ impl Engine {
                 super::config::Arrangement::Flat => std::f64::consts::PI,
             },
             cycle_angle: self.cycle_angle(),
-            valve_events_deg: [deg(il.valve_opening().si()), deg(il.closing().si()), deg(el.valve_opening().si()), deg(el.closing().si())],
-        }
+            valve_events_deg: [0.0; 4],
+        };
+        geometry.set_cam_laws(&cfg.intake_law, &cfg.exhaust_law);
+        geometry
     }
 
     fn carburettor_geometry(&self) -> Vec<CarburettorGeom> {

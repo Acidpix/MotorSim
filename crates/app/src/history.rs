@@ -96,6 +96,7 @@ impl App {
             self.send(ModelCommand::Ecu(Box::new(self.cfg.ecu.clone())));
             same.ecu = self.cfg.ecu.clone();
         }
+        self.sync_cams();
         if format!("{same:?}") != format!("{:?}", self.cfg) {
             self.rebuild_pending = true;
         }

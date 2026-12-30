@@ -612,8 +612,12 @@ struct Ids {
     bead: MeshId,
     pulley: MeshId,
     valves: Vec<MeshId>,
-    /// Retainer, collets and tappet of each valve.
+    /// Retainer and collets of each valve.
     keepers: Vec<MeshId>,
+    /// Finger of each valve (its body, its ground parts) and hydraulic adjuster, in the frame of the finger.
+    fingers: Vec<[MeshId; 3]>,
+    /// Bucket of each valve, when they drive the valves in place of fingers.
+    buckets: Vec<MeshId>,
     /// Seat insert and guide of each valve.
     seats: Vec<(MeshId, MeshId)>,
     /// Shaft between the lobes (unit cylinder).
@@ -671,15 +675,19 @@ pub struct EngineScene {
     boxes: Vec<(Vec3, Vec3)>,
 }
 
-/// Centre of the roller tappet of a closed valve of stem `len`, seen from its camshaft: towards the
-/// valve, and across (head side +1).
-fn tappet(d: &Dims, roof: RoofGeom, v: &sim_core::engine::snapshot::ValveGeom, len: f32, cam: &ep::Cam) -> Vec2 {
-    let (x, y) = (v.x as f32, v.y as f32);
-    let ax = d.roof_axis(roof, x, y);
-    let up = len + ep::BUCKET * v.head_diameter as f32 - ep::roller(d.b);
-    let top = Vec2::new(d.e + x + ax.x * up, d.deck + d.roof_at(roof, x, y) + ax.z * up) - Vec2::new(cam.x, cam.z);
-    let dir = -cam.axis;
-    Vec2::new(top.dot(dir), top.dot(dir.perp()))
+/// What the cam of a valve runs on: the roller of its finger or the dome of its bucket. Its radius, and its centre
+/// for a lift of the valve seen from the camshaft: towards the valve, and across (head side +1).
+fn follower(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, v: &sim_core::engine::snapshot::ValveGeom, cam: &ep::Cam) -> (f32, impl Fn(f32) -> Vec2) {
+    // In the frame of the bank: the centre at rest, then as it moves.
+    let (r, at): (f32, Box<dyn Fn(f32) -> Vec3>) = if plan.buckets {
+        let (bucket, place) = ep::bucket_place(g, d, plan, 1.0, 0.0, v);
+        (bucket.dome, Box::new(move |lift| place.transform_point3(Vec3::Z * (bucket.top - bucket.dome - lift))))
+    } else {
+        let (finger, place) = ep::finger_place(g, d, plan, 1.0, 0.0, v);
+        (finger.r, Box::new(move |lift| { let c = finger.roller_at(lift); place.transform_point3(Vec3::new(c.x, 0.0, c.y)) }))
+    };
+    let (cam_at, dir) = (Vec2::new(cam.x, cam.z), -cam.axis);
+    (r, move |lift| { let c = at(lift); let top = Vec2::new(c.x, c.z) - cam_at; Vec2::new(top.dot(dir), top.dot(dir.perp())) })
 }
 
 /// A part of the carburettor.
@@ -692,7 +700,7 @@ fn bank_span(g: &EngineGeometry, bank: usize) -> (f32, f32) {
 
 /// Width of a cam lobe, m **[S]**.
 pub(crate) fn lobe_width(v: &sim_core::engine::snapshot::ValveGeom) -> f32 {
-    (0.5 * v.head_diameter as f32).min(0.016)
+    (0.32 * v.head_diameter as f32).min(0.011)
 }
 
 /// Rotation taking +z to `axis`.
@@ -892,9 +900,17 @@ impl EngineScene {
             let dh = (v.head_diameter as f32).max(0.004);
             let ds = (v.stem_diameter as f32).clamp(0.002, 0.5 * dh);
             let len = d.stem(geometry.roof, v);
-            let (valve, keeper) = ep::valve(dh, ds, len, lobe_width(v), ep::roller(b));
+            let (valve, keeper) = ep::valve(dh, ds, len);
             ids.valves.push(add(valve));
             ids.keepers.push(add(keeper));
+            if plan.buckets {
+                let base = plan.cams.iter().find(|c| c.exhaust == v.exhaust).map_or(0.01, |c| c.base);
+                ids.buckets.push(add(ep::bucket(geometry, v, base).mesh()));
+            } else {
+                let finger = crate::finger::Finger::new(dh, lobe_width(v));
+                let (body, ground) = finger.mesh();
+                ids.fingers.push([add(body), add(ground), add(finger.adjuster())]);
+            }
             let (foot, l0) = ep::spring_place(len, dh);
             let (ring, guide) = ep::seat(geometry, v, foot + 0.05 * dh);
             ids.seats.push((add(ring), add(guide)));
@@ -954,12 +970,11 @@ impl EngineScene {
         for side in [1.0f32, -1.0].into_iter().take(d.tilt.len().min(2)) {
             for c in &plan.cams {
                 let (mut m, mut flanks) = (Mesh::default(), Mesh::default());
-                for (v, &len) in geometry.valves.iter().zip(&stem).filter(|(v, _)| v.exhaust == c.exhaust) {
+                for v in geometry.valves.iter().filter(|v| v.exhaust == c.exhaust) {
                     let w = lobe_width(v);
-                    let mut rest = tappet(&d, geometry.roof, v, len, c);
-                    rest.y *= side;
+                    let (radius, centre) = follower(geometry, &d, &plan, v, c);
                     let at = Mat4::from_translation(Vec3::Z * -(v.y as f32));
-                    let (track, sides) = ep::lobe(rest, ep::roller(b), &geometry.lift_curves[usize::from(c.exhaust)], w, c.base);
+                    let (track, sides) = ep::lobe(|lift| centre(lift) * Vec2::new(1.0, side), radius, &geometry.lift_curves[usize::from(c.exhaust)], w, c.base);
                     m.append(&track.transformed(at));
                     flanks.append(&sides.transformed(at));
                 }
@@ -1295,7 +1310,7 @@ impl EngineScene {
         let parts = [ids.piston, ids.crown, ids.rings, ids.coating, ids.pin, ids.rod, ids.rod_bolts, ids.bush, ids.shells];
         let shaft = |m: MeshId| ids.cam_flanks.contains(&m) || ids.cam_shafts.iter().any(|s| s.0 == m || s.1 == m);
         let spring = |m: MeshId| ids.springs.iter().any(|&s| (s..s + SPRING_POSES).contains(&m));
-        frame.instances.retain(|i| parts.contains(&i.mesh) || shaft(i.mesh) || ids.valves.contains(&i.mesh) || ids.keepers.contains(&i.mesh) || ids.cams.contains(&i.mesh) || spring(i.mesh) || ids.cups.iter().any(|c| c.0 == i.mesh));
+        frame.instances.retain(|i| parts.contains(&i.mesh) || shaft(i.mesh) || ids.valves.contains(&i.mesh) || ids.keepers.contains(&i.mesh) || ids.fingers.as_flattened().contains(&i.mesh) || ids.buckets.contains(&i.mesh) || ids.cams.contains(&i.mesh) || spring(i.mesh) || ids.cups.iter().any(|c| c.0 == i.mesh));
     }
 
     /// Keeps of `frame` one part of the first cylinder (or of the whole engine), for close views.
@@ -1313,7 +1328,7 @@ impl EngineScene {
             springs += usize::from(spring(m));
             match part {
                 PartView::Head => first && (any(&ids.head[..1], m) || any(&ids.trim[..1], m) || any(&ids.chambers[..1], m) || self.ducts.iter().any(|d| d.mesh == m && d.in_head)) || ids.seats.iter().any(|s| s.0 == m || s.1 == m),
-                PartView::Valves => first && (any(&ids.valves, m) || any(&ids.keepers, m)) || spring(m) && springs <= 3 * ids.valves.len(),
+                PartView::Valves => first && (any(&ids.valves, m) || any(&ids.keepers, m) || any(ids.fingers.as_flattened(), m) || any(&ids.buckets, m)) || spring(m) && springs <= 3 * ids.valves.len(),
                 PartView::Piston => first && [ids.piston, ids.crown, ids.rings, ids.coating, ids.pin].contains(&m),
                 PartView::Rod => first && [ids.rod, ids.rod_bolts, ids.bush, ids.shells].contains(&m),
                 PartView::Crank => [ids.throw, ids.journals, ids.crank_end, ids.flywheel, ids.pulley].contains(&m),
@@ -1451,6 +1466,19 @@ impl EngineScene {
                 let open = base * Mat4::from_translation(Vec3::new(0.0, 0.0, -lift));
                 push(ids.valves[i], open, wall_mat(valve_steel(mt.steel, vg.exhaust), t, WallMaterial::CarbonSteel.emissivity()));
                 push(ids.keepers[i], open, mt.steel);
+                if let Some(&bucket) = ids.buckets.get(i) {
+                    let (_, place) = ep::bucket_place(&self.geometry, d, &self.plan, side, 0.0, vg);
+                    push(bucket, frame * Mat4::from_translation(-ax * lift) * place, mt.polished_steel);
+                }
+                if let Some(&[body, ground, adjuster]) = ids.fingers.get(i) {
+                    let (finger, place) = ep::finger_place(&self.geometry, d, &self.plan, side, 0.0, vg);
+                    let place = frame * place;
+                    // The finger works in the plane across its camshaft.
+                    let swung = place * finger.pose(lift * Vec2::new(ax_h.x, ax_h.z).length());
+                    push(body, swung, forged(mt.steel));
+                    push(ground, swung, mt.polished_steel);
+                    push(adjuster, place, mt.steel);
+                }
                 if housings {
                     let (ring, guide) = ids.seats[i];
                     push(ring, base, ghost(wall_mat(SEAT, t, WallMaterial::CarbonSteel.emissivity())));
@@ -1468,7 +1496,7 @@ impl EngineScene {
                 let turn = Mat4::from_rotation_z(2.4 * (i as f32 + 1.0) + 1.1 * ax_h.y);
                 push(ids.springs[i] + pose as MeshId, seat * Mat4::from_translation(Vec3::Z * (foot.1 - height)) * Mat4::from_scale(Vec3::new(1.0, 1.0, ((height - lift) / drawn).max(0.2))) * turn, SPRING_WIRE);
             }
-            // Camshafts: the lobe point of the current angle faces the tappet.
+            // Camshafts: the lobe point of the current angle faces the roller.
             let set = if side < 0.0 { self.plan.cams.len() } else { 0 };
             for (k, (cam, &mesh)) in self.plan.cams.iter().zip(&ids.cams[set.min(ids.cams.len())..]).enumerate() {
                 let at = Vec3::new(d.e + side * (cam.x - d.e), 0.0, cam.z);
@@ -1531,7 +1559,7 @@ impl EngineScene {
         let crank = [ids.throw, ids.journals, ids.rod, ids.rod_bolts, ids.bush, ids.shells, ids.piston, ids.crown, ids.rings, ids.coating, ids.pin, ids.crank_end, ids.flywheel, ids.pulley];
         let spring = |m: MeshId| ids.springs.iter().any(|&s| (s..s + SPRING_POSES).contains(&m));
         let shaft = |m: MeshId| ids.cam_shafts.iter().any(|s| s.0 == m || s.1 == m);
-        let gear = |m: MeshId| ids.valves.contains(&m) || ids.keepers.contains(&m) || ids.cams.contains(&m) || spring(m) || ids.cups.iter().any(|c| c.0 == m || c.1 == m) || ids.cam_flanks.contains(&m) || shaft(m);
+        let gear = |m: MeshId| ids.valves.contains(&m) || ids.keepers.contains(&m) || ids.fingers.as_flattened().contains(&m) || ids.buckets.contains(&m) || ids.cams.contains(&m) || spring(m) || ids.cups.iter().any(|c| c.0 == m || c.1 == m) || ids.cam_flanks.contains(&m) || shaft(m);
         let pistons: Vec<Mat4> = out.iter().filter(|i| i.mesh == ids.piston).map(|i| i.transform).collect();
         out.retain(|i| (opt.visible.crank || !crank.contains(&i.mesh)) && (opt.visible.valve_gear || !gear(i.mesh)));
         if is_cut && opt.cut.housings && opt.section != Section::Longitudinal && !opt.cut.keep_loose {
@@ -1885,6 +1913,7 @@ fn temper_colour(clean: [f32; 3], t_k: f64) -> [f32; 3] {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use sim_core::engine::config::ValveDrive;
     use super::*;
     use sim_core::engine::snapshot::{CellSample, CylinderGeom, CylinderSample, LinkGeom, PipeGeom, ValveGeom};
 
@@ -1909,6 +1938,7 @@ pub(crate) mod tests {
         EngineGeometry {
             bore: 0.08,
             dome_height: 0.0,
+            valve_drive: Default::default(),
             silencers: vec![],
             stroke: 0.086,
             rod_length: 0.14,
@@ -2099,9 +2129,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn cams_touch_their_tappets_and_castings_keep_the_moving_parts_clear() {
+    fn cams_touch_their_followers_and_castings_keep_the_moving_parts_clear() {
+        for drive in [ValveDrive::Finger, ValveDrive::Bucket] {
         let path = format!("{}/../../presets/inline4_4t_si.toml", env!("CARGO_MANIFEST_DIR"));
-        let e = sim_core::engine::Engine::new(sim_core::engine::EngineConfig::load(&path).unwrap(), 300.0).unwrap();
+        let mut config = sim_core::engine::EngineConfig::load(&path).unwrap();
+        config.valve_drive = drive;
+        let e = sim_core::engine::Engine::new(config, 300.0).unwrap();
         let g = e.geometry();
         let s = EngineScene::new(&g);
         let d = &s.dims;
@@ -2111,11 +2144,10 @@ pub(crate) mod tests {
                 let lift = curve[(phi / 720.0 * curve.len() as f32) as usize] as f32;
                 let dir = Vec2::new(-cam.axis.x, -cam.axis.y);
                 let m = ep::cam_pose(Vec3::ZERO, dir, 0.5 * phi.to_radians());
-                // The dome of every tappet touches its lobe and does not enter it.
-                let r = ep::roller(d.b);
-                for (v, &len) in g.valves.iter().zip(&s.stem).filter(|(v, _)| v.exhaust == cam.exhaust) {
-                    let rest = tappet(d, g.roof, v, len, cam);
-                    let c = dir * (rest.x + lift) + dir.perp() * rest.y;
+                // Every roller touches its lobe and does not enter it.
+                for v in g.valves.iter().filter(|v| v.exhaust == cam.exhaust) {
+                    let (r, centre) = follower(&g, d, &s.plan, v, cam);
+                    let c = dir.rotate(centre(lift));
                     let lobe = s.meshes[mesh as usize].positions.iter().filter(|p| (p.z + v.y as f32).abs() < 0.009);
                     let gap = lobe.map(|&p| m.transform_vector3(p)).map(|p| Vec2::new(p.x, p.z).distance(c)).fold(f32::MAX, f32::min);
                     assert!((gap - r).abs() < 6e-4, "{phi}: gap {}", gap - r);
@@ -2133,6 +2165,7 @@ pub(crate) mod tests {
                     assert!(p.truncate().with_x(p.y).with_y(p.z).length() > d.rc, "casting inside the crank circle at {p}");
                 }
             }
+        }
         }
     }
 
@@ -2320,6 +2353,12 @@ pub(crate) mod tests {
                     return n.to_string();
                 }
             }
+            if let Some(f) = i.fingers.iter().find(|f| f.contains(&m)) {
+                return if f[2] == m { "adjuster" } else { "finger" }.into();
+            }
+            if i.buckets.contains(&m) {
+                return "bucket".into();
+            }
             if i.springs.iter().any(|&s| (s..s + SPRING_POSES).contains(&m)) || i.cups.iter().any(|c| c.0 == m || c.1 == m) {
                 return "spring".into();
             }
@@ -2360,10 +2399,14 @@ pub(crate) mod tests {
 
     /// Contacts of the parts of a preset at `poses` instants of a cycle. Pipes are not counted where they are joined to something.
     fn contacts(name: &str, poses: usize) -> Vec<Contact> {
+        // `<preset>+bucket`: the same engine driven by buckets.
+        let (name, drive) = name.strip_suffix("+bucket").map_or((name, ValveDrive::Finger), |n| (n, ValveDrive::Bucket));
         // The measured engines have their folder.
         let file = if name.starts_with("epa") { format!("validation/{name}/engine") } else { format!("presets/{name}") };
         let path = format!("{}/../../{file}.toml", env!("CARGO_MANIFEST_DIR"));
-        let mut e = sim_core::engine::Engine::new(sim_core::engine::EngineConfig::load(&path).unwrap(), 300.0).unwrap();
+        let mut config = sim_core::engine::EngineConfig::load(&path).unwrap();
+        config.valve_drive = drive;
+        let mut e = sim_core::engine::Engine::new(config, 300.0).unwrap();
         let g = e.geometry();
         let s = EngineScene::new(&g);
         let mut snaps = vec![e.snapshot()];
@@ -2456,7 +2499,7 @@ pub(crate) mod tests {
     }
 
     /// Moving parts of the engine.
-    const MOVING: [&str; 16] = ["piston", "coating", "rings", "pin", "rod", "rod_bolts", "shells", "throw", "journals", "crank_end", "flywheel", "pulley", "valve", "keeper", "cam", "spring"];
+    const MOVING: [&str; 18] = ["bucket", "finger", "piston", "coating", "rings", "pin", "rod", "rod_bolts", "shells", "throw", "journals", "crank_end", "flywheel", "pulley", "valve", "keeper", "cam", "spring"];
 
     /// Instants of a cycle at which the contacts are looked for: every 10° of the two turns.
     const POSES: usize = 72;
@@ -2469,7 +2512,7 @@ pub(crate) mod tests {
             "throw" | "journals" | "crank_end" | "pulley" | "flywheel" => "crankshaft",
             "rod" | "rod_bolts" | "shells" => "rod",
             "piston" | "crown" | "coating" | "rings" => "piston",
-            "valve" | "keeper" | "spring" => "valve",
+            "valve" | "keeper" | "spring" | "bucket" => "valve",
             "wheel" => "turbo",
             _ => "",
         };
@@ -2507,6 +2550,14 @@ pub(crate) mod tests {
     fn nothing_collides_around_direct_injectors() {
         for name in ["epa_inline4_2.0l_di", "epa_v6_4.3l_di"] {
             check_contacts(name);
+        }
+    }
+
+    /// Bucket tappets: the layouts of the head (one and two camshafts far apart, a V, four and two valves).
+    #[test]
+    fn nothing_collides_with_bucket_tappets() {
+        for name in ["inline4_4t_si", "v6_4t_si", "single_cylinder_4t_diesel"] {
+            check_contacts(&format!("{name}+bucket"));
         }
     }
 
