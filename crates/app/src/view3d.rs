@@ -763,7 +763,8 @@ impl View3d {
                     // The card has them now, and the path tracers have their own (`Built::data`).
                     (b.scene.meshes, b.scene.lighter) = Default::default();
                     self.raster.set_flow_paths(&self.gpu, &b.scene.flow_paths());
-                    let same_engine = self.scene.as_ref().is_some_and(|s| s.scene.geometry == b.scene.geometry);
+                    // New cam settings alone keep the camera and the frozen instant.
+                    let same_engine = self.scene.as_ref().is_some_and(|s| s.scene.geometry.same_but_cams(&b.scene.geometry));
                     self.scene = Some(b);
                     self.scene_gen += 1;
                     self.building = None;

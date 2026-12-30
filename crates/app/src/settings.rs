@@ -137,6 +137,14 @@ impl App {
                 ApplyKind::Rebuild => self.rebuild_pending = true,
             }
         }
+        self.sync_cams();
+    }
+
+    /// The running engine takes new cam settings at once: the views draw from their laws too.
+    pub(crate) fn sync_cams(&mut self) {
+        if let Some(h) = &mut self.host {
+            h.geometry.set_cam_laws(&self.cfg.intake_law, &self.cfg.exhaust_law);
+        }
     }
 
     /// Duct parameter `id` and its counterparts on the other cylinders when « Tous les cylindres » is

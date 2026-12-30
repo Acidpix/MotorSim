@@ -29,10 +29,14 @@ pub enum Slot {
     CylEvents,
     /// Part of `CylEvents`.
     ChargeMotion,
+    /// Crank acceleration (serial, the other threads wait).
+    Crank,
+    /// Thermal step of the engine walls (serial).
+    Walls,
 }
 
 /// Number of [`Slot`]s.
-pub const N_SLOTS: usize = 22;
+pub const N_SLOTS: usize = 24;
 
 /// Display names, in the order of [`Slot`].
 pub const NAMES: [&str; N_SLOTS] = [
@@ -58,6 +62,8 @@ pub const NAMES: [&str; N_SLOTS] = [
     "ducts, after pipes",
     "cyl books, events",
     "  of which swirl",
+    "crank acceleration",
+    "engine walls",
 ];
 
 #[cfg(all(feature = "fine-profile", target_arch = "x86_64"))]

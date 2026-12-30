@@ -1,9 +1,10 @@
 //! Real-time factor of a preset: cost of one internal step at 4000 rpm.
 //!
-//! `cargo run --release -p sim-core --example realtime -- <preset> [threads] [rate_khz] [cell_scale] [held|-] [multi|single]`
+//! `cargo run --release -p sim-core --example realtime -- <preset> [threads] [rate_khz] [cell_scale] [held|-] [multi|single|-] [free|imposed]`
 //! (`threads` 0 = automatic; `rate_khz` from 20 to 192, default the preset's; `cell_scale` factor
 //! on the pipe cell sizes, default the preset's). With `--features fine-profile`, a finer breakdown (use it
-//! on 1 thread).
+//! on 1 thread). `free`: the crank is integrated, as in the application, with a flywheel heavy enough to keep
+//! the speed; otherwise the speed is imposed, which skips the crank dynamics.
 
 use sim_core::engine::{config::snap_rate, Engine, EngineConfig};
 
@@ -26,7 +27,14 @@ fn main() {
         cfg.multirate = s == "multi";
     }
     let t = std::time::Instant::now();
+    let free = std::env::args().nth(7).as_deref() == Some("free");
+    if free {
+        cfg.crank.j0 *= 1e4;
+    }
     let mut e = Engine::new(cfg, 4000.0 * std::f64::consts::TAU / 60.0).expect("engine");
+    if free {
+        e.load = sim_core::load::Load::Free;
+    }
     let build = t.elapsed().as_secs_f64();
     let substeps = |e: &Engine| e.ducts.as_ref().map_or(0, |d| d.pipes.iter().map(|p| p.substeps()).sum::<u64>());
     let cells: usize = e.ducts.as_ref().map_or(0, |d| d.pipes.iter().map(|p| p.n_cells()).sum());

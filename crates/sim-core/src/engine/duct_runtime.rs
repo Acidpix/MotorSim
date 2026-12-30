@@ -28,6 +28,7 @@ use crate::combustion::duct_flame::{PipeFlame, VolumeFlame};
 use crate::prof::{time, Mark, Slot};
 use crate::thermo::mixture::{Composition, GasModel};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 /// Side of the engine a pipe belongs to (found from the graph).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,8 +79,8 @@ fn idx(end: End) -> usize {
 /// Live duct system.
 #[derive(Clone)]
 pub struct DuctRuntime {
-    /// Description.
-    pub sys: DuctSystem,
+    /// Description, shared by the copies of the runtime (a checkpoint at every engine cycle).
+    pub sys: Arc<DuctSystem>,
     /// Pipes, in the order of `sys.pipes`.
     pub pipes: Vec<Pipe>,
     /// Volumes, in the order of `sys.volumes`.
@@ -168,10 +169,10 @@ pub struct DuctRuntime {
     port_cylinders: Vec<Vec<usize>>,
     /// Shares the items of a step out between the participants (see [`DuctRuntime::plan`]): a step that leaves
     /// the slow pipes behind, and one that advances them.
-    schedule: [Schedule; 2],
+    schedule: Arc<[Schedule; 2]>,
     /// Jobs of [`DuctRuntime::job`]: links solved alone or four at a time. The last `n_slow_jobs` only join slow
     /// pipes: solved every second step.
-    link_jobs: Vec<LinkJob>,
+    link_jobs: Arc<[LinkJob]>,
     n_slow_jobs: usize,
     /// Warm starts of the batched jobs (by job index).
     warm: Vec<Warm>,
@@ -466,7 +467,7 @@ impl DuctRuntime {
             mouth_flow: vec![0.0; mouths.len()],
             open_links: links(&|l| matches!(l, DuctLink::Open { .. })),
             valve_links: links(&|l| matches!(l, DuctLink::Valve { .. })),
-            sys,
+            sys: Arc::new(sys),
             pipes,
             volumes,
             side,
@@ -516,7 +517,7 @@ impl DuctRuntime {
             schedule: Default::default(),
             next_ends: Vec::new(),
             next_vol_state: Vec::new(),
-            link_jobs: Vec::new(),
+            link_jobs: Vec::new().into(),
             warm: Vec::new(),
             pool: PoolSlot::new(1),
         };
@@ -582,7 +583,7 @@ impl DuctRuntime {
         self.n_slow_jobs = slow_jobs.len();
         jobs.extend(slow_jobs);
         self.warm = vec![Warm::default(); jobs.len()];
-        self.link_jobs = jobs;
+        self.link_jobs = jobs.into();
     }
 
     /// Advances the pipes where a wave needs more than two steps `dt` to cross a cell only every second step,
@@ -1390,7 +1391,7 @@ impl DuctRuntime {
             .collect();
         let volumes = (!self.volumes.is_empty()).then_some(100 * self.volumes.len());
         let (fast, slow) = free.split_at(free.len() - self.n_slow_groups);
-        self.schedule = [false, true].map(|slow_step| {
+        self.schedule = Arc::new([false, true].map(|slow_step| {
             // The junctions between slow pipes are solved at the first of their two steps, the pipes advanced at
             // the second one.
             let (jobs, slow) = if slow_step { (links.len() - self.n_slow_jobs, slow) } else { (links.len(), &[][..]) };
@@ -1398,7 +1399,7 @@ impl DuctRuntime {
             let items: Vec<usize> = fast.iter().map(pipes).chain(volumes).chain(slow.iter().map(pipes)).collect();
             let free_home = balance(&items, &mut after.clone());
             Schedule::new(&[cylinder_home.clone(), link_home, cylinder_home.clone(), port_home.clone(), free_home], threads)
-        });
+        }));
     }
 
     /// Pipes whose wall belongs to the head port of `kind` of cylinder `cyl`.

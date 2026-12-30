@@ -35,11 +35,13 @@
 mod mixer;
 mod output;
 mod sim;
+mod stage;
 #[cfg(test)]
 mod tests;
 
 pub use mixer::{CallbackMixer, FADE_SECONDS, MixerShared};
 pub use output::{CpalOutput, NullOutput, OutputBackend, OutputConfig};
+pub use stage::{CEILING, Tone};
 
 use sim_core::tf;
 use crate::model::{FrameRenderer, ModelCommand, SimModel, rates_match};
@@ -417,14 +419,24 @@ impl<M: SimModel> Runtime<M> {
         self.mixer.set_master_gain(gain);
     }
 
-    /// Enables the automatic level (non-physical, see [`MixerShared::set_auto_level`]).
-    pub fn set_auto_level(&self, on: bool) {
-        self.mixer.set_auto_level(on);
+    /// Chooses the equalised or the calibrated level (see [`MixerShared::set_equalised`]).
+    pub fn set_equalised(&self, on: bool) {
+        self.mixer.set_equalised(on);
     }
 
-    /// Current gain of the automatic level, dB (0 when off).
-    pub fn auto_gain_db(&self) -> f32 {
-        20.0 * self.mixer.auto_gain().max(1e-6).log10()
+    /// Strength and target of the compressor, see [`MixerShared::set_compression`].
+    pub fn set_compression(&self, amount: f32, target_lufs: f32) {
+        self.mixer.set_compression(amount, target_lufs);
+    }
+
+    /// Sets the fixed gain of the equalised level, full scale per Pa (see [`MixerShared::set_level_gain`]).
+    pub fn set_level_gain(&self, per_pa: f32) {
+        self.mixer.set_level_gain(per_pa);
+    }
+
+    /// Fixed gain of the equalised level, full scale per Pa.
+    pub fn level_gain(&self) -> f32 {
+        self.mixer.level_gain()
     }
 
     /// Sets the Pa-per-full-scale calibration.

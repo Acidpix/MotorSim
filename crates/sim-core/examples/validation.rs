@@ -345,7 +345,7 @@ fn hold_turbine(case: &Case, e: &mut Engine, p: &Point, cycles: usize, first: bo
     };
     for i in 0..=cycles {
         let now = if i == 0 { target } else { (means(case, e, 1)?.cat / 1e3 - p.p_outlet).max(0.05) };
-        let sys = &mut e.ducts.as_mut().unwrap().sys;
+        let sys = std::sync::Arc::make_mut(&mut e.ducts.as_mut().unwrap().sys);
         let pipe = sys.pipes.iter().position(|q| q.name == *name).unwrap_or_else(|| panic!("pipe {name}"));
         for link in &mut sys.links {
             if let sim_core::engine::ducts::DuctLink::Filter { a, filter, .. } = link {

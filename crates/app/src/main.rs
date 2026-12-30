@@ -25,6 +25,7 @@ mod host;
 mod input;
 mod iso;
 mod layout;
+mod levels;
 mod library;
 mod lights;
 mod live;
@@ -53,6 +54,35 @@ use panes::{HistorySample, ViewKind};
 use spectrum::Spectrum;
 use view2d::ViewOptions;
 
+/// Sound settings of the output (all non-physical), kept between sessions.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct SoundPrefs {
+    /// Level the loudest full-load point of an engine is brought to, LUFS.
+    level_lufs: f32,
+    /// Strength of the compressor, %.
+    compression: f32,
+    /// Gain after the compressor, dB.
+    gain_db: f32,
+}
+
+impl Default for SoundPrefs {
+    fn default() -> Self {
+        Self {
+            level_lufs: sim_audio::loudness::TARGET_LUFS as f32,
+            compression: (100.0 * sim_audio::loudness::COMPRESSION).round() as f32,
+            gain_db: 0.0,
+        }
+    }
+}
+
+impl SoundPrefs {
+    /// Linear gain after the compressor.
+    fn gain(self) -> f32 {
+        10f32.powf(self.gain_db / 20.0)
+    }
+}
+
 /// Small user preferences kept between sessions.
 #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 struct Prefs {
@@ -70,6 +100,8 @@ struct Prefs {
     /// Display of the preset library.
     #[serde(default)]
     library: library::LibraryPrefs,
+    #[serde(default)]
+    sound: SoundPrefs,
     /// Camera shot of the cinematic mode.
     #[serde(default)]
     shot: render3d::cinema::Shot,
@@ -297,9 +329,10 @@ struct App {
     gains: Vec<f32>,
     mutes: Vec<bool>,
     solos: Vec<bool>,
-    master: f32,
     listener: host::Listener,
-    auto_level: bool,
+    /// Fixed gain per engine; off, the calibrated level.
+    equalised: bool,
+    level: levels::Levels,
     spectrum: Spectrum,
     monitor_buf: Vec<f32>,
     // 3D.
@@ -391,9 +424,9 @@ impl App {
             gains: Vec::new(),
             mutes: Vec::new(),
             solos: Vec::new(),
-            master: 1.0,
             listener: host::Listener::Rider,
-            auto_level: true,
+            equalised: true,
+            level: Default::default(),
             spectrum: Spectrum::new(),
             monitor_buf: Vec::with_capacity(16_384),
             gpu: None,
@@ -415,6 +448,17 @@ impl App {
         app
     }
 
+    /// Sends the gain of the engine at the listening point to the output.
+    fn apply_level(&self) {
+        if let Some(h) = &self.host {
+            let sound = self.prefs.sound;
+            // The engine's gain is measured for the default level.
+            let chosen = 10f32.powf((sound.level_lufs - sim_audio::loudness::TARGET_LUFS as f32) / 20.0);
+            h.runtime.set_level_gain(self.level.gain(self.listener) * chosen);
+            h.runtime.set_compression(sound.compression / 100.0, sound.level_lufs);
+        }
+    }
+
     /// (Re)starts the runtime from the current configuration copy.
     fn start_host(&mut self) {
         self.host = None; // shuts the previous runtime down
@@ -426,9 +470,10 @@ impl App {
                 self.gains = vec![1.0; n];
                 self.mutes = vec![false; n];
                 self.solos = vec![false; n];
-                h.runtime.set_master_gain(if self.muted_all { 0.0 } else { self.master });
-                h.runtime.set_auto_level(self.auto_level);
+                h.runtime.set_master_gain(if self.muted_all { 0.0 } else { self.prefs.sound.gain() });
+                h.runtime.set_equalised(self.equalised);
                 self.host = Some(h);
+                self.apply_level();
             }
             Err(e) => self.banner = Some(tf!("The engine cannot start: {e}")),
         }
@@ -523,6 +568,7 @@ impl App {
                 self.forget_dyno();
                 self.bench_rpm = bench::default_range(&self.cfg);
                 self.library.opened(path, self.ctx.as_ref());
+                self.level.find(std::path::Path::new(path), true, self.use_audio);
                 self.start_host();
             }
             Err(e) => {
@@ -600,7 +646,7 @@ impl App {
             Action::MuteAll => {
                 self.muted_all = !self.muted_all;
                 h.runtime
-                    .set_master_gain(if self.muted_all { 0.0 } else { self.master });
+                    .set_master_gain(if self.muted_all { 0.0 } else { self.prefs.sound.gain() });
             }
             _ => {}
         }
@@ -1042,6 +1088,9 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.level.poll() {
+            self.apply_level();
+        }
         self.draw(ui);
     }
 
@@ -1120,6 +1169,8 @@ fn main() -> eframe::Result<()> {
             }
             app.perf = perf;
             app.library.opened(&preset, None);
+            app.level.find(std::path::Path::new(&preset), true, true);
+            app.apply_level();
             theme::apply(&cc.egui_ctx, &app.prefs.colors);
             app.gpu = cc.wgpu_render_state.clone();
             app.render_gpu = render_gpu;
@@ -1152,6 +1203,24 @@ pub(crate) mod tests {
         // On time: 60 images/s whatever the drawing took. After a stop: at once, without catching up.
         assert_eq!(next_due(start, ms(5)), start + IMAGE_TIME);
         assert_eq!(next_due(start, ms(500)), ms(500));
+    }
+
+    /// Cam settings reach the drawn geometry without « Apply », undo included.
+    #[test]
+    fn cam_settings_reshape_the_views_at_once() {
+        let cfg = host::load_config(&host::default_preset()).expect("preset");
+        let mut app = App::new(cfg, false);
+        let drawn = |app: &App| app.host.as_ref().unwrap().geometry.clone();
+        let before = drawn(&app);
+        let lift = app.cfg.intake_law.max_lift.si();
+        app.apply_param("valves.intake_max_lift", lift - 2e-3);
+        let after = drawn(&app);
+        assert!(!app.rebuild_pending);
+        assert_ne!(after.lift_curves, before.lift_curves);
+        assert!(after.same_but_cams(&before));
+        assert_eq!(after, host::build_model(&app.cfg).unwrap().geometry());
+        app.step_history(false);
+        assert_eq!(drawn(&app), before);
     }
 
     #[test]

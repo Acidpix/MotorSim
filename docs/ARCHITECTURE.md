@@ -540,7 +540,7 @@ et du Mach de bout d'aube ; raies « scie » quand le Mach relatif en bout d'aub
 ### 13.5 Micro et mixage
 
 Positions 3D des sources depuis `sim-core` ; micro réglable : retard r/a₀ (Lagrange d'ordre 3) et 1/r, champ libre
-**[S]**. Calibration en Pa, gain maître, limiteur doux final [SE, désactivable] signalé comme non physique.
+**[S]**. Calibration en Pa, gain maître, étage de sortie non physique (voir « Son » au jalon 4) signalé comme tel.
 
 ---
 
@@ -1110,10 +1110,30 @@ L'interface du jalon 4 est fonctionnelle mais brute. Une refonte est demandée :
   - maillage du preset : 30 mm à l'admission, 40 mm à l'échappement (environ 10 cellules par longueur
     d'onde jusqu'à 1,2 kHz et 1,6 kHz).
 - **Son** :
-  - **normalisation automatique** (non physique, désactivable, active par défaut) : gain global lent vers
-    −6 dBFS crête (+40 dB au plus) et limiteur doux. L'équilibre entre pistes et le spectre restent ceux
-    de la simulation. Sans elle, la pleine échelle vaut 200 Pa (au lieu de 2000 Pa, ce qui expliquait le
-    son très faible) ;
+  - **sortie** (non physique, sur le mixage final seul ; les pistes, le moniteur et le spectre restent en Pa) :
+    - **niveau égalisé** (par défaut, désactivable) : coupe-bas du second ordre à 20 Hz, adoucissement des aigus
+      (plateau de −4 dB autour de 5 kHz), un **gain fixe par moteur et par point d'écoute**, puis un **compresseur**
+      qui suit le signal. L'ancienne normalisation (suiveur de crête, retour en 2 s) faisait pomper le son de
+      10 à 13 dB pendant une montée et montait jusqu'à +40 dB dans les silences ;
+    - compresseur (`runtime/stage.rs`) : sous le niveau de normalisation, les deux tiers de l'écart sont rendus par défaut (rapport 3, 24 dB
+      au plus), rien sous −75 LUFS ; niveau pondéré K moyenné sur 100 ms, gain descendu en 30 ms, remonté en
+      800 ms. Sans lui le ralenti est 20 à 40 dB sous la pleine charge. Des claquements isolés (ratés au ralenti
+      du V12) le font encore descendre puis remonter ;
+    - le gain vient du niveau perçu à pleine charge (pondération K, UIT-R BS.1770, `sim_audio::loudness`), à
+      mi-régime et à 90 % du régime maximal, le plus fort des deux ramené au niveau de normalisation (−14 LUFS par défaut). Moteurs livrés :
+      `crates/app/src/levels.toml`, à réécrire après un changement du son ou d'un moteur
+      (`cargo test --release -p app write_shipped_levels -- --ignored`). Autres moteurs : calcul en arrière-plan
+      à l'ouverture ou à l'enregistrement, gardé dans le dossier des réglages. Pendant la modification d'un
+      moteur, ce gain ne bouge pas ;
+    - **niveau calibré** (case décochée) : 200 Pa = pleine échelle, sans filtre ni compresseur ;
+    - réglages de l'onglet son, gardés dans les préférences : niveau de normalisation (−24 à −8 LUFS), compression
+      (0 à 100 %) et gain de sortie (−18 à +12 dB, après le compresseur). Les monocylindres à échappement ouvert,
+      très impulsionnels, n'atteignent pas le niveau demandé : le limiteur les retient à plein régime ;
+    - dans les deux cas, **limiteur de sécurité** à anticipation (3 ms, −1 dBFS, retour 150 ms), qui baisse le
+      gain sans déformer l'onde ;
+    - la sortie attend 20 ms de réserve avant de commencer, ou de reprendre après un trou ;
+    - contrôle hors ligne de tous les moteurs :
+      `cargo run --release -p sim-audio --example sound_check -- out/son` ;
   - **point d'écoute** au choix : pilote (au-dessus du moteur, près de l'admission, par défaut), bord de
     piste à 4 m, derrière l'échappement, près de l'admission. Le son est recalculé pour ce point
     (distances, retards, réflexion au sol) : c'est la façon physique de rendre l'admission plus présente ;
@@ -3711,3 +3731,40 @@ Interface bloquée 500 ms par seconde : même facteur temps réel et mêmes coup
 
 Le V12 reste un peu sous le temps réel : le calcul occupe tout son temps, l'affichage n'y est pour rien. La piste mesurée
 est une copie plus petite aux points de reprise (5 % au mieux).
+
+## 42. Passe d'optimisation pour les gros moteurs (30/12/2026)
+
+Ryzen 5 5600X (6 cœurs, 12 fils), versions alternées. D'autres programmes tournaient : seules les comparaisons d'une même
+série valent, pas les valeurs absolues. Résultats identiques au bit près (`trace`, 5 préréglages, régime imposé et libre, 1 et 6 fils).
+
+### 42.1 Ce qui a été fait
+
+1. **Vilebrequin.** L'inertie variable était recalculée en série, deux fois par pas, pour chaque cylindre. Chaque cylindre la
+   donne maintenant avec sa cinématique. V12 : 25,7 → 25,1 µs par pas (14 essais). Invisible à régime imposé, où ce calcul
+   n'a pas lieu : `realtime … free` mesure le vilebrequin libre.
+2. **Points de reprise.** Les colonnes fixes et la description des conduits sont partagées (`Arc`) ; les colonnes et noyaux
+   recalculés à chaque pas ne sont plus copiés, une copie les refait à son premier pas. V12 : 549 → 283 µs, V8 : 459 → 173 µs.
+3. **7 fils au plus au lieu de 6.** Dans l'application, à 4000 tr/min, pleins gaz, 4 essais de 4 s :
+
+| | Facteur temps réel, 6 → 7 fils | Coupures du son, 6 → 7 fils |
+|---|---|---|
+| 6 cylindres | 1,00 → 1,00 | 0 → 0 |
+| V8 | 0,91 à 0,97 → 1,00 | 34 à 106 → 0 |
+| V12 | 0,71 à 0,80 → 0,78 à 0,81 | 197 à 256 → 192 à 211 |
+
+   Le §41.5 l'avait écarté (+2 % sur le V12, sur une machine calme) : le gain vient surtout quand d'autres programmes prennent
+   des cœurs. Avec 8 fils, le V12 gagne encore, mais l'interface tombe jusqu'à 1 image/s.
+
+Les points 1 et 2 seuls ne changent presque rien dans l'application (V12 : +1 %, V8 : +2 à 3 %).
+
+### 42.2 Mesuré et laissé
+
+- **Réseau thermique** : 0,3 µs par pas sur le V12, moins de 1 % à gagner.
+- **`multirate` sur le V12** : aucun gain mesuré avec 6 ou 8 fils.
+- **Rendu du son** : 1,05 µs par pas sur le V12 (5 %), en série (exemple `step_cost`). Le faire pendant le pas suivant est la
+  prochaine piste, sans effet sur le résultat.
+
+### 42.3 Ce qui reste
+
+Le V12 reste sous le temps réel dans l'application. Son pas demande environ 70 µs de calcul sur un fil, et il en faut 20,8 : le
+partage entre 6 cœurs, l'interface et le son ne laisse pas de marge sur ce processeur.

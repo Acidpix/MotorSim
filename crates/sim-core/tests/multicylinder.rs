@@ -91,6 +91,8 @@ fn clone_keeps_threads_and_results() {
     }
     let mut copy = e.clone();
     assert_eq!(copy.ducts.as_ref().unwrap().threads(), 3);
+    // Shown before its first step, after a rewind in pause.
+    assert_eq!(copy.snapshot(), e.snapshot());
     let mut serial = e.clone();
     serial.set_threads(1);
     assert_eq!(serial.ducts.as_ref().unwrap().threads(), 1);

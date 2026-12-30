@@ -39,6 +39,18 @@ impl CrankTrain {
         (torque - 0.5 * self.dinertia_dtheta(kin, theta, phases) * omega * omega) / j
     }
 
+    /// Terms of one cylinder in J(θ) and dJ/dθ, from the derivatives of its pin position.
+    pub fn cylinder_inertia(&self, ds: f64, d2s: f64) -> [f64; 2] {
+        [self.m_alt * ds.powi(2), 2.0 * self.m_alt * ds * d2s]
+    }
+
+    /// [`CrankTrain::acceleration`] from the terms of the cylinders ([`CrankTrain::cylinder_inertia`]), in the
+    /// order of their phases.
+    pub fn acceleration_from(&self, omega: f64, torque: f64, cylinders: impl Iterator<Item = [f64; 2]> + Clone) -> f64 {
+        let j = self.j0 + cylinders.clone().map(|c| c[0]).sum::<f64>();
+        (torque - 0.5 * cylinders.map(|c| c[1]).sum::<f64>() * omega * omega) / j
+    }
+
     /// Kinetic energy ½J(θ)θ̇², J.
     pub fn kinetic_energy(&self, kin: &SliderCrank, theta: f64, omega: f64, phases: &[f64], extra: f64) -> f64 {
         0.5 * self.inertia(kin, theta, phases, extra) * omega * omega
@@ -49,6 +61,23 @@ impl CrankTrain {
 mod tests {
     use super::*;
     use crate::units::Length;
+
+    #[test]
+    fn acceleration_from_the_motion_of_the_cylinders_is_the_same_to_the_bit() {
+        let mm = Length::from_mm;
+        let kin = SliderCrank::new(mm(86.0), mm(86.0), mm(143.0), mm(0.8), 10.0).unwrap();
+        let ct = CrankTrain { j0: 0.05, m_alt: 0.6 };
+        let phases: Vec<f64> = (0..12).map(|i| i as f64 * 1.0471).collect();
+        for i in 0..500 {
+            let theta = i as f64 * 0.173;
+            let terms = phases.iter().map(|ph| {
+                let m = kin.motion(theta - ph);
+                ct.cylinder_inertia(m.ds, m.d2s)
+            });
+            let (a, b) = (ct.acceleration(&kin, theta, 400.0, 55.0, &phases, 0.0), ct.acceleration_from(400.0, 55.0, terms));
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+    }
 
     #[test]
     fn free_rotation_conserves_kinetic_energy() {

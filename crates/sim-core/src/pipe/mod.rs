@@ -58,6 +58,7 @@ mod walls;
 mod tests;
 
 use std::f64::consts::PI;
+use std::sync::Arc;
 
 use crate::flow::face::{End, EndState, FaceFlux};
 use crate::prof::{time, Slot};
@@ -277,7 +278,6 @@ impl CellState {
 }
 
 /// Per-cell scratch arrays of the solver (structure-of-arrays where it matters).
-#[derive(Clone)]
 struct Scratch {
     /// Primitive cell values, columns: ρ, u, p, Y_FUEL, Y_BURNED.
     w: [Vec<f64>; 5],
@@ -307,10 +307,64 @@ struct Scratch {
     flux: [Vec<f64>; 5],
 }
 
+impl Scratch {
+    fn new(len: usize) -> Self {
+        let col = |v: f64| vec![v; len];
+        let mut s = Scratch {
+            w: std::array::from_fn(|_| col(0.0)),
+            gam: col(1.4),
+            hl: std::array::from_fn(|_| col(0.0)),
+            h: col(0.0),
+            ..Scratch::empty()
+        };
+        s.restore_work_columns(len);
+        s
+    }
+
+    fn empty() -> Self {
+        let none = Vec::new;
+        Scratch {
+            w: Default::default(),
+            gam: none(),
+            inv_gm1: none(),
+            cp: none(),
+            hl: Default::default(),
+            lin: Default::default(),
+            inv_cv: none(),
+            fric: none(),
+            h: none(),
+            q: none(),
+            flux: Default::default(),
+        }
+    }
+
+    /// Whether the work columns are missing (in a copy that has not stepped yet, see its `clone`).
+    fn is_partial(&self) -> bool {
+        self.cp.is_empty()
+    }
+
+    fn restore_work_columns(&mut self, len: usize) {
+        let col = |v: f64| vec![v; len];
+        (self.inv_gm1, self.cp, self.inv_cv) = (col(2.5), col(1000.0), col(1.0));
+        (self.fric, self.q) = (col(0.0), col(0.0));
+        self.lin = std::array::from_fn(|_| col(0.0));
+        self.flux = std::array::from_fn(|_| col(0.0));
+    }
+}
+
+/// Copies the columns that can be read between two steps (primitives, γ, enthalpies, heat transfer coefficient).
+/// The others are recomputed by every step: a copy makes them when it first steps. Checkpoints are taken at every
+/// engine cycle and hardly ever restored.
+impl Clone for Scratch {
+    fn clone(&self) -> Self {
+        Scratch { w: self.w.clone(), gam: self.gam.clone(), hl: self.hl.clone(), h: self.h.clone(), ..Scratch::empty() }
+    }
+}
+
 /// Quasi-1D gas pipe. See the module documentation for the equations and the scheme.
 #[derive(Clone)]
 pub struct Pipe {
-    gas: GasModel,
+    gas: Arc<GasModel>,
     /// Gas constants of the lumps for the lump-linear EOS: `R_air`, `R_fuel − R_air`, `R_burned − R_air`.
     r_lin: [f64; 3],
     name: String,
@@ -322,21 +376,21 @@ pub struct Pipe {
     heat: WallHeatModel,
     air_speed: f64,
     walls: WallNodes,
-    /// Cell-centre positions, m.
-    x: Vec<f64>,
+    /// Cell-centre positions, m. This column and the other constant ones are shared by the copies of the pipe.
+    x: Arc<[f64]>,
     /// Cell-centre diameters, m.
-    d: Vec<f64>,
+    d: Arc<[f64]>,
     /// Cell-centre cross-sections, m².
-    area: Vec<f64>,
+    area: Arc<[f64]>,
     /// Face cross-sections (n+1 values), m².
-    area_face: Vec<f64>,
+    area_face: Arc<[f64]>,
     /// A'/A at the cell centres, 1/m.
-    area_ratio: Vec<f64>,
+    area_ratio: Arc<[f64]>,
     /// Cell volumes, m³.
-    vol: Vec<f64>,
+    vol: Arc<[f64]>,
     /// Reciprocals of the cell volumes (1/m³) and diameters (1/m), for the hot loops.
-    inv_vol: Vec<f64>,
-    inv_d: Vec<f64>,
+    inv_vol: Arc<[f64]>,
+    inv_d: Arc<[f64]>,
     /// Extensive conserved quantities per cell: mass (kg), momentum (kg·m/s), absolute total energy (J),
     /// fuel mass (kg), burned mass (kg).
     mass: Vec<f64>,
@@ -360,7 +414,7 @@ pub struct Pipe {
     lateral_active: bool,
     /// [`WallHeatModel::ExhaustPipe`]: factor of the distance from the valves and averaged speed (m/s) of every cell
     /// (empty for the other models).
-    heat_gain: Vec<f64>,
+    heat_gain: Arc<[f64]>,
     speed_mean: Vec<f64>,
 }
 
@@ -420,19 +474,7 @@ impl Pipe {
         let mass_burned: Vec<f64> = mass.iter().map(|m| m * y[BURNED]).collect();
         let walls = WallNodes::new(&spec.wall, &d, dx, !spec.external_wall);
         let len = column_len(n);
-        let scratch = Scratch {
-            w: std::array::from_fn(|_| vec![0.0; len]),
-            gam: vec![1.4; len],
-            lin: std::array::from_fn(|_| vec![0.0; len]),
-            inv_cv: vec![1.0; len],
-            inv_gm1: vec![2.5; len],
-            cp: vec![1000.0; len],
-            hl: std::array::from_fn(|_| vec![0.0; len]),
-            fric: vec![0.0; len],
-            h: vec![0.0; len],
-            q: vec![0.0; len],
-            flux: std::array::from_fn(|_| vec![0.0; len]),
-        };
+        let scratch = Scratch::new(len);
         // Every column repeats its last value past the end of the pipe.
         let pad = |mut v: Vec<f64>| {
             v.resize(len, *v.last().expect("a pipe has at least one cell"));
@@ -443,16 +485,16 @@ impl Pipe {
             ExternalConvection::Natural => 0.0,
         };
         let rl = gas.lump_r();
-        let (heat_gain, speed_mean) = match spec.heat {
+        let (heat_gain, speed_mean): (Arc<[f64]>, _) = match spec.heat {
             WallHeatModel::ExhaustPipe { distance: [a, b] } => {
                 let gain = x.iter().zip(&d).map(|(x, d)| 1.0 + 3.0 * (-(a + x).min(b + length - x) / (4.0 * d)).exp()).collect();
-                (pad(gain), vec![0.0; len])
+                (pad(gain).into(), vec![0.0; len])
             }
-            _ => (Vec::new(), Vec::new()),
+            _ => (Vec::new().into(), Vec::new()),
         };
         Pipe {
             r_lin: [rl[0], rl[1] - rl[0], rl[2] - rl[0]],
-            gas: gas.clone(),
+            gas: Arc::new(gas.clone()),
             name: spec.name.clone(),
             length,
             dx,
@@ -462,14 +504,14 @@ impl Pipe {
             heat: spec.heat,
             air_speed,
             walls,
-            x,
-            d: pad(d),
-            area,
-            area_face: pad(area_face),
-            area_ratio: pad(area_ratio),
-            vol: pad(vol),
-            inv_vol: pad(inv_vol),
-            inv_d: pad(inv_d),
+            x: x.into(),
+            d: pad(d).into(),
+            area: area.into(),
+            area_face: pad(area_face).into(),
+            area_ratio: pad(area_ratio).into(),
+            vol: pad(vol).into(),
+            inv_vol: pad(inv_vol).into(),
+            inv_d: pad(inv_d).into(),
             mass: pad(mass),
             mom: vec![0.0; len],
             energy: pad(energy),
@@ -634,6 +676,9 @@ impl Pipe {
         if !self.fresh {
             self.pad_cells();
             time(Slot::PipePrimitives, || self.primitives(gas));
+        } else if self.scratch.is_partial() {
+            // First step of a copy: the same columns as those of the original.
+            self.primitives(gas);
         }
         ((dt * self.smax) / (CFL * self.dx) - 1e-9).ceil().max(1.0) as u64
     }
@@ -848,6 +893,9 @@ impl Pipe {
         use wide::f64x4;
         let n = padded(self.n);
         let k = f64x4::splat;
+        if self.scratch.is_partial() {
+            self.scratch.restore_work_columns(self.temp.len());
+        }
         let s = &mut self.scratch;
         let [w0, w1, w2, w3, w4] = s.w.each_mut().map(|c| &mut c[..n]);
         let (gam_s, icv_s, igm_s, cp_s) = (&mut s.gam[..n], &mut s.inv_cv[..n], &mut s.inv_gm1[..n], &mut s.cp[..n]);
