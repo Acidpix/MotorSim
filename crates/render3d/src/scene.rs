@@ -98,9 +98,6 @@ impl Material {
     pub const fn dielectric(a: [f32; 3], r: f32) -> Self {
         Material { base: a, alpha: 1.0, metallic: 0.0, roughness: r, emission: [0.0; 3], ior: 0.0, flags: 0 }
     }
-    fn finish_bits(&self) -> u32 {
-        self.flags & flags::FINISH
-    }
     /// The same with the surface finish `f` of [`finish`].
     pub const fn finished(mut self, f: u32) -> Self {
         self.flags = self.flags & !flags::FINISH | f;
@@ -593,6 +590,9 @@ struct Ids {
     /// Journals and cast shaft of every camshaft: those of the first bank, then those of the second.
     cam_shafts: Vec<(MeshId, MeshId)>,
     rod_bolts: MeshId,
+    /// Piston pin (local: axis along y, centred), end of the crankshaft (unit cylinder).
+    pin: MeshId,
+    crank_end: MeshId,
     /// Sphere of the particles, in the traced views.
     bead: MeshId,
     pulley: MeshId,
@@ -797,6 +797,7 @@ impl EngineScene {
         let mut ids = Ids {
             cylinder: add(Mesh::cylinder(64)),
             cylinder_lo: add(Mesh::cylinder(20)),
+            crank_end: add(Mesh::cylinder(72)),
             sphere: add(Mesh::sphere(48, 24)),
             cuboid: add(Mesh::cuboid()),
             annulus: add(Mesh::annulus(0.78, 48)),
@@ -845,6 +846,7 @@ impl EngineScene {
         let rp = d.rp;
         let pin_r = 0.11 * b;
         let (rod, rod_bolts) = ep::rod(&d, pin_r, q);
+        ids.pin = add(Mesh::cylinder(72).transformed(segment(Vec3::Y * -0.22 * b, Vec3::Y * 0.22 * b, pin_r)));
         ids.rod = add(rod);
         ids.rod_bolts = add(rod_bolts);
         ids.bead = add(Mesh::sphere(12, 6));
@@ -908,13 +910,14 @@ impl EngineScene {
 
         // Spark plug, M14×1.25 proportions (ISO 28741 thread; 20.8 mm hex) [S] (local: tip at the
         // origin, axis +z).
-        let rt = ep::plug_thread(geometry);
+        let plug = Mat4::from_scale(Vec3::splat(ep::plug_size(geometry, &d, &plan)));
+        let rt = ep::PLUG[0];
         ids.plug_metal = add({
-            let mut m = Mesh::lathe(&[(0.0, -0.0015), (0.0009, -0.0015), (0.0009, 0.0), (rt, 0.0), (rt, 0.019), (0.0104, 0.019), (0.0104, 0.031), (0.0075, 0.031), (0.0, 0.031)], 6);
+            let mut m = Mesh::lathe(&[(0.0, -0.0015), (0.0009, -0.0015), (0.0009, 0.0), (rt, 0.0), (rt, 0.019), (ep::PLUG[1], 0.019), (ep::PLUG[1], 0.031), (0.0075, 0.031), (0.0, 0.031)], 6);
             m.append(&Mesh::lathe(&[(0.0, 0.066), (0.0035, 0.066), (0.0035, 0.074), (0.0, 0.074)], 16));
-            m
+            m.transformed(plug)
         });
-        ids.plug_ceramic = add(Mesh::lathe_smooth(&[(0.0, 0.031), (0.0062, 0.031), (0.0062, 0.040), (0.0050, 0.045), (0.0050, 0.066), (0.0, 0.066)], 32));
+        ids.plug_ceramic = add(Mesh::lathe_smooth(&[(0.0, 0.031), (0.0062, 0.031), (0.0062, 0.040), (0.0050, 0.045), (0.0050, 0.066), (0.0, 0.066)], 32).transformed(plug));
 
         // Bore liner (local: bore axis, deck at z = 0).
         let (bz, ro) = (d.bore_bottom - d.deck, 0.5 * b + ep::LINER);
@@ -994,7 +997,7 @@ impl EngineScene {
                     flange: (frame.transform_point3(flange), frame.transform_vector3(out)),
                 }
             };
-            let obstacles = ep::envelopes(&s.geometry, &s.dims, &s.plan, s.crank_x).into_iter().map(|(inv, lo, hi)| Obstacle { inv, lo, hi }).collect();
+            let obstacles = ep::envelopes(&s.geometry, &s.dims, &s.plan, s.crank_x).into_iter().chain(ep::rail_boxes(&s.geometry, &s.dims, &s.plan).into_iter().map(|(lo, hi)| (Mat4::IDENTITY, lo, hi))).map(|(inv, lo, hi)| Obstacle { inv, lo, hi }).collect();
             let site = Site { port: &port, obstacles, bounds: s.core_bounds() };
             route::layout(&s.geometry, &site)
         };
@@ -1281,12 +1284,10 @@ impl EngineScene {
     /// springs with their cups, and camshafts.
     pub fn keep_moving_train(&self, frame: &mut Frame) {
         let ids = &self.ids;
-        // The pin and the camshafts are polished; the ends of the crankshaft share their mesh.
-        let pin = |i: &Instance| i.mesh == ids.cylinder_lo && i.material.finish_bits() == 0 && i.material.roughness < 0.2;
-        let parts = [ids.piston, ids.rings, ids.rod, ids.rod_bolts];
+        let parts = [ids.piston, ids.rings, ids.pin, ids.rod, ids.rod_bolts];
         let shaft = |m: MeshId| ids.cam_flanks.contains(&m) || ids.cam_shafts.iter().any(|s| s.0 == m || s.1 == m);
         let spring = |m: MeshId| ids.springs.iter().any(|&s| (s..s + SPRING_POSES).contains(&m));
-        frame.instances.retain(|i| parts.contains(&i.mesh) || shaft(i.mesh) || ids.valves.contains(&i.mesh) || ids.cams.contains(&i.mesh) || spring(i.mesh) || ids.cups.iter().any(|c| c.0 == i.mesh) || pin(i));
+        frame.instances.retain(|i| parts.contains(&i.mesh) || shaft(i.mesh) || ids.valves.contains(&i.mesh) || ids.cams.contains(&i.mesh) || spring(i.mesh) || ids.cups.iter().any(|c| c.0 == i.mesh));
     }
 
     /// Keeps of `frame` one part of the first cylinder (or of the whole engine), for close views.
@@ -1305,9 +1306,9 @@ impl EngineScene {
             match part {
                 PartView::Head => first && (any(&ids.head[..1], m) || any(&ids.chambers[..1], m) || self.ducts.iter().any(|d| d.mesh == m && d.in_head)) || ids.seats.iter().any(|s| s.0 == m || s.1 == m),
                 PartView::Valves => first && any(&ids.valves, m) || spring(m) && springs <= 3 * ids.valves.len(),
-                PartView::Piston => first && [ids.piston, ids.rings, ids.cylinder_lo].contains(&m),
+                PartView::Piston => first && [ids.piston, ids.rings, ids.pin].contains(&m),
                 PartView::Rod => first && [ids.rod, ids.rod_bolts].contains(&m),
-                PartView::Crank => [ids.throw, ids.flywheel, ids.pulley].contains(&m) || m == ids.cylinder_lo && i.material.roughness > 0.2,
+                PartView::Crank => [ids.throw, ids.crank_end, ids.flywheel, ids.pulley].contains(&m),
                 PartView::Plug => first && [ids.plug_metal, ids.plug_ceramic].contains(&m),
                 PartView::Camshafts => any(&ids.cams, m) || any(&ids.cam_flanks, m) || ids.cam_shafts.iter().any(|s| s.0 == m || s.1 == m),
                 PartView::Block => [ids.block, ids.bulkheads, ids.bore, ids.screws].contains(&m),
@@ -1412,7 +1413,7 @@ impl EngineScene {
             let turn = Mat4::from_rotation_z(if side < 0.0 { std::f32::consts::PI } else { 0.0 });
             push(ids.piston, frame * Mat4::from_translation(pin) * turn, wall_mat(mt.aluminium, piston_t, WallMaterial::AluminiumAlloy.emissivity()));
             push(ids.rings, frame * Mat4::from_translation(pin), Material::metal([0.4, 0.4, 0.42], 0.35));
-            push(ids.cylinder_lo, frame * segment(pin - Vec3::new(0.0, 0.22 * b, 0.0), pin + Vec3::new(0.0, 0.22 * b, 0.0), 0.11 * b), mt.polished_steel);
+            push(ids.pin, frame * Mat4::from_translation(pin), mt.polished_steel);
 
             // Liner.
             let bore_axis = frame * Mat4::from_translation(Vec3::new(d.e, 0.0, d.deck));
@@ -1498,14 +1499,14 @@ impl EngineScene {
         let throws = self.geometry.cylinders.iter().fold((f32::MAX, f32::MIN), |(l, h), c| (l.min(c.axial as f32), h.max(c.axial as f32)));
         if throws.0 <= throws.1 {
             let web = 0.5 * d.pl + d.tw;
-            push(ids.cylinder_lo, Mat4::from_rotation_x(psi0) * segment(Vec3::X * (throws.1 + 0.98 * web), Vec3::X * (front + 0.1 * b), 0.23 * b.min(d.rj / 0.24)), mt.steel);
-            push(ids.cylinder_lo, segment(Vec3::X * (ax0 - 0.0015), Vec3::X * (throws.0 - 0.98 * web), 0.99 * d.rj), mt.steel);
+            push(ids.crank_end, Mat4::from_rotation_x(psi0) * segment(Vec3::X * (throws.1 + 0.98 * web), Vec3::X * (front + 0.1 * b), 0.23 * b.min(d.rj / 0.24)), mt.steel);
+            push(ids.crank_end, segment(Vec3::X * (ax0 - 0.0015), Vec3::X * (throws.0 - 0.98 * web), 0.99 * d.rj), mt.steel);
         }
         push(ids.pulley, Mat4::from_translation(Vec3::X * (front + 0.05 * b)) * Mat4::from_rotation_x(psi0) * Mat4::from_rotation_y(FRAC_PI_2), Material::dielectric([0.025, 0.025, 0.027], 0.35).finished(finish::PLASTIC));
 
         // Families of moving parts: hidden, or cut with the rest on demand (they keep whole by
         // default: they are what a section is for).
-        let crank = [ids.throw, ids.rod, ids.rod_bolts, ids.piston, ids.rings, ids.cylinder_lo, ids.flywheel, ids.pulley];
+        let crank = [ids.throw, ids.rod, ids.rod_bolts, ids.piston, ids.rings, ids.pin, ids.crank_end, ids.flywheel, ids.pulley];
         let spring = |m: MeshId| ids.springs.iter().any(|&s| (s..s + SPRING_POSES).contains(&m));
         let shaft = |m: MeshId| ids.cam_shafts.iter().any(|s| s.0 == m || s.1 == m);
         let gear = |m: MeshId| ids.valves.contains(&m) || ids.cams.contains(&m) || spring(m) || ids.cups.iter().any(|c| c.0 == m || c.1 == m) || ids.cam_flanks.contains(&m) || shaft(m);
@@ -2059,30 +2060,83 @@ pub(crate) mod tests {
         }
     }
 
-    /// Index of the triangles of a posed mesh for winding numbers.
-    struct Posed {
-        name: String,
+    /// Index of the triangles of a mesh, in its own frame, for winding numbers.
+    struct Shape {
         tris: Vec<[Vec3; 3]>,
         nodes: Vec<crate::bvh::Node>,
         order: Vec<u32>,
         verts: Vec<Vec3>,
         lo: Vec3,
         hi: Vec3,
+        /// Cells of the box: all of a cell that no triangle touches is on one side. 0 not known yet, 1 outside, 2 inside,
+        /// 3 touched by the surface.
+        cells: Vec<std::sync::atomic::AtomicU8>,
     }
 
-    impl Posed {
-        fn new(name: String, m: &Mesh, t: Mat4) -> Posed {
-            let p: Vec<Vec3> = m.positions.iter().map(|&p| t.transform_point3(p)).collect();
-            let mirrored = t.determinant() < 0.0;
-            let tris: Vec<[Vec3; 3]> = m.indices.chunks(3).map(|i| { let v = [0, 1, 2].map(|k| p[i[k] as usize]); if mirrored { [v[0], v[2], v[1]] } else { v } }).collect();
+    /// Cells of a [`Shape`] along each axis.
+    const CELLS: usize = 80;
+
+    /// A shape at its place: name, box in the world.
+    struct Placed {
+        name: String,
+        shape: std::sync::Arc<Shape>,
+        to_world: Mat4,
+        to_part: Mat4,
+        lo: Vec3,
+        hi: Vec3,
+        moves: bool,
+    }
+
+    impl Placed {
+        fn new(name: String, shape: std::sync::Arc<Shape>, t: Mat4, moves: bool) -> Placed {
+            let (c, h) = ((shape.lo + shape.hi) * 0.5, (shape.hi - shape.lo) * 0.5);
+            let (c, h) = (t.transform_point3(c), t.x_axis.truncate().abs() * h.x + t.y_axis.truncate().abs() * h.y + t.z_axis.truncate().abs() * h.z);
+            Placed { name, shape, to_world: t, to_part: t.inverse(), lo: c - h, hi: c + h, moves }
+        }
+    }
+
+    impl Shape {
+        fn new(m: &Mesh) -> Shape {
+            let tris: Vec<[Vec3; 3]> = m.indices.chunks(3).map(|i| [0, 1, 2].map(|k| m.positions[i[k] as usize])).collect();
             let boxes: Vec<_> = tris.iter().map(|t| t.iter().fold(crate::bvh::Aabb::EMPTY, |b, &v| b.grow(v))).collect();
             let (nodes, order) = crate::bvh::build(&boxes, 4);
-            let (lo, hi) = p.iter().fold((Vec3::MAX, Vec3::MIN), |(l, h), &q| (l.min(q), h.max(q)));
-            Posed { name, tris, nodes, order, verts: p, lo, hi }
+            let (lo, hi) = m.bounds();
+            Shape { tris, nodes, order, verts: m.positions.clone(), lo, hi, cells: (0..CELLS * CELLS * CELLS).map(|_| Default::default()).collect() }
+        }
+
+        /// Whether `o`, a point of the box, is inside.
+        fn inside(&self, o: Vec3) -> bool {
+            use std::sync::atomic::Ordering::Relaxed;
+            let size = ((self.hi - self.lo) / CELLS as f32).max(Vec3::splat(1e-9));
+            let c = ((o - self.lo) / size).as_uvec3().min(glam::UVec3::splat(CELLS as u32 - 1));
+            let cell = &self.cells[c.x as usize + CELLS * (c.y as usize + CELLS * c.z as usize)];
+            match cell.load(Relaxed) {
+                1 => return false,
+                2 => return true,
+                3 => return self.wound(o),
+                _ => {}
+            }
+            let (lo, hi) = (self.lo + (c.as_vec3() - 0.01) * size, self.lo + (c.as_vec3() + 1.01) * size);
+            let mut stack = vec![0u32];
+            while let Some(k) = stack.pop() {
+                let b = &self.nodes[k as usize];
+                if Vec3::from(b.min).cmpgt(hi).any() || Vec3::from(b.max).cmplt(lo).any() {
+                    continue;
+                }
+                if b.count == 0 {
+                    stack.extend([b.a, b.a + 1]);
+                } else if self.order[b.a as usize..(b.a + b.count) as usize].iter().any(|&i| { let [p, q, r] = self.tris[i as usize]; p.min(q).min(r).cmple(hi).all() && p.max(q).max(r).cmpge(lo).all() }) {
+                    cell.store(3, Relaxed);
+                    return self.wound(o);
+                }
+            }
+            let inside = self.wound(o);
+            cell.store(if inside { 2 } else { 1 }, Relaxed);
+            inside
         }
 
         /// Signed crossings along a skew line above 0 on three of them: inside a solid of outward faces.
-        fn inside(&self, o: Vec3) -> bool {
+        fn wound(&self, o: Vec3) -> bool {
             [Vec3::new(0.3713, 0.5571, 0.7429), Vec3::new(-0.6113, 0.2371, -0.7551), Vec3::new(0.1213, -0.9071, 0.2129)].into_iter().all(|d| self.crossings(o, d.normalize()) > 0)
         }
 
@@ -2178,7 +2232,7 @@ pub(crate) mod tests {
     impl EngineScene {
         fn name_of(&self, m: MeshId) -> String {
             let i = &self.ids;
-            let one = [("piston", i.piston), ("rings", i.rings), ("rod", i.rod), ("throw", i.throw), ("flywheel", i.flywheel), ("plug", i.plug_metal), ("ceramic", i.plug_ceramic), ("liner", i.bore), ("block", i.block), ("bulkheads", i.bulkheads), ("sump", i.sump), ("front", i.front), ("screws", i.screws), ("rod_bolts", i.rod_bolts), ("pulley", i.pulley), ("shaft", i.cylinder_lo), ("cylinder", i.cylinder)];
+            let one = [("piston", i.piston), ("rings", i.rings), ("rod", i.rod), ("throw", i.throw), ("flywheel", i.flywheel), ("plug", i.plug_metal), ("ceramic", i.plug_ceramic), ("liner", i.bore), ("block", i.block), ("bulkheads", i.bulkheads), ("sump", i.sump), ("front", i.front), ("screws", i.screws), ("rod_bolts", i.rod_bolts), ("pulley", i.pulley), ("pin", i.pin), ("crank_end", i.crank_end), ("shaft", i.cylinder_lo), ("cylinder", i.cylinder)];
             if let Some((n, _)) = one.iter().find(|x| x.1 == m) {
                 return n.to_string();
             }
@@ -2223,104 +2277,131 @@ pub(crate) mod tests {
     }
 
     /// Parts of a preset that enter one another at `poses` instants of a cycle: names, depth (m),
-    /// number of vertices, place. Pipes are not counted where they are joined to something.
-    fn contacts(name: &str, poses: usize) -> Vec<((String, String), f32, usize, Vec3)> {
+    /// number of vertices, place, crank angle (deg). Pipes are not counted where they are joined to something.
+    fn contacts(name: &str, poses: usize) -> Vec<((String, String), f32, usize, Vec3, f32)> {
         // The measured engines have their folder.
         let file = if name.starts_with("epa") { format!("validation/{name}/engine") } else { format!("presets/{name}") };
         let path = format!("{}/../../{file}.toml", env!("CARGO_MANIFEST_DIR"));
         let mut e = sim_core::engine::Engine::new(sim_core::engine::EngineConfig::load(&path).unwrap(), 300.0).unwrap();
         let g = e.geometry();
         let s = EngineScene::new(&g);
-        let mut worst: std::collections::BTreeMap<(String, String), (f32, usize, Vec3, f32)> = Default::default();
-        for k in 0..poses {
-            let end = e.theta() + g.cycle_angle / poses as f64;
-            while k > 0 && e.theta() < end {
+        let mut snaps = vec![e.snapshot()];
+        for k in 1..poses {
+            while e.theta() < g.cycle_angle * k as f64 / poses as f64 {
                 e.step().unwrap();
             }
-            let f = s.frame(&e.snapshot(), &SceneOptions { section: Section::Closed, look: Look::Real, ..SceneOptions::default() }, &Grey);
-            let objs: Vec<Posed> = f.instances.iter().map(|i| {
-                // The chamber and the ports are parts of the surface of the head.
-                let head = s.ids.head.iter().position(|&h| h == i.mesh).map(|k| &s.solid_heads[k]);
-                Posed::new(s.name_of(i.mesh), head.unwrap_or(&s.meshes[i.mesh as usize]), i.transform)
-            }).collect();
-            // Pipes enter what they are joined to.
-            let ends: Vec<Vec<(Vec3, f32)>> = f.instances.iter().map(|i| match s.ducts.iter().find(|d| d.mesh == i.mesh).map(|d| d.source) {
-                Some(Source::Pipe(p)) => s.layout.pipes[p].iter().flat_map(|r| [(r.path[0], 1.3 * r.d[0]), (*r.path.last().unwrap(), 1.3 * r.d[1])]).collect(),
-                _ => Vec::new(),
-            }).collect();
-            let joint = |k: usize, p: Vec3| ends[k].iter().any(|e| e.0.distance(p) < e.1);
-            let found: Vec<_> = std::thread::scope(|sc| {
-                let n = 8;
-                let h: Vec<_> = (0..n).map(|t| {
-                    let objs = &objs;
-                    let inst = &f.instances;
-                    let joint = &joint;
-                    sc.spawn(move || {
-                        let mut v = Vec::new();
-                        for a in (t..objs.len()).step_by(n) {
-                            for b in 0..objs.len() {
-                                let (oa, ob) = (&objs[a], &objs[b]);
-                                // Fixed parts once.
-                                if a == b || oa.name == "ceiling" || ob.name == "ceiling" || oa.name.contains("INSIDE") || ob.name.contains("INSIDE") || oa.hi.cmplt(ob.lo).any() || ob.hi.cmplt(oa.lo).any() || k > 0 && inst[a].transform == Mat4::IDENTITY && inst[b].transform == Mat4::IDENTITY {
+            snaps.push(e.snapshot());
+        }
+        let shapes: std::sync::Mutex<std::collections::HashMap<MeshId, std::sync::Arc<Shape>>> = Default::default();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let mut worst: std::collections::BTreeMap<(String, String), (f32, usize, Vec3, f32)> = Default::default();
+        // One task per pose.
+        let found: Vec<_> = std::thread::scope(|sc| {
+            let tasks: Vec<_> = (0..4).map(|_| sc.spawn(|| {
+                let mut v = Vec::new();
+                loop {
+                    let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(snap) = snaps.get(k) else { return v };
+                    let f = s.frame(snap, &SceneOptions { section: Section::Closed, look: Look::Real, ..SceneOptions::default() }, &Grey);
+                    let objs: Vec<Placed> = f.instances.iter().map(|i| {
+                        // The chamber and the ports are parts of the surface of the head.
+                        let head = s.ids.head.iter().position(|&h| h == i.mesh).map(|k| &s.solid_heads[k]);
+                        let known = shapes.lock().unwrap().get(&i.mesh).cloned();
+                        let shape = known.unwrap_or_else(|| {
+                            let new = std::sync::Arc::new(Shape::new(head.unwrap_or(&s.meshes[i.mesh as usize])));
+                            shapes.lock().unwrap().insert(i.mesh, new.clone());
+                            new
+                        });
+                        let name = s.name_of(i.mesh);
+                        let moves = ["piston", "rings", "rod", "rod_bolts", "pin", "throw", "crank_end", "flywheel", "pulley", "valve", "cam", "spring", "wheel", "keeper"].contains(&name.as_str());
+                        Placed::new(name, shape, i.transform, moves)
+                    }).collect();
+                    // Pipes enter what they are joined to.
+                    let ends: Vec<Vec<(Vec3, f32)>> = f.instances.iter().map(|i| match s.ducts.iter().find(|d| d.mesh == i.mesh).map(|d| d.source) {
+                        Some(Source::Pipe(p)) => s.layout.pipes[p].iter().flat_map(|r| [(r.path[0], 1.3 * r.d[0]), (*r.path.last().unwrap(), 1.3 * r.d[1])]).collect(),
+                        _ => Vec::new(),
+                    }).collect();
+                    let joint = |k: usize, p: Vec3| ends[k].iter().any(|e| e.0.distance(p) < e.1);
+                    for (a, oa) in objs.iter().enumerate() {
+                        for (b, ob) in objs.iter().enumerate() {
+                            // Fixed parts once.
+                            if a == b || oa.name == "ceiling" || ob.name == "ceiling" || oa.name.contains("INSIDE") || ob.name.contains("INSIDE") || oa.hi.cmplt(ob.lo).any() || ob.hi.cmplt(oa.lo).any() || k > 0 && !oa.moves && !ob.moves {
+                                continue;
+                            }
+                            let step = (oa.shape.verts.len() / 6000).max(1);
+                            let (mut n, mut deep, mut at) = (0, 0.0f32, Vec3::ZERO);
+                            let to_b = ob.to_part * oa.to_world;
+                            for &q in oa.shape.verts.iter().step_by(step) {
+                                let p = to_b.transform_point3(q);
+                                if p.cmplt(ob.shape.lo).any() || p.cmpgt(ob.shape.hi).any() || !ob.shape.inside(p) {
                                     continue;
                                 }
-                                let step = (oa.verts.len() / 6000).max(1);
-                                let (mut n, mut deep, mut at) = (0, 0.0f32, Vec3::ZERO);
-                                for &p in oa.verts.iter().step_by(step) {
-                                    if p.cmplt(ob.lo).any() || p.cmpgt(ob.hi).any() || joint(a, p) || joint(b, p) || !ob.inside(p) {
-                                        continue;
-                                    }
-                                    let d = ob.depth(p, 0.05);
-                                    if d > 0.0008 {
-                                        n += 1;
-                                        if d > deep { (deep, at) = (d, p) }
-                                    }
+                                let world = oa.to_world.transform_point3(q);
+                                if joint(a, world) || joint(b, world) {
+                                    continue;
                                 }
-                                if n > 2 { v.push((oa.name.clone(), ob.name.clone(), deep, n, at)) }
+                                let d = ob.shape.depth(p, 0.05);
+                                if d > 0.0005 {
+                                    n += 1;
+                                    if d > deep { (deep, at) = (d, world) }
+                                }
                             }
+                            if n > 2 { v.push((oa.name.clone(), ob.name.clone(), deep, n, at, snap.theta.to_degrees() as f32)) }
                         }
-                        v
-                    })
-                }).collect();
-                h.into_iter().flat_map(|h| h.join().unwrap()).collect()
-            });
-            for (a, b, deep, n, at) in found {
-                let w = worst.entry((a, b)).or_insert((0.0, 0, at, 0.0));
-                if deep > w.0 { *w = (deep, n, at, e.theta() as f32) }
-            }
+                    }
+                }
+            })).collect();
+            tasks.into_iter().flat_map(|t| t.join().unwrap()).collect()
+        });
+        for (a, b, deep, n, at, angle) in found {
+            let w = worst.entry((a, b)).or_insert((0.0, 0, at, 0.0));
+            if deep > w.0 { *w = (deep, n, at, angle) }
         }
         let mut v: Vec<_> = worst.into_iter().collect();
         v.sort_by(|a, b| b.1.0.total_cmp(&a.1.0));
-        v.into_iter().map(|(k, (d, n, at, _))| (k, d, n, at)).collect()
+        v.into_iter().map(|(k, (d, n, at, angle))| (k, d, n, at, angle)).collect()
     }
 
     /// `AUDIT=<preset> cargo test … audit -- --ignored --nocapture`.
     #[test]
     #[ignore = "report"]
     fn audit() {
-        for ((a, b), d, n, at) in contacts(&std::env::var("AUDIT").unwrap(), 6) {
-            println!("{:5.1} mm {n:5} pts  {a}  IN  {b}   at {:.0?}", d * 1000.0, at * 1000.0);
+        for ((a, b), d, n, at, angle) in contacts(&std::env::var("AUDIT").unwrap(), POSES) {
+            println!("{:5.1} mm {n:5} pts  {a}  IN  {b}   at {:.0?}, {angle:.0} deg", d * 1000.0, at * 1000.0);
         }
     }
+
+    /// Instants of a cycle at which the contacts are looked for: every 10° of the two turns.
+    const POSES: usize = 72;
 
     /// Nothing runs through anything else: ducts and vessels keep clear of the engine and of one
     /// another, and the moving parts of what stands around them.
     fn check_contacts(name: &str) {
-        let moving = ["piston", "rod", "throw", "valve", "cam", "spring", "rings"];
-        let fixed = ["block", "head", "cover", "liner", "sump", "seat", "guide", "oil", "front", "piston", "valve", "rod", "throw", "cam", "trim", "plug"];
-        // Joined on purpose: a pin in its bore, a spring under its retainer, a tappet against its cam.
-        let joined = |a: &str, b: &str| a == b || a == "spring" && b == "valve" || a == "valve" && b == "spring" || a == "rings" && b == "piston";
+        // Bodies made of several meshes.
+        let body = |n: &str| match n {
+            "throw" | "crank_end" | "pulley" | "flywheel" => "crankshaft",
+            "rod" | "rod_bolts" => "rod",
+            "piston" | "rings" => "piston",
+            "valve" | "spring" => "valve",
+            "wheel" => "turbo",
+            _ => "",
+        };
+        // The crankshaft goes through the seal of its cover, a wheel turns inside its housing.
+        let joined = |a: &str, b: &str| a == b || !body(a).is_empty() && body(a) == body(b) || [(a, b), (b, a)].contains(&("crank_end", "front")) || a == "wheel" || b == "wheel";
+        let moving = |n: &str| ["piston", "rings", "pin", "rod", "rod_bolts", "throw", "crank_end", "flywheel", "pulley", "valve", "cam", "spring"].contains(&n);
         let feed = |n: &str| n == "injector" || n == "rail";
         let duct = |n: &str| n.starts_with("Ducts/Wall") || n.starts_with("Ducts/Plastic") || n.starts_with("Ducts/CastAluminium end");
-        let body = |n: &str| duct(n) || ["block", "head", "cover", "sump", "front", "flywheel", "pulley"].contains(&n);
-        let bad: Vec<String> = contacts(name, 4)
+        let housing = |n: &str| duct(n) || ["block", "head", "cover", "sump", "front"].contains(&n);
+        let bad: Vec<String> = contacts(name, POSES)
             .into_iter()
             .filter(|((a, b), d, ..)| {
-                let limit = if feed(a) && !feed(b) || feed(b) && !feed(a) {
+                // Half the wall of a thin tube is the deepest a point can be in it: a moving part may not enter anything.
+                let limit = if moving(a) || moving(b) {
+                    if joined(a, b) { return false }
+                    0.0005
+                } else if feed(a) && !feed(b) || feed(b) && !feed(a) {
                     0.002
-                } else if moving.contains(&a.as_str()) && fixed.contains(&b.as_str()) && !joined(a, b) {
-                    0.0025
-                } else if duct(a) && body(b) && !(a.contains("silencer") && b.contains("silencer")) {
+                } else if duct(a) && housing(b) && !(a.contains("silencer") && b.contains("silencer")) {
                     // Flanges and saddles press a little into what they are bolted to.
                     0.0075
                 } else {
@@ -2328,7 +2409,7 @@ pub(crate) mod tests {
                 };
                 *d > limit
             })
-            .map(|((a, b), d, n, at)| format!("{a} in {b}: {:.1} mm, {n} points at {at:.3}", d * 1000.0))
+            .map(|((a, b), d, n, at, angle)| format!("{a} in {b}: {:.1} mm, {n} points at {at:.3}, {angle:.0}°", d * 1000.0))
             .collect();
         assert!(bad.is_empty(), "{name}:\n{}", bad.join("\n"));
     }

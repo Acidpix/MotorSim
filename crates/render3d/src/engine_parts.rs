@@ -78,6 +78,9 @@ impl HeadPlan {
     }
 }
 
+/// Radius of the pocket of a valve spring in the head over the valve head diameter **[S]**: just around its cup.
+const POCKET: f32 = 0.41;
+
 /// Height of the roller tappet above the valve tip over the valve head diameter **[S]**: enough for
 /// the flanks of the cam to pass over the spring retainer.
 pub const BUCKET: f32 = 0.44;
@@ -172,10 +175,51 @@ fn seat_frame(g: &EngineGeometry, d: &Dims, side: f32, axial: f32, v: &ValveGeom
     (Vec3::new(d.e + side * x, y - axial, d.deck + d.roof_at(g.roof, x, y)), Vec3::new(side * h.x, h.y, h.z))
 }
 
-/// Radius of the thread of the plugs, m: M14, or less where a valve seat stands close.
-pub fn plug_thread(g: &EngineGeometry) -> f32 {
-    let room = g.plugs.iter().flat_map(|p| g.valves.iter().map(|v| (p[0] - v.x).hypot(p[1] - v.y) as f32 - seat_radius(g, v) - 0.0024));
-    room.fold(0.007, f32::min).max(0.004)
+/// Size of the plugs over that of an M14 plug with its 16 mm hexagon: smaller where a valve seat or a valve spring
+/// stands close (M12, M10 and M8 plugs have 14 to 10 mm hexagons).
+pub fn plug_size(g: &EngineGeometry, d: &Dims, plan: &HeadPlan) -> f32 {
+    let mut k = 1.0f32;
+    for p in &g.plugs {
+        for v in &g.valves {
+            k = k.min(((p[0] - v.x).hypot(p[1] - v.y) as f32 - seat_radius(g, v) - 0.0024) / PLUG[0]);
+        }
+        if plan.cams.is_empty() {
+            continue;
+        }
+        let (tip, u) = plug_frame(g, d, plan, 1.0, 0.0, p);
+        let off = |q: Vec3| (q - tip).reject_from(u).length();
+        for v in &g.valves {
+            let dh = v.head_diameter as f32;
+            let (seat, w) = seat_frame(g, d, 1.0, 0.0, v);
+            let len = d.stem(g.roof, v);
+            let (foot, _) = spring_place(len, dh);
+            let near = (0..=12).map(|i| off(seat + w * (foot + (len - foot) * i as f32 / 12.0))).fold(f32::MAX, f32::min);
+            k = k.min((near - 0.385 * dh - 0.0009 - TUBE) / PLUG[2]);
+        }
+        if let Some(i) = chamber_injector(g, d, plan, 1.0, 0.0).filter(|i| i.well) {
+            let near = (0..=12).map(|n| off(i.tip + i.axis * ((i.nose + i.body) * n as f32 / 12.0))).fold(f32::MAX, f32::min);
+            k = k.min((near - INJECTOR_WELL - 2.0 * TUBE - 0.0005) / PLUG[2]);
+        }
+    }
+    k.max(0.5)
+}
+
+/// Radii of an M14 plug, m: thread, corners of its hexagon, well around them **[S]**.
+pub const PLUG: [f32; 3] = [0.007, 0.00924, 0.0106];
+/// Thickness of the tubes that lead to the plugs through the cam box, m **[S]**.
+const TUBE: f32 = 0.0014;
+/// Radius of the well of an upright injector, m **[S]**.
+const INJECTOR_WELL: f32 = 0.0100;
+
+/// Hole that goes through a head to a chamber from its top, in the frame of the bank.
+#[derive(Debug, Clone, Copy)]
+struct Well {
+    tip: Vec3,
+    axis: Vec3,
+    /// Radius of the thread or nose.
+    nose: f32,
+    /// Radius of the well above it.
+    r: f32,
 }
 
 /// Tip and axis of spark plug `p` in the frame of its bank. Under a pent roof or a flat head the plug
@@ -219,6 +263,55 @@ fn lying(g: &EngineGeometry, d: &Dims) -> Option<bool> {
     }
 }
 
+/// Axis (head side +1) of a well of radius `r` from the place `p` of the roof to the cover, that passes beside the
+/// springs, the tappets and the lobes: the least tilted one, or the one with the most room.
+fn clear_axis(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, p: &[f64; 2], r: f32) -> Vec3 {
+    let (tip, rest) = plug_frame(g, d, plan, 1.0, 0.0, p);
+    let Some(top) = plan.cams.iter().map(|c| c.z).reduce(f32::max) else { return rest };
+    let gears: Vec<_> = g.valves.iter().map(|v| {
+        let dh = v.head_diameter as f32;
+        let (seat, w) = seat_frame(g, d, 1.0, 0.0, v);
+        let len = d.stem(g.roof, v);
+        let lift = g.lift_curves[usize::from(v.exhaust)].iter().fold(0.0, |m: f64, &l| m.max(l)) as f32;
+        (seat + w * spring_place(len, dh).0, seat + w * (len + 0.3 * dh), 0.385 * dh, v, lift)
+    }).collect();
+    let room = |axis: Vec3| {
+        let mut m = f32::MAX;
+        for i in 0..=30 {
+            let q = tip + axis * ((plan.top - tip.z) / axis.z.max(0.3) * (0.15 + 0.85 * i as f32 / 30.0));
+            for (a, b, rs, v, lift) in &gears {
+                let e = *b - *a;
+                let t = ((q - *a).dot(e) / e.length_squared()).clamp(0.0, 1.0);
+                m = m.min(q.distance(*a + e * t) - rs);
+                // Its lobe, all the way around.
+                for c in plan.cams.iter().filter(|c| c.exhaust == v.exhaust) {
+                    let along = (q.y - v.y as f32).abs() - 0.5 * lobe_width(v) - 0.0035;
+                    let across = (q.x - c.x).hypot(q.z - c.z) - c.base - lift;
+                    m = m.min(if along > 0.0 && across > 0.0 { along.hypot(across) } else { along.max(across) });
+                }
+            }
+        }
+        m - r
+    };
+    let up = (top - tip.z).max(0.01);
+    let foot = tip + rest * (up / rest.z.max(0.3));
+    let mut best = (f32::MIN, f32::MAX, rest);
+    for i in -12i32..=12 {
+        for j in -20i32..=20 {
+            let to = foot + Vec3::new(i as f32 * 0.0015, j as f32 * 0.0015, 0.0);
+            if (to.y).abs() > 0.38 * d.pitch {
+                continue;
+            }
+            let axis = (to - tip).normalize();
+            let (free, tilt) = (room(axis).min(0.0), Vec2::new(i as f32, j as f32).length());
+            if free > best.0 + 1e-5 || free > best.0 - 1e-5 && tilt < best.1 {
+                best = (free, tilt, axis);
+            }
+        }
+    }
+    best.2
+}
+
 /// Direct injector of a cylinder in the frame of its bank: under the port near the edge of the bore, otherwise in a
 /// well between the camshafts.
 pub fn chamber_injector(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, side: f32, axial: f32) -> Option<InjectorSite> {
@@ -229,15 +322,9 @@ pub fn chamber_injector(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, side: f32
         let tip = Vec3::new(d.e + side * x, y - axial, d.deck + d.roof_at(g.roof, x, y) + 0.0032);
         return Some(InjectorSite { tip, axis: Vec3::new(lat * LYING.cos(), 0.0, LYING.sin()), nose: ((plan.half_w - x.abs()) / LYING.cos() - 0.004).max(0.012), body: 0.036, well: false });
     }
-    let (tip, mut axis) = plug_frame(g, d, plan, side, axial, &p);
-    // It leans along the camshafts until it passes beside their lobes, where the next cylinder leaves room.
-    if let Some(cam) = plan.cams.first() {
-        let y = p[1] as f32;
-        let free = |t: f32| g.valves.iter().all(|v| (t - v.y as f32).abs() > 0.5 * lobe_width(v) + 0.0145);
-        let to = (0..80).map(|i| i as f32 * 0.0005).flat_map(|s| [y + s, y - s]).find(|&t| free(t) && t.abs() < 0.36 * d.pitch).unwrap_or(y);
-        let up = (cam.z - tip.z) / axis.z.max(0.3);
-        axis = (axis * up + Vec3::Y * (to - y)).normalize_or(axis);
-    }
+    let (tip, _) = plug_frame(g, d, plan, side, axial, &p);
+    let axis = clear_axis(g, d, plan, &p, INJECTOR_WELL + TUBE + 0.001);
+    let axis = Vec3::new(side * axis.x, axis.y, axis.z);
     let nose = 0.022;
     Some(InjectorSite { tip, axis, nose, body: ((plan.top - tip.z) / axis.z.max(0.3) + 0.028 - nose).max(0.03), well: true })
 }
@@ -265,11 +352,11 @@ pub fn port_injector(path: &[Vec3], r: f32, at: f32, up: Vec3) -> Option<Injecto
     Some(InjectorSite { tip: p + axis * (0.93 * r / s), axis, nose: 0.010, body: 0.046, well: false })
 }
 
-/// Holes that go through a head to a chamber from its top, in the frame of the bank: tip, axis and radius of the
-/// thread or nose of the plugs and of an upright injector.
-fn wells(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, side: f32, axial: f32) -> Vec<(Vec3, Vec3, f32)> {
-    let mut v: Vec<_> = g.plugs.iter().map(|p| plug_frame(g, d, plan, side, axial, p)).map(|(t, u)| (t, u, plug_thread(g))).collect();
-    v.extend(chamber_injector(g, d, plan, side, axial).filter(|i| i.well).map(|i| (i.tip, i.axis, INJECTOR[0])));
+/// Wells of the plugs and of an upright injector.
+fn wells(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, side: f32, axial: f32) -> Vec<Well> {
+    let k = plug_size(g, d, plan);
+    let mut v: Vec<_> = g.plugs.iter().map(|p| plug_frame(g, d, plan, side, axial, p)).map(|(tip, axis)| Well { tip, axis, nose: k * PLUG[0], r: k * PLUG[2] }).collect();
+    v.extend(chamber_injector(g, d, plan, side, axial).filter(|i| i.well).map(|i| Well { tip: i.tip, axis: i.axis, nose: INJECTOR[0], r: INJECTOR_WELL }));
     v
 }
 
@@ -353,7 +440,7 @@ pub fn fit_head(g: &EngineGeometry, d: &mut Dims) -> HeadPlan {
                 let (e1, e2) = u.any_orthonormal_pair();
                 // Lowest place of the spring seat with a wall between it and the port.
                 let free = |t: f32| (0..=16).all(|i| {
-                    let w = Vec2::from_angle(TAU * i as f32 / 16.0) * if i == 16 { 0.0 } else { 0.45 * dh };
+                    let w = Vec2::from_angle(TAU * i as f32 / 16.0) * if i == 16 { 0.0 } else { POCKET * dh };
                     cavity.distance(s + u * t + e1 * w.x + e2 * w.y) > 0.040 * d.b
                 });
                 let foot = (0..400).rev().map(|i| i as f32 * 0.0005).take_while(|&t| free(t)).last().unwrap_or(0.0);
@@ -380,9 +467,9 @@ fn port_cavity(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, port: &P
     let clear = |q: Vec3| valves.iter().map(|((s, u), _)| (q - *s).dot(*u)).fold(f32::MAX, f32::min) > r + 0.03 * d.b;
     // A plug well may stand in the way: the branches then pass on either side of it, and the runner
     // starts behind.
-    let wall = WELL + 0.0025;
     let wells = wells(g, d, plan, side, port.axial);
-    let off = |q: Vec3| wells.iter().map(|(t, u, _)| ((q - *t).reject_from(*u)).length()).fold(f32::MAX, f32::min);
+    let wall = wells.iter().map(|w| w.r).fold(0.0, f32::max) + 0.0025;
+    let off = |q: Vec3| wells.iter().map(|w| ((q - w.tip).reject_from(w.axis)).length()).fold(f32::MAX, f32::min);
     let blocked = p.iter().any(|&q| off(q) < r + wall);
     let first = p.iter().rposition(|&q| !clear(q) || off(q) < r + wall).map_or(0, |i| i + 1).min(p.len().saturating_sub(2));
     let twin = valves.len() > 1 && blocked;
@@ -392,7 +479,7 @@ fn port_cavity(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, port: &P
         let (a, c) = (s + u * 0.30 * dh, s + u * 0.62 * dh);
         let rt = THROAT * dh;
         parts.push(Prim::Round { a, b: c, ra: rt, rb: rt });
-        if let Some((t, w, _)) = wells.first().filter(|_| twin) {
+        if let Some(Well { tip: t, axis: w, .. }) = wells.first().filter(|_| twin) {
             // Beside the well, at the height of the flange.
             let z = (p[p.len() - 1].z - t.z) / w.z.max(0.3);
             let at = *t + *w * z;
@@ -582,6 +669,34 @@ pub fn envelopes(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, crank_x: [f32; 2
     v
 }
 
+/// Boxes around the fuel rails (world corners), for the routing of the ducts. The ports are taken as they are planned:
+/// the ducts are not placed yet.
+pub fn rail_boxes(g: &EngineGeometry, d: &Dims, plan: &HeadPlan) -> Vec<(Vec3, Vec3)> {
+    use sim_core::engine::snapshot::LinkGeom;
+    let Some(place) = g.injector.map(|i| i.place) else { return Vec::new() };
+    (0..d.tilt.len()).filter_map(|k| {
+        let side = if d.tilt[k] > 1e-6 { -1.0 } else { 1.0 };
+        let ends = g.cylinders.iter().enumerate().filter(|(_, c)| c.bank == k).filter_map(|(i, c)| {
+            let site = match place {
+                InjectorPlace::Chamber(_) => chamber_injector(g, d, plan, side, 0.0)?,
+                InjectorPlace::Port(at) => {
+                    let p = g.links.iter().find_map(|l| match l {
+                        LinkGeom::Valves { cylinder, exhaust: false, port } if *cylinder == i => g.pipes.get(port.0).filter(|p| p.head_port),
+                        _ => None,
+                    })?;
+                    let r = 0.5 * p.d_left.max(p.d_right) as f32;
+                    let (a, u, c, out) = port_ends(g, d, plan, side, false, r);
+                    port_injector(&crate::route::hermite(a, u, c, out, p.length as f32, 48), r, at as f32, Vec3::Z)?
+                }
+            };
+            Some(bank_frame(d.tilt[k], c.axial as f32).transform_point3(site.tip + site.axis * (site.nose + site.body + 0.6 * INJECTOR[2])))
+        });
+        let (lo, hi) = ends.fold((Vec3::MAX, Vec3::MIN), |(l, h), p| (l.min(p), h.max(p)));
+        let grow = Vec3::new(0.22 * d.pitch, INJECTOR[2] + 0.001, INJECTOR[2] + 0.001);
+        (lo.x <= hi.x).then_some((lo - grow, hi + grow))
+    }).collect()
+}
+
 fn axial_margin(d: &Dims) -> f32 {
     (0.5 * d.pitch).max(0.5 * d.b + 0.14 * d.b)
 }
@@ -665,7 +780,7 @@ fn block(g: &EngineGeometry, d: &Dims, crank_x: [f32; 2]) -> Solid {
     let (x0, x1) = case_x(crank_x);
     let (fz, fy) = (flange_z(d), flange_y(d));
     let id = Mat4::IDENTITY;
-    let rcase = d.rc + 0.17 * b;
+    let rcase = (d.rc + 0.17 * b).max(big_end_reach(d) + 0.08 * b);
     let mut s = Solid { blend: 0.07 * b, ..Default::default() };
     // Crankcase: a barrel about the crankshaft on a skirt down to the sump flange.
     s.add.push(Prim::Cone { a: Vec3::X * x0, b: Vec3::X * x1, ra: rcase, rb: rcase });
@@ -711,7 +826,7 @@ fn block(g: &EngineGeometry, d: &Dims, crank_x: [f32; 2]) -> Solid {
     // Way of the big ends and their screws.
     for c in &g.cylinders {
         let x = Vec3::X * c.axial as f32;
-        let (w, r) = (Vec3::X * 0.17 * b, d.r + d.rp + 0.17 * b);
+        let (w, r) = (Vec3::X * 0.17 * b, big_end_reach(d) + 0.015 * b);
         s.cut.push(Prim::Cone { a: x - w, b: x + w, ra: r, rb: r });
     }
     // Fillets swell the faces a little: machine the joint faces flat.
@@ -745,13 +860,17 @@ fn bulkheads(g: &EngineGeometry, d: &Dims, crank_x: [f32; 2]) -> Mesh {
     xs.sort_by(f32::total_cmp);
     xs.dedup_by(|a, c| (*a - *c).abs() < 0.3 * b);
     let mut m = Mesh::default();
-    let r = d.rc + 0.08 * b;
-    let mut mids: Vec<f32> = xs.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect();
-    mids.extend([crank_x[0] + 0.09 * b, crank_x[1] - 0.09 * b]);
-    for x in mids {
-        // Room left between the webs of the neighbouring throws.
-        let near = xs.iter().map(|c| (c - x).abs()).fold(f32::MAX, f32::min);
-        let h = (near - 0.5 * d.pl - d.tw - 0.01 * b).min(0.09 * b);
+    let r = d.rc + 0.075 * b - FIT;
+    // Thickest wall between the webs of the throws around `x`.
+    let room = |x: f32| xs.iter().map(|c| (c - x).abs()).fold(f32::MAX, f32::min) - 0.5 * d.pl - d.tw - 0.01 * b;
+    let mut mids: Vec<(f32, f32)> = xs.windows(2).map(|w| 0.5 * (w[0] + w[1])).map(|x| (x, room(x).min(0.09 * b))).collect();
+    // The end ones lean on the walls of the block, inside.
+    for (x, way) in [(crank_x[0], 1.0), (crank_x[1], -1.0)] {
+        let face = x + way * (0.075 * b + FIT);
+        let h = (room(face) / 2.5).min(0.09 * b);
+        mids.push((face + way * 1.25 * h, h));
+    }
+    for (x, h) in mids {
         if h < 0.02 * b {
             continue;
         }
@@ -819,20 +938,20 @@ fn head(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, ports: &[Port])
             s.last.push(Prim::Cone { a: seat - u * 0.004, b: seat + u * 0.35 * dh, ra: THROAT * dh, rb: THROAT * dh });
             let rs = 0.5 * v.stem_diameter as f32 + 0.0015 + FIT;
             s.last.push(Prim::Cone { a: seat, b: seat + u * len, ra: rs, rb: rs });
-            s.last.push(Prim::Cone { a: seat + u * foot, b: seat + u * (len + 0.4 * b), ra: 0.45 * dh, rb: 0.45 * dh });
+            s.last.push(Prim::Cone { a: seat + u * foot, b: seat + u * (len + 0.4 * b), ra: POCKET * dh, rb: POCKET * dh });
         }
-        for (tip, u, thread) in wells(g, d, plan, side, a) {
+        for Well { tip, axis: u, nose: thread, r: well } in wells(g, d, plan, side, a) {
             if !plan.cams.is_empty() {
                 // Wall of the well where it passes beside a port.
                 let floor = tube_foot(g, d, plan, tip, u) + 0.001;
                 s.then.push(Prim::Cone { a: tip + u * 0.012, b: tip + u * 0.017, ra: thread + 0.0025, rb: thread + 0.0025 });
-                s.then.push(Prim::Cone { a: tip + u * 0.017, b: tip + u * floor, ra: WELL + 0.0028, rb: WELL + 0.0028 });
+                s.then.push(Prim::Cone { a: tip + u * 0.017, b: tip + u * floor, ra: well + 0.0028, rb: well + 0.0028 });
             }
             s.last.push(Prim::Cone { a: tip - u * 0.003, b: tip + u * 0.02, ra: thread + FIT, rb: thread + FIT });
-            s.last.push(Prim::Cone { a: tip + u * 0.019, b: tip + u * 0.5, ra: WELL, rb: WELL });
+            s.last.push(Prim::Cone { a: tip + u * 0.019, b: tip + u * 0.5, ra: well, rb: well });
             if !plan.cams.is_empty() {
                 // Seat of the plug tube.
-                s.last.push(Prim::Cone { a: tip + u * (tube_foot(g, d, plan, tip, u) - FIT), b: tip + u * 0.5, ra: TUBE[1] + FIT, rb: TUBE[1] + FIT });
+                s.last.push(Prim::Cone { a: tip + u * (tube_foot(g, d, plan, tip, u) - FIT), b: tip + u * 0.5, ra: well + TUBE + FIT, rb: well + TUBE + FIT });
             }
         }
     }
@@ -893,16 +1012,10 @@ pub fn seat(g: &EngineGeometry, v: &ValveGeom, top: f32) -> (Mesh, Mesh) {
     (ring, guide)
 }
 
-/// Radius of the plug wells, m **[S]**.
-const WELL: f32 = 0.0124;
-
 /// Distance from the tip of a plug to the foot of its tube.
 fn tube_foot(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, tip: Vec3, u: Vec3) -> f32 {
     (cam_floor(g, d, plan) - 0.004 - tip.z) / u.z.max(0.3)
 }
-
-/// Inner and outer radius of the tubes that lead to the spark plugs, m **[S]**.
-const TUBE: [f32; 2] = [WELL, 0.0140];
 
 fn cover(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize) -> Solid {
     let b = d.b;
@@ -928,9 +1041,9 @@ fn cover(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize) -> Solid {
     s.cut.push(slab(id, Vec3::new(d.e - plan.half_w - 0.2 * b, y0 - 0.2 * b, z0 - 0.4 * b), Vec3::new(d.e + plan.half_w + 0.2 * b, y1 + 0.2 * b, z0), 0.0));
     // Holes of the plug tubes (see [`trim`]), between the lobes.
     for &a in &ax {
-        for (tip, u, _) in wells(g, d, plan, side, a) {
+        for Well { tip, axis: u, r: well, .. } in wells(g, d, plan, side, a) {
             let at = |z: f32| tip + u * ((z - tip.z) / u.z.max(0.3));
-            s.last.push(Prim::Cone { a: at(z0 - 0.05), b: at(plan.top + 0.05), ra: TUBE[1] + FIT, rb: TUBE[1] + FIT });
+            s.last.push(Prim::Cone { a: at(z0 - 0.05), b: at(plan.top + 0.05), ra: well + TUBE + FIT, rb: well + TUBE + FIT });
         }
     }
     s
@@ -955,11 +1068,11 @@ fn trim(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize) -> Mesh {
     // Tubes of the plug wells, from the floor of the cam box to just above the cover.
     let shell = Solid { last: Vec::new(), ..cover(g, d, plan, k) };
     for &a in &ax {
-        for (tip, u, _) in wells(g, d, plan, side, a) {
+        for Well { tip, axis: u, r: well, .. } in wells(g, d, plan, side, a) {
             let foot = tube_foot(g, d, plan, tip, u);
-            let across = u.any_orthonormal_vector() * TUBE[1];
+            let across = u.any_orthonormal_vector() * (well + TUBE);
             let out = (0..400).rev().map(|i| i as f32 * 0.0005).find(|&t| [across, -across].iter().any(|&w| shell.distance(tip + u * t + w) < 0.0)).unwrap_or(foot + 0.02);
-            let (l, [ri, ro]) = (out + 0.0015 - foot, TUBE);
+            let (l, [ri, ro]) = (out + 0.0015 - foot, [well, well + TUBE]);
             m.append(&Mesh::lathe(&[(ri, 0.0), (ro, 0.0), (ro, l - 0.0004), (ro - 0.0004, l), (ri, l), (ri, 0.0)], 48).transformed(pose(tip + u * foot, u)));
         }
     }
@@ -1290,6 +1403,17 @@ pub fn piston_skirt(d: &Dims, rr: f32, top: f32, under: f32, pin_r: f32, q: f32)
     s.mesh((0.024 * b).clamp(0.0012, 0.004) / q, &[])
 }
 
+/// Screws of a big end: distance to the axis of the crankpin, of their heads below it, width across flats **[S]**.
+fn rod_screw(d: &Dims) -> (f32, f32, f32) {
+    (d.rp + 0.075 * d.b, 0.16 * d.b, (0.085 * d.b).clamp(0.005, 0.013))
+}
+
+/// Farthest point of a big end from the axis of the crankshaft: its corners turn about the crankpin as the rod swings.
+fn big_end_reach(d: &Dims) -> f32 {
+    let (x, z, af) = rod_screw(d);
+    d.r + (d.rp + 0.17 * d.b).max((x + 0.7 * af).hypot(z + 0.75 * af)).max((x + 0.065 * d.b).hypot(0.17 * d.b))
+}
+
 /// Connecting rod: I-section beam, split big end with its screws (local: small end at the origin,
 /// big end at −l on z, pin axis along y). Returns the rod and the screws.
 pub fn rod(d: &Dims, pin_r: f32, q: f32) -> (Mesh, Mesh) {
@@ -1313,9 +1437,9 @@ pub fn rod(d: &Dims, pin_r: f32, q: f32) -> (Mesh, Mesh) {
     }
     s.add.push(slab(Mat4::IDENTITY, Vec3::new(-0.10 * b, -0.028 * b, -l + 0.7 * big), Vec3::new(0.10 * b, 0.028 * b, -0.7 * small), 0.01 * b));
     // Screw bosses beside the big end.
-    let xs = d.rp + 0.075 * b;
+    let (xs, zs, af) = rod_screw(d);
     for k in [-1.0f32, 1.0] {
-        s.add.push(Prim::Cone { a: c + Vec3::new(k * xs, 0.0, -0.16 * b), b: c + Vec3::new(k * xs, 0.0, 0.17 * b), ra: 0.068 * b, rb: 0.062 * b });
+        s.add.push(Prim::Cone { a: c + Vec3::new(k * xs, 0.0, -zs), b: c + Vec3::new(k * xs, 0.0, 0.17 * b), ra: 0.068 * b, rb: 0.062 * b });
     }
     s.last.push(Prim::Cone { a: -y * b, b: y * b, ra: pin_r + 0.0003, rb: pin_r + 0.0003 });
     s.last.push(Prim::Cone { a: c - y * b, b: c + y * b, ra: d.rp + 0.0003, rb: d.rp + 0.0003 });
@@ -1323,7 +1447,7 @@ pub fn rod(d: &Dims, pin_r: f32, q: f32) -> (Mesh, Mesh) {
     s.last.push(slab(Mat4::IDENTITY, Vec3::new(-b, -b, -l - 0.0006), Vec3::new(b, b, -l + 0.0006), 0.0001));
     let mut hw = Mesh::default();
     for k in [-1.0f32, 1.0] {
-        hw.append(&bolt((0.085 * b).clamp(0.005, 0.013)).transformed(pose(c + Vec3::new(k * xs, 0.0, -0.16 * b), -Vec3::Z)));
+        hw.append(&bolt(af).transformed(pose(c + Vec3::new(k * xs, 0.0, -zs), -Vec3::Z)));
     }
     (s.mesh((0.024 * b).clamp(0.0012, 0.004) / q, &[]), hw)
 }
