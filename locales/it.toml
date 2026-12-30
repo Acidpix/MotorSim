@@ -1734,3 +1734,7 @@
 "{} ({})" = "{} ({})"
 "{} end" = "Estremità {}"
 "{} end of {}" = "estremità {} di {}"
+"Valve drive" = "Comando delle valvole"
+"roller finger" = "bilanciere a dito con rullo"
+"bucket tappet" = "punteria a bicchiere"
+"Part between a cam and its valve. Roller finger on a hydraulic adjuster: current car engines. Bucket tappet straight on the stem: motorcycle engines. It changes the 3D view only, not the simulation. A head whose camshafts would touch keeps the fingers." = "Pezzo tra una camma e la sua valvola. Bilanciere a dito con rullo su punteria idraulica: motori d'auto attuali. Punteria a bicchiere direttamente sullo stelo: motori di moto. Cambia solo la vista 3D, non la simulazione. Una testata i cui alberi a camme si toccherebbero mantiene i bilancieri."

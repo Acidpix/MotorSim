@@ -1734,3 +1734,7 @@
 "{} ({})" = "{} ({})"
 "{} end" = "Ende {}"
 "{} end of {}" = "{} Ende von {}"
+"Valve drive" = "Ventiltrieb"
+"roller finger" = "Rollenschlepphebel"
+"bucket tappet" = "Tassenstößel"
+"Part between a cam and its valve. Roller finger on a hydraulic adjuster: current car engines. Bucket tappet straight on the stem: motorcycle engines. It changes the 3D view only, not the simulation. A head whose camshafts would touch keeps the fingers." = "Teil zwischen Nocken und Ventil. Rollenschlepphebel auf hydraulischem Abstützelement: heutige Automotoren. Tassenstößel direkt auf dem Schaft: Motorradmotoren. Ändert nur die 3D-Ansicht, nicht die Simulation. Ein Zylinderkopf, dessen Nockenwellen sich berühren würden, behält die Schlepphebel."

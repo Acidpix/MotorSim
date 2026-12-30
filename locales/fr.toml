@@ -1734,3 +1734,7 @@
 "{} ({})" = "{} ({})"
 "{} end" = "Extrémité {}"
 "{} end of {}" = "extrémité {} de {}"
+"Valve drive" = "Commande des soupapes"
+"roller finger" = "linguet à galet"
+"bucket tappet" = "poussoir"
+"Part between a cam and its valve. Roller finger on a hydraulic adjuster: current car engines. Bucket tappet straight on the stem: motorcycle engines. It changes the 3D view only, not the simulation. A head whose camshafts would touch keeps the fingers." = "Pièce entre une came et sa soupape. Linguet à galet sur butée hydraulique : moteurs de voiture actuels. Poussoir directement sur la queue : moteurs de moto. Ne change que la vue 3D, pas la simulation. Une culasse dont les arbres à cames se toucheraient garde les linguets."

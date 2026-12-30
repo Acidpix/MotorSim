@@ -1734,3 +1734,7 @@
 "{} ({})" = "{} ({})"
 "{} end" = "Capătul {}"
 "{} end of {}" = "capătul {} al {}"
+"Valve drive" = "Acționarea supapelor"
+"roller finger" = "culbutor-deget cu rolă"
+"bucket tappet" = "tachet cilindric"
+"Part between a cam and its valve. Roller finger on a hydraulic adjuster: current car engines. Bucket tappet straight on the stem: motorcycle engines. It changes the 3D view only, not the simulation. A head whose camshafts would touch keeps the fingers." = "Piesa dintre o camă și supapa ei. Culbutor-deget cu rolă pe tachet hidraulic: motoarele auto actuale. Tachet cilindric direct pe tijă: motoarele de motocicletă. Schimbă doar vederea 3D, nu și simularea. O chiulasă ale cărei axe cu came s-ar atinge păstrează culbutorii."

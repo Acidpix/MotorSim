@@ -20,6 +20,7 @@ mod metalfx;
 mod ngx;
 pub mod engine_parts;
 pub mod env;
+pub mod finger;
 pub mod gas;
 pub mod gpu;
 pub mod lights;

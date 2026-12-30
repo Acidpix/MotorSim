@@ -1734,3 +1734,7 @@
 "{} ({})" = "{} ({})"
 "{} end" = "{} end"
 "{} end of {}" = "{} end of {}"
+"Valve drive" = "Valve drive"
+"roller finger" = "roller finger"
+"bucket tappet" = "bucket tappet"
+"Part between a cam and its valve. Roller finger on a hydraulic adjuster: current car engines. Bucket tappet straight on the stem: motorcycle engines. It changes the 3D view only, not the simulation. A head whose camshafts would touch keeps the fingers." = "Part between a cam and its valve. Roller finger on a hydraulic adjuster: current car engines. Bucket tappet straight on the stem: motorcycle engines. It changes the 3D view only, not the simulation. A head whose camshafts would touch keeps the fingers."

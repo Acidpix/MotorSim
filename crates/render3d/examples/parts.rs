@@ -3,6 +3,7 @@
 //!
 //! `cargo run --release -p render3d --example parts -- <preset> <out prefix>` writes `<prefix>_parts.png` (fast view)
 //! and `<prefix>_views.png` (path traced, left out with `PARTS_FAST`). `PARTS_ONLY=<name,…>`: only these parts, each in its own large image.
+//! `PARTS_BUCKET`: the valves driven by bucket tappets.
 
 use render3d::camera::Orbit;
 use render3d::env::{EnvMap, EnvPreset, ev100_for_illuminance};
@@ -29,7 +30,11 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let (preset, prefix) = (args.get(1).expect("usage: parts <preset> <out prefix>"), args.get(2).expect("out prefix"));
     let only = std::env::var("PARTS_ONLY").ok();
-    let mut e = Engine::new(EngineConfig::load(preset).expect("preset"), 200.0).expect("engine");
+    let mut config = EngineConfig::load(preset).expect("preset");
+    if std::env::var_os("PARTS_BUCKET").is_some() {
+        config.valve_drive = sim_core::engine::config::ValveDrive::Bucket;
+    }
+    let mut e = Engine::new(config, 200.0).expect("engine");
     // The first cylinder 40° after its firing TDC: crank turned, exhaust valves shut.
     while e.theta() < 40f64.to_radians() {
         e.step().expect("step");

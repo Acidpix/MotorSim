@@ -1734,3 +1734,7 @@
 "{} ({})" = "{} ({})"
 "{} end" = "Extremo {}"
 "{} end of {}" = "extremo {} de {}"
+"Valve drive" = "Mando de válvulas"
+"roller finger" = "balancín de dedo con rodillo"
+"bucket tappet" = "empujador de vaso"
+"Part between a cam and its valve. Roller finger on a hydraulic adjuster: current car engines. Bucket tappet straight on the stem: motorcycle engines. It changes the 3D view only, not the simulation. A head whose camshafts would touch keeps the fingers." = "Pieza entre una leva y su válvula. Balancín de dedo con rodillo sobre taqué hidráulico: motores de coche actuales. Empujador de vaso directamente sobre el vástago: motores de moto. Solo cambia la vista 3D, no la simulación. Una culata cuyos árboles de levas se tocarían conserva los balancines."

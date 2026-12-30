@@ -1734,3 +1734,7 @@
 "{} ({})" = "{} ({})"
 "{} end" = "Koniec {}"
 "{} end of {}" = "{} koniec {}"
+"Valve drive" = "Napęd zaworów"
+"roller finger" = "dźwigienka palcowa z rolką"
+"bucket tappet" = "popychacz szklankowy"
+"Part between a cam and its valve. Roller finger on a hydraulic adjuster: current car engines. Bucket tappet straight on the stem: motorcycle engines. It changes the 3D view only, not the simulation. A head whose camshafts would touch keeps the fingers." = "Element między krzywką a zaworem. Dźwigienka palcowa z rolką na hydraulicznym podparciu: współczesne silniki samochodowe. Popychacz szklankowy wprost na trzonku: silniki motocyklowe. Zmienia tylko widok 3D, nie symulację. Głowica, w której wałki rozrządu by się dotykały, zachowuje dźwigienki."

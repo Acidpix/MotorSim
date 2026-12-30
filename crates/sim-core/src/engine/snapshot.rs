@@ -185,6 +185,8 @@ pub enum LinkGeom {
 /// Static geometry (constant until the engine is rebuilt).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct EngineGeometry {
+    /// How the cams drive the valves.
+    pub valve_drive: crate::engine::config::ValveDrive,
     /// Bore, m.
     pub bore: f64,
     /// Stroke, m.
@@ -500,6 +502,7 @@ impl Engine {
         let il = &cfg.intake_law;
         let el = &cfg.exhaust_law;
         EngineGeometry {
+            valve_drive: cfg.valve_drive,
             bore: cfg.kin.bore.si(),
             stroke: cfg.kin.stroke.si(),
             rod_length: cfg.kin.rod_length.si(),

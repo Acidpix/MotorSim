@@ -1734,3 +1734,7 @@
 "{} ({})" = "{} ({})"
 "{} end" = "Uiteinde {}"
 "{} end of {}" = "{} uiteinde van {}"
+"Valve drive" = "Klepaandrijving"
+"roller finger" = "rolvingervolger"
+"bucket tappet" = "klepstoter"
+"Part between a cam and its valve. Roller finger on a hydraulic adjuster: current car engines. Bucket tappet straight on the stem: motorcycle engines. It changes the 3D view only, not the simulation. A head whose camshafts would touch keeps the fingers." = "Onderdeel tussen een nok en zijn klep. Rolvingervolger op een hydraulische steun: huidige automotoren. Klepstoter direct op de klepsteel: motorfietsmotoren. Verandert alleen de 3D-weergave, niet de simulatie. Een cilinderkop waarvan de nokkenassen elkaar zouden raken, behoudt de vingervolgers."

@@ -2701,6 +2701,18 @@ La simulation ne change pas : `CylinderSample` et `EngineGeometry` montrent des 
   (1,7 → 0,9 ms par image). Les rayons tracés gardent les pièces complètes.
 - **Outils** : `examples/parts.rs` (pièces seules, cadrage fixe) et `examples/spark.rs` (âges de l'arc, deux avances).
 
+**Commande des soupapes** (`finger.rs`, réglage `valves.drive`, enregistré avec le moteur ; il ne change que le
+dessin, la levée reste la loi simulée).
+- **Linguet à galet** (défaut, moteurs de voiture actuels) : butée hydraulique fixe, linguet qui appuie son patin
+  sur la queue, galet attaqué par la came. Le basculement du linguet est résolu pour la levée simulée, et la came est
+  l'enveloppe du galet. Les butées se logent entre les arbres à cames, sinon à l'extérieur quand un puits, un
+  ressort ou un arbre gêne.
+- **Poussoir** (motos) : godet à dessus bombé qui coiffe le ressort et coulisse dans la culasse. Le bombé est le
+  plus grand qui laisse la came sans creux ni repli, calculé sur la levée. Deux arbres à cames trop proches (soupapes
+  droites rapprochées, comme sur le monocylindre diesel) gardent les linguets.
+- La largeur de la culasse et le tracé des conduits de culasse ne dépendent pas de la commande. Le §34.13 et les
+  « poussoirs à galet » ci-dessus décrivent les versions précédentes.
+
 ## 35. Passe d'optimisation de la simulation
 
 Mesures sur Ryzen 5 5600X (6 cœurs, 12 fils) : µs par pas interne, meilleur de trois, exemple `realtime`.
