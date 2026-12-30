@@ -119,9 +119,7 @@ fn enter_duct(p0: Particle, own: f32, dt: f32) -> Particle {
     for (var e = 0u; e < 2u * n; e += 1u) {
         let q = inflow(e / 2u, e % 2u);
         if (q > 0.0) {
-            // Entered at any instant of the step.
-            let way = min(abs(cell_at(e / 2u, f32(e % 2u)).x) * dt * rand() / pipes[e / 2u].size.x, 0.9);
-            p.q = vec4<f32>(select(way, 1.0 - way, e % 2u == 1u), disc() * 0.93, f32(e / 2u));
+            p.q = vec4<f32>(f32(e % 2u), disc() * 0.93, f32(e / 2u));
             if (x < q) {
                 break;
             }
@@ -137,9 +135,26 @@ fn enter_duct(p0: Particle, own: f32, dt: f32) -> Particle {
         let found = valve_of(pi, own);
         if (found > 0u && lift_of(u32(size.w) / 2u, found - 1u) > 1e-4) {
             p.q.x = select(0.0, 1.0, size.z > 0.0);
-            p.aux = vec4<f32>(SHARED * rand(), 6.2831853 * rand(), rand(), f32(found));
+            p.aux = vec4<f32>(SHARED, 6.2831853 * rand(), rand(), f32(found));
         }
     }
+    return p;
+}
+
+// A particle of the port `pi` on its way round the valve of its `aux`.
+fn round_valve(p0: Particle, pi: u32, own: f32, before: vec4<f32>) -> Particle {
+    var p = p0;
+    let k = u32(pipes[pi].size.w) / 2u;
+    let v = u32(p.aux.w) - 1u;
+    let c = GAS.cyl[k];
+    let l = way_point(k, v, p.aux.xyz);
+    let vl = (way_point(k, v, p.aux.xyz + vec3<f32>(0.01, 0.0, 0.0)) - l) * (F.cyl[k][side_of(v)] / (0.01 * WAY * F.valve[2u * v].w));
+    let g = between(k, side_of(v), p.aux.x, charge(k, c, l));
+    p.pos = vec4<f32>(to_world(c, l), g.x);
+    p.vel = vec4<f32>(dir_world(c, vl), p.vel.w);
+    var now = tint(g.x, g.y, g.z, own, F.tone[2u * k + u32(g.z > 0.5)].rgb);
+    now.a *= 1.0 - relay(own, p.aux.x);
+    p.color = settle(before, now);
     return p;
 }
 
@@ -861,8 +876,11 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     // It ages with the turns of the engine: not at all when that stands still.
     p.vel.w -= dt * F.b.z;
+    var time_left = dt;
     if (!in_cyl && p.aux.w < 0.0 && before.a <= 0.0 && dt > 0.0) {
         p = enter_duct(p, own, dt);
+        // At any instant of the step.
+        time_left = dt * rand();
     }
     if (!in_cyl && p.aux.w < 0.0) {
         parts[i] = leave(p, before);
@@ -882,24 +900,17 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
         let c = GAS.cyl[k];
         let len = WAY * F.valve[2u * v].w;
         let u = F.cyl[k][side_of(v)];
-        p.aux.x += u * dt / len;
-        if (dt > 0.0 && (p.aux.x >= SHARED || lift_of(k, v) <= 1e-4)) {
+        p.aux.x += u * time_left / len;
+        if (dt > 0.0 && (p.aux.x > SHARED || lift_of(k, v) <= 1e-4)) {
             p.aux.w = -1.0;
             parts[i] = leave(p, before);
             return;
         }
         if (p.aux.x >= 0.0) {
-            let l = way_point(k, v, p.aux.xyz);
-            let vl = (way_point(k, v, p.aux.xyz + vec3<f32>(0.01, 0.0, 0.0)) - l) * (u / (0.01 * len));
-            let g = between(k, side_of(v), p.aux.x, charge(k, c, l));
-            p.pos = vec4<f32>(to_world(c, l), g.x);
-            p.vel = vec4<f32>(dir_world(c, vl), p.vel.w);
-            var now = tint(g.x, g.y, g.z, own, F.tone[2u * k + u32(g.z > 0.5)].rgb);
-            now.a *= 1.0 - relay(own, p.aux.x);
-            p.color = settle(before, now);
-            parts[i] = p;
+            parts[i] = round_valve(p, pi, own, before);
             return;
         }
+        time_left = min(-p.aux.x * len / max(abs(u), 1e-3), time_left);
         // Up into the port, on the side of the stem where it is.
         let e = across(F.valve[2u * v + 1u].xyz) * vec2<f32>(cos(p.aux.y), sin(p.aux.y));
         let end = select(0.0, 1.0, size.z > 0.0);
@@ -918,15 +929,15 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
         let rr = min(length(p.q.yz), 0.97);
         let faster = 1.22 * pow(1.0 - rr, 1.0 / 7.0);
         // Cell by cell: the speed is not the same all along.
-        let steps = clamp(ceil(abs(g.x) * faster * dt * info.z / len), 1.0, 8.0);
+        let steps = clamp(ceil(abs(g.x) * faster * time_left * info.z / len), 1.0, 8.0);
         for (var j = 0.0; j < steps && p.q.x >= 0.0 && p.q.x <= 1.0; j += 1.0) {
-            let half_way = p.q.x + 0.5 * cell_at(pi, p.q.x).x * faster * dt / (steps * len);
-            p.q.x += cell_at(pi, half_way).x * faster * dt / (steps * len);
+            let half_way = p.q.x + 0.5 * cell_at(pi, p.q.x).x * faster * time_left / (steps * len);
+            p.q.x += cell_at(pi, half_way).x * faster * time_left / (steps * len);
         }
         // Cross-stream mixing: eddies of a twentieth of the velocity, as long as the radius [S]. Still gas is not mixed.
         let turn = abs(g.x) / max(nodes[u32(info.x)].p.w, 1e-3);
         var eddy = p.eddy;
-        var o = p.q.yz + clamp(0.05 * F.b.y * turn * swept(&eddy, 0.8 / max(turn, 1e-3), dt).xy, vec2<f32>(-0.4), vec2<f32>(0.4));
+        var o = p.q.yz + clamp(0.05 * F.b.y * turn * swept(&eddy, 0.8 / max(turn, 1e-3), time_left).xy, vec2<f32>(-0.4), vec2<f32>(0.4));
         if (length(o) > 0.95) {
             o = o * (0.95 / length(o));
             eddy = vec4<f32>(-eddy.xyz, 1.0);
@@ -938,8 +949,19 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
         if (p.aux.w < 0.0) {
             let pe = u32(p.q.w);
             if (pipes[pe].size.z != 0.0 && (p.q.x > 0.5) == (pipes[pe].size.z > 0.0) && F.c.x > 0.5) {
+                // What is left of the step goes on round the valve.
+                let over = max(p.q.x - 1.0, -p.q.x) * pipes[pe].size.x / max(abs(end_of(pe)[u32(p.q.x > 0.5)]) * faster, 1e-3);
                 p.q.x = clamp(p.q.x, 0.0, 1.0);
                 p = go_round(p, pe, own);
+                if (p.aux.w > 0.0) {
+                    let v = u32(p.aux.w) - 1u;
+                    p.aux.x = max(F.cyl[u32(pipes[pe].size.w) / 2u][side_of(v)], 0.0) * min(over, time_left) / (WAY * F.valve[2u * v].w);
+                    if (p.aux.x <= SHARED) {
+                        parts[i] = round_valve(p, pe, own, before);
+                        return;
+                    }
+                    p.aux.w = -1.0;
+                }
             }
             if (p.aux.w < 0.0) {
                 parts[i] = leave(p, before);

@@ -338,3 +338,40 @@ fn a_valve_that_turns_back_does_not_snatch_the_gas() {
     println!("flow turning back: at most {worst} beads jump in one image, {round} seen round the valves");
     assert!(worst <= 3 && round > 100);
 }
+
+/// The gas that comes through a valve comes all the time, not once an image: no bunches in the pipe behind it.
+#[test]
+fn the_exhaust_is_filled_without_bunches() {
+    // The blowdown: more than a centimetre an image.
+    let Some(mut r) = Run::new(150.0, ParticleOptions { count: 100_000, life: 1e6, spray: false, ..Default::default() }) else { return };
+    let paths = r.scene.flow_paths();
+    let g = r.engine.geometry();
+    let port = g.links.iter().find_map(|l| match l { sim_core::engine::snapshot::LinkGeom::Valves { exhaust: true, port, .. } => Some(port.0), _ => None }).unwrap();
+    // Pipes are those of the engine here: each is drawn.
+    let (k, end) = paths.valve_ends().into_iter().find(|e| e.0 == port).unwrap();
+    let length = g.pipes[port].length as f32;
+    r.image();
+    let (mut worst, mut seen) = (f32::MAX, 0);
+    for i in 0..24 {
+        r.run(1.1e-4);
+        let now = r.image();
+        if i < 8 {
+            continue;
+        }
+        // By half centimetre along the first five.
+        let mut n = [0.0f32; 10];
+        for p in now.iter().filter(|p| p[0][3] == k as f32 && p[4][3] == 0.0) {
+            let d = (p[0][0] - end).abs() * length;
+            if let Some(b) = n.get_mut((d / 0.005) as usize) {
+                *b += 1.0;
+            }
+        }
+        let mean = n.iter().sum::<f32>() / n.len() as f32;
+        if mean > 20.0 {
+            seen += 1;
+            worst = worst.min(n.iter().fold(f32::MAX, |a, b| a.min(*b)) / mean);
+        }
+    }
+    println!("exhaust port: the emptiest half centimetre holds {worst:.2} of the mean, {seen} images");
+    assert!(seen > 5 && worst > 0.4, "{worst}");
+}
