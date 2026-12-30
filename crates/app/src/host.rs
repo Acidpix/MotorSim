@@ -32,7 +32,7 @@ pub fn default_preset() -> String {
     presets_dir().join("single_cylinder_4t_si_ducts.toml").to_string_lossy().into_owned()
 }
 
-/// Pressure mapped to digital full scale when the automatic level is off, Pa (200 Pa = 140 dB SPL:
+/// Pressure mapped to digital full scale with the calibrated level, Pa (200 Pa = 140 dB SPL:
 /// a loud open exhaust at 1–2 m peaks at a few hundred pascals).
 pub const PA_FULL_SCALE: f32 = 200.0;
 
@@ -121,14 +121,18 @@ pub fn renderer(model: &EngineModel, cfg: &EngineConfig, listener: Listener) -> 
 
 /// Physical renderer for sources `layout` simulated with step `dt` (s), microphone at `listener`.
 pub fn renderer_for(layout: &SourceLayout, dt: f64, cfg: &EngineConfig, listener: Listener) -> Result<PhysicalRenderer, String> {
-    let options = AcousticOptions {
+    PhysicalRenderer::new(layout, 1.0 / dt, acoustic_options(layout, cfg, listener)).map_err(|e| e.to_string())
+}
+
+/// Air, ground and microphone at `listener` for the sources `layout`.
+pub fn acoustic_options(layout: &SourceLayout, cfg: &EngineConfig, listener: Listener) -> AcousticOptions {
+    AcousticOptions {
         mic: listener.position(&layout.mouths),
         ambient_t: cfg.ambient_temperature,
         ambient_p: cfg.ambient_pressure,
         ground_z: -0.6,
         ..AcousticOptions::default()
-    };
-    PhysicalRenderer::new(layout, 1.0 / dt, options).map_err(|e| e.to_string())
+    }
 }
 
 impl Host {

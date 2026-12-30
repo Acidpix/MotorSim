@@ -312,14 +312,14 @@ fn resamples_for_44100_device() {
 fn callback_mixing_gain_mute_solo_channels() {
     let tracks = 2;
     let (mut prod, cons) = RingBuffer::<f32>::new(4096 * tracks);
-    let shared = Arc::new(MixerShared::new(tracks, 10.0));
-    shared.set_auto_level(false); // calibrated output checked below
+    let shared = Arc::new(MixerShared::new(tracks, 20.0));
+    shared.set_equalised(false); // calibrated output checked below
     let mut mixer = CallbackMixer::new(cons, Arc::clone(&shared), 2, 48_000);
     shared.gate.store(true, Ordering::Release);
     shared.set_track_gain(1, 0.5);
     let feed = |prod: &mut Producer<f32>, n: usize| {
         for _ in 0..n {
-            prod.push(10.0).unwrap(); // track 0: 10 Pa = full scale
+            prod.push(10.0).unwrap(); // track 0: half of full scale
             prod.push(10.0).unwrap(); // track 1
         }
     };
@@ -327,13 +327,17 @@ fn callback_mixing_gain_mute_solo_channels() {
     feed(&mut prod, 2000);
     mixer.process(&mut out);
     let last = &out[out.len() - 2..];
-    assert!((last[0] - 1.0).abs() < 1e-6 && (last[1] - 1.0).abs() < 1e-6, "{last:?}"); // 1 + 0.5 clipped
-    // Mute track 0, master 0.5: 10 * 0.5 (gain) * 0.5 / 10 = 0.25.
+    assert!((last[0] - 0.75).abs() < 2e-3 && last[1] == last[0], "{last:?}"); // 0.5 + 0.25
+    // Mute track 0, master 0.5: 10 * 0.5 (gain) * 0.5 / 20 = 0.125 (the master is ramped: feed it long enough).
     shared.set_track_mute(0, true);
     shared.set_master_gain(0.5);
     feed(&mut prod, 2000);
     mixer.process(&mut out);
-    assert!((out[out.len() - 1] - 0.25).abs() < 1e-3, "{}", out[out.len() - 1]);
+    for _ in 0..100 {
+        feed(&mut prod, 2000);
+        mixer.process(&mut out);
+    }
+    assert!((out[out.len() - 1] - 0.125).abs() < 1e-3, "{}", out[out.len() - 1]);
     // Solo track 0 (muted) wins nothing: muted stays silent.
     shared.set_track_solo(0, true);
     feed(&mut prod, 2000);
@@ -342,18 +346,41 @@ fn callback_mixing_gain_mute_solo_channels() {
     shared.set_track_mute(0, false);
     feed(&mut prod, 2000);
     mixer.process(&mut out);
-    assert!((out[out.len() - 1] - 0.5).abs() < 1e-3); // only track 0: 10 * 1 * 0.5 / 10
+    assert!((out[out.len() - 1] - 0.25).abs() < 1e-3); // only track 0: 10 * 1 * 0.5 / 20
     // Underrun: ring is empty, output decays to zero and the event is counted once.
     mixer.process(&mut out);
     assert_eq!(shared.underruns(), 1);
     assert!(out[out.len() - 1].abs() < 1e-6);
-    assert!(out[0].abs() > 1e-3 && out[0] < 0.5 + 1e-3);
+    assert!(out[0].abs() > 1e-3 && out[0] < 0.25 + 1e-3);
     // Gate closed: fade to zero within 20 ms.
     feed(&mut prod, 2000);
     shared.gate.store(false, Ordering::Release);
     let mut out = vec![1.0f32; 2 * 2000];
     mixer.process(&mut out);
     assert!(out[2 * 1100..].iter().all(|v| *v == 0.0));
+}
+
+/// The output waits for a reserve before it starts and after it has run dry.
+#[test]
+fn output_waits_for_a_reserve() {
+    let (mut prod, cons) = RingBuffer::<f32>::new(4096);
+    let shared = Arc::new(MixerShared::new(1, 1.0));
+    shared.set_equalised(false);
+    let mut mixer = CallbackMixer::new(cons, Arc::clone(&shared), 1, 48_000);
+    shared.open_gate();
+    let mut run = |frames: usize| {
+        (0..frames).for_each(|_| prod.push(0.5).unwrap());
+        let mut out = vec![0.0f32; 480];
+        mixer.process(&mut out);
+        out.iter().fold(0.0f32, |m, v| m.max(v.abs()))
+    };
+    assert_eq!(run(480), 0.0, "10 ms waiting: not yet");
+    assert!(run(960) > 0.1, "30 ms waiting: it starts, fading in");
+    for _ in 0..3 {
+        run(0);
+    }
+    assert_eq!(shared.underruns(), 1);
+    assert_eq!(run(480), 0.0, "after a dropout, the reserve again");
 }
 
 #[test]
@@ -379,31 +406,33 @@ fn monitor_delivers_the_mix() {
     let _ = rec;
 }
 
-/// Automatic level: a quiet signal is brought up towards −6 dBFS, a loud one is limited below full
-/// scale, and the waveform shape between tracks is unchanged (one common gain).
+/// Equalised level: the gain is the one given, whatever the signal does, so the output follows the level of
+/// the engine; only the limiter acts, and only on what would exceed full scale.
 #[test]
-fn automatic_level_raises_quiet_and_limits_loud() {
-    let (mut prod, cons) = RingBuffer::<f32>::new(48_000 * 4);
-    let shared = Arc::new(MixerShared::new(1, 20.0));
+fn equalised_level_is_compressed_and_limited() {
+    let (mut prod, cons) = RingBuffer::<f32>::new(48_000 * 8);
+    let shared = Arc::new(MixerShared::new(1, 200.0));
+    shared.set_level_gain(0.1);
     let mut mixer = CallbackMixer::new(cons, Arc::clone(&shared), 1, 48_000);
-    shared.gate.store(true, Ordering::Release);
+    shared.open_gate();
     let mut run = |amp_pa: f32, seconds: usize| {
         let n = 48_000 * seconds;
         let mut out = vec![0.0f32; n];
         for k in 0..n {
-            let x = amp_pa * (std::f32::consts::TAU * 100.0 * k as f32 / 48_000.0).sin();
-            prod.push(x).unwrap();
+            prod.push(amp_pa * (std::f32::consts::TAU * 200.0 * k as f32 / 48_000.0).sin()).unwrap();
         }
         mixer.process(&mut out);
-        out[n - 4800..].iter().fold(0.0f32, |m, v| m.max(v.abs()))
+        (out[n - 4800..].iter().fold(0.0f32, |m, v| m.max(v.abs())), shared.limiter_gain())
     };
-    // 0.2 Pa peak = 0.01 FS calibrated (−40 dBFS) → close to the 0.5 target.
-    let quiet = run(0.2, 3);
-    assert!(quiet > 0.3 && quiet < 0.6, "quiet peak {quiet}");
-    // 200 Pa peak = 10 × full scale → limited, never above 1.
-    let loud = run(200.0, 2);
-    assert!(loud <= 1.0 && loud > 0.3, "loud peak {loud}");
-    assert!(shared.auto_gain() < 1.0);
+    // 0.02 of full scale is raised; 0.4 is above the target of the compressor and keeps the gain of the engine.
+    let (quiet, g) = run(0.2, 6);
+    assert!(quiet > 0.04 && g == 1.0, "quiet {quiet} {g}");
+    // A sudden step is caught by the limiter while the compressor comes down; measured once settled.
+    run(4.0, 2);
+    let (mid, g) = run(4.0, 2);
+    assert!((mid - 0.4).abs() < 0.02 && mid / quiet < 20.0 && g > 0.99, "mid {mid} {quiet} {g}");
+    let (loud, g) = run(200.0, 2);
+    assert!(loud <= super::CEILING + 1e-6 && loud > 0.8 && g < 0.1, "loud {loud} {g}");
 }
 
 #[test]
