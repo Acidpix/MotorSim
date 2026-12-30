@@ -207,6 +207,8 @@ pub struct EngineGeometry {
     pub bowl: Option<(f64, f64)>,
     /// Injector of each cylinder.
     pub injector: Option<InjectorGeom>,
+    /// Port injection: pipe of each cylinder's injector and distance from its end nearest the valves, m.
+    pub injector_sites: Vec<(usize, f64)>,
     /// Carburettors.
     pub carburettors: Vec<CarburettorGeom>,
     /// Valves.
@@ -535,6 +537,7 @@ impl Engine {
             dome_height: cfg.chamber.dome_top(),
             bowl: cfg.chamber.bowl_dims(),
             injector: self.injector_geometry(),
+            injector_sites: self.injector_sites(),
             carburettors: self.carburettor_geometry(),
             valves: cfg
                 .layout
@@ -667,6 +670,17 @@ impl Engine {
                 })?;
                 let fed = service.iter().find(|s| matches!(d.sys.links[s.0], DuctLink::Throttle { b, .. } if b == k.idle_port)).map_or(0, |s| s.1);
                 Some(CarburettorGeom { inlet: throat, outlet, main_jet: k.main_jet, full_mass: cylinder * f64::from(fed.count_ones().max(1)), cylinders: fed })
+            })
+            .collect()
+    }
+
+    fn injector_sites(&self) -> Vec<(usize, f64)> {
+        let fs = &self.cfg.fuel_system;
+        let Some(d) = self.cfg.ducts.as_ref().filter(|_| matches!(fs.kind, FuelSystemKind::PortInjection)) else { return Vec::new() };
+        (0..self.cfg.cylinders.len())
+            .filter_map(|c| {
+                let p = fs.injector_port(d, c)?;
+                Some((p.pipe, fs.injector_distance.min(d.pipes[p.pipe].length)))
             })
             .collect()
     }

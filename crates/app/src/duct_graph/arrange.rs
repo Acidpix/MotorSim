@@ -10,7 +10,7 @@ use sim_core::flow::face::End;
 use super::node::size;
 
 /// Space between two columns and between two rows.
-const GAP: Vec2 = vec2(40.0, 22.0);
+pub(super) const GAP: Vec2 = vec2(40.0, 22.0);
 
 fn point(p: [f32; 2]) -> Pos2 {
     pos2(p[0], p[1])
@@ -38,7 +38,9 @@ pub(super) fn complete(d: &DuctDraft, known: &Places) -> Places {
         let i = (0..left.len()).max_by_key(|&i| (near(&left[i], &out).len(), std::cmp::Reverse(i))).unwrap_or(0);
         let k = left.remove(i);
         let around = near(&k, &out);
-        let at = if around.is_empty() { Pos2::ZERO } else { (around.iter().fold(Vec2::ZERO, |s, p| s + p.to_vec2()) / around.len() as f32).to_pos2() };
+        let at = if k.starts_with("i:") && !around.is_empty() {
+            around[0] - vec2(0.0, 76.0)
+        } else if around.is_empty() { Pos2::ZERO } else { (around.iter().fold(Vec2::ZERO, |s, p| s + p.to_vec2()) / around.len() as f32).to_pos2() };
         let p = free_spot(d, &out, at, sizes[&k]);
         out.insert(k, p.into());
     }
@@ -57,7 +59,9 @@ pub(super) fn free_spot(d: &DuctDraft, places: &Places, at: Pos2, size_: Vec2) -
 /// The whole network: intake on the left, cylinders in the middle, exhaust on the right, each node on the side of its
 /// neighbour that its wire leaves by; loose pieces below.
 fn whole(d: &DuctDraft, sizes: &HashMap<String, Vec2>) -> Places {
-    let keys: Vec<String> = d.nodes().into_iter().map(|n| d.key(n)).collect();
+    // Injectors stand above their tubes, once those are placed.
+    let (injectors, keys): (Vec<String>, Vec<String>) = d.nodes().into_iter().map(|n| d.key(n)).partition(|k| k.starts_with("i:"));
+    let lift = if injectors.is_empty() { 0.0 } else { 40.0 + 0.5 * GAP.y };
     let index: HashMap<&str, usize> = keys.iter().enumerate().map(|(i, k)| (k.as_str(), i)).collect();
     // Neighbours, each with the way to it: −1 to the left, 1 to the right.
     let mut near: Vec<Vec<(usize, i32)>> = vec![Vec::new(); keys.len()];
@@ -99,7 +103,8 @@ fn whole(d: &DuctDraft, sizes: &HashMap<String, Vec2>) -> Places {
         x.insert(r, x[&(r + 1)] - 0.5 * (width(r + 1) + width(r)) - GAP.x);
     }
     // Heights: level with what leads to each node. Those of one column at the same distance share the room.
-    let height = |i: usize| sizes[&keys[i]].y;
+    // Rows of cylinders leave room for the injectors.
+    let height = |i: usize| sizes[&keys[i]].y + if keys[i].starts_with("c:") { lift } else { 0.0 };
     let mut y = vec![0.0f32; keys.len()];
     for far in 0..=order.iter().map(|&i| depth[i]).max().unwrap_or(0) {
         for r in lo..=hi {
@@ -173,7 +178,7 @@ fn whole(d: &DuctDraft, sizes: &HashMap<String, Vec2>) -> Places {
             line.iter().flat_map(|&r| of(r).into_iter().map(move |i| (r, i))).map(|(r, i)| (y[i] - mid(r)).abs() + 0.5 * sizes[&keys[i]].y).fold(0.0f32, f32::max)
         };
         let space = 2.0 * GAP.y;
-        let mut at = if side < 0 { top - lines.iter().map(|l| 2.0 * extent(l) + space).sum::<f32>() } else { bottom + space };
+        let mut at = if side < 0 { top - lift - lines.iter().map(|l| 2.0 * extent(l) + space).sum::<f32>() } else { bottom + space };
         for line in &lines {
             let half = extent(line);
             let long = line.iter().map(|&r| width(r) + GAP.x).sum::<f32>() - GAP.x;
@@ -202,6 +207,13 @@ fn whole(d: &DuctDraft, sizes: &HashMap<String, Vec2>) -> Places {
             at += sizes[&keys[n]].x + GAP.x;
         }
         row += 130.0;
+    }
+    let wires = d.wires();
+    for k in injectors {
+        let tube = wires.iter().find(|w| w.a.node == k).and_then(|w| Some(point(*out.get(&w.b.node)?) - vec2(0.0, 0.5 * sizes[&w.b.node].y)));
+        let at = tube.map_or(pos2(left, row), |p| p - vec2(0.0, 0.5 * sizes[&k].y + 14.0));
+        let p = free_spot(d, &out, at, sizes[&k]);
+        out.insert(k, p.into());
     }
     out
 }

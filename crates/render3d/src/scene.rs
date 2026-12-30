@@ -1936,6 +1936,7 @@ pub(crate) mod tests {
             }
         }
         EngineGeometry {
+            injector_sites: Vec::new(),
             bore: 0.08,
             dome_height: 0.0,
             valve_drive: Default::default(),

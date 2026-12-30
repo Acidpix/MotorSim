@@ -68,6 +68,7 @@ mod tests {
         }
         let pipe = |name: &str, exhaust| PipeGeom { name: name.into(), exhaust, length: 0.3, d_left: 0.03, d_right: 0.04, n_cells: 12, emissivity: 0.8, ..Default::default() };
         EngineGeometry {
+            injector_sites: Vec::new(),
             bore: 0.08,
             dome_height: 0.0,
             valve_drive: Default::default(),

@@ -63,12 +63,12 @@ pub(super) fn show(ctx: &egui::Context, menu: &Menu, d: &DuctDraft, kit: &Kit, m
             let room = (screen.height() - 60.0).max(120.0);
             egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).auto_shrink([false, true]).show(ui, |ui| {
                 out = match &menu.on {
-                    On::Blank => blank(ui, kit),
+                    On::Blank => blank(ui, d, kit),
                     On::Nodes(keys) => nodes(ui, d, kit, keys, many),
                     On::Wire(w) => wire(ui, d, kit, w),
                     On::Drop(s) => {
                         section(ui, t!("Continue with"));
-                        parts(ui, kit, d.side_of(s), |_| true).map(|p| Choice::AddTo(s.clone(), p))
+                        parts(ui, d, kit, d.side_of(s), |_| true).map(|p| Choice::AddTo(s.clone(), p))
                     }
                 };
             });
@@ -80,26 +80,32 @@ pub(super) fn show(ctx: &egui::Context, menu: &Menu, d: &DuctDraft, kit: &Kit, m
 }
 
 /// One entry for each kind of node that fits `side`; those the engine cannot take are greyed with the reason.
-fn parts(ui: &mut egui::Ui, kit: &Kit, side: Option<ValveKind>, keep: impl Fn(Part) -> bool) -> Option<Part> {
+fn parts(ui: &mut egui::Ui, d: &DuctDraft, kit: &Kit, side: Option<ValveKind>, keep: impl Fn(Part) -> bool) -> Option<Part> {
     let mut out = None;
     for p in Part::ALL.into_iter().filter(|p| keep(*p)).filter(|p| side.is_none() || p.side().is_none() || p.side() == side) {
-        let turbo = matches!(p, Part::Compressor | Part::Turbine | Part::Wastegate | Part::BlowOff);
-        let refusal = kit.turbo.as_ref().err().filter(|_| turbo);
+        let refusal = d.part_refusal(p, kit);
         let (name, icon) = node::part(p);
-        if action(ui, icon, name, false, refusal.map(String::as_str)).clicked() {
+        if action(ui, icon, name, false, refusal.as_deref()).clicked() {
             out = Some(p);
         }
     }
     out
 }
 
-fn blank(ui: &mut egui::Ui, kit: &Kit) -> Option<Choice> {
+fn is_fuel(p: Part) -> bool {
+    matches!(p, Part::Carburettor | Part::Injector)
+}
+
+fn blank(ui: &mut egui::Ui, d: &DuctDraft, kit: &Kit) -> Option<Choice> {
     let mut out = None;
     for (title, side) in [(t!("Add"), None), (t!("Intake"), Some(ValveKind::Intake)), (t!("Exhaust"), Some(ValveKind::Exhaust))] {
         section(ui, title);
-        out = out.or(parts(ui, kit, None, |p| p.side() == side).map(Choice::Add));
+        out = out.or(parts(ui, d, kit, None, |p| p.side() == side && !is_fuel(p)).map(Choice::Add));
         ui.add_space(6.0);
     }
+    section(ui, t!("Fuel"));
+    out = out.or(parts(ui, d, kit, None, is_fuel).map(Choice::Add));
+    ui.add_space(6.0);
     section(ui, t!("View"));
     if action(ui, ic::CORNERS_OUT, t!("Show everything"), false, None).clicked() {
         out = Some(Choice::ShowAll);
@@ -123,7 +129,7 @@ fn nodes(ui: &mut egui::Ui, d: &DuctDraft, kit: &Kit, keys: &[String], many: usi
     if action(ui, ic::PLUGS, t!("Detach from the others"), false, fixed.then_some(cylinders)).clicked() {
         out = Some(Choice::Detach(keys.to_vec()));
     }
-    if action(ui, ic::COPY, t!("Duplicate"), false, fixed.then_some(cylinders)).clicked() {
+    if !matches!(n, NodeRef::Injector(_)) && action(ui, ic::COPY, t!("Duplicate"), false, fixed.then_some(cylinders)).clicked() {
         out = Some(Choice::Duplicate(keys.to_vec()));
     }
     if keys.len() == 1 && let NodeRef::Pipe(i) = n {
@@ -149,10 +155,10 @@ fn wire(ui: &mut egui::Ui, d: &DuctDraft, kit: &Kit, w: &Wire) -> Option<Choice>
     if action(ui, ic::PLUGS, t!("Disconnect"), true, refusal.as_deref()).clicked() {
         out = Some(Choice::Disconnect(w.clone()));
     }
-    if refusal.is_none() {
+    if refusal.is_none() && !w.is_spray() {
         ui.add_space(6.0);
         section(ui, t!("Insert here"));
-        out = out.or(parts(ui, kit, d.side_of(&w.a), |p| p != Part::Junction).map(|p| Choice::Insert(w.clone(), p)));
+        out = out.or(parts(ui, d, kit, d.side_of(&w.a), |p| !matches!(p, Part::Junction | Part::Injector)).map(|p| Choice::Insert(w.clone(), p)));
     }
     out
 }

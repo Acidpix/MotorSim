@@ -12,7 +12,7 @@ use egui_phosphor::regular as ic;
 use sim_core::engine::config::EngineConfig;
 use sim_core::engine::conversion;
 use sim_core::engine::ducts::DuctOwner;
-use sim_core::engine::ducts::draft::{DuctDraft, Kit, NodeRef, Places, Problem, Socket, Wire};
+use sim_core::engine::ducts::draft::{DuctDraft, Kit, NodeRef, Part, Places, Problem, Socket, Wire};
 use sim_core::flow::face::End;
 use sim_core::flow::valve::ValveKind;
 use sim_core::{params, t, tf};
@@ -49,6 +49,8 @@ struct Scene {
     known: Places,
     places: Places,
     wires: Vec<Wire>,
+    /// Way of each wire that goes back, between the nodes; empty for the others, which are plain curves.
+    detours: Vec<Vec<Pos2>>,
     problems: Vec<Problem>,
     /// Nodes with their key and their side.
     nodes: Vec<(NodeRef, String, Option<ValveKind>)>,
@@ -94,7 +96,7 @@ impl View {
 
 /// The network of an engine as it is drawn: the unfinished one if there is one.
 fn draft_of(cfg: &EngineConfig) -> Option<DuctDraft> {
-    cfg.duct_draft.as_deref().cloned().or_else(|| Some(DuctDraft::from_ducts(cfg.ducts.as_ref()?, &cfg.duct_places)))
+    cfg.duct_draft.as_deref().cloned().or_else(|| DuctDraft::of_engine(cfg))
 }
 
 impl Scene {
@@ -109,7 +111,65 @@ impl Scene {
                 (n, key, side)
             })
             .collect();
-        Scene { wires: draft.wires(), problems: draft.problems(cylinders), places, nodes, known, draft }
+        let mut s = Scene { wires: draft.wires(), detours: Vec::new(), problems: draft.problems(cylinders), places, nodes, known, draft };
+        s.detour();
+        s
+    }
+
+    /// Finds the way of the wires whose far end is behind them: out, along a free lane between the rows, and in.
+    /// To do again when a node has moved.
+    fn detour(&mut self) {
+        let nodes: Vec<Rect> = self.nodes.iter().map(|(n, k, _)| self.rect(*n, k)).collect();
+        let mut lanes: Vec<f32> = nodes.iter().flat_map(|r| [r.top() - 0.5 * arrange::GAP.y, r.bottom() + 0.5 * arrange::GAP.y]).map(f32::round).collect();
+        lanes.sort_by(f32::total_cmp);
+        lanes.dedup();
+        let mut taken: Vec<[Pos2; 2]> = Vec::new();
+        let mut detours = Vec::new();
+        for w in &self.wires {
+            let Some([(from, _), (to, _)]) = self.ends(w).and_then(backward) else {
+                detours.push(Vec::new());
+                continue;
+            };
+            let price = |a: Pos2, b: Pos2| {
+                let r = Rect::from_two_pos(a, b);
+                let under: f32 = nodes.iter().map(|n| n.expand(3.0).intersect(r)).filter(|i| !i.is_negative()).map(|i| i.width().max(i.height())).sum();
+                // Two wires one on the other cannot be told apart.
+                let same: f32 = taken
+                    .iter()
+                    .filter(|t| (t[0].x == t[1].x) == (a.x == b.x))
+                    .map(|t| Rect::from_two_pos(t[0], t[1]).expand(2.5).intersect(r))
+                    .filter(|i| !i.is_negative())
+                    .map(|i| i.width().max(i.height()))
+                    .sum();
+                10.0 * under + 5.0 * same + r.width() + r.height()
+            };
+            let mut best = (f32::INFINITY, Vec::new());
+            for &y in &lanes {
+                for out in [12.0, 20.0, 28.0] {
+                    for back in [12.0, 20.0, 28.0] {
+                        let way = vec![from, pos2(from.x + out, from.y), pos2(from.x + out, y), pos2(to.x - back, y), pos2(to.x - back, to.y), to];
+                        let total: f32 = way[1..].windows(2).take(3).map(|s| price(s[0], s[1])).sum();
+                        // At the same length, along the row of one of its ends rather than through the middle.
+                        let total = total + 0.1 * (y - from.y).abs().min((y - to.y).abs());
+                        if total < best.0 {
+                            best = (total, way);
+                        }
+                    }
+                }
+            }
+            taken.extend(best.1.windows(2).map(|s| [s[0], s[1]]));
+            detours.push(rounded(&best.1, 9.0));
+        }
+        self.detours = detours;
+    }
+
+    /// The line of a wire on the screen.
+    fn line(&self, i: usize, lens: Lens) -> Option<Vec<Pos2>> {
+        if let Some(way) = self.detours.get(i).filter(|w| !w.is_empty()) {
+            return Some(way.iter().map(|p| lens.to(*p)).collect());
+        }
+        let c = curve(self.ends(&self.wires[i])?.map(|(at, way)| (lens.to(at), way)), Stroke::NONE);
+        Some((0..=24).map(|k| c.sample(k as f32 / 24.0)).collect())
     }
 
     /// Rectangle of a node on the drawing.
@@ -122,11 +182,22 @@ impl Scene {
     fn socket(&self, s: &Socket) -> Option<Pos2> {
         let n = self.draft.node(&s.node)?;
         let r = self.rect(n, &s.node);
+        if matches!(n, NodeRef::Injector(_)) {
+            return Some(r.center_bottom());
+        }
         Some(match (node::is_dot(&self.draft, n), s.side) {
             (true, _) => r.center(),
             (_, End::Left) => r.left_center(),
             (_, End::Right) => r.right_center(),
         })
+    }
+
+    /// Ends of a wire on the drawing, each with the way it leaves by.
+    fn ends(&self, w: &Wire) -> Option<[(Pos2, Vec2); 2]> {
+        let a = (self.socket(&w.a)?, toward(&self.draft, &w.a));
+        // An injector stands on its tube.
+        let b = if w.is_spray() { (self.rect(self.draft.node(&w.b.node)?, &w.b.node).center_top(), vec2(0.0, -1.0)) } else { (self.socket(&w.b)?, toward(&self.draft, &w.b)) };
+        Some([a, b])
     }
 
     fn bounds(&self, keep: impl Fn(&(NodeRef, String, Option<ValveKind>)) -> bool) -> Option<Rect> {
@@ -139,11 +210,12 @@ impl Scene {
         let single = match n {
             NodeRef::Pipe(_) => true,
             NodeRef::Link(_) => self.draft.is_taken(s),
+            // Drawn again from the injector: it only changes tube.
             _ => false,
         };
         // A mouth or a plug has one wire, whichever side it is drawn on.
         let only = !matches!(n, NodeRef::Pipe(_)) && self.wires.iter().filter(|w| w.b.node == s.node).count() == 1 && self.draft.is_single(n);
-        self.wires.iter().find(|w| single && (w.a == *s || (w.b.node == s.node && (w.b.side == s.side || only))))
+        self.wires.iter().filter(|w| !w.is_spray()).find(|w| single && (w.a == *s || (w.b.node == s.node && (w.b.side == s.side || only))))
     }
 }
 
@@ -154,30 +226,60 @@ fn fit(r: Rect, canvas: Rect, centre: Pos2) -> (Pos2, f32) {
     (r.center() + (centre - canvas.center()) / k, k)
 }
 
-/// A wire between two screen points; `da` and `db`: side it leaves by.
-fn curve(a: Pos2, da: f32, b: Pos2, db: f32, stroke: Stroke) -> egui::epaint::CubicBezierShape {
-    let reach = (0.45 * (b.x - a.x).abs()).max(0.18 * (b.y - a.y).abs()).clamp(6.0, 160.0);
-    egui::epaint::CubicBezierShape::from_points_stroke([a, a + vec2(da * reach, 0.0), b + vec2(db * reach, 0.0), b], false, Color32::TRANSPARENT, stroke)
+/// The two ends of a wire, the one it leaves to the right first, when the other is behind it.
+fn backward(ends: [(Pos2, Vec2); 2]) -> Option<[(Pos2, Vec2); 2]> {
+    let [a, b] = ends;
+    let [from, to] = if a.1.x > 0.0 || b.1.x < 0.0 { [a, b] } else { [b, a] };
+    // A junction has no way of its own.
+    let level = from.1.y == 0.0 && to.1.y == 0.0 && from.1.x >= 0.0 && to.1.x <= 0.0 && from.1.x > to.1.x;
+    (level && to.0.x < from.0.x).then_some([from, to])
 }
 
-fn toward(d: &DuctDraft, s: &Socket) -> f32 {
-    if d.node(&s.node).is_some_and(|n| node::is_dot(d, n)) {
-        0.0
-    } else if s.side == End::Left {
-        -1.0
-    } else {
-        1.0
+/// A broken line with its corners rounded.
+fn rounded(way: &[Pos2], radius: f32) -> Vec<Pos2> {
+    let mut out = vec![way[0]];
+    for c in way.windows(3) {
+        let (before, after) = (c[0] - c[1], c[2] - c[1]);
+        let r = radius.min(0.5 * before.length()).min(0.5 * after.length());
+        let (a, b) = (c[1] + before.normalized() * r, c[1] + after.normalized() * r);
+        out.extend((0..=6).map(|i| {
+            let t = i as f32 / 6.0;
+            a.lerp(c[1], t).lerp(c[1].lerp(b, t), t)
+        }));
+    }
+    out.push(way[way.len() - 1]);
+    out
+}
+
+/// A wire between two screen points; `da` and `db`: way it leaves by.
+fn curve([(a, da), (b, db)]: [(Pos2, Vec2); 2], stroke: Stroke) -> egui::epaint::CubicBezierShape {
+    let (along, across) = if da.y != 0.0 { ((b.y - a.y).abs(), (b.x - a.x).abs()) } else { ((b.x - a.x).abs(), (b.y - a.y).abs()) };
+    let reach = (0.45 * along).max(0.18 * across).clamp(4.0, 160.0);
+    egui::epaint::CubicBezierShape::from_points_stroke([a, a + da * reach, b + db * reach, b], false, Color32::TRANSPARENT, stroke)
+}
+
+fn toward(d: &DuctDraft, s: &Socket) -> Vec2 {
+    match d.node(&s.node) {
+        Some(NodeRef::Injector(_)) => vec2(0.0, 1.0),
+        Some(n) if node::is_dot(d, n) => Vec2::ZERO,
+        _ if s.side == End::Left => vec2(-1.0, 0.0),
+        _ => vec2(1.0, 0.0),
     }
 }
 
 /// Draws the wires, then the nodes.
 fn paint(p: &egui::Painter, s: &Scene, lens: Lens, look: impl Fn(&str) -> Look, lit: Option<&Wire>) {
     let sides: HashMap<&str, Option<ValveKind>> = s.nodes.iter().map(|(_, k, side)| (k.as_str(), *side)).collect();
-    for w in &s.wires {
-        let (Some(a), Some(b)) = (s.socket(&w.a), s.socket(&w.b)) else { continue };
-        let ink = if lit == Some(w) { accent() } else { node::side_ink(sides.get(w.a.node.as_str()).copied().flatten()) };
+    for (i, w) in s.wires.iter().enumerate() {
+        let ink = if lit == Some(w) { accent() } else if w.is_spray() { node::fuel_ink() } else { node::side_ink(sides.get(w.a.node.as_str()).copied().flatten()) };
         let width = (2.4 * lens.zoom).clamp(1.0, 5.0) + if lit == Some(w) { 1.0 } else { 0.0 };
-        p.add(curve(lens.to(a), toward(&s.draft, &w.a), lens.to(b), toward(&s.draft, &w.b), Stroke::new(width, ink)));
+        let stroke = Stroke::new(width, ink);
+        if s.detours[i].is_empty() {
+            let Some(ends) = s.ends(w) else { continue };
+            p.add(curve(ends.map(|(at, way)| (lens.to(at), way)), stroke));
+        } else if let Some(line) = s.line(i, lens) {
+            p.add(egui::Shape::line(line, stroke));
+        }
     }
     for (n, key, side) in &s.nodes {
         let r = s.rect(*n, key);
@@ -246,18 +348,14 @@ fn hit(s: &Scene, lens: Lens, at: Pos2) -> Option<Hit> {
     if let Some((_, key, _)) = s.nodes.iter().rev().find(|(n, k, _)| s.rect(*n, k).contains(on)) {
         return Some(Hit::Node(key.clone()));
     }
-    s.wires
-        .iter()
-        .find(|w| {
-            let (Some(a), Some(b)) = (s.socket(&w.a), s.socket(&w.b)) else { return false };
-            let c = curve(lens.to(a), toward(&s.draft, &w.a), lens.to(b), toward(&s.draft, &w.b), Stroke::NONE);
-            (0..24).any(|i| {
-                let (p, q) = (c.sample(i as f32 / 24.0), c.sample((i + 1) as f32 / 24.0));
-                let along = ((at - p).dot(q - p) / (q - p).length_sq().max(1e-3)).clamp(0.0, 1.0);
-                (p + (q - p) * along - at).length() < 6.0
-            })
+    let near = |line: Vec<Pos2>| {
+        line.windows(2).any(|s| {
+            let (p, q) = (s[0], s[1]);
+            let along = ((at - p).dot(q - p) / (q - p).length_sq().max(1e-3)).clamp(0.0, 1.0);
+            (p + (q - p) * along - at).length() < 6.0
         })
-        .map(|w| Hit::Wire(w.clone()))
+    };
+    (0..s.wires.len()).find(|&i| s.line(i, lens).is_some_and(near)).map(|i| Hit::Wire(s.wires[i].clone()))
 }
 
 impl App {
@@ -310,7 +408,7 @@ impl App {
             let of = |c: usize, n: &NodeRef| match n {
                 NodeRef::Pipe(i) => matches!(own.pipes[*i], DuctOwner::Cylinder { cylinder, .. } if cylinder == c),
                 NodeRef::Volume(v) => matches!(own.volumes[*v], DuctOwner::Cylinder { cylinder, .. } if cylinder == c),
-                NodeRef::Cylinder(k) => *k == c,
+                NodeRef::Cylinder(k) | NodeRef::Injector(k) => *k == c,
                 NodeRef::Link(_) => false,
             };
             let part = match self.duct_tab {
@@ -375,6 +473,7 @@ impl App {
                     *p = [p[0] + step.x, p[1] + step.y];
                 }
             }
+            scene.detour();
         }
         // Where a wire being drawn may end, and why not elsewhere.
         let target = match (&view.gesture, pointer) {
@@ -432,7 +531,7 @@ impl App {
                         }
                     }
                     (Some((_, Some(w), None, _)), _) => choice = Some(Choice::Disconnect(w.clone())),
-                    (Some((from, None, None, _)), Some(q)) => view.menu = Some(Menu { on: On::Drop(from.clone()), at: q, world: lens.from(q) }),
+                    (Some((from, None, None, _)), Some(q)) if !from.node.starts_with("i:") => view.menu = Some(Menu { on: On::Drop(from.clone()), at: q, world: lens.from(q) }),
                     _ => {}
                 },
                 _ => {}
@@ -507,10 +606,10 @@ impl App {
             for &end in node::sides(&scene.draft, *n) {
                 let s = Socket { node: key.clone(), side: end };
                 let Some(at) = scene.socket(&s) else { continue };
-                let used = scene.wires.iter().any(|w| w.a == s || w.b == s);
+                let used = scene.wires.iter().any(|w| w.a == s || (w.b == s && !w.is_spray()));
                 let hot = matches!(&under, Some(Hit::Socket(x)) if *x == s);
                 let many = matches!(n, NodeRef::Volume(_));
-                let ink = if hot { accent() } else if used || many { node::side_ink(*side) } else { warn() };
+                let ink = if hot { accent() } else if !(used || many) { warn() } else if matches!(n, NodeRef::Injector(_)) { node::fuel_ink() } else { node::side_ink(*side) };
                 let r = (5.0 * lens.zoom).clamp(2.0, 9.0) + if hot { 2.0 } else { 0.0 };
                 p.circle(lens.to(at), r, if used { ink } else { popup() }, Stroke::new(1.6_f32, ink));
             }
@@ -519,7 +618,7 @@ impl App {
             if let Some(a) = scene.socket(from) {
                 let ok = !matches!(to, Some((Err(_), _)));
                 let b = to.as_ref().filter(|_| ok).and_then(|(_, s)| scene.socket(s)).map_or(q, |s| lens.to(s));
-                p.add(curve(lens.to(a), toward(&scene.draft, from), b, 0.0, Stroke::new(2.4_f32, if ok { accent() } else { bad() })));
+                p.add(curve([(lens.to(a), toward(&scene.draft, from)), (b, Vec2::ZERO)], Stroke::new(2.4_f32, if ok { accent() } else { bad() })));
             }
             if let Some((Err(why), _)) = to {
                 hint(&p, q + vec2(16.0, 18.0), why, bad());
@@ -576,6 +675,14 @@ impl App {
         let kit = kit.clone();
         let one = |k: String| vec![k];
         match c {
+            // One for each cylinder without, on their ports: they find their place by themselves.
+            Choice::Add(Part::Injector) if view.all => self.edit_draft(view, scene, None, |d| {
+                let mut added = Vec::new();
+                while d.part_refusal(Part::Injector, &kit).is_none() {
+                    added.push(d.add(Part::Injector, &kit)?);
+                }
+                if added.is_empty() { d.add(Part::Injector, &kit).map(one) } else { Ok(added) }
+            }),
             Choice::Add(part) => self.edit_draft(view, scene, Some(world), |d| d.add(part, &kit).map(one)),
             Choice::AddTo(from, part) => self.edit_draft(view, scene, Some(world), |d| {
                 let k = d.add(part, &kit)?;
@@ -646,9 +753,8 @@ impl App {
         let whole = d.problems(c.cylinders.len()).is_empty();
         let mut adopted = false;
         if whole {
-            let (net, renamed) = d.clone().finish();
-            match conversion::adopt_ducts(&mut c, net) {
-                Ok(redone) => {
+            match conversion::adopt_ducts(&mut c, d.clone()) {
+                Ok(conversion::Adopted { redone, renamed }) => {
                     // The nodes named after their pipes follow, all at once: a name may pass from one to another.
                     let moved: Vec<(String, [f32; 2])> = renamed.iter().filter_map(|(a, b)| Some((b.clone(), places.remove(a)?))).collect();
                     places.extend(moved);
@@ -853,7 +959,11 @@ impl App {
                 let mut c = self.cfg.clone();
                 c.ducts = Some(d.padded());
                 let specs = params::registry(&c);
-                let ids = d.settings(key);
+                let mut ids = d.settings(key);
+                // The fuel system is that of the engine: it follows once the network is whole.
+                if self.cfg.duct_draft.is_some() {
+                    ids.retain(|id| !id.starts_with("fuel_system.") && !id.starts_with("carburettor."));
+                }
                 let rows: Vec<_> = ids.iter().enumerate().filter_map(|(k, id)| Some((k, specs.iter().find(|s| s.id == *id)?, params::get(&c, id)?))).collect();
                 if !rows.is_empty() {
                     ui.add_space(10.0);
@@ -867,9 +977,12 @@ impl App {
                         _ => spec.label.rsplit_once(t!(": ")).map_or(spec.label.as_str(), |x| x.1).to_string(),
                     };
                     if let (Some(v), _) = crate::settings::value_row(ui, spec, v, &label, &spec.tooltip) {
-                        set = peers.iter().filter_map(|p| d.settings(p).get(k).cloned()).filter(|id| params::get(&c, id).is_some()).map(|id| (id, v)).collect();
+                        // The same field of each counterpart.
+                        let same = |id: &String| id.split('.').next() == ids[k].split('.').next() && id.rsplit('.').next() == ids[k].rsplit('.').next();
+                        set = peers.iter().filter_map(|p| d.settings(p).into_iter().find(same)).filter(|id| params::get(&c, id).is_some()).map(|id| (id, v)).collect();
                     }
                 }
+                set.dedup_by(|a: &mut (String, f64), b| a.0 == b.0);
                 if !set.is_empty() {
                     self.set_duct_values(set);
                 }
@@ -1054,6 +1167,23 @@ mod tests {
         }
     }
 
+    /// No wire that goes back runs under a node.
+    #[test]
+    fn wires_going_back_pass_between_the_nodes() {
+        for name in ["inline4_4t_si", "inline4_4t_si_turbo", "single_cylinder_4t_si_carb", "v12_4t_si"] {
+            let b = Bench::new(name);
+            let s = b.scene();
+            assert!(s.detours.iter().any(|w| !w.is_empty()), "{name}");
+            for (w, way) in s.wires.iter().zip(&s.detours) {
+                for (n, k, _) in &s.nodes {
+                    let r = s.rect(*n, k).shrink(1.0);
+                    let own = *k == w.a.node || *k == w.b.node;
+                    assert!(own || !way.iter().zip(way.iter().skip(1)).any(|(p, q)| r.intersects(Rect::from_two_pos(*p, *q))), "{name}: {w:?} under {k}");
+                }
+            }
+        }
+    }
+
     /// The wheel keeps the point under the pointer where it is.
     #[test]
     fn the_wheel_zooms_under_the_pointer() {
@@ -1120,8 +1250,7 @@ mod tests {
     fn a_node_is_added_from_the_menu() {
         let mut b = Bench::new("inline4_4t_si");
         let places = b.scene().places.clone();
-        let blank = pos2(120.0, 160.0);
-        assert!(hit(b.scene(), b.lens(), blank).is_none());
+        let blank = (0..40).map(|i| pos2(120.0, 120.0 + 5.0 * i as f32)).find(|p| hit(b.scene(), b.lens(), *p).is_none()).unwrap();
         b.click(blank, egui::PointerButton::Secondary);
         assert!(matches!(&b.app.duct_view.menu, Some(Menu { on: On::Blank, .. })));
         b.frame(vec![]);
@@ -1181,5 +1310,27 @@ mod tests {
         assert_eq!(params::get(&c, &id), Some(0.052));
         assert_eq!(params::get(&c, "pipe.runner2.length"), Some(0.41));
         assert_eq!(params::get(&b.app.cfg, "pipe.runner2.length"), Some(0.41));
+    }
+
+    /// An injector is drawn onto another tube, removed with the others, and all come back at once.
+    #[test]
+    fn injectors_are_moved_and_put_back() {
+        let mut b = Bench::new("inline4_4t_si");
+        let onto = b.node("p:runner1");
+        let from = b.socket("i:0", End::Right);
+        b.drag(from, onto);
+        assert!(b.app.duct_view.refused.is_none(), "{:?}", b.app.duct_view.refused);
+        assert_eq!(b.app.cfg.fuel_system.injector_pipes[0], "runner1");
+        assert!(b.app.cfg.duct_draft.is_none() && b.app.rebuild_pending);
+        // On the exhaust it is refused.
+        let (from, onto) = (b.socket("i:1", End::Right), b.node("p:primary2"));
+        b.drag(from, onto);
+        assert!(b.app.duct_view.refused.is_some());
+        b.app.duct_view.all = true;
+        b.choose(Choice::Remove(vec!["i:0".into()]));
+        assert_eq!(b.scene().problems.len(), 1, "no fuel left");
+        b.choose(Choice::Add(Part::Injector));
+        assert!(b.scene().problems.is_empty() && b.app.cfg.duct_draft.is_none());
+        assert!(b.app.cfg.fuel_system.injector_pipes.is_empty(), "back on the ports");
     }
 }

@@ -5,12 +5,15 @@
 //! not edited comes back exactly as it was.
 //!
 //! Nodes are named by keys that outlive the edits: `p:<pipe>`, `v:<volume>`, `e:<tag>` for what stands between pipes,
-//! `c:<cylinder>`. Two pipes joined end to end are a wire, unless their joint has a tag of its own.
+//! `c:<cylinder>`, `i:<cylinder>` for its injector. A carburettor is one node: its throttle with the two cones of its
+//! venturi. Two pipes joined end to end are a wire, unless their joint has a tag of its own.
 
 use std::collections::BTreeMap;
 
 use super::edit::Ending;
 use super::{DuctLink, DuctOwner, DuctPerforate, DuctPipe, DuctSystem, DuctVolume, End, PerforateTarget, PortRef, SILENCER_CORE, Sense, ValveKind, reach};
+use crate::engine::config::EngineConfig;
+use crate::fuel::FuelSystemKind;
 use crate::network::{AirFilter, Turbocharger};
 use crate::{t, tf};
 
@@ -30,6 +33,23 @@ pub struct DuctDraft {
     /// Pipes added and not yet on a side: they take the material and the heat law of the side they are wired to.
     #[serde(default)]
     fresh: Vec<String>,
+    /// Carburettors: names of the inlet cone and of the cone between the venturi and the throttle.
+    #[serde(default)]
+    bodies: Vec<[String; 2]>,
+    /// Port injectors.
+    #[serde(default)]
+    injectors: Vec<Nozzle>,
+    /// The engine has fuel from injectors or carburettors: it cannot be left without.
+    #[serde(default)]
+    fuelled: bool,
+}
+
+/// The port injector of a cylinder.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct Nozzle {
+    cylinder: usize,
+    /// Pipe it sprays into, empty while it is on none.
+    pipe: String,
 }
 
 /// A node, by its place in the network.
@@ -43,6 +63,8 @@ pub enum NodeRef {
     Link(usize),
     /// Cylinder with its valves: intake on its left, exhaust on its right.
     Cylinder(usize),
+    /// Port injector of a cylinder.
+    Injector(usize),
 }
 
 /// Where a wire is plugged. Volumes, junctions, mouths and plugs have one socket, whatever the side.
@@ -54,13 +76,20 @@ pub struct Socket {
     pub side: End,
 }
 
-/// A connection. `a` is always a pipe end.
+/// A connection. `a` is a pipe end, or an injector on the pipe `b`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wire {
     /// Pipe end.
     pub a: Socket,
     /// What it meets.
     pub b: Socket,
+}
+
+impl Wire {
+    /// Whether it is an injector on its pipe, not a way of the gas.
+    pub fn is_spray(&self) -> bool {
+        self.a.node.starts_with("i:")
+    }
 }
 
 /// What is wrong with a network, and where.
@@ -89,20 +118,23 @@ pub enum Part {
     Silencer,
     Turbine,
     Wastegate,
+    Carburettor,
+    Injector,
 }
 
 impl Part {
-    /// All of them, those of both sides first, then intake, then exhaust.
-    pub const ALL: [Part; 13] = [
+    /// All of them, those of both sides first, then intake, exhaust and fuel.
+    pub const ALL: [Part; 15] = [
         Part::Tube, Part::Chamber, Part::Junction, Part::Restriction, Part::Mouth, Part::Plug, //
         Part::Throttle, Part::Filter, Part::Compressor, Part::BlowOff, //
-        Part::Silencer, Part::Turbine, Part::Wastegate,
+        Part::Silencer, Part::Turbine, Part::Wastegate, //
+        Part::Carburettor, Part::Injector,
     ];
 
     /// The side it belongs to, if one only.
     pub fn side(self) -> Option<ValveKind> {
         match self {
-            Part::Throttle | Part::Filter | Part::Compressor | Part::BlowOff => Some(ValveKind::Intake),
+            Part::Throttle | Part::Filter | Part::Compressor | Part::BlowOff | Part::Carburettor | Part::Injector => Some(ValveKind::Intake),
             Part::Silencer | Part::Turbine | Part::Wastegate => Some(ValveKind::Exhaust),
             _ => None,
         }
@@ -110,7 +142,7 @@ impl Part {
 
     /// Whether gas goes through it from one socket to another.
     pub fn is_through(self) -> bool {
-        !matches!(self, Part::Mouth | Part::Plug)
+        !matches!(self, Part::Mouth | Part::Plug | Part::Injector)
     }
 }
 
@@ -119,8 +151,10 @@ impl Part {
 pub struct Kit {
     /// Cylinders of the engine.
     pub cylinders: usize,
-    /// Pipes the carburettors cannot do without.
+    /// Pipes of the carburettors that are not drawn as one node: they stay as they are.
     pub kept: Vec<String>,
+    /// Why the engine takes neither carburettors nor port injectors.
+    pub fuel: Option<&'static str>,
     /// Turbocharger, wastegate and blow-off valve sized for the engine, or why it takes none.
     pub turbo: Result<(Turbocharger, DuctLink, DuctLink), String>,
 }
@@ -152,7 +186,70 @@ impl DuctDraft {
                 _ => Self::lasting_tag(net, i),
             })
             .collect();
-        DuctDraft { net: net.clone(), tags, fresh: Vec::new() }
+        DuctDraft { net: net.clone(), tags, fresh: Vec::new(), bodies: Vec::new(), injectors: Vec::new(), fuelled: false }
+    }
+
+    /// The nodes and wires of the ducts of an engine, its carburettors and port injectors among them.
+    pub fn of_engine(cfg: &EngineConfig) -> Option<Self> {
+        let net = cfg.ducts.as_ref()?;
+        let mut d = Self::from_ducts(net, &cfg.duct_places);
+        match &cfg.fuel_system.kind {
+            FuelSystemKind::Carburettor(list) => {
+                d.fuelled = true;
+                let across = |p: PortRef| net.joined(p).map(|q| q.pipe);
+                d.bodies = list.iter().filter_map(|k| Some([net.pipes[k.venturi.pipe].name.clone(), net.pipes[across(k.venturi)?].name.clone()])).collect();
+                // Only those built as usual are one node.
+                let whole: Vec<bool> = (0..d.bodies.len()).map(|b| d.throttle_of(b).is_some()).collect();
+                let mut k = 0;
+                d.bodies.retain(|_| {
+                    k += 1;
+                    whole[k - 1]
+                });
+            }
+            FuelSystemKind::PortInjection => {
+                d.fuelled = true;
+                d.injectors = (0..cfg.cylinders.len())
+                    .filter_map(|c| Some(Nozzle { cylinder: c, pipe: net.pipes[cfg.fuel_system.injector_port(net, c)?.pipe].name.clone() }))
+                    .collect();
+            }
+            _ => {}
+        }
+        Some(d)
+    }
+
+    fn pipe(&self, name: &str) -> Option<usize> {
+        self.net.pipes.iter().position(|p| p.name == name)
+    }
+
+    /// The throttle of a carburettor, if its parts are where they belong.
+    fn throttle_of(&self, body: usize) -> Option<usize> {
+        let [inlet, outlet] = &self.bodies[body];
+        let (inlet, outlet) = (self.pipe(inlet)?, self.pipe(outlet)?);
+        let throat = [PortRef { pipe: inlet, end: End::Right }, PortRef { pipe: outlet, end: End::Left }];
+        let joined = self.net.links.iter().any(|l| matches!(l, DuctLink::Junction { ports } if ports.len() == 2 && throat.iter().all(|p| ports.contains(p))));
+        self.net.links.iter().position(|l| matches!(l, DuctLink::Throttle { a, .. } if *a == PortRef { pipe: outlet, end: End::Right })).filter(|_| joined)
+    }
+
+    /// The two cones of the carburettor whose throttle is link `link`.
+    pub fn carburettor(&self, link: usize) -> Option<[usize; 2]> {
+        let b = (0..self.bodies.len()).find(|&b| self.throttle_of(b) == Some(link))?;
+        Some([self.pipe(&self.bodies[b][0])?, self.pipe(&self.bodies[b][1])?])
+    }
+
+    /// The throttle a pipe is part of, as a cone of its carburettor.
+    fn cone_of(&self, pipe: usize) -> Option<usize> {
+        let name = &self.net.pipes[pipe].name;
+        self.throttle_of(self.bodies.iter().position(|b| b.contains(name))?)
+    }
+
+    /// Carburettors, in their order: throttle and cones.
+    pub fn carburettors(&self) -> Vec<(usize, [usize; 2])> {
+        (0..self.bodies.len()).filter_map(|b| self.throttle_of(b)).filter_map(|l| Some((l, self.carburettor(l)?))).collect()
+    }
+
+    /// Pipe of each port injector, by cylinder; empty without any.
+    pub fn injector_pipes(&self) -> Vec<(usize, String)> {
+        self.injectors.iter().map(|i| (i.cylinder, i.pipe.clone())).collect()
     }
 
     /// Name of a link after the first pipe end it uses: the same whenever the network is opened again.
@@ -214,6 +311,7 @@ impl DuctDraft {
             NodeRef::Volume(i) => format!("v:{}", self.net.volumes[i].name),
             NodeRef::Link(i) => format!("e:{}", self.tags[i]),
             NodeRef::Cylinder(c) => format!("c:{c}"),
+            NodeRef::Injector(c) => format!("i:{c}"),
         }
     }
 
@@ -221,7 +319,8 @@ impl DuctDraft {
     pub fn node(&self, key: &str) -> Option<NodeRef> {
         let (kind, name) = key.split_once(':')?;
         match kind {
-            "p" => self.net.pipes.iter().position(|p| p.name == name).map(NodeRef::Pipe),
+            "p" => self.pipe(name).filter(|&i| self.cone_of(i).is_none()).map(NodeRef::Pipe),
+            "i" => name.parse().ok().filter(|c| self.injectors.iter().any(|i| i.cylinder == *c)).map(NodeRef::Injector),
             "v" => self.net.volumes.iter().position(|v| v.name == name).map(NodeRef::Volume),
             "e" => self.tags.iter().position(|t| !t.is_empty() && t == name).map(NodeRef::Link),
             "c" => name.parse().ok().filter(|c| self.net.links.iter().any(|l| matches!(l, DuctLink::Valves { cylinder, .. } if cylinder == c))).map(NodeRef::Cylinder),
@@ -245,15 +344,23 @@ impl DuctDraft {
         cylinders.sort_unstable();
         cylinders.dedup();
         (0..self.net.pipes.len())
+            .filter(|&i| self.cone_of(i).is_none())
             .map(NodeRef::Pipe)
             .chain((0..self.net.volumes.len()).filter(|&v| !self.is_shell(v)).map(NodeRef::Volume))
             .chain((0..self.net.links.len()).filter(|&i| !self.tags[i].is_empty()).map(NodeRef::Link))
             .chain(cylinders.into_iter().map(NodeRef::Cylinder))
+            .chain(self.injectors.iter().map(|i| NodeRef::Injector(i.cylinder)))
             .collect()
     }
 
-    fn end_of(&self, p: PortRef) -> Socket {
-        Socket { node: self.key(NodeRef::Pipe(p.pipe)), side: p.end }
+    /// The socket of a pipe end; none inside a carburettor.
+    fn end_of(&self, p: PortRef) -> Option<Socket> {
+        let node = match self.cone_of(p.pipe) {
+            Some(l) if self.carburettor(l).is_some_and(|c| p == PortRef { pipe: c[0], end: End::Left }) => NodeRef::Link(l),
+            Some(_) => return None,
+            None => NodeRef::Pipe(p.pipe),
+        };
+        Some(Socket { node: self.key(node), side: p.end })
     }
 
     /// Every connection.
@@ -261,12 +368,16 @@ impl DuctDraft {
         let mut out = Vec::new();
         for (i, l) in self.net.links.iter().enumerate() {
             let mut add = |p: &PortRef, b: Socket| {
-                if live(p) {
-                    out.push(Wire { a: self.end_of(*p), b });
+                if let Some(a) = Some(*p).filter(live).and_then(|p| self.end_of(p)) {
+                    out.push(Wire { a, b });
                 }
             };
             match l {
-                DuctLink::Junction { ports } if self.tags[i].is_empty() => add(&ports[0], self.end_of(ports[1])),
+                DuctLink::Junction { ports } if self.tags[i].is_empty() => {
+                    if let Some(b) = self.end_of(ports[1]) {
+                        add(&ports[0], b);
+                    }
+                }
                 DuctLink::Volume { volume, port, .. } => add(port, Socket { node: self.key(NodeRef::Volume(*volume)), side: other(port.end) }),
                 DuctLink::Valves { cylinder, kind, port } => add(port, Socket { node: format!("c:{cylinder}"), side: if *kind == ValveKind::Intake { End::Left } else { End::Right } }),
                 _ => {
@@ -278,6 +389,9 @@ impl DuctDraft {
                 }
             }
         }
+        for i in self.injectors.iter().filter(|i| !i.pipe.is_empty()) {
+            out.push(Wire { a: Socket { node: self.key(NodeRef::Injector(i.cylinder)), side: End::Right }, b: Socket { node: format!("p:{}", i.pipe), side: End::Left } });
+        }
         out
     }
 
@@ -285,21 +399,20 @@ impl DuctDraft {
     fn port(&self, s: &Socket) -> Option<PortRef> {
         match self.node(&s.node)? {
             NodeRef::Pipe(pipe) => Some(PortRef { pipe, end: s.side }),
+            // The inlet of a carburettor is that of its first cone.
+            NodeRef::Link(i) if s.side == End::Left && self.carburettor(i).is_some() => self.carburettor(i).map(|c| PortRef { pipe: c[0], end: End::Left }),
             NodeRef::Link(i) => match &self.net.links[i] {
                 DuctLink::Junction { .. } => None,
                 l => DuctSystem::link_ports(l).get(self.slot(i, s.side)).copied().filter(live),
             },
             NodeRef::Cylinder(c) => self.net.valve_port(c, if s.side == End::Left { ValveKind::Intake } else { ValveKind::Exhaust }),
-            NodeRef::Volume(_) => None,
+            NodeRef::Volume(_) | NodeRef::Injector(_) => None,
         }
     }
 
     /// Whether a wire is already plugged into a socket that takes one only.
     pub fn is_taken(&self, s: &Socket) -> bool {
-        match self.node(&s.node) {
-            Some(NodeRef::Pipe(pipe)) => self.net.link_of(PortRef { pipe, end: s.side }).is_some(),
-            _ => self.port(s).is_some(),
-        }
+        self.port(s).is_some_and(|p| self.net.link_of(p).is_some())
     }
 
     /// Whether a node takes one wire in all (mouth, plug).
@@ -376,6 +489,18 @@ impl DuctDraft {
                 out
             }
             Some(NodeRef::Volume(v)) => list("volume", &d.volumes[v].name, &["volume"]),
+            // The jets of one carburettor, or of this one among several.
+            Some(NodeRef::Link(i)) if self.carburettor(i).is_some() => {
+                let k = self.carburettors().iter().position(|c| c.0 == i).unwrap_or(0) + 1;
+                let jets = ["main_jet", "idle_jet", "idle_screw"];
+                let mut out = if self.bodies.len() > 1 { jets.map(|j| format!("carburettor.{k}.{j}")).to_vec() } else { jets.map(|j| format!("fuel_system.{j}")).to_vec() };
+                out.extend(["float_head", "pump_volume"].map(|j| format!("fuel_system.{j}")));
+                if let DuctLink::Throttle { a, .. } = &d.links[i] {
+                    out.extend(list("throttle", &d.pipes[a.pipe].name, &["bore", "shaft"]));
+                }
+                out
+            }
+            Some(NodeRef::Injector(_)) => ["injector_flow", "injector_distance", "rail_pressure", "start_of_injection", "dead_time"].map(|f| format!("fuel_system.{f}")).to_vec(),
             Some(NodeRef::Link(i)) => match &d.links[i] {
                 DuctLink::Throttle { a, .. } => list("throttle", &d.pipes[a.pipe].name, &["bore", "shaft"]),
                 DuctLink::Filter { a, .. } => list("filter", &d.pipes[a.pipe].name, &["area", "loss"]),
@@ -398,7 +523,7 @@ impl DuctDraft {
             NodeRef::Pipe(i) => Some(i),
             NodeRef::Volume(v) => Some(d.pipes.len() + v),
             NodeRef::Link(i) => DuctSystem::link_ports(&d.links[i]).first().map(|p| p.pipe),
-            NodeRef::Cylinder(_) => None,
+            NodeRef::Cylinder(_) | NodeRef::Injector(_) => None,
         }
     }
 
@@ -408,6 +533,9 @@ impl DuctDraft {
         let n = self.node(&s.node)?;
         if let NodeRef::Cylinder(_) = n {
             return Some(if s.side == End::Left { ValveKind::Intake } else { ValveKind::Exhaust });
+        }
+        if let NodeRef::Injector(_) = n {
+            return Some(ValveKind::Intake);
         }
         let d = self.padded();
         let piece = Self::piece(&d, Self::start(&d, n)?);
@@ -454,6 +582,16 @@ impl DuctDraft {
         if matches!(na, NodeRef::Cylinder(_)) || matches!(nb, NodeRef::Cylinder(_)) {
             return Err(t!("only the ports of the cylinder head open onto the valves").into());
         }
+        if let (NodeRef::Injector(c), x) | (x, NodeRef::Injector(c)) = (na, nb) {
+            let NodeRef::Pipe(i) = x else { return Err(t!("an injector goes on a tube or on a port of the cylinder head").into()) };
+            if self.side_of(&Socket { node: self.key(x), side: End::Left }) == Some(ValveKind::Exhaust) {
+                return Err(t!("an injector goes on the intake").into());
+            }
+            if self.injectors.iter().any(|n| n.cylinder == c && n.pipe == self.net.pipes[i].name) {
+                return Err(t!("these two ends are already connected").into());
+            }
+            return Ok(());
+        }
         for s in [a, b] {
             if self.net.links.iter().any(|l| matches!(l, DuctLink::Valves { port, .. } if Some(*port) == self.port(s))) {
                 return Err(t!("this end of the port is at the valves: use the other one").into());
@@ -478,6 +616,11 @@ impl DuctDraft {
     /// get a short tube, which the computation needs.
     pub fn connect(&mut self, a: &Socket, b: &Socket, kit: &Kit) -> Result<(), String> {
         self.can_connect(a, b, kit)?;
+        if let (Some(NodeRef::Injector(c)), Some(NodeRef::Pipe(i))) | (Some(NodeRef::Pipe(i)), Some(NodeRef::Injector(c))) = (self.node(&a.node), self.node(&b.node)) {
+            let name = self.net.pipes[i].name.clone();
+            self.injectors.iter_mut().filter(|n| n.cylinder == c).for_each(|n| n.pipe = name.clone());
+            return Ok(());
+        }
         let mut s = self.clone();
         let (sa, sb) = (s.side_of(a), s.side_of(b));
         let (x, y) = (s.spot(a)?, s.spot(b)?);
@@ -661,6 +804,10 @@ impl DuctDraft {
 
     /// Unplugs the wire at `s`, a pipe end or a socket that takes one wire.
     pub fn disconnect(&mut self, s: &Socket, kit: &Kit) -> Result<(), String> {
+        if let Some(NodeRef::Injector(c)) = self.node(&s.node) {
+            self.injectors.iter_mut().filter(|n| n.cylinder == c).for_each(|n| n.pipe.clear());
+            return Ok(());
+        }
         let p = self.port(s).ok_or_else(|| t!("nothing is connected there").to_string())?;
         if self.net.links.iter().any(|l| matches!(l, DuctLink::Valves { port, .. } if *port == p)) {
             return Err(t!("the ports of the cylinder head stay at their valves").into());
@@ -695,8 +842,11 @@ impl DuctDraft {
         match n {
             NodeRef::Pipe(pipe) => vec![PortRef { pipe, end: End::Left }, PortRef { pipe, end: End::Right }],
             NodeRef::Volume(v) => self.net.links.iter().filter_map(|l| if let DuctLink::Volume { volume, port, .. } = l { (*volume == v).then_some(*port) } else { None }).collect(),
-            NodeRef::Link(i) => DuctSystem::link_ports(&self.net.links[i]).into_iter().filter(live).collect(),
-            NodeRef::Cylinder(_) => Vec::new(),
+            NodeRef::Link(i) => match (self.carburettor(i), &self.net.links[i]) {
+                (Some(c), DuctLink::Throttle { b, .. }) => [PortRef { pipe: c[0], end: End::Left }, *b].into_iter().filter(live).collect(),
+                (_, l) => DuctSystem::link_ports(l).into_iter().filter(live).collect(),
+            },
+            NodeRef::Cylinder(_) | NodeRef::Injector(_) => Vec::new(),
         }
     }
 
@@ -704,6 +854,13 @@ impl DuctDraft {
     pub fn detach(&mut self, keys: &[String], kit: &Kit) {
         for key in keys {
             let Some(n) = self.node(key) else { continue };
+            if let NodeRef::Injector(c) = n {
+                self.injectors.iter_mut().filter(|n| n.cylinder == c).for_each(|n| n.pipe.clear());
+            }
+            if let NodeRef::Pipe(i) = n {
+                let name = &self.net.pipes[i].name;
+                self.injectors.iter_mut().filter(|n| n.pipe == *name).for_each(|n| n.pipe.clear());
+            }
             for p in self.ends(n) {
                 if !self.holds_carburettor(p, &kit.kept) {
                     self.free(p);
@@ -736,9 +893,18 @@ impl DuctDraft {
                 // Freeing its ends may have moved it.
                 NodeRef::Link(_) => {
                     if let Some(NodeRef::Link(i)) = s.node(key) {
-                        s.drop_link(i);
+                        if let Some(cones) = s.carburettor(i) {
+                            cones.iter().for_each(|&c| pipes[c] = true);
+                            s.free(PortRef { pipe: cones[0], end: End::Right });
+                            let name = s.net.pipes[cones[0]].name.clone();
+                            s.bodies.retain(|b| b[0] != name);
+                        }
+                        if let Some(NodeRef::Link(i)) = s.node(key) {
+                            s.drop_link(i);
+                        }
                     }
                 }
+                NodeRef::Injector(c) => s.injectors.retain(|n| n.cylinder != c),
                 NodeRef::Cylinder(_) => {}
             }
         }
@@ -793,6 +959,8 @@ impl DuctDraft {
             }
         }
         self.fresh.retain(|n| self.net.pipes.iter().any(|p| p.name == *n));
+        // An injector whose tube is gone waits for another.
+        self.injectors.iter_mut().filter(|n| !self.net.pipes.iter().any(|p| p.name == n.pipe)).for_each(|n| n.pipe.clear());
     }
 
     fn add_volume(&mut self, base: &str, volume: f64, temperature: f64) -> usize {
@@ -801,8 +969,25 @@ impl DuctDraft {
         self.net.volumes.len() - 1
     }
 
-    /// Adds a node wired to nothing. Returns its key.
+    /// Why a kind of node cannot be added.
+    pub fn part_refusal(&self, part: Part, kit: &Kit) -> Option<String> {
+        let blown = matches!(part, Part::Compressor | Part::Turbine | Part::Wastegate | Part::BlowOff);
+        match part {
+            _ if blown && !self.bodies.is_empty() => Some(t!("the carburettor model is not made for a turbocharged engine").into()),
+            _ if blown => kit.turbo.as_ref().err().cloned(),
+            Part::Carburettor if !self.net.turbos.is_empty() => Some(t!("the carburettor model is not made for a turbocharged engine").into()),
+            Part::Carburettor | Part::Injector if kit.fuel.is_some() => kit.fuel.map(Into::into),
+            Part::Injector if self.injectors.len() >= kit.cylinders => Some(t!("each cylinder already has its injector").into()),
+            _ => None,
+        }
+    }
+
+    /// Adds a node wired to nothing; an injector goes on the intake port of the first cylinder without one. Returns its
+    /// key.
     pub fn add(&mut self, part: Part, kit: &Kit) -> Result<String, String> {
+        if let Some(why) = self.part_refusal(part, kit) {
+            return Err(why);
+        }
         let bore = self.net.valve_port(0, ValveKind::Intake).map_or(0.04, |p| self.net.diameter(PortRef { pipe: p.pipe, end: other(p.end) }));
         let (a, b) = (NOWHERE, NOWHERE);
         let link = match part {
@@ -823,6 +1008,28 @@ impl DuctDraft {
             Part::Chamber => {
                 let v = self.add_volume("chamber", super::edit::CHAMBER, self.net.pipes[self.model(ValveKind::Intake)].initial_temperature);
                 return Ok(self.key(NodeRef::Volume(v)));
+            }
+            Part::Injector => {
+                let cylinder = (0..kit.cylinders).find(|c| !self.injectors.iter().any(|n| n.cylinder == *c)).unwrap_or(0);
+                let pipe = self.net.valve_port(cylinder, ValveKind::Intake).map_or(String::new(), |p| self.net.pipes[p.pipe].name.clone());
+                self.injectors.push(Nozzle { cylinder, pipe });
+                self.injectors.sort_by_key(|n| n.cylinder);
+                return Ok(self.key(NodeRef::Injector(cylinder)));
+            }
+            Part::Carburettor => {
+                // Two cones of 50 mm around the venturi, as with a ready-made one; sized when the engine takes it.
+                let ends = [super::resize::VENTURI_IN, super::resize::VENTURI_OUT].map(|base| {
+                    let n = self.loose_tube(Some(ValveKind::Intake));
+                    let name = self.net.free_name(base);
+                    let p = &mut self.net.pipes[n];
+                    (p.length, p.dx) = (0.05, 0.0125);
+                    p.name = name;
+                    n
+                });
+                (self.net.pipes[ends[0]].d_right, self.net.pipes[ends[1]].d_left) = (0.7 * bore, 0.7 * bore);
+                self.push(DuctLink::Junction { ports: vec![PortRef { pipe: ends[0], end: End::Right }, PortRef { pipe: ends[1], end: End::Left }] }, false);
+                self.bodies.push(ends.map(|n| self.net.pipes[n].name.clone()));
+                DuctLink::Throttle { a: PortRef { pipe: ends[1], end: End::Right }, b, bore, shaft_diameter: 0.2 * bore, closed_angle: 8f64.to_radians() }
             }
             Part::Junction => DuctLink::Junction { ports: Vec::new() },
             Part::Restriction => DuctLink::Orifice { a, b, diameter: 0.7 * bore, cd: 0.61 },
@@ -881,6 +1088,23 @@ impl DuctDraft {
         Ok(key)
     }
 
+    fn copy_carburettor(&mut self, link: usize) -> String {
+        let mut l = self.net.links[link].clone();
+        let cones = self.carburettor(link).unwrap_or_default().map(|i| {
+            let p = self.net.pipes[i].clone();
+            let name = self.net.free_name(p.name.trim_end_matches(|c: char| c.is_ascii_digit()));
+            self.net.pipes.push(DuctPipe { name, ..p });
+            self.net.pipes.len() - 1
+        });
+        self.push(DuctLink::Junction { ports: vec![PortRef { pipe: cones[0], end: End::Right }, PortRef { pipe: cones[1], end: End::Left }] }, false);
+        self.bodies.push(cones.map(|n| self.net.pipes[n].name.clone()));
+        if let DuctLink::Throttle { a, b, .. } = &mut l {
+            (*a, *b) = (PortRef { pipe: cones[1], end: End::Right }, NOWHERE);
+        }
+        let n = self.push(l, true);
+        self.key(NodeRef::Link(n))
+    }
+
     /// Copies nodes with the wires between them. Returns the keys of the copies.
     pub fn duplicate(&mut self, keys: &[String], kit: &Kit) -> Result<Vec<(String, String)>, String> {
         let mut s = self.clone();
@@ -889,6 +1113,8 @@ impl DuctDraft {
             let copy = match s.node(key) {
                 None => continue,
                 Some(NodeRef::Cylinder(_)) => return Err(t!("the cylinders are set in the architecture of the engine").into()),
+                Some(NodeRef::Injector(_)) => return Err(t!("each cylinder already has its injector").into()),
+                Some(NodeRef::Link(i)) if s.carburettor(i).is_some() => s.copy_carburettor(i),
                 Some(NodeRef::Pipe(i)) => {
                     let p = s.net.pipes[i].clone();
                     let name = s.net.free_name(p.name.trim_end_matches(|c: char| c.is_ascii_digit()));
@@ -991,6 +1217,7 @@ impl DuctDraft {
                     }
                 }
             }
+            NodeRef::Injector(_) => self.injectors.iter().for_each(|n| add(self.key(NodeRef::Injector(n.cylinder)))),
             NodeRef::Cylinder(_) => {}
         }
         out
@@ -1019,14 +1246,24 @@ impl DuctDraft {
             piece.iter().for_each(|&n| loose[n] = true);
             let named = piece.iter().copied().filter(|&n| n < np || n >= d.pipes.len()).min();
             if let Some(n) = named {
-                let node = if n < np { NodeRef::Pipe(n) } else { NodeRef::Volume(n - d.pipes.len()) };
-                let name = if n < np { &d.pipes[n].name } else { &d.volumes[n - d.pipes.len()].name };
+                let (node, name) = if n >= np {
+                    (NodeRef::Volume(n - d.pipes.len()), d.volumes[n - d.pipes.len()].name.as_str())
+                } else if let Some(l) = self.cone_of(n) {
+                    (NodeRef::Link(l), t!("Carburettor"))
+                } else {
+                    (NodeRef::Pipe(n), d.pipes[n].name.as_str())
+                };
                 out.push(Problem { node: self.key(node), text: tf!("'{name}' is connected to no cylinder: connect it to the circuit or remove it") });
             }
         }
         for (i, p) in self.net.pipes.iter().enumerate().filter(|(i, _)| !loose[*i]) {
             for end in [End::Left, End::Right] {
                 if self.net.link_of(PortRef { pipe: i, end }).is_none() {
+                    if let Some(l) = self.cone_of(i) {
+                        let name = t!("Carburettor");
+                        out.push(Problem { node: self.key(NodeRef::Link(l)), text: tf!("'{name}' has a free side: connect it or remove it") });
+                        continue;
+                    }
                     let (name, end) = (&p.name, if end == End::Left { t!("left") } else { t!("right") });
                     out.push(Problem { node: self.key(NodeRef::Pipe(i)), text: tf!("the {end} end of '{name}' is free: connect it to another element or to an inlet or outlet, or close it") });
                 }
@@ -1034,7 +1271,7 @@ impl DuctDraft {
         }
         for (i, l) in self.net.links.iter().enumerate().filter(|(i, _)| !self.tags[*i].is_empty()) {
             let mut say = |text: String| out.push(Problem { node: self.key(NodeRef::Link(i)), text });
-            let name = link_name(l);
+            let name = if self.carburettor(i).is_some() { t!("Carburettor") } else { link_name(l) };
             let ports = DuctSystem::link_ports(l);
             let wired = ports.iter().filter(|p| live(p)).count();
             if let DuctLink::Junction { ports } = l {
@@ -1062,6 +1299,7 @@ impl DuctDraft {
                 out.push(Problem { node: self.key(NodeRef::Link(one)), text });
             }
         }
+        self.fuel_problems(&d, cylinders, &mut out);
         // The rules of the engine have the last word.
         if out.is_empty()
             && let Err(e) = self.net.validate(cylinders)
@@ -1069,6 +1307,84 @@ impl DuctDraft {
             out.push(Problem { node: String::new(), text: e.to_string() });
         }
         out
+    }
+}
+
+impl DuctDraft {
+    /// Fuel for every cylinder, from injectors or from carburettors.
+    fn fuel_problems(&self, d: &DuctSystem, cylinders: usize, out: &mut Vec<Problem>) {
+        let mut say = |node: String, text: String| out.push(Problem { node, text });
+        let node = |i: &Nozzle| self.key(NodeRef::Injector(i.cylinder));
+        if !self.bodies.is_empty() && let Some(i) = self.injectors.first() {
+            say(node(i), t!("the engine has carburettors and injectors: keep one or the other").into());
+            return;
+        }
+        if self.bodies.is_empty() && self.injectors.is_empty() {
+            if self.fuelled {
+                say(String::new(), t!("the cylinders get no fuel: add a carburettor or injectors").into());
+            }
+            return;
+        }
+        for i in &self.injectors {
+            let k = i.cylinder + 1;
+            if i.pipe.is_empty() {
+                say(node(i), tf!("injector {k} is on no tube: draw a wire from it to an intake tube"));
+            } else if !d.feeds(&i.pipe, i.cylinder, cylinders) {
+                let name = &i.pipe;
+                say(node(i), tf!("injector {k} is on '{name}', which does not lead to cylinder {k}: put it on another tube"));
+            }
+        }
+        let fed = d.throttle_service(cylinders).into_iter().filter(|s| self.carburettor(s.0).is_some()).fold(0, |m, s| m | s.1);
+        // Its slide is a throttle: with another one after it, neither would meter the air.
+        let doubled = |c: usize| self.carburettors().into_iter().find(|b| matches!(&d.links[b.0], DuctLink::Throttle { b: after, .. } if d.toward_valves(after.pipe, c).is_some()));
+        if let Some(b) = (0..cylinders).filter(|c| fed >> (*c).min(63) & 1 == 0).find_map(doubled) {
+            say(self.key(NodeRef::Link(b.0)), t!("a carburettor has its own throttle: remove the one between it and the cylinders").into());
+            return;
+        }
+        for c in 0..cylinders {
+            let k = c + 1;
+            if !self.injectors.is_empty() && !self.injectors.iter().any(|i| i.cylinder == c) {
+                say(format!("c:{c}"), tf!("cylinder {k} has no injector: add one"));
+            } else if !self.bodies.is_empty() && fed >> c.min(63) & 1 == 0 {
+                say(format!("c:{c}"), tf!("cylinder {k} gets no fuel: put a carburettor on its intake"));
+            }
+        }
+    }
+}
+
+impl DuctSystem {
+    /// The end of pipe `pipe` nearest the intake valves of cylinder `cylinder`, along the gas.
+    pub fn toward_valves(&self, pipe: usize, cylinder: usize) -> Option<End> {
+        let start = self.valve_port(cylinder, ValveKind::Intake)?;
+        let mut seen = vec![false; self.pipes.len()];
+        let mut front = std::collections::VecDeque::from([start]);
+        while let Some(p) = front.pop_front() {
+            if p.pipe == pipe {
+                return Some(p.end);
+            }
+            if std::mem::replace(&mut seen[p.pipe], true) {
+                continue;
+            }
+            let far = PortRef { pipe: p.pipe, end: other(p.end) };
+            for l in self.links.iter().filter(|l| Self::link_ports(l).contains(&far)) {
+                match l {
+                    DuctLink::Valve { .. } | DuctLink::Valves { .. } => {}
+                    DuctLink::Volume { volume, .. } => front.extend(self.links.iter().filter_map(|m| match m {
+                        DuctLink::Volume { volume: v, port, .. } if v == volume && *port != far => Some(*port),
+                        _ => None,
+                    })),
+                    _ => front.extend(Self::link_ports(l).into_iter().filter(|q| *q != far)),
+                }
+            }
+        }
+        None
+    }
+
+    /// Whether what enters pipe `name` can go to a cylinder: it reaches it, and is not the pipe of another one.
+    fn feeds(&self, name: &str, cylinder: usize, cylinders: usize) -> bool {
+        let Some(i) = self.pipes.iter().position(|p| p.name == name) else { return false };
+        let own = !matches!(self.ownership(cylinders).pipes[i], DuctOwner::Cylinder { cylinder: c, .. } if c != cylinder);
+        own && self.toward_valves(i, cylinder).is_some()
     }
 }
 

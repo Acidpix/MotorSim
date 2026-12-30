@@ -34,6 +34,8 @@ pub(super) fn size(d: &DuctDraft, n: NodeRef) -> Vec2 {
         NodeRef::Pipe(_) => vec2(130.0, 84.0),
         NodeRef::Volume(_) => vec2(112.0, 88.0),
         NodeRef::Cylinder(_) => vec2(92.0, 84.0),
+        NodeRef::Injector(_) => vec2(92.0, 40.0),
+        NodeRef::Link(i) if d.carburettor(i).is_some() => vec2(132.0, 92.0),
         NodeRef::Link(i) => match &d.net().links[i] {
             DuctLink::Junction { .. } => vec2(26.0, 26.0),
             DuctLink::Open { .. } | DuctLink::Closed { .. } => vec2(84.0, 64.0),
@@ -58,6 +60,7 @@ pub(super) fn sides(d: &DuctDraft, n: NodeRef) -> &'static [End] {
             DuctLink::Open { port, .. } => if port.end == End::Right { &[End::Left] } else { &[End::Right] },
             _ => &[End::Left, End::Right],
         },
+        NodeRef::Injector(_) => &[End::Right],
         _ => &[End::Left, End::Right],
     }
 }
@@ -69,6 +72,8 @@ pub(super) fn kind(d: &DuctDraft, n: NodeRef) -> &'static str {
         NodeRef::Pipe(i) if d.net().pipes[i].head_port.is_some() => t!("Head port"),
         NodeRef::Pipe(_) => t!("Tube"),
         NodeRef::Volume(_) => t!("Chamber"),
+        NodeRef::Injector(_) => t!("Injector"),
+        NodeRef::Link(i) if d.carburettor(i).is_some() => t!("Carburettor"),
         NodeRef::Link(i) => link_name(&d.net().links[i]),
         NodeRef::Cylinder(_) => t!("Cylinder"),
     }
@@ -79,7 +84,7 @@ pub(super) fn name(d: &DuctDraft, n: NodeRef) -> String {
     match n {
         NodeRef::Pipe(i) => d.net().pipes[i].name.clone(),
         NodeRef::Volume(v) => d.net().volumes[v].name.clone(),
-        NodeRef::Cylinder(c) => (c + 1).to_string(),
+        NodeRef::Cylinder(c) | NodeRef::Injector(c) => (c + 1).to_string(),
         NodeRef::Link(i) => match &d.net().links[i] {
             DuctLink::Compressor { turbo, .. } | DuctLink::Turbine { turbo, .. } => d.net().turbos[*turbo].name.clone(),
             _ => String::new(),
@@ -102,6 +107,8 @@ pub(super) fn part(p: Part) -> (&'static str, &'static str) {
         Part::BlowOff => (t!("Blow-off valve"), ic::ARROW_LINE_UP),
         Part::Silencer => (t!("Silencer"), ic::SPEAKER_SLASH),
         Part::Turbine => (t!("Turbine"), ic::FAN),
+        Part::Carburettor => (t!("Carburettor"), ic::GAS_PUMP),
+        Part::Injector => (t!("Port injector"), ic::SYRINGE),
         Part::Wastegate => (t!("Wastegate"), ic::ARROW_BEND_RIGHT_UP),
     }
 }
@@ -115,6 +122,11 @@ pub(super) fn side_ink(side: Option<ValveKind>) -> Color32 {
     }
 }
 
+/// Ink of the fuel.
+pub(super) fn fuel_ink() -> Color32 {
+    theme::good()
+}
+
 /// Main dimensions, as printed on the node.
 fn dimensions(d: &DuctDraft, n: NodeRef) -> String {
     let mm = |v: f64| format!("{:.0}", v * 1e3);
@@ -126,7 +138,12 @@ fn dimensions(d: &DuctDraft, n: NodeRef) -> String {
             format!("{} mm   Ø {bore}", mm(p.length))
         }
         NodeRef::Volume(v) => format!("{:.2} L", net.volumes[v].volume * 1e3),
-        NodeRef::Cylinder(_) => String::new(),
+        NodeRef::Cylinder(_) | NodeRef::Injector(_) => String::new(),
+        NodeRef::Link(i) if d.carburettor(i).is_some() => {
+            let venturi = d.carburettor(i).map_or(0.0, |c| net.pipes[c[0]].d_right);
+            let bore = if let DuctLink::Throttle { bore, .. } = &net.links[i] { *bore } else { 0.0 };
+            format!("Ø {} / {} mm", mm(bore), mm(venturi))
+        }
         NodeRef::Link(i) => match &net.links[i] {
             DuctLink::Throttle { bore, .. } => format!("Ø {} mm", mm(*bore)),
             DuctLink::Orifice { diameter, .. } | DuctLink::Valve { diameter, .. } => format!("Ø {} mm", mm(*diameter)),
@@ -151,7 +168,8 @@ pub(super) struct Look {
 /// Draws a node in the screen rectangle `r`.
 pub(super) fn draw(p: &egui::Painter, d: &DuctDraft, n: NodeRef, side: Option<ValveKind>, r: Rect, zoom: f32, look: Look) {
     let fade = |c: Color32| if look.faded { mix(popup(), c, 0.3) } else { c };
-    let ink = fade(side_ink(side));
+    let fuel = matches!(n, NodeRef::Injector(_)) || matches!(n, NodeRef::Link(i) if d.carburettor(i).is_some());
+    let ink = fade(if fuel { fuel_ink() } else { side_ink(side) });
     let border = if look.selected {
         Stroke::new(2.0_f32, accent())
     } else if look.problem {
@@ -175,6 +193,10 @@ pub(super) fn draw(p: &egui::Painter, d: &DuctDraft, n: NodeRef, side: Option<Va
         // Sizes by halves: each new one is drawn into the texture of the fonts.
         let pt = |v: f32| (v * zoom * 2.0).round().max(8.0) * 0.5;
         let at = r.min + vec2(10.0 * zoom, 0.5 * title + 2.0 * zoom);
+        if matches!(n, NodeRef::Injector(_)) {
+            clip.text(r.center(), Align2::CENTER_CENTER, format!("{} {}", kind(d, n), name(d, n)), strong(pt(11.0)), ink);
+            return;
+        }
         // The drawing tells pipes and volumes: their name is enough.
         let label = match n {
             NodeRef::Pipe(_) | NodeRef::Volume(_) => name(d, n),
@@ -231,6 +253,20 @@ fn drawing(p: &egui::Painter, d: &DuctDraft, n: NodeRef, r: Rect, zoom: f32, ink
                 p.line_segment([z(x - 5.0, -13.0), z(x + 5.0, -13.0)], s);
                 p.line_segment([z(x, -13.0), z(x, -20.0)], s);
             }
+        }
+        NodeRef::Injector(_) => {
+            line(z(0.0, -8.0), z(0.0, 8.0));
+        }
+        NodeRef::Link(i) if d.carburettor(i).is_some() => {
+            // The venturi, its jet and the bowl under it, then the slide.
+            for up in [-1.0, 1.0] {
+                p.add(Shape::line([(-48.0, 14.0), (-34.0, 13.0), (-14.0, 7.0), (4.0, 13.0), (48.0, 14.0)].map(|(x, y)| z(x, up * y)).to_vec(), s));
+            }
+            let fuel = Stroke::new((1.8 * zoom).max(1.0), fuel_ink());
+            p.rect_stroke(Rect::from_two_pos(z(-24.0, 15.0), z(-4.0, 24.0)), 2.0 * zoom, fuel, StrokeKind::Inside);
+            p.line_segment([z(-14.0, 16.0), z(-14.0, 1.0)], fuel);
+            p.line_segment([z(19.0, 12.0), z(33.0, -12.0)], Stroke::new((2.6 * zoom).max(1.0), ink));
+            p.circle_filled(z(26.0, 0.0), 2.6 * zoom, ink);
         }
         NodeRef::Link(i) => match &net.links[i] {
             DuctLink::Throttle { .. } => {

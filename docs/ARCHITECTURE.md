@@ -3671,6 +3671,12 @@ l'annulation. La fenêtre garde la même taille d'une étape à l'autre ; les ch
 - **Branchements** : un second fil sur une prise y crée une jonction ; deux éléments sans tube entre eux en reçoivent un
   de 100 mm, que le calcul exige. Refusés, avec la raison : admission sur échappement, élément du mauvais côté, soupapes,
   pièces d'un carburateur. Un tube neuf prend la paroi et les lois du côté où il est branché.
+- **Carburant** : un carburateur est un seul nœud (son papillon et les deux cônes de son venturi) ; un injecteur indirect
+  est un nœud par cylindre, posé sur un tube d'admission qui mène à son cylindre. `FuelSystem::injector_pipes` garde ce
+  tube et la simulation y injecte, à la distance réglée depuis l'extrémité côté soupapes. Le système d'alimentation du
+  moteur suit les nœuds : pièces neuves dimensionnées, gicleurs réglés sur un essai, ceux d'avant gardés. Signalés :
+  carburateurs et injecteurs ensemble, papillon en trop derrière un carburateur, cylindre sans carburant. La vue 3D et la
+  coupe laissent les injecteurs sur le conduit de culasse ; la vue 2D des conduits les montre à leur place.
 - **Moteur** : il prend le réseau dès qu'il est complet (`conversion::adopt_ducts` : ralenti à même section d'air,
   injecteurs et cartes si la suralimentation ou la prise de pression change), puis « Appliquer ». Un réseau peut être
   complet et hors de portée du solveur (tube large sur un tube très étroit) : `try_ducts` fait tourner 5000 pas avant

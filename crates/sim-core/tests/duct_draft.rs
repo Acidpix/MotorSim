@@ -22,7 +22,7 @@ fn all() -> Vec<EngineConfig> {
 }
 
 fn draft(c: &EngineConfig) -> DuctDraft {
-    DuctDraft::from_ducts(c.ducts.as_ref().unwrap(), &c.duct_places)
+    DuctDraft::of_engine(c).unwrap()
 }
 
 fn at(node: &str, side: End) -> Socket {
@@ -77,7 +77,7 @@ fn a_runner_is_replaced_by_hand() {
     d.connect(&beyond(&left), &at(&tube, End::Left), &kit).unwrap();
     d.connect(&at(&tube, End::Right), &beyond(&right), &kit).unwrap();
     assert_eq!(d.problems(n), vec![]);
-    adopt_ducts(&mut c, d.finish().0).unwrap();
+    adopt_ducts(&mut c, d).unwrap();
     runs(&c, "replaced runner");
 }
 
@@ -100,7 +100,7 @@ fn two_runners_are_crossed() {
     d.connect(&at("p:runner2", End::Right), &one, &kit).unwrap();
     assert_eq!(d.problems(4), vec![]);
     assert_eq!(far(&d, "p:runner1"), two);
-    adopt_ducts(&mut c, d.finish().0).unwrap();
+    adopt_ducts(&mut c, d).unwrap();
     runs(&c, "crossed runners");
 }
 
@@ -127,10 +127,10 @@ fn an_intake_is_built_by_hand() {
     d.connect(&at(&inlet, End::Right), &at(&throttle, End::Left), &kit).unwrap();
     assert_eq!(d.net().pipes.len(), pipes + 2);
     assert_eq!(d.problems(4), vec![]);
-    let (net, _) = d.finish();
+    let net = d.net();
     let DuctLink::Throttle { a, b, .. } = net.links.iter().find(|l| matches!(l, DuctLink::Throttle { .. })).unwrap() else { unreachable!() };
     assert_eq!((a.end, b.end), (End::Right, End::Left), "drawn in the way of the gas");
-    adopt_ducts(&mut c, net).unwrap();
+    adopt_ducts(&mut c, d).unwrap();
     runs(&c, "intake by hand");
 }
 
@@ -149,7 +149,7 @@ fn a_turbocharger_is_fitted_by_hand() {
     assert_eq!(d.problems(4), vec![]);
     let (before, flow) = (c.ecu.clone(), c.fuel_system.injector.static_flow);
     let mut without = c.clone();
-    adopt_ducts(&mut without, d.clone().finish().0).unwrap();
+    adopt_ducts(&mut without, d.clone()).unwrap();
     runs(&without, "turbocharger without a wastegate");
     // Its wastegate, around the turbine.
     let gate = d.add(Part::Wastegate, &kit).unwrap();
@@ -158,7 +158,7 @@ fn a_turbocharger_is_fitted_by_hand() {
     d.connect(&up, &at(&gate, End::Left), &kit).unwrap();
     d.connect(&at(&gate, End::Right), &down, &kit).unwrap();
     assert_eq!(d.problems(4), vec![]);
-    assert!(adopt_ducts(&mut c, d.finish().0).unwrap());
+    assert!(adopt_ducts(&mut c, d).unwrap().redone);
     assert!(c.ecu != before && c.fuel_system.injector.static_flow > flow);
     runs(&c, "turbocharger by hand");
 }
@@ -174,7 +174,7 @@ fn wrong_connections_are_refused() {
         for part in Part::ALL {
             match base.add(part, &kit) {
                 Ok(k) => parts.push((part, k)),
-                Err(e) => assert!(!e.is_empty() && kit.turbo.is_err()),
+                Err(e) => assert!(!e.is_empty() && base.part_refusal(part, &kit).as_ref() == Some(&e), "{part:?}"),
             }
         }
         let port = |kind| {
@@ -200,9 +200,8 @@ fn wrong_connections_are_refused() {
         }
         let (i, e) = (port(ValveKind::Intake), port(ValveKind::Exhaust));
         assert!(base.can_connect(&at(&i, End::Left), &at(&e, End::Right), &kit).is_err());
-        for k in ["c:0"].into_iter().map(String::from).chain(kit.kept.iter().map(|n| format!("p:{n}"))) {
-            assert!(base.remove(std::slice::from_ref(&k), &kit).is_err(), "{k}");
-        }
+        assert!(kit.kept.is_empty(), "every carburettor of the presets is one node");
+        assert!(base.remove(&["c:0".into()], &kit).is_err());
     }
 }
 
@@ -242,8 +241,9 @@ fn an_unfinished_drawing_is_saved() {
     let mut c = load("inline4_4t_si_turbo");
     let kit = duct_kit(&c);
     let mut d = draft(&c);
+    // All but the carburettor, which does not go with a turbocharger, and a fifth injector.
     for part in Part::ALL {
-        d.add(part, &kit).unwrap();
+        assert_eq!(d.part_refusal(part, &kit).is_some(), d.add(part, &kit).is_err());
     }
     d.disconnect(&at("p:runner1", End::Left), &kit).unwrap();
     c.duct_places = BTreeMap::from([("p:runner1".to_string(), [12.5, -3.0])]);
@@ -279,11 +279,11 @@ fn random_edits_never_break_the_network() {
                 let side = |k: usize| if k == 0 { End::Left } else { End::Right };
                 let wires = d.wires();
                 match pick(7) {
-                    0 => drop(d.add(Part::ALL[pick(13)], &kit)),
+                    0 => drop(d.add(Part::ALL[pick(15)], &kit)),
                     1 => drop(d.remove(&d.siblings(&key, n), &kit)),
                     2 => d.detach(&[key], &kit),
                     3 => drop(d.duplicate(&[key], &kit)),
-                    4 if !wires.is_empty() => drop(d.insert(&wires[pick(wires.len())], Part::ALL[pick(13)], &kit)),
+                    4 if !wires.is_empty() => drop(d.insert(&wires[pick(wires.len())], Part::ALL[pick(15)], &kit)),
                     5 => d.set_silencer(&key, pick(2) == 0),
                     _ => {
                         let (a, b) = (at(&key, side(pick(2))), at(&keys[pick(keys.len())], side(pick(2))));
@@ -296,7 +296,7 @@ fn random_edits_never_break_the_network() {
                 assert!(used < 10_000);
                 if d.problems(n).is_empty() && d.net() != c.ducts.as_ref().unwrap() {
                     let mut e = c.clone();
-                    match adopt_ducts(&mut e, d.clone().finish().0) {
+                    match adopt_ducts(&mut e, d.clone()) {
                         Ok(_) if step % 4 == 0 => {
                             // Some wirings are beyond the solver: said, not suffered.
                             match try_ducts(&e) {
@@ -308,7 +308,7 @@ fn random_edits_never_break_the_network() {
                             }
                         }
                         Ok(_) => {}
-                        Err(e) => assert!(!kit.kept.is_empty(), "{} {round}.{step}: {e}", c.name),
+                        Err(e) => panic!("{} {round}.{step}: {e}", c.name),
                     }
                 }
             }
@@ -328,7 +328,131 @@ fn a_network_beyond_the_solver_is_refused() {
     let mut d = draft(&c);
     d.connect(&at("p:diffuser1", End::Right), &at("p:tailpipe", End::Left), &kit).unwrap();
     assert_eq!(d.problems(1), vec![]);
-    adopt_ducts(&mut c, d.finish().0).unwrap();
+    adopt_ducts(&mut c, d).unwrap();
     println!("{:?}", try_ducts(&c));
     assert!(try_ducts(&c).is_err());
+}
+
+/// Equivalence ratio of each cylinder, wide open at 3000 rpm after some cycles.
+fn richness(c: &EngineConfig) -> f64 {
+    let mut c = c.clone();
+    c.throttle = 1.0;
+    let mut b = sim_core::engine::dyno::Bench::new(&c, 3000.0 * std::f64::consts::TAU / 60.0).unwrap();
+    let r = b.settle().unwrap().0;
+    let afr = sim_core::thermo::mixture::GasModel::new(c.fuel.clone()).afr_st;
+    let phi = r.fuel_mass / r.air_mass * afr;
+    println!("torque {:.0} N.m, phi {phi:.2}", r.torque);
+    assert!(r.torque > 100.0, "{}", r.torque);
+    phi
+}
+
+/// The carburettor of the preset is one node, wired like any element.
+#[test]
+fn a_carburettor_is_one_node() {
+    let c = load("single_cylinder_4t_si_carb");
+    let kit = duct_kit(&c);
+    let mut d = draft(&c);
+    let [(link, _)] = d.carburettors()[..] else { panic!("one carburettor") };
+    let key = d.key(NodeRef::Link(link));
+    assert!(d.node("p:carb_inlet").is_none() && d.node("p:carb_outlet").is_none());
+    let of: Vec<Wire> = d.wires().into_iter().filter(|w| w.a.node == key || w.b.node == key).collect();
+    assert_eq!(of.len(), 2, "{of:?}");
+    // Unplugged at its inlet and plugged again: the same engine, its jets untouched.
+    let up = of.iter().find(|w| w.a == at(&key, End::Left) || w.b == at(&key, End::Left)).unwrap().clone();
+    d.disconnect(&at(&key, End::Left), &kit).unwrap();
+    assert!(d.problems(1).iter().any(|p| p.node == key), "{:?}", d.problems(1));
+    d.connect(&up.a, &up.b, &kit).unwrap();
+    assert_eq!(d.problems(1), vec![]);
+    let mut same = c.clone();
+    adopt_ducts(&mut same, d.clone()).unwrap();
+    assert_eq!(same.fuel_system, c.fuel_system);
+    // Without it, no fuel.
+    d.remove(&[key], &kit).unwrap();
+    assert!(d.net().pipes.iter().all(|p| !p.name.starts_with("carb_")) && d.carburettors().is_empty());
+    assert!(d.part_refusal(Part::Compressor, &kit).is_none());
+}
+
+/// Injectors come off, a carburettor goes on: the engine becomes a carburettor engine, and back.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn fuel_systems_are_swapped_by_hand() {
+    use sim_core::fuel::FuelSystemKind;
+    let mut c = load("inline4_4t_si");
+    let kit = duct_kit(&c);
+    let mut d = draft(&c);
+    assert_eq!(d.injector_pipes().len(), 4);
+    let injectors: Vec<String> = (0..4).map(|k| format!("i:{k}")).collect();
+    assert_eq!(d.siblings("i:0", 4), injectors);
+    d.remove(&injectors, &kit).unwrap();
+    assert_eq!(d.problems(4).len(), 1, "no fuel: {:?}", d.problems(4));
+    let before = wire_at(&d, &at("p:throttle_body", End::Left)).unwrap();
+    d.insert(&before, Part::Carburettor, &kit).unwrap();
+    // The former throttle is still after it.
+    let throttle = d.nodes().into_iter().find(|n| matches!(n, NodeRef::Link(i) if matches!(d.net().links[*i], DuctLink::Throttle { .. }) && d.carburettor(*i).is_none())).map(|n| d.key(n)).unwrap();
+    assert!(d.problems(4).len() == 1 && d.problems(4)[0].text.contains("throttle"), "{:?}", d.problems(4));
+    d.remove(&[throttle], &kit).unwrap();
+    d.connect(&at("p:throttle_body", End::Right), &at("p:plenum_inlet", End::Left), &kit).unwrap();
+    assert_eq!(d.problems(4), vec![]);
+    assert!(d.part_refusal(Part::Turbine, &kit).is_some(), "no turbocharger with it");
+    assert!(adopt_ducts(&mut c, d).unwrap().redone);
+    let FuelSystemKind::Carburettor(list) = &c.fuel_system.kind else { panic!("{:?}", c.fuel_system.kind) };
+    assert_eq!(list.len(), 1);
+    let phi = richness(&c);
+    assert!((0.85..1.25).contains(&phi), "jetted for the engine: {phi}");
+    // Back to injectors: the carburettor and them, then them alone.
+    let mut d = draft(&c);
+    let key = d.key(NodeRef::Link(d.carburettors()[0].0));
+    for _ in 0..4 {
+        d.add(Part::Injector, &kit).unwrap();
+    }
+    assert!(d.add(Part::Injector, &kit).is_err());
+    assert_eq!(d.problems(4).len(), 1, "both: {:?}", d.problems(4));
+    let (up, down) = {
+        let w: Vec<Wire> = d.wires().into_iter().filter(|w| w.a.node == key || w.b.node == key).collect();
+        let far = |side| w.iter().find_map(|w| if w.a == at(&key, side) { Some(w.b.clone()) } else if w.b == at(&key, side) { Some(w.a.clone()) } else { None }).unwrap();
+        (far(End::Left), far(End::Right))
+    };
+    d.remove(&[key], &kit).unwrap();
+    d.connect(&up, &down, &kit).unwrap();
+    assert_eq!(d.problems(4), vec![]);
+    adopt_ducts(&mut c, d).unwrap();
+    assert!(matches!(c.fuel_system.kind, FuelSystemKind::PortInjection) && c.fuel_system.injector_pipes.is_empty());
+    let phi = richness(&c);
+    assert!((0.85..1.25).contains(&phi), "{phi}");
+}
+
+/// An injector sprays where it is plugged: farther up, the fuel comes later and the mixture stays right.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn injectors_move_along_the_intake() {
+    let c = load("inline4_4t_si");
+    let kit = duct_kit(&c);
+    let on = |pipe: &dyn Fn(usize) -> String| {
+        let mut d = draft(&c);
+        for k in 0..4 {
+            // Refused when it is there already.
+            let _ = d.connect(&at(&format!("i:{k}"), End::Right), &at(&pipe(k), End::Left), &kit);
+        }
+        d
+    };
+    // The runner of another cylinder does not do.
+    assert_eq!(on(&|k| format!("p:runner{}", (k + 1) % 4 + 1)).problems(4).len(), 4);
+    for (what, d) in [("runners", on(&|k| format!("p:runner{}", k + 1))), ("ahead of the throttle", on(&|_| "p:clean_duct".into()))] {
+        assert_eq!(d.problems(4), vec![], "{what}");
+        let mut e = c.clone();
+        adopt_ducts(&mut e, d).unwrap();
+        assert_eq!(e.fuel_system.injector_pipes.len(), 4);
+        let back = EngineConfig::from_toml(&e.to_saved().unwrap()).unwrap();
+        assert_eq!(back.fuel_system, e.fuel_system);
+        // The drawing says where they are.
+        assert_eq!(draft(&back).injector_pipes()[1].1, e.fuel_system.injector_pipes[1]);
+        let g = Engine::new(e.clone(), 300.0).unwrap().geometry();
+        assert_eq!(e.ducts.as_ref().unwrap().pipes[g.injector_sites[1].0].name, e.fuel_system.injector_pipes[1]);
+        let phi = richness(&e);
+        assert!((0.85..1.25).contains(&phi), "{what}: {phi}");
+    }
+    // The port again: nothing left of the change.
+    let mut e = c.clone();
+    adopt_ducts(&mut e, on(&|k| format!("p:intake_port{}", k + 1))).unwrap();
+    assert_eq!(e.fuel_system, c.fuel_system);
 }
