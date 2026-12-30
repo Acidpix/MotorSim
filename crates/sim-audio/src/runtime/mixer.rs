@@ -12,6 +12,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 pub const FADE_SECONDS: f32 = 0.020;
 /// Duration of the short fade used on underruns and at their end, s.
 const UNDERRUN_FADE_SECONDS: f32 = 0.002;
+/// Audio that must be waiting before the output starts, or starts again after running dry, s. Without it,
+/// a producer that is only just late gives a click at every callback.
+const RESERVE_SECONDS: f32 = 0.020;
 /// Time constant of the gain smoothing, s.
 const GAIN_SMOOTHING_SECONDS: f32 = 0.005;
 /// Automatic level: peak target (−6 dBFS).
@@ -179,7 +182,11 @@ pub struct CallbackMixer {
     auto_k: f32,
     started: bool,
     in_underrun: bool,
+    /// The reserve has been reached since the last silence.
+    primed: bool,
     ack: u64,
+    /// Reserve, in floats of the ring.
+    reserve: usize,
 }
 
 impl CallbackMixer {
@@ -207,6 +214,8 @@ impl CallbackMixer {
             auto_k: 1.0 - (-1.0 / (rate * AUTO_GAIN_SECONDS)).exp(),
             started: false,
             in_underrun: false,
+            primed: false,
+            reserve: (rate * RESERVE_SECONDS) as usize * n,
             ack: 0,
         }
     }
@@ -228,6 +237,7 @@ impl CallbackMixer {
             }
             self.last = 0.0;
             self.in_underrun = false;
+            self.primed = false;
             self.ack = req;
             sh.flush_ack.store(req, Ordering::Release);
         }
@@ -267,9 +277,12 @@ impl CallbackMixer {
                 self.in_underrun = false;
                 self.last = 0.0;
                 self.underrun_gain = 0.0;
+                self.primed = false;
                 continue;
             }
-            let value = if self.cons.slots() >= tracks {
+            let ready = self.cons.slots();
+            self.primed = ready >= tracks && (self.primed || ready >= self.reserve);
+            let value = if self.primed {
                 let mut mix = 0.0f32;
                 if let Ok(chunk) = self.cons.read_chunk(tracks) {
                     for (t, x) in chunk.into_iter().enumerate() {

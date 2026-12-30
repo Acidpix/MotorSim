@@ -356,6 +356,29 @@ fn callback_mixing_gain_mute_solo_channels() {
     assert!(out[2 * 1100..].iter().all(|v| *v == 0.0));
 }
 
+/// The output waits for a reserve before it starts and after it has run dry.
+#[test]
+fn output_waits_for_a_reserve() {
+    let (mut prod, cons) = RingBuffer::<f32>::new(4096);
+    let shared = Arc::new(MixerShared::new(1, 1.0));
+    shared.set_auto_level(false);
+    let mut mixer = CallbackMixer::new(cons, Arc::clone(&shared), 1, 48_000);
+    shared.open_gate();
+    let mut run = |frames: usize| {
+        (0..frames).for_each(|_| prod.push(0.5).unwrap());
+        let mut out = vec![0.0f32; 480];
+        mixer.process(&mut out);
+        out.iter().fold(0.0f32, |m, v| m.max(v.abs()))
+    };
+    assert_eq!(run(480), 0.0, "10 ms waiting: not yet");
+    assert!(run(960) > 0.4, "30 ms waiting: it starts");
+    for _ in 0..3 {
+        run(0);
+    }
+    assert_eq!(shared.underruns(), 1);
+    assert_eq!(run(480), 0.0, "after a dropout, the reserve again");
+}
+
 #[test]
 fn monitor_delivers_the_mix() {
     let (mut rt, rec, _) = start(SpeedMode::RealTime, false);
