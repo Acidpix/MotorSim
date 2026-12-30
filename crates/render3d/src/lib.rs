@@ -41,6 +41,8 @@ pub mod spark;
 
 #[cfg(test)]
 mod gpu_tests;
+#[cfg(test)]
+mod flow_tests;
 
 pub use glam;
 
@@ -52,6 +54,6 @@ pub use pathtrace::{MeshData, PathTracer, TraceSettings};
 pub use raster::{Background, Fit, RasterRenderer, RenderSettings};
 pub use scene::{EngineScene, Frame, Palette, Look, SceneOptions, Section, SectionCut, Visible};
 pub use gas::GasOptions;
-pub use particles::ParticleOptions;
+pub use particles::{ParticleColours, ParticleOptions};
 pub use realtime::{Realtime, RealtimeSettings};
 pub use reconstruct::ReconstructionQuality;

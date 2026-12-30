@@ -23,6 +23,8 @@ pub(crate) enum PrefPage {
     Simulation,
     /// Lighting, exposure and display of the 3D view.
     Render3d,
+    /// Particles of the 3D view.
+    Particles,
     /// Instruments and sound.
     General,
     /// Keyboard and gamepad.
@@ -33,13 +35,14 @@ pub(crate) enum PrefPage {
 
 impl PrefPage {
     /// Menu order.
-    pub const ALL: [PrefPage; 5] = [PrefPage::Simulation, PrefPage::Render3d, PrefPage::General, PrefPage::Controls, PrefPage::Colors];
+    pub const ALL: [PrefPage; 6] = [PrefPage::Simulation, PrefPage::Render3d, PrefPage::Particles, PrefPage::General, PrefPage::Controls, PrefPage::Colors];
 
     /// Menu label.
     pub fn label(self) -> &'static str {
         match self {
             PrefPage::Simulation => t!("Simulation"),
             PrefPage::Render3d => t!("3D rendering"),
+            PrefPage::Particles => t!("Particles"),
             PrefPage::General => t!("General"),
             PrefPage::Controls => t!("Controls"),
             PrefPage::Colors => t!("Colours"),

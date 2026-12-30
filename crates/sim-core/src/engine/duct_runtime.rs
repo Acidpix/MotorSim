@@ -109,6 +109,9 @@ pub struct DuctRuntime {
     pub boundary_mass: Composition,
     /// Cumulative energy that entered through the open ends and the fuel system, J.
     pub boundary_energy: f64,
+    /// Way the gas has gone since the start at every cell of every pipe, m: `∫u dt`. Only shown, never read by the
+    /// simulation.
+    pub ways: Vec<Vec<f64>>,
     /// Combustion state of each pipe (intake backfire, exhaust afterfire, architecture §23.4).
     pub flames: Vec<PipeFlame>,
     /// Combustion state of each volume.
@@ -459,6 +462,7 @@ impl DuctRuntime {
         let compressors = sys.turbos.iter().map(|t| t.compressor.characteristic()).collect();
         let sys_links_len = sys.links.len();
         let links = |kind: &dyn Fn(&DuctLink) -> bool| sys.links.iter().enumerate().filter(|(_, l)| kind(l)).map(|(i, _)| i).collect();
+        let ways = pipes.iter().map(|p| vec![0.0; p.n_cells()]).collect();
         let mut rt = DuctRuntime {
             ends: pipes.iter().map(|p| [p.end_state(End::Left), p.end_state(End::Right)]).collect(),
             flux: vec![[FaceFlux::zero(); 2]; n],
@@ -488,6 +492,7 @@ impl DuctRuntime {
             plate_open: false,
             boundary_mass: [0.0; 3],
             boundary_energy: 0.0,
+            ways,
             flames: vec![PipeFlame::default(); n_pipes],
             volume_flames: vec![VolumeFlame::default(); n_volumes],
             flame_limits: None,
@@ -1206,6 +1211,9 @@ impl DuctRuntime {
                 flames[i].exits = exits;
                 flames[i].exits.clear();
             }
+        }
+        for (way, p) in self.ways.iter_mut().zip(&pipes) {
+            p.add_way(way, dt);
         }
         self.flames = flames;
         self.flux = flux;

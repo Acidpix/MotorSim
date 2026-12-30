@@ -45,7 +45,9 @@ fn key(cfg: &EngineConfig) -> Option<String> {
     let text = cfg.to_saved().ok()?;
     // The first line names the version of the program.
     let body = text.split_once('\n')?.1;
-    Some(format!("{:016x}", body.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))))
+    // A two-stroke also has its exhaust walls heard: levels measured before that are measured again.
+    let voice: &[u8] = if cfg.two_stroke.is_some() { b"shell" } else { b"" };
+    Some(format!("{:016x}", body.bytes().chain(voice.iter().copied()).fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))))
 }
 
 fn cache_file() -> Option<PathBuf> {

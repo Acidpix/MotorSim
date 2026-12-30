@@ -15,13 +15,46 @@ use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot, InjectorGeom, I
 
 /// Most particles.
 pub const MAX_PARTICLES: u32 = 500_000;
-const NODES: usize = 32;
+const NODES: usize = 64;
+/// Longest way of the gas shown between two images, m, and its longest turn, rad or cells: beyond, the eye cannot tell
+/// where a particle went, and only a part of the way is shown **[S]**.
+const LONGEST: f32 = 0.05;
+const LONGEST_TURN: f32 = 0.5;
 /// Most valves of a cylinder (the size of the shader's array).
 pub const MAX_VALVES: usize = 12;
 /// Depth of the pass of [`Particles::over_depth`], in which the beads hide one another.
 pub const OVER_DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// Samples of that pass: the layer is not smoothed by the past images as the traced one is.
+pub const OVER_SAMPLES: u32 = 4;
+/// Share of the way done in one image that a lit bead is drawn out along, for a trail of 1 **[S]**.
+pub const STRETCH: f32 = 0.15;
 /// Bytes of a particle.
-const PARTICLE: u64 = 80;
+const PARTICLE: u64 = 96;
+
+/// Colours of the lit beads in the real look, by the temperature of the gas **[S]**, linear.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ParticleColours {
+    /// Up to about 330 K.
+    pub fresh: [f32; 3],
+    /// At 590 K.
+    pub warm: [f32; 3],
+    /// From 850 to 1300 K.
+    pub hot: [f32; 3],
+    /// From 2500 K.
+    pub flame: [f32; 3],
+    /// Fuel, vapour and droplets.
+    pub fuel: [f32; 3],
+}
+
+impl Default for ParticleColours {
+    fn default() -> Self {
+        ParticleColours { fresh: [0.02, 0.20, 1.0], warm: [0.45, 0.06, 0.55], hot: [1.0, 0.12, 0.02], flame: [1.0, 0.62 / FLAME, 0.11 / FLAME], fuel: [1.0, 0.72, 0.04] }
+    }
+}
+
+/// How much brighter than its colour the flame is.
+const FLAME: f32 = 1.7;
 
 /// Appearance of the particles.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -45,15 +78,21 @@ pub struct ParticleOptions {
     pub ducts: bool,
     /// The section plane removes them too (by default the flow stays whole).
     pub cut: bool,
-    /// Droplets of the injected fuel, a fifth more particles.
+    /// Droplets of the injected fuel.
     pub spray: bool,
+    /// Share of the particles that are in the cylinders, when the ducts have some too.
+    pub inside: f32,
+    /// Most droplets, as a share of the number of particles, to which they are added.
+    pub droplets: f32,
     /// Lit beads, coloured by the temperature of the gas and by the fuel, instead of faint trails: the air is seen too.
     pub beads: bool,
+    /// Colours of the beads.
+    pub colours: ParticleColours,
 }
 
 impl Default for ParticleOptions {
     fn default() -> Self {
-        ParticleOptions { on: true, count: 100_000, size_mm: 0.45, life: 6.0, turbulence: 1.0, trail: 1.0, cylinders: true, ducts: true, cut: false, spray: true, beads: true }
+        ParticleOptions { on: true, count: 100_000, size_mm: 0.45, life: 6.0, turbulence: 1.0, trail: 1.0, cylinders: true, ducts: true, cut: false, spray: true, inside: 0.35, droplets: 0.2, beads: true, colours: ParticleColours::default() }
     }
 }
 
@@ -142,6 +181,12 @@ impl Nozzle {
 }
 
 impl FlowPaths {
+    /// Pipes that end at valves, and which end (0 left, 1 right).
+    #[cfg(test)]
+    pub(crate) fn valve_ends(&self) -> Vec<(usize, f32)> {
+        self.pipes.iter().enumerate().filter(|(_, p)| p.size[2] != 0.0).map(|(k, p)| (k, if p.size[2] > 0.0 { 1.0 } else { 0.0 })).collect()
+    }
+
     /// Pipe, fraction of its length and place in its section (`out` of the radius towards `tip`) nearest to `tip`.
     fn place_in(&self, pipe: usize, tip: Vec3, out: f32) -> Option<[f32; 4]> {
         let k = self.source.iter().position(|&s| s == pipe)?;
@@ -264,6 +309,10 @@ pub struct FlowFrame {
     pub omega: f32,
     /// Velocity, temperature, fuel and burned fractions of every pipe cell.
     pub cells: Vec<[f32; 4]>,
+    /// Way gone by the gas of every cell since the start, m: between two images it moves by the difference.
+    pub ways: Vec<f64>,
+    /// Pipe ends (left, right) that let no gas through: shut valves, walls.
+    pub shut: Vec<[bool; 2]>,
     /// Per cylinder: speed into it through the intake and the exhaust valves (m/s, negative: out), crank speed (rad/s),
     /// upward speed of the crown (m/s).
     pub cylinders: Vec<[f32; 4]>,
@@ -285,7 +334,7 @@ pub struct FlowFrame {
 impl FlowFrame {
     /// Reads a snapshot.
     pub fn new(g: &EngineGeometry, s: &EngineSnapshot) -> FlowFrame {
-        let mut cells = Vec::new();
+        let (mut cells, mut ways) = (Vec::new(), Vec::new());
         for (k, p) in g.pipes.iter().enumerate() {
             let n = p.n_cells.max(1);
             let src = s.pipes.get(k).map(|v| v.as_slice()).unwrap_or(&[]);
@@ -294,6 +343,18 @@ impl FlowFrame {
                     Some(c) => [c.u as f32, c.t as f32, c.y_fuel as f32, c.y_burned as f32].map(|v| if v.is_finite() { v } else { 0.0 }),
                     None => [0.0, 300.0, 0.0, 0.0],
                 });
+                ways.push(src.get((i * src.len() / n).min(src.len().saturating_sub(1))).map_or(0.0, |c| c.way));
+            }
+        }
+        let mut shut = vec![[false; 2]; g.pipes.len()];
+        for l in &g.links {
+            let (closed, (p, right)) = match l {
+                LinkGeom::Valves { cylinder, exhaust, port } => (s.cylinders.get(*cylinder).is_some_and(|c| c.shut[usize::from(*exhaust)]), *port),
+                LinkGeom::Closed { port } => (true, *port),
+                _ => continue,
+            };
+            if let Some(e) = shut.get_mut(p) {
+                e[usize::from(right)] = closed;
             }
         }
         let fin = |x: f64| if x.is_finite() { x as f32 } else { 0.0 };
@@ -338,7 +399,7 @@ impl FlowFrame {
                 (c.sprays.iter().copied().filter(|p| p.mass > 0.0).collect(), rho, t)
             })
             .collect();
-        FlowFrame { time: s.time, omega: s.omega as f32, cells, cylinders, motion, lifts, sprays, jets: g.carburettors.iter().zip(&s.jet_flows).map(|(k, &m)| fin(m / k.full_mass.max(1e-9))).collect(), colours: Vec::new(), zones: Vec::new() }
+        FlowFrame { time: s.time, omega: s.omega as f32, cells, ways, shut, cylinders, motion, lifts, sprays, jets: g.carburettors.iter().zip(&s.jet_flows).map(|(k, &m)| fin(m / k.full_mass.max(1e-9))).collect(), colours: Vec::new(), zones: Vec::new() }
     }
 
     /// Gives the particles the data colours of the gas that carries them.
@@ -383,6 +444,8 @@ struct FlowUniform {
     nozzle: [[f32; 4]; 2],
     port: [[f32; 4]; MAX_CYLINDERS],
     spray: [[[f32; 4]; 4]; MAX_CYLINDERS],
+    f: [f32; 4],
+    colours: [[f32; 4]; 5],
 }
 
 #[repr(C)]
@@ -393,6 +456,14 @@ struct ViewUniform {
     plane: [f32; 4],
     opts: [f32; 4],
     fwd: [f32; 4],
+}
+
+/// Part of the time `real` between two images that is shown, s: all of it in slow motion. At full speed the gas runs
+/// through a whole pipe between two images; the particles then go the right way, but more slowly than the gas.
+fn shown_time(real: f32, cells: &[[f32; 4]], motion: &[[f32; 4]]) -> f32 {
+    let u = cells.iter().map(|c| c[0].abs()).chain(motion.iter().map(|m| m[2])).fold(0.0, f32::max);
+    let turn = motion.iter().map(|m| m[0].abs().max(m[1].abs())).fold(0.0, f32::max);
+    real.min(LONGEST / u.max(1e-6)).min(LONGEST_TURN / turn.max(1e-6))
 }
 
 /// The particle system.
@@ -413,6 +484,10 @@ pub struct Particles {
     paths: FlowPaths,
     body: [[f32; 4]; 72],
     time: Option<f64>,
+    /// Ways of the gas at that instant.
+    ways: Vec<f64>,
+    /// Simulated time between the last two images of different instants, s: the shapes keep it in a pause.
+    shutter: f32,
     count: u32,
     /// With the droplets.
     total: u32,
@@ -428,7 +503,7 @@ impl Particles {
     /// For an image whose depth is in a texture (distance along the view axis) instead of a depth
     /// buffer; see [`Particles::view_over`]. The pass has a depth buffer of its own ([`OVER_DEPTH`]).
     pub fn over_depth(gpu: &Gpu, format: wgpu::TextureFormat) -> Particles {
-        Particles::build(gpu, format, Some(OVER_DEPTH), 1, true)
+        Particles::build(gpu, format, Some(OVER_DEPTH), OVER_SAMPLES, true)
     }
 
     fn build(gpu: &Gpu, format: wgpu::TextureFormat, depth: Option<wgpu::TextureFormat>, samples: u32, over: bool) -> Particles {
@@ -460,7 +535,7 @@ impl Particles {
             }),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: depth.map(|format| wgpu::DepthStencilState { format, depth_write_enabled: Some(bead), depth_compare: Some(wgpu::CompareFunction::Less), stencil: Default::default(), bias: Default::default() }),
-            multisample: wgpu::MultisampleState { count: samples, alpha_to_coverage_enabled: bead && samples > 1, ..Default::default() },
+            multisample: wgpu::MultisampleState { count: samples, alpha_to_coverage_enabled: bead && !over && samples > 1, ..Default::default() },
             multiview_mask: None,
             cache: None,
         });
@@ -483,6 +558,8 @@ impl Particles {
             paths: FlowPaths::default(),
             body,
             time: None,
+            ways: Vec::new(),
+            shutter: 0.0,
             count: 0,
             total: 0,
             steps: 0,
@@ -502,6 +579,7 @@ impl Particles {
     /// Moves the particles to the instant of `flow`.
     pub fn advance(&mut self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder, flow: &FlowFrame, gas: &GasFrame, o: &ParticleOptions) {
         self.beads = o.beads;
+        let old = [self.count, self.total];
         self.count = if o.on && (o.cylinders || o.ducts) { o.count.min(MAX_PARTICLES) } else { 0 };
         let (Some(nodes), Some(pipes)) = (&self.nodes, &self.pipes) else {
             (self.count, self.total) = (0, 0);
@@ -509,25 +587,52 @@ impl Particles {
         };
         let nozzle = self.paths.nozzle.as_ref().filter(|n| o.spray && gas.cylinders() > 0 && (o.ducts || n.ports.is_empty()));
         let jets: &[(usize, [f32; 4])] = if o.spray && o.ducts { &self.paths.jets } else { &[] };
-        self.total = self.count + if nozzle.is_some() || !jets.is_empty() { self.count / 5 } else { 0 };
+        self.total = self.count + if nozzle.is_some() || !jets.is_empty() { (self.count as f32 * o.droplets.clamp(0.0, 1.0)) as u32 } else { 0 };
         if self.count == 0 {
             self.time = None;
             return;
         }
         if self.parts.as_ref().is_none_or(|p| p.1 < self.total) {
-            let b = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("particles"), size: self.total as u64 * PARTICLE, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
+            let b = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("particles"), size: self.total as u64 * PARTICLE, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+            // Those that are there stay where they are.
+            if let Some((was, _)) = &self.parts && old[0] > 0 {
+                enc.copy_buffer_to_buffer(was, 0, &b, 0, old[0].min(self.count) as u64 * PARTICLE);
+            }
             self.parts = Some((b, self.total));
-            self.time = None;
+        }
+        if old != [self.count, self.total] && let Some((b, _)) = &self.parts {
+            // New ones, or a droplet where there was a particle: born at this step.
+            enc.clear_buffer(b, old[0].min(self.count) as u64 * PARTICLE, None);
         }
         // Going back in time or jumping ahead starts afresh.
         let dt = self.time.map(|t| flow.time - t).filter(|dt| (0.0..0.2).contains(dt));
         self.steps = if dt.is_some() { self.steps.wrapping_add(1).clamp(1, 1 << 22) } else { 0 };
-        let dt = dt.unwrap_or(0.0) as f32;
+        let real = dt.unwrap_or(0.0) as f32;
         self.time = Some(flow.time);
-        // The flow of every cell, then its data colour.
+        // The flow of every cell, then its data colour, then the speeds at the two ends of every pipe.
         let mut data = flow.cells.clone();
+        // The gas may go to and fro many times between two images: it moves by what is left of it.
+        if real > 0.0 && self.ways.len() == flow.ways.len() {
+            for (c, (now, was)) in data.iter_mut().zip(flow.ways.iter().zip(&self.ways)) {
+                c[0] = ((now - was) / real as f64) as f32;
+            }
+        }
+        if real > 0.0 || self.ways.len() != flow.ways.len() || self.steps == 0 {
+            self.ways.clone_from(&flow.ways);
+        }
+        let dt = shown_time(real, &data, &flow.motion);
+        if dt > 0.0 {
+            self.shutter = dt;
+        }
+        let ends: Vec<[f32; 4]> = self.paths.pipes.iter().zip(&self.paths.source).map(|(p, &k)| {
+            let (first, n) = (p.info[1] as usize, p.info[2] as usize);
+            let shut = flow.shut.get(k).copied().unwrap_or_default();
+            let at = |right: bool| if shut[usize::from(right)] { 0.0 } else { data.get(first + if right { n - 1 } else { 0 }).map_or(0.0, |c| c[0]) };
+            [at(false), at(true), f32::from(shut[0]), f32::from(shut[1])]
+        }).collect();
         data.extend_from_slice(&flow.colours);
         data.resize(2 * flow.cells.len().max(1), [0.0; 4]);
+        data.extend_from_slice(&ends);
         let bytes: &[u8] = bytemuck::cast_slice(&data);
         if self.cells.as_ref().is_none_or(|c| c.1 < bytes.len()) {
             let cap = bytes.len().next_power_of_two();
@@ -537,11 +642,11 @@ impl Particles {
         gpu.queue.write_buffer(cells, 0, bytes);
         gpu.queue.write_buffer(&self.gas, 0, bytemuck::bytes_of(gas));
         let share = match (o.cylinders && gas.cylinders() > 0, o.ducts && !self.paths.pipes.is_empty()) {
-            (true, true) => 0.35,
+            (true, true) => o.inside.clamp(0.0, 1.0),
             (true, false) => 2.0,
             _ => 0.0,
         };
-        // A revolution, or a tenth of a second for a stopped engine.
+        // A revolution, or a tenth of a second for a stopped engine (the droplets go away then too).
         let rev = if flow.omega.abs() > 1.0 { std::f32::consts::TAU / flow.omega.abs() } else { 0.1 };
         let mut cyl = [[0.0; 4]; MAX_CYLINDERS];
         for (a, b) in cyl.iter_mut().zip(&flow.cylinders) {
@@ -586,9 +691,9 @@ impl Particles {
         at[1][3] = self.paths.volume;
         let u = FlowUniform {
             a: [dt, self.steps as f32, self.count as f32, if o.ducts { self.paths.pipes.len() as f32 } else { 0.0 }],
-            b: [share, o.turbulence.max(0.0), o.life.max(0.1) * rev, o.size_mm.clamp(0.05, 5.0) * 1e-3],
+            b: [share, o.turbulence.max(0.0), flow.omega.abs() / (std::f32::consts::TAU * o.life.max(0.1)), o.size_mm.clamp(0.05, 5.0) * 1e-3],
             c: [self.paths.valves.len() as f32, gas.a[1], self.paths.displacement, 0.5 * gas.b[2]],
-            d: [dt * o.trail.max(0.0), 0.03 * o.trail.max(0.0), gas.b[3], if gas.c[2] > 0.5 && o.beads { 2.0 } else { gas.c[2] }],
+            d: [self.shutter * o.trail.max(0.0) * if o.beads { STRETCH } else { 1.0 }, 0.03 * o.trail.max(0.0), gas.b[3], if gas.c[2] > 0.5 && o.beads { 2.0 } else { gas.c[2] }],
             cyl,
             body: self.body,
             tone,
@@ -599,6 +704,8 @@ impl Particles {
             nozzle: at,
             port,
             spray,
+            f: [real, 0.0, 0.0, 0.0],
+            colours: [o.colours.fresh, o.colours.warm, o.colours.hot, o.colours.flame.map(|c| FLAME * c), o.colours.fuel].map(|c| [c[0], c[1], c[2], 0.0]),
         };
         gpu.queue.write_buffer(&self.flow, 0, bytemuck::bytes_of(&u));
         let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -649,8 +756,8 @@ impl Particles {
 
     /// Reads the particles back, the fuel droplets after the [`ParticleOptions::count`] first: place in the duct or
     /// cylinder, world position and temperature, velocity and life left, colour and opacity, and what
-    /// `particles.wgsl` keeps in `aux`.
-    pub fn read(&self, gpu: &Gpu) -> Vec<[[f32; 4]; 5]> {
+    /// `particles.wgsl` keeps in `aux` and `eddy`.
+    pub fn read(&self, gpu: &Gpu) -> Vec<[[f32; 4]; 6]> {
         let Some((b, _)) = &self.parts else { return Vec::new() };
         let size = self.total as u64 * PARTICLE;
         let out = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("particle readback"), size, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });

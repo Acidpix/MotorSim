@@ -1702,9 +1702,11 @@ Source principale : G.P. Blair, *The Basic Design of Two-Stroke Engines*, SAE, 1
   PistonForge reste au niveau des cycles de Blair d'avant la résonance du pot (« uptune »), qu'il décrit
   comme fragile et liée à la montée en température des gaz du pot, peut-être à une post-combustion.
   Elle n'apparaît pas en 30 cycles. L'écart porte sur le piégeage.
-- Admission par clapets (lames carbone de Blair) : taux de livraison 0,63 à 11 500 tr/min, contre 1,0
-  par la jupe. Non validé : Blair ne publie pas de résultat avec clapets pour ce moteur, et le conduit
-  d'admission du preset a été conçu pour l'admission par la jupe.
+- **Admission du preset** : boisseau de carburateur, boîte à clapets (lames carbone de Blair), puis lumière
+  commandée par la jupe et ses fenêtres (calage long, illustratif) ; clapets et lumière sont traversés l'un
+  après l'autre [S]. À 11 500 tr/min : PMI 7,3 bar et taux de livraison 0,87, contre 8,4 bar et 1,0 pour le
+  moteur de Blair (jupe seule, sans boisseau), qui reste celui de la comparaison ci-dessus. La liaison du
+  boisseau, qui ne transmet pas les ondes des deux côtés [S], en coûte une partie. Non validé avec clapets.
 - **Démarrage** : le moteur démarre au démarreur et tourne seul.
 - **Coût** : à 96 kHz avec des mailles de 15 mm, 0,45 fois le temps réel sur une machine chargée
   (le monocylindre quatre temps y était à 0,35). À 48 kHz avec des mailles d'échappement de 25 mm :
@@ -1940,6 +1942,21 @@ Non représentés : raies de la turbine, bruit de « scie » au-delà de Mach 1 
 - Turbine à géométrie variable.
 - Masses thermiques des carters de turbo et du faisceau d'intercooler.
 - Décrochage tournant.
+
+### 32.6 Tôle du pot de détente (deux-temps, 30/12/2026)
+
+Le timbre métallique d'un pot de détente vient de ses parois, que le modèle ne faisait pas rayonner. Aux mailles
+de 15 mm, les fronts simulés sont aussi adoucis au-dessus de 1,6 kHz ; des mailles deux fois plus fines rendent ces
+aigus (+8 dB à 2–4 kHz, +21 dB à 4–8 kHz) mais coûtent deux fois plus que le temps réel disponible.
+
+- Piste « shell » (`shell_voice.rs`), pour les deux-temps seulement : chaque conduit d'échappement hors culasse.
+- Fréquences : coque cylindrique mince appuyée (Soedel, *Vibrations of Shells and Plates*, §6.12), à partir du
+  diamètre moyen **[S]**, de la longueur, de l'épaisseur et du matériau ; les six modes les plus bas, sous 12 kHz.
+  Un pot modifié change de timbre. Ventre du 125 : à partir de 2,9 kHz environ.
+- Excitation : variation de la pression simulée à mi-longueur. Part transmise aux modes, amortissement
+  (ζ = 0,004) et niveau **[SE]**, choisis à l'oreille : **non physiques**.
+- Position : à mi-chemin entre le moteur et la sortie, les conduits n'ayant pas de coordonnées **[S]**.
+- Lecture seule : la simulation est inchangée. Les quatre-temps n'ont pas la piste.
 
 ## 33. Notes d'implémentation — refonte de l'interface (§25.1)
 
@@ -2450,16 +2467,24 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
 - **Arbres à cames** (`engine_parts.rs`) : piste rectifiée au profil simulé, flancs évidés, arbre creux brut de fonderie et
   portées rectifiées à la place des paliers **[S]**.
 - **Particules** (`particles.rs`) : jusqu'à 500 000, déplacées par un compute shader.
-  - Conduits : vitesse 1D simulée, profil turbulent en puissance 1/7, position le long de l'axe.
+  - Conduits : profil turbulent en puissance 1/7, position le long de l'axe (courbe lisse par 64 points). La vitesse est la
+    moyenne simulée entre deux images : la simulation cumule ∫u dt par maille (`CellSample::way`), sans jamais le relire.
+  - Bout fermé (soupape au repos, paroi) : la vitesse y tombe à zéro, rien ne traverse (test). Le va-et-vient qui reste est
+    celui des ondes.
   - Au bout d'un conduit : passage au suivant, à la même place dans la section (jonction de deux bouts, papillon, filtre,
     turbo). Aux autres bouts la particule sort, et revient avec le gaz qui entre, là où il entre (test).
   - Cylindres : mouvement simulé, voir §34.18.
   - Billes éclairées (`ParticleOptions.beads`, par défaut) : opaques, bleues à froid, rouges à chaud, dorées pour le
-    carburant **[S]** ; elles naissent, changent de couleur et s'effacent en quelques images. Sans elles : traînées fines,
-    air invisible.
+    carburant, couleurs réglables **[S]** ; elles naissent, changent de couleur et s'effacent en quelques images. Sans elles :
+    traînées fines, air invisible.
+  - Forme : étirée de 15 % du chemin d'une image, deux fois plus longue que large au plus **[S]**. Jamais plus fine qu'un pixel
+    et demi : elle en couvre alors une part. En temps réel leur couche a quatre échantillons et ne suit pas le décalage des
+    rayons : une image en pause ne change plus d'un pixel (test).
+  - Vie : comptée en tours du moteur, donc sans fin quand il est arrêté (test).
   - Vue photoréaliste et films : `beads.rs` relit les particules et les ajoute aux instances, que les rayons rencontrent.
   - L'horloge est le temps simulé : arrêt en pause, retour en cas de reflux (tests).
-  - Au-delà d'un demi-conduit par image, seule la statistique de l'écoulement est montrée : passer au ralenti.
+  - Au-delà de 5 cm ou d'un demi-radian par image, seule une part du temps est montrée **[S]** : les billes vont dans le bon
+    sens, plus lentement que le gaz. Passer au ralenti pour le suivre.
   - Transparence sans tri : les traînées sont faibles et l'ordre se voit peu [S].
   - Coût mesuré : environ 0,1 à 0,2 ms pour 100 000 particules (RTX 3080, 1280 × 800). Vue temps réel seulement
     à ce stade.
@@ -2625,13 +2650,17 @@ La simulation ne change pas : `CylinderSample` et `EngineGeometry` montrent des 
 - **Swirl et tumble** (`particles_step.wgsl`) : vitesse angulaire et amplitude de la cellule du §38.
   - Swirl : rotation en bloc, exacte quel que soit le pas d'image.
   - Tumble : champ de ψ = A sin(πx/B) sin(πz/H), ramené à la corde du cylindre ; vers l'échappement sous la culasse.
-  - Turbulence : marche aléatoire √(2ν_t dt), bornée par u′ dt.
+  - Turbulence : chaque particule garde un tourbillon d'intensité u′ et de durée ν_t/u′² (Uhlenbeck et Ornstein, Phys. Rev. 36,
+    1930, solution exacte) : trajectoire lisse au ralenti, diffusion ν_t aux temps longs, quel que soit le pas d'image (test).
+    Conduits : u/20 pendant 0,8 r/u **[S]**.
   - Modèle du §38 coupé : pas de tourbillons, turbulence de la corrélation.
 - **Soupapes** : une particule passe par une soupape ouverte, tirée selon son débit. Elle contourne la tête dans la fente
   que laisse la levée, à la vitesse simulée (débit / aire effective, au plus sonique), dans les deux sens.
   - Forme du trajet, décroissance du jet et rebond sur le piston : illustratifs [S].
   - Aspiration vers une soupape qui laisse sortir le gaz : puits, r³ = r₀³ − 3Qt/2π.
   - Le gaz sorti n'est plus montré ; il revient avec celui qui entre.
+  - Entre conduit et cylindre, les particules de l'un relaient celles de l'autre, une par une, autour de la soupape ; la
+    température passe de l'un à l'autre le long de ce trajet **[S]**.
   - Deux temps : lumières comme avant, illustratives [S].
 - **Bol** : piston creusé aux dimensions simulées, couronne relevée pour laisser tourner le pied de bielle [S]. Le rayon des
   particules est placé par fraction de volume : elles y entrent quand le piston monte (chasse).

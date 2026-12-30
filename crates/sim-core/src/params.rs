@@ -1228,7 +1228,7 @@ mod tests {
             assert!(get(&ts, &p.id).unwrap_or_else(|| panic!("get {}", p.id)).is_finite(), "{}", p.id);
         }
         assert!((get(&ts, "port.exhaust.opens").unwrap().to_degrees() - 81.0).abs() < 1e-6);
-        assert!((get(&ts, "port.intake.opens").unwrap().to_degrees() - 262.0).abs() < 1e-6);
+        assert!((get(&ts, "port.intake.opens").unwrap().to_degrees() - 210.0).abs() < 1e-6);
         assert!((get(&ts, "two_stroke.crankcase_compression_ratio").unwrap() - 1.5).abs() < 1e-12);
         let mut ts2 = ts.clone();
         set(&mut ts2, "port.exhaust.opens", 85f64.to_radians()).unwrap();

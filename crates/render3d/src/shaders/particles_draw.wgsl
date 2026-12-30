@@ -27,7 +27,7 @@ fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Out {
     var o: Out;
     o.uv = c;
     // Fades in and out over its life.
-    let age = clamp(p.vel.w / max(F.b.z, 1e-9) * 8.0, 0.0, 1.0);
+    let age = clamp(p.vel.w * 8.0, 0.0, 1.0);
     var trail = p.vel.xyz * F.d.x;
     let l = length(trail);
     trail *= min(1.0, F.d.y / max(l, 1e-9));
@@ -69,6 +69,8 @@ struct BeadOut {
     @location(4) @interpolate(flat) side: vec3<f32>,
     // Radius over half length.
     @location(5) @interpolate(flat) round: f32,
+    // Share of the pixels that it covers, for one smaller than a pixel; its own random number.
+    @location(6) @interpolate(flat) cover: vec2<f32>,
 };
 
 @vertex
@@ -76,7 +78,7 @@ fn vs_bead(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Be
     let p = parts[i];
     let c = array<vec2<f32>, 6>(vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0))[v];
     var o: BeadOut;
-    let life = clamp(p.vel.w / max(F.b.z, 1e-9), 0.0, 1.0);
+    let life = clamp(p.vel.w, 0.0, 1.0);
     let own = f32(pcg(i * 747796405u + 11u) >> 8u) * (1.0 / 16777216.0);
     // It grows and shrinks instead of blinking; a droplet wastes away as it evaporates.
     let drop = f32(i) >= F.a.z;
@@ -87,10 +89,18 @@ fn vs_bead(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Be
     }
     let view = normalize(V.camera.xyz - p.pos.xyz);
     // Drawn out along its way, as by a shutter.
-    var along = p.vel.xyz * F.d.x * 0.7;
+    var along = p.vel.xyz * F.d.x;
     along -= view * dot(view, along);
     let l = length(along);
-    let long = min(l, 12.0 * size);
+    // Never thinner than a pixel and a half, or it would come and go between the samples: it covers less of it instead.
+    let up = vec3<f32>(V.view_proj[0].y, V.view_proj[1].y, V.view_proj[2].y);
+    let pixel = 2.0 * (V.view_proj * vec4<f32>(p.pos.xyz, 1.0)).w / (V.opts.z * length(up));
+    let gone = size < 0.03 * F.b.w;
+    let thin = min(size / max(0.75 * pixel, 1e-9), 1.0);
+    size = max(size, 0.75 * pixel);
+    o.cover = vec2<f32>(thin * thin, own);
+    // The most: twice as long as wide.
+    let long = min(l, 2.0 * size);
     let other = normalize(cross(view, select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(view.z) > 0.9)));
     let dir = select(other, along / max(l, 1e-12), l > 1e-7);
     let side = cross(view, dir);
@@ -103,7 +113,7 @@ fn vs_bead(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Be
     o.pos = V.view_proj * vec4<f32>(o.world, 1.0);
     // The flow dims away from the section, for its depth to be read.
     o.color = p.color.rgb * select(1.0, 0.45 + 0.55 * exp(min(ahead, 0.0) / 0.03), V.opts.x > 0.5);
-    if (size < 0.03 * F.b.w) {
+    if (gone) {
         o.pos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
     }
     return o;
@@ -124,7 +134,7 @@ fn lit(i: BeadOut) -> vec3<f32> {
 @fragment
 fn fs_bead(i: BeadOut) -> @location(0) vec4<f32> {
     let r = length(i.uv);
-    let a = clamp((1.0 - r) / max(fwidth(r), 1e-4) + 0.5, 0.0, 1.0);
+    let a = clamp((1.0 - r) / max(fwidth(r), 1e-4) + 0.5, 0.0, 1.0) * i.cover.x;
     if (a <= 0.0) {
         discard;
     }

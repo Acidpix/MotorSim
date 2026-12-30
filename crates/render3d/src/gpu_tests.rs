@@ -7,7 +7,7 @@ use crate::raster::{RasterRenderer, RenderSettings};
 use crate::scene::{EngineScene, Palette, SceneOptions, Section};
 use sim_core::engine::snapshot::RoofGeom;
 
-struct Grey;
+pub(crate) struct Grey;
 impl Palette for Grey {
     fn gas(&self, _: f64, t: f64, _: f64, _: f64) -> [f32; 3] {
         [(t / 3000.0) as f32, 0.2, 0.1]
@@ -460,6 +460,7 @@ fn particles_follow_the_simulated_flow() {
     gas.set_options(&GasOptions::default(), true, 100.0, 0.0, false, [0.0, 1.0, 0.0]);
     let o = ParticleOptions { count: 4096, turbulence: 0.0, life: 1e6, ..Default::default() };
     let mut flow = FlowFrame::new(&g, &snap);
+    flow.ways.clear();
     let mut go = |time: f64, u: f32| {
         flow.time = time;
         for c in &mut flow.cells {
@@ -475,9 +476,9 @@ fn particles_follow_the_simulated_flow() {
     let b = go(2e-3, 10.0);
     let still = go(2e-3, 10.0);
     let back = go(3e-3, -10.0);
-    let ducts = |v: &[[f32; 4]; 5]| v[0][3] > -0.5;
+    let ducts = |v: &[[f32; 4]; 6]| v[0][3] > -0.5;
     // Median displacement along the pipes, where the particle did not leave by an end.
-    let shift = |x: &[[[f32; 4]; 5]], y: &[[[f32; 4]; 5]]| {
+    let shift = |x: &[[[f32; 4]; 6]], y: &[[[f32; 4]; 6]]| {
         let mut d: Vec<f32> = x.iter().zip(y).filter(|(p, q)| ducts(p) && p[0][3] == q[0][3] && (0.2..0.8).contains(&p[0][0]) && (q[0][0] - p[0][0]).abs() < 0.1).map(|(p, q)| q[0][0] - p[0][0]).collect();
         d.sort_by(f32::total_cmp);
         d[d.len() / 2]
@@ -523,14 +524,17 @@ fn particles_go_on_into_the_next_pipe() {
     for c in &mut flow.cells {
         c[0] = 30.0;
     }
-    let (mut before, mut crossed): (Vec<[[f32; 4]; 5]>, usize) = (Vec::new(), 0);
+    // Speeds of its own, not those of the engine.
+    flow.ways.clear();
+    flow.shut.clear();
+    let (mut before, mut crossed): (Vec<[[f32; 4]; 6]>, usize) = (Vec::new(), 0);
     for k in 0..200 {
         flow.time = k as f64 * 2e-4;
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         p.advance(&gpu, &mut enc, &flow, &gas, &o);
         gpu.queue.submit([enc.finish()]);
         let now = p.read(&gpu);
-        let place = |q: &[[f32; 4]; 5]| glam::Vec3::new(q[1][0], q[1][1], q[1][2]);
+        let place = |q: &[[f32; 4]; 6]| glam::Vec3::new(q[1][0], q[1][1], q[1][2]);
         for (a, b) in before.iter().zip(&now).filter(|(a, b)| a[4][3] >= 0.0 && b[4][3] >= 0.0) {
             // 6 mm at the mean speed; the pipes of this preset meet in line or within a throttle body.
             let step = place(a).distance(place(b));
@@ -570,7 +574,7 @@ impl Stirred {
         Some((Stirred { gpu, particles, frame, time: 0.0 }, scene))
     }
 
-    fn go(&mut self, dt: f64) -> Vec<[[f32; 4]; 5]> {
+    fn go(&mut self, dt: f64) -> Vec<[[f32; 4]; 6]> {
         self.time += dt;
         self.frame.flow.time = self.time;
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
@@ -581,7 +585,7 @@ impl Stirred {
 }
 
 /// Place of a particle of cylinder `k` in the frame of its head: exhaust towards +x, deck at z = 0.
-fn in_head(scene: &EngineScene, q: &[[f32; 4]; 5]) -> (usize, glam::Vec3) {
+fn in_head(scene: &EngineScene, q: &[[f32; 4]; 6]) -> (usize, glam::Vec3) {
     let k = (-1.0 - q[0][3]) as usize;
     let (frame, side) = scene.cylinder_frame(k);
     let l = frame.inverse().transform_point3(glam::Vec3::new(q[1][0], q[1][1], q[1][2])) - glam::Vec3::new(scene.dims.e, 0.0, scene.dims.deck);
@@ -670,7 +674,7 @@ fn particles_go_round_the_open_valves() {
                 // Not in the head of the valve, nor in its stem.
                 let up = h + lift;
                 assert!(!(0.0..0.05 * dh).contains(&up) || r > 0.499 * dh, "in the valve: {up}, {r}");
-                assert!(r > 0.5 * v.stem_diameter as f32);
+                assert!(r > 0.5 * v.stem_diameter as f32, "in the stem: {r}, h {h}, {:?}", q[4]);
             }
             if p[4][3] == 2.0 && q[4][3] == 0.0 {
                 freed += 1;

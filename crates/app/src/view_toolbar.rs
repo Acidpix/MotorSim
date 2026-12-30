@@ -189,11 +189,24 @@ impl App {
         if icon_button(ui, ic::DOTS_NINE, t!("Particles carried by the simulated flow"), p.particles.on).clicked() {
             p.particles.on = !p.particles.on;
         }
+        let mut all = false;
+        if p.particles.on {
+            let real = p.look == Look::Real;
+            ui.menu_button(ic::CARET_DOWN, |ui| {
+                ui.set_width(380.0);
+                crate::render3d_settings::particle_look(ui, &mut p.particles, real);
+                all = ui.button(t!("All the settings of the particles")).clicked();
+            }).response.on_hover_text(t!("Number and colours of the particles"));
+        }
         if icon_button(ui, ic::PIPE, t!("Transparent ducts: the gas shows inside"), p.cut.clear_ducts).clicked() {
             p.cut.clear_ducts = !p.cut.clear_ducts;
         }
         if icon_button(ui, ic::SNOWFLAKE, t!("Freeze the moment: the pose stops while the engine runs"), p.freeze).clicked() {
             p.freeze = !p.freeze;
+        }
+        if all {
+            self.workspace = Workspace::Preferences;
+            self.pref_page = crate::settings::PrefPage::Particles;
         }
     }
 
