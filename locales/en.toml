@@ -1188,7 +1188,6 @@
 "left trigger" = "left trigger"
 "length" = "length"
 "length and diameters must be positive" = "length and diameters must be positive"
-"length mismatch: expected {expected}, got {got}" = "length mismatch: expected {expected}, got {got}"
 "lever {rest}" = "lever {rest}"
 "library not found" = "library not found"
 "lift" = "lift"

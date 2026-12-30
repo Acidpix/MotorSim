@@ -1188,7 +1188,6 @@
 "left trigger" = "linkertrigger"
 "length" = "lengte"
 "length and diameters must be positive" = "lengte en diameters moeten positief zijn"
-"length mismatch: expected {expected}, got {got}" = "lengtes komen niet overeen: {expected} verwacht, {got} gekregen"
 "lever {rest}" = "hendel {rest}"
 "library not found" = "bibliotheek niet gevonden"
 "lift" = "lichthoogte"

@@ -1188,7 +1188,6 @@
 "left trigger" = "grilletto sinistro"
 "length" = "lunghezza"
 "length and diameters must be positive" = "la lunghezza e i diametri devono essere positivi"
-"length mismatch: expected {expected}, got {got}" = "lunghezze diverse: attesa {expected}, ricevuta {got}"
 "lever {rest}" = "leva {rest}"
 "library not found" = "libreria non trovata"
 "lift" = "alzata"

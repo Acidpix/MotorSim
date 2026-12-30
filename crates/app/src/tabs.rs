@@ -5,7 +5,7 @@ use eframe::egui;
 
 use crate::bench::{self, Bench, ConvergenceJob};
 use crate::view2d;
-use crate::{App, plots};
+use crate::App;
 
 impl App {
     pub(crate) fn tab_engine(&mut self, ui: &mut egui::Ui) {
@@ -29,27 +29,6 @@ impl App {
             view2d::wall_legend(ui.painter(), r.left_center() + egui::vec2(10.0, 0.0));
         }
         self.set_focus(focus);
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn tab_cycle(&mut self, ui: &mut egui::Ui) {
-        let Some(t) = &self.telemetry else {
-            ui.label(t!("Waiting for the simulation…"));
-            return;
-        };
-        let trace: &[_] = &t.trace;
-        let snap = &t.snapshot;
-        // Point of the traced (focus) cylinder, at its local crank angle.
-        let current = Some((
-            self.cfg.kin.volume(snap.angle_atdc_deg.to_radians()),
-            snap.p,
-        ));
-        ui.columns(2, |cols| {
-            plots::pv(&mut cols[0], trace, current);
-            plots::p_theta(&mut cols[1], trace, Some(snap.angle_atdc_deg));
-        });
-        ui.separator();
-        plots::flows(ui, trace);
     }
 
     pub(crate) fn tab_bench(&mut self, ui: &mut egui::Ui) {

@@ -1188,7 +1188,6 @@
 "left trigger" = "trăgaci stâng"
 "length" = "lungime"
 "length and diameters must be positive" = "lungimea și diametrele trebuie să fie pozitive"
-"length mismatch: expected {expected}, got {got}" = "lungimi diferite: se aștepta {expected}, primit {got}"
 "lever {rest}" = "pârghie {rest}"
 "library not found" = "biblioteca nu a fost găsită"
 "lift" = "ridicare"
