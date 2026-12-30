@@ -78,6 +78,8 @@ pub struct PistonMotion {
     pub distance: f64,
     /// `ds/dθ` of the pin position, m/rad.
     pub ds: f64,
+    /// `d²s/dθ²`, m/rad².
+    pub d2s: f64,
     /// Chamber volume, m³.
     pub volume: f64,
     /// `dV/dθ`, m³/rad.
@@ -246,8 +248,10 @@ impl SliderCrank {
         let (s_max, area) = (self.s_max(), self.piston_area());
         let distance = s_max - (r * cos + sq);
         let ds = -r * sin - u * r * cos / sq;
+        let l = self.l();
+        let d2s = -r * cos + r * sin * u / sq - r * r * cos * cos * l * l / (sq * sq * sq);
         let clearance = area * (s_max - self.s_min()) / (self.compression_ratio - 1.0);
-        PistonMotion { distance, ds, volume: clearance + area * distance, dvolume: -area * ds }
+        PistonMotion { distance, ds, d2s, volume: clearance + area * distance, dvolume: -area * ds }
     }
 
     /// Distance from TDC `s_max − s(θ)` in metres, always ≥ 0.

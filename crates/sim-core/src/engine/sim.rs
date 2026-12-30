@@ -218,6 +218,8 @@ struct Aux {
     q_total: f64,
     /// Gas torque, N·m.
     torque_gas: f64,
+    /// Terms of the cylinder in the crank inertia and its derivative (see `CrankTrain::cylinder_inertia`).
+    inertia: [f64; 2],
     /// Flux into the intake / exhaust port pipes (ducted engines), along the pipe inward normal.
     port_flux: [FaceFlux; 2],
     /// Gas seen by the intake / exhaust faces (ducted engines): the cylinder, or for a two-stroke the
@@ -258,6 +260,7 @@ impl Aux {
             ha: [0.0; MAX_SURFACES],
             q_total: 0.0,
             torque_gas: 0.0,
+            inertia: [0.0; 2],
             port_flux: [FaceFlux::zero(); 2],
             port_gas: [ValveCoupling::default().gas[0][0]; 2],
             transfer_in: 0.0,
@@ -720,6 +723,8 @@ struct CylWork {
     a: Aux,
     /// Gas torque of the second stage, N·m.
     torque2: f64,
+    /// Terms of the cylinder in the crank inertia and its derivative, at the last stage run.
+    inertia: [f64; 2],
     /// Heun-averaged fluxes of the valves into their pipes.
     flux: [FaceFlux; 2],
     couple: ValveCoupling,
@@ -1080,6 +1085,7 @@ impl Engine {
                 th1: cy.th,
                 a: Aux::zero(),
                 torque2: 0.0,
+                inertia: [0.0; 2],
                 flux: [FaceFlux::zero(); 2],
                 couple: ValveCoupling::default(),
                 shared: SharedRates::default(),
@@ -1797,6 +1803,7 @@ impl Engine {
 
         // --- Torque on the crank ---
         aux.torque_gas = (th.p - aux.p_cc) * kin.piston_area() * (-motion.ds);
+        aux.inertia = self.cfg.crank.cylinder_inertia(motion.ds, motion.d2s);
         Ok((d, aux, th))
     }
 
@@ -1929,14 +1936,15 @@ impl Engine {
         ChenFlynn::mean_torque(self.fmep, self.cfg.kin.displacement() * self.phases.len() as f64, self.cfg.revolutions_per_cycle())
     }
 
-    /// Crank acceleration for the summed gas torque `torque_gas` at (`theta`, `omega`).
-    fn crank_accel(&self, theta: f64, omega: f64, torque_gas: f64) -> f64 {
+    /// Crank acceleration for the summed gas torque `torque_gas` at speed `omega`; `inertia`: terms of the
+    /// cylinders at the same angle.
+    fn crank_accel(&self, omega: f64, torque_gas: f64, inertia: impl Iterator<Item = [f64; 2]> + Clone) -> f64 {
         match self.load.imposed_speed() {
             Some(_) => 0.0,
             None => {
                 // Friction opposes the motion; tanh smooths the sign change at standstill (1 rad/s) [S].
                 let net = torque_gas - self.friction_torque() * omega.tanh() + self.starter.torque(omega) - self.load.torque_peek(omega);
-                self.cfg.crank.acceleration(&self.cfg.kin, theta, omega, net, &self.phases, 0.0)
+                self.cfg.crank.acceleration_from(omega, net, inertia)
             }
         }
     }
@@ -1994,7 +2002,7 @@ impl Engine {
                 match this.cyl_deriv(cy, &cy.x, theta0, omega0, &cy.th, None) {
                     Ok((d, a, th)) => {
                         w.x1 = cy.x.axpy(dt, &d);
-                        (w.d1, w.a, w.th1) = (d, a, th);
+                        (w.d1, w.a, w.th1, w.inertia) = (d, a, th, a.inertia);
                     }
                     Err(e) => w.err = Some(e),
                 }
@@ -2002,7 +2010,7 @@ impl Engine {
             let end1 = || unsafe {
                 let torque: f64 = (0..n).map(|c| wp.read(c).a.torque_gas).sum();
                 let k = &mut kp.get(0).0;
-                k.acc1 = this.crank_accel(theta0, omega0, torque);
+                k.acc1 = time(Slot::Crank, || this.crank_accel(omega0, torque, (0..n).map(|c| wp.read(c).inertia)));
                 (k.theta1, k.omega1) = (theta0 + dt * omega0, omega0 + dt * k.acc1);
             };
             let stage2 = |c: usize| unsafe {
@@ -2018,7 +2026,7 @@ impl Engine {
                             area: [[a1.port_area[0], a2.port_area[0]], [a1.port_area[1], a2.port_area[1]]],
                             hints: a2.hints,
                         };
-                        w.torque2 = a2.torque_gas;
+                        (w.torque2, w.inertia) = (a2.torque_gas, a2.inertia);
                         w.a = Aux::avg(a1, &a2);
                         w.flux = w.a.port_flux;
                         cy.x = cy.x.axpy(0.5 * dt, &w.d1).axpy(0.5 * dt, &d2);
@@ -2029,7 +2037,7 @@ impl Engine {
             let end2 = || unsafe {
                 let torque: f64 = (0..n).map(|c| wp.read(c).torque2).sum();
                 let k = &mut kp.get(0).0;
-                let acc2 = this.crank_accel(k.theta1, k.omega1, torque);
+                let acc2 = time(Slot::Crank, || this.crank_accel(k.omega1, torque, (0..n).map(|c| wp.read(c).inertia)));
                 k.theta = theta0 + 0.5 * dt * (omega0 + k.omega1);
                 k.omega = omega0 + 0.5 * dt * (k.acc1 + acc2);
             };
@@ -2307,7 +2315,7 @@ impl Engine {
             self.flush_wall_heat();
             self.port_heat_exchange();
             let air = self.load.air_speed();
-            self.walls.step(span, self.omega, air);
+            time(Slot::Walls, || self.walls.step(span, self.omega, air));
             self.sync_port_walls();
             self.thermal_counter = 0;
         }
