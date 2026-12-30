@@ -15,9 +15,10 @@ use crate::input::Action;
 use egui_phosphor::regular as ic;
 
 use crate::theme::{accent, accent2, bg, good, line, muted, soft, strong, text, warn};
-use crate::ui_kit::{dial, fig, instrument, legend_chip, row, row_split, row_with, section};
+use crate::ui_kit::{dial, fig, icon_button, instrument, legend_chip, row, row_split, row_with, section};
 use crate::view2d;
 use render3d::scene::Look;
+use crate::view3d::Eye;
 use crate::{App, plots};
 
 const RPM: f64 = 60.0 / TAU;
@@ -102,6 +103,23 @@ pub(crate) fn engine_sheet(ui: &mut egui::Ui, c: &sim_core::engine::EngineConfig
     row(ui, None, t!("Cooling"), if air { t!("air") } else { t!("liquid") }, None);
     if c.rev_limit.is_finite() {
         row(ui, None, t!("Max speed"), &tf!("{:.0} rpm", c.rev_limit * RPM), None);
+    }
+}
+
+/// Edges of the film over a wider view: what is outside does not show in the film.
+fn film_frame(ui: &egui::Ui, view: egui::Rect, job: &render3d::cinema::RenderJob) {
+    let w = view.height() * job.width.max(1) as f32 / job.height.max(1) as f32;
+    // Both have the height of the image in common; in a narrower view the film goes on past the sides.
+    if w >= view.width() - 2.0 {
+        return;
+    }
+    let film = egui::Rect::from_center_size(view.center(), egui::vec2(w, view.height()));
+    let p = ui.painter().with_clip_rect(view);
+    for side in [egui::Rect::from_min_max(view.min, film.left_bottom()), egui::Rect::from_min_max(film.right_top(), view.max)] {
+        p.rect_filled(side, 0.0, crate::theme::data::SHADE);
+    }
+    for x in [film.min.x, film.max.x] {
+        p.vline(x, view.y_range(), egui::Stroke::new(1.0_f32, crate::theme::data::HANDLE_IDLE));
     }
 }
 
@@ -319,6 +337,19 @@ impl App {
             }
         });
         ui.add_space(10.0);
+        section(ui, t!("Card layout"));
+        ui.horizontal(|ui| {
+            for (detached, label, tooltip) in [
+                (false, t!("Joined"), t!("The cards touch, separated by a rule.")),
+                (true, t!("Detached"), t!("Each card has its own frame, with a space around it.")),
+            ] {
+                if crate::ui_kit::text_button(ui, label, tooltip, self.prefs.detached_cards == detached).clicked() {
+                    self.prefs.detached_cards = detached;
+                    let _ = self.prefs.save();
+                }
+            }
+        });
+        ui.add_space(10.0);
         section(ui, t!("Colours"));
         // Defaults of the per-colour reset: the closest ready-made set (most colours in common).
         let base: Colors = THEMES.iter().map(|t| t.1).max_by_key(|t| t.0.iter().zip(&c.0).filter(|(a, b)| a == b).count()).unwrap_or_default();
@@ -398,19 +429,32 @@ impl App {
                             let t = t0 + at.elapsed().as_secs_f32();
                             let end = self.prefs.shot.duration();
                             self.cinema_t = t.min(end);
-                            v.override_camera = self.prefs.shot.camera_at(self.cinema_t);
+                            let film = self.prefs.shot.camera_at(self.cinema_t);
+                            // From outside, the camera is seen moving.
+                            if studio && v.eye() == Eye::Free {
+                                if let Some(c) = film {
+                                    v.set_film_camera(c, &mut self.prefs.view3d);
+                                }
+                            } else {
+                                v.override_camera = film;
+                            }
                             v.override_cut = self.prefs.shot.cut_at(self.cinema_t);
                             if t >= end {
                                 self.cinema_play = self.timeline.looped.then(|| (std::time::Instant::now(), 0.0));
                                 // The view stays on the last image instead of jumping back.
                                 if let (None, Some(c)) = (self.cinema_play, v.override_camera) {
-                                    v.orbit = render3d::Orbit::from_camera(&c);
-                                    (self.prefs.view3d.focal_mm, self.prefs.view3d.f_number) = (c.focal_mm, c.f_number);
+                                    v.set_film_camera(c, &mut self.prefs.view3d);
                                 }
                             }
                             ui.ctx().request_repaint();
                         }
                         v.show(ui, &self.prefs.view3d, geom, snap, opts.color_by, opts.wall_temperatures, studio);
+                        if studio {
+                            v.show_rig(ui, view_rect, &mut self.prefs.view3d, &self.prefs.shot, self.cinema_play.is_some());
+                            if v.eye() == Eye::Camera {
+                                film_frame(ui, view_rect, &self.prefs.shot.job);
+                            }
+                        }
                         let released = !ui.input(|i| i.pointer.primary_down());
                         if let Some((k, l)) = v.lights.edited.take() {
                             if let Some(old) = self.prefs.view3d.lights.get_mut(k) {
@@ -448,6 +492,9 @@ impl App {
         if self.view_kind == ViewKind::Scene3d {
             crate::layout::round_corners(ui.painter(), view_rect, 8.0);
         }
+        if studio && self.view_kind == ViewKind::Scene3d {
+            self.eye_bar(ui, view_rect);
+        }
         let room = view_rect.width() > 440.0;
         if room && !matches!(self.view_kind, ViewKind::All | ViewKind::Ducts) {
             let c = &self.cfg;
@@ -461,6 +508,58 @@ impl App {
         self.view_legends(ui, view_rect);
     }
 
+    /// Buttons over the 3D view of the rendering workspace: through the camera or from outside, its lens, and
+    /// what to do with a camera moved by hand.
+    fn eye_bar(&mut self, ui: &mut egui::Ui, view: egui::Rect) {
+        let moved = self.camera_moved();
+        let playing = self.cinema_play.is_some();
+        let on_key = self.key_at_cursor().is_some();
+        let Some(v) = &mut self.view3d else { return };
+        let p = &mut self.prefs.view3d;
+        let (mut record, mut back) = (false, false);
+        let bar = egui::Rect::from_min_size(view.min + egui::vec2(8.0, 8.0), egui::vec2((view.width() - 16.0).max(40.0), 34.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
+            // A ground under the buttons, whatever the view shows there.
+            let ground = ui.painter().add(egui::Shape::Noop);
+            let used = ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (eye, label, tip) in [
+                    (Eye::Camera, t!("Camera"), t!("Look through the camera of the film: the mouse moves the camera")),
+                    (Eye::Free, t!("Free (view)"), t!("Look from outside: the camera shows in the scene, with its path and handles")),
+                ] {
+                    if crate::ui_kit::text_button(ui, label, tip, v.eye() == eye).clicked() {
+                        v.look_from(eye, p);
+                    }
+                }
+                ui.add_space(6.0);
+                // While playing, the lens is that of the shot.
+                let mut lens = if playing { self.prefs.shot.camera_at(self.cinema_t).map_or(p.focal_mm, |c| c.focal_mm) } else { p.focal_mm };
+                let field = crate::ui_kit::slider(&mut lens, crate::camera_rig::LENSES).logarithmic(true).max_decimals(0).suffix(" mm");
+                if ui.add_enabled(!playing, field).on_hover_text(t!("Focal length of the camera")).changed() {
+                    p.focal_mm = lens;
+                    self.prefs_dragged = true;
+                }
+                if v.eye() == Eye::Free && !playing && icon_button(ui, ic::CAMERA_ROTATE, t!("Bring the camera here: it takes the place of this view"), false).clicked() {
+                    let here = render3d::Camera { focal_mm: p.focal_mm, f_number: p.f_number, ..v.orbit_camera(p) };
+                    v.set_film_camera(here, p);
+                }
+                if moved {
+                    ui.add_space(6.0);
+                    record = icon_button(ui, ic::DIAMOND, if on_key { t!("Camera moved: update the keyframe under the cursor") } else { t!("Camera moved: add a keyframe at the cursor") }, true).clicked();
+                    back = icon_button(ui, ic::ARROW_COUNTER_CLOCKWISE, t!("Camera moved: put it back where the shot has it"), false).clicked();
+                }
+            });
+            ui.painter().set(ground, egui::Shape::rect_filled(used.response.rect.expand(4.0), 20.0, crate::theme::data::SHADE_STRONG));
+        });
+        if record {
+            self.key_the_view();
+            self.prefs_dragged = true;
+        }
+        if back {
+            self.cinema_goto(self.cinema_t);
+        }
+    }
+
     /// Scales of the false colours shown on the engine view.
     fn view_legends(&self, ui: &egui::Ui, rect: egui::Rect) {
         let painter = ui.painter().with_clip_rect(rect);
@@ -468,7 +567,9 @@ impl App {
         match self.view_kind {
             // Top left: the status texts of the renderers are at the bottom.
             ViewKind::Scene3d if self.prefs.view3d.look == Look::Data => {
-                let at = rect.left_top() + egui::vec2(10.0, 14.0);
+                // Below the buttons of the rendering workspace.
+                let top = if self.workspace == crate::layout::Workspace::Cinema { 54.0 } else { 14.0 };
+                let at = rect.left_top() + egui::vec2(10.0, top);
                 view2d::colour_legend(&painter, at, self.view.color_by);
                 if walls {
                     view2d::wall_legend(&painter, at + egui::vec2(0.0, 18.0));

@@ -58,8 +58,7 @@ impl App {
         self.cinema_t = t;
         self.cinema_play = None;
         if let (Some(cam), Some(v)) = (self.prefs.shot.camera_at(t), &mut self.view3d) {
-            v.orbit = render3d::Orbit::from_camera(&cam);
-            (self.prefs.view3d.focal_mm, self.prefs.view3d.f_number) = (cam.focal_mm, cam.f_number);
+            v.set_film_camera(cam, &mut self.prefs.view3d);
         }
         if let Some(c) = self.prefs.shot.cut_at(t) {
             c.apply(&mut self.prefs.view3d.cut);
@@ -67,7 +66,7 @@ impl App {
     }
 
     /// Key under the cursor.
-    fn key_at_cursor(&self) -> Option<usize> {
+    pub(crate) fn key_at_cursor(&self) -> Option<usize> {
         let s = &self.prefs.shot;
         let half = 0.5 / s.job.fps.max(1) as f32;
         s.keys.iter().position(|k| (s.film_time(k.t) - self.cinema_t).abs() <= half)
@@ -80,9 +79,9 @@ impl App {
         self.cinema_key = Some(i);
     }
 
-    /// Key of the present view at the cursor: a new one, or the one already there changed.
-    fn key_the_view(&mut self) {
-        let Some(camera) = self.view3d.as_ref().map(|v| v.orbit_camera(&self.prefs.view3d)) else { return };
+    /// Key of the film camera at the cursor: a new one, or the one already there changed.
+    pub(crate) fn key_the_view(&mut self) {
+        let Some(camera) = self.view3d.as_ref().map(|v| v.film_camera(&self.prefs.view3d)) else { return };
         let v = &self.prefs.view3d;
         let cut = v.section.is_cut().then(|| CutKey::of(&v.cut));
         if let Some(i) = self.key_at_cursor() {
@@ -103,6 +102,14 @@ impl App {
         let i = shot.keys.partition_point(|k| k.t <= key.t);
         shot.keys.insert(i, key);
         self.cinema_key = Some(i);
+    }
+
+    /// The film camera was moved away from where the shot has it at the cursor.
+    pub(crate) fn camera_moved(&self) -> bool {
+        let (Some(v), Some(s)) = (&self.view3d, self.prefs.shot.camera_at(self.cinema_t)) else { return false };
+        let c = v.film_camera(&self.prefs.view3d);
+        let far = 1e-3 * s.position.distance(s.target).max(0.01);
+        self.cinema_play.is_none() && (c.position.distance(s.position) > far || c.target.distance(s.target) > far || (c.focal_mm - s.focal_mm).abs() > 0.05)
     }
 
     pub(crate) fn delete_key(&mut self, i: usize) {
@@ -167,7 +174,7 @@ impl App {
                 self.delete_key(i);
             }
             ui.add_space(8.0);
-            let cam = self.view3d.as_ref().map(|v| v.orbit_camera(&self.prefs.view3d));
+            let cam = self.view3d.as_ref().map(|v| v.film_camera(&self.prefs.view3d));
             for (m, icon, label, tip) in [
                 (Move::Orbit, ic::ARROWS_CLOCKWISE, t!("Orbit"), t!("One turn around the engine from the current view")),
                 (Move::PushIn, ic::ARROWS_IN, t!("Push in"), t!("From the current view towards the target")),

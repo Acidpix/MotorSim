@@ -13,6 +13,7 @@ use sim_core::lang::{self, Lang};
 mod bench;
 mod calibration;
 mod blueprint;
+mod camera_rig;
 mod cinema;
 mod duct_edit;
 mod duct_sheet;
@@ -76,6 +77,9 @@ struct Prefs {
     /// Art direction the colours were chosen under ([`ART_DIRECTION`]); 0 in older files.
     #[serde(default)]
     theme_version: u32,
+    /// Each card in its own frame with a gap around it, instead of the joined grid.
+    #[serde(default)]
+    detached_cards: bool,
     /// Interface language. Files written before the choice existed belong to French users.
     #[serde(default = "Language::french")]
     language: Language,
@@ -83,7 +87,7 @@ struct Prefs {
 
 /// Version of the art direction. A preference file from an older one takes its colours once; the choice made
 /// afterwards is kept.
-const ART_DIRECTION: u32 = 1;
+const ART_DIRECTION: u32 = 2;
 
 /// Interface language as stored: its ISO 639-1 code. A new user starts with the system's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,10 +160,13 @@ impl Prefs {
             .adopt_art_direction()
     }
 
-    /// Gives the colours of the current art direction to preferences made under an older one.
+    /// Gives the colours of the current art direction to preferences made under an older one. Since the first
+    /// one, only its default colours are replaced: a set chosen by the user stays.
     fn adopt_art_direction(mut self) -> Self {
         if self.theme_version < ART_DIRECTION {
-            self.colors = theme::Colors::default();
+            if self.theme_version == 0 || self.colors == theme::FORMER_DEFAULT {
+                self.colors = theme::Colors::default();
+            }
             self.theme_version = ART_DIRECTION;
         }
         self
@@ -846,6 +853,12 @@ impl App {
             }
         }
         let frames = std::env::var("PISTONFORGE_SHOT_FRAMES").ok().and_then(|f| f.parse().ok()).unwrap_or(150u64);
+        // `PISTONFORGE_SHOT_FREE`: the rendering workspace seen from outside its camera.
+        if frame + 25 == frames && std::env::var_os("PISTONFORGE_SHOT_FREE").is_some()
+            && let Some(v) = &mut self.view3d
+        {
+            v.look_from(view3d::Eye::Free, &self.prefs.view3d);
+        }
         if frame == frames {
             let ctx2 = ctx.clone();
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
@@ -1404,6 +1417,11 @@ pub(crate) mod tests {
         let mut old = Prefs { colors: theme::THEMES[2].1, ..Default::default() };
         old = serde_json::from_str::<Prefs>(&serde_json::to_string(&old).unwrap()).unwrap().adopt_art_direction();
         assert_eq!((old.colors, old.theme_version), (theme::Colors::default(), ART_DIRECTION));
+        // Under the first art direction, its default colours are replaced and a chosen set stays.
+        for (colors, expected) in [(theme::FORMER_DEFAULT, theme::Colors::default()), (theme::THEMES[2].1, theme::THEMES[2].1)] {
+            let p = Prefs { colors, theme_version: 1, ..Default::default() };
+            assert_eq!(p.adopt_art_direction().colors, expected);
+        }
         // A set chosen afterwards stays.
         old.colors = theme::THEMES[2].1;
         assert_eq!(old.adopt_art_direction().colors, theme::THEMES[2].1);
