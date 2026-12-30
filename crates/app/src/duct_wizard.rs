@@ -375,7 +375,7 @@ impl App {
                     2 => dimensions(ui, &mut w),
                     _ => match &w.built {
                         Some(Ok(new)) => {
-                            crate::blueprint::duct_preview(ui, new, vec2(ui.available_width(), 190.0));
+                            crate::duct_graph::preview(ui, new, vec2(ui.available_width(), 190.0));
                             ui.add_space(12.0);
                             summary(ui, &w, &self.cfg, new);
                         }
@@ -434,6 +434,8 @@ impl App {
         self.sync_learned();
         let before = self.cfg.clone();
         new.throttle = self.throttle;
+        new.duct_places.clear();
+        self.duct_view = Default::default();
         self.cfg = new;
         self.history_cfg.break_gesture();
         self.history_cfg.record(before, &self.cfg, "ducts");

@@ -115,6 +115,15 @@ impl App {
             self.settings_error = Some(tf!("{}: {e}", label));
             return;
         }
+        // The network being drawn has the same pipes: it follows.
+        if let Some(d) = &mut trial.duct_draft {
+            let mut c = self.cfg.clone();
+            c.ducts = Some(d.padded());
+            for (id, v) in &set {
+                let _ = params::set(&mut c, id, *v);
+            }
+            d.absorb(c.ducts.unwrap_or_default());
+        }
         self.cfg = trial;
         self.settings_error = None;
         // The pedal is driving, not changing the engine.

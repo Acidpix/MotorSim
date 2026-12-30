@@ -3595,13 +3595,12 @@ de décharge). Il est complété, sans second format.
 - Un préréglage et une modification passent les deux. Un moteur enregistré s'ouvre dès que la structure tient ; le reste
   est signalé à l'écran.
 
-### 40.2 Opérations (`engine/ducts/edit.rs`)
+### 40.2 Opérations d'ensemble (`engine/ducts/edit.rs`)
 
-- Entre deux extrémités de tube se trouve un **raccord** : simple, papillon, filtre, restriction ou chambre. On l'ajoute,
-  le retire ou le remplace ; on ajoute et retire des tubes à côté ; on ouvre ou bouche une extrémité, on ajoute un piquage,
-  on déplace une extrémité.
-- Tout ou rien : l'opération travaille sur une copie et n'est gardée que si le réseau reste valide.
-- « Tous les cylindres » applique la même opération à l'élément de même rôle de chaque cylindre (`ownership`).
+Entre deux extrémités de tubes se tient un joint : simple, papillon, filtre, restriction ou chambre. `set_joint` change
+l'élément, `insert_tube` pose un tube droit de 100 mm (au moins quatre mailles : deux sont instables sous pression). Ces
+opérations servent aux montages tout prêts ; chacune travaille sur une copie, gardée si le réseau reste valide. À la main,
+le réseau se modifie dans l'éditeur (§40.8).
 
 ### 40.3 Papillons et carburateurs
 
@@ -3661,10 +3660,25 @@ l'annulation. La fenêtre garde la même taille d'une étape à l'autre ; les ch
 - **Ralenti et calculateur** : la butée laisse la même section d'air qu'avant ; les cartes sont réestimées si le lieu de
   mesure de la pression change (axe pression sans papillon).
 
-Le panneau d'un élément de la planche Conduits est une liste d'actions (`ui_kit::action`, une ligne avec son icône, grisée
-avec sa raison quand le réseau ne l'accepte pas) rangée en parties titrées ; les entrées qui en ouvrent d'autres se
-déplient sur place.
+### 40.8 Éditeur nodal (`engine/ducts/draft.rs`, `app/src/duct_graph/`)
 
+- **Brouillon** (`DuctDraft`) : le `DuctSystem` lui-même, dont les liaisons peuvent avoir des prises libres (`FREE`). Un
+  réseau non modifié ressort identique. Rien n'est refusé parce qu'il manque autre chose ; `problems` dit tout ce qui
+  manque, et `validate` a le dernier mot. `padded` met un tube fictif sur chaque prise libre : tout ce qui lit un réseau
+  (réglages, propriété des cylindres) lit ainsi un brouillon.
+- **Nœuds** : tubes, volumes, éléments, cylindres. Leurs clés survivent aux modifications. Deux tubes bout à bout sont un
+  fil ; leur jonction devient un nœud si elle a une place. Une enveloppe de silencieux fait partie de son tube.
+- **Branchements** : un second fil sur une prise y crée une jonction ; deux éléments sans tube entre eux en reçoivent un
+  de 100 mm, que le calcul exige. Refusés, avec la raison : admission sur échappement, élément du mauvais côté, soupapes,
+  pièces d'un carburateur. Un tube neuf prend la paroi et les lois du côté où il est branché.
+- **Moteur** : il prend le réseau dès qu'il est complet (`conversion::adopt_ducts` : ralenti à même section d'air,
+  injecteurs et cartes si la suralimentation ou la prise de pression change), puis « Appliquer ». Un réseau peut être
+  complet et hors de portée du solveur (tube large sur un tube très étroit) : `try_ducts` fait tourner 5000 pas avant
+  d'appliquer, et refuse avec un message.
+- **Enregistrement** : `duct_draft` (réseau en cours, absent s'il est complet) et `duct_places` (places des nœuds) avec le
+  moteur ; la simulation ne les lit pas.
+- **Vue** : rangement selon la distance aux cylindres, le tronc commun replié au-dessus (admission) et au-dessous
+  (échappement). Un nœud ajouté se pose sous le pointeur ; les autres ne bougent jamais.
 
 ## 41. Passe d'optimisation de l'application entière
 

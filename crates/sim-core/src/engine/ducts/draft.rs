@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use super::edit::{Ending, TUBE};
+use super::edit::Ending;
 use super::{DuctLink, DuctOwner, DuctPerforate, DuctPipe, DuctSystem, DuctVolume, End, PerforateTarget, PortRef, SILENCER_CORE, Sense, ValveKind, reach};
 use crate::network::{AirFilter, Turbocharger};
 use crate::{t, tf};
@@ -300,6 +300,11 @@ impl DuctDraft {
             Some(NodeRef::Pipe(pipe)) => self.net.link_of(PortRef { pipe, end: s.side }).is_some(),
             _ => self.port(s).is_some(),
         }
+    }
+
+    /// Whether a node takes one wire in all (mouth, plug).
+    pub fn is_single(&self, n: NodeRef) -> bool {
+        matches!(n, NodeRef::Link(i) if matches!(self.net.links[i], DuctLink::Open { .. } | DuctLink::Closed { .. }))
     }
 
     fn slot(&self, link: usize, side: End) -> usize {
@@ -1071,9 +1076,10 @@ impl DuctDraft {
 pub fn link_name(l: &DuctLink) -> &'static str {
     match l {
         DuctLink::Valves { .. } => t!("Valves"),
-        DuctLink::Open { track, .. } if track == "exhaust" => t!("Outlet"),
+        // The gas leaves a pipe by its right end, on the intake too (blow-off valve).
+        DuctLink::Open { track, port, .. } if track == "exhaust" || (live(port) && port.end == End::Right) => t!("Outlet"),
         DuctLink::Open { .. } => t!("Air inlet"),
-        DuctLink::Closed { .. } => t!("Plug"),
+        DuctLink::Closed { .. } => t!("Plug (duct end)"),
         DuctLink::Junction { .. } => t!("Junction"),
         DuctLink::Volume { .. } => t!("Chamber"),
         DuctLink::Throttle { .. } => t!("Throttle"),
@@ -1085,6 +1091,3 @@ pub fn link_name(l: &DuctLink) -> &'static str {
         DuctLink::Valve { .. } => t!("Wastegate"),
     }
 }
-
-/// Length of the tubes the editor adds, m.
-pub const NEW_TUBE: f64 = TUBE;

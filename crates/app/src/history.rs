@@ -96,6 +96,8 @@ impl App {
             self.send(ModelCommand::Ecu(Box::new(self.cfg.ecu.clone())));
             same.ecu = self.cfg.ecu.clone();
         }
+        // The drawing of the ducts is nothing to the engine.
+        (same.duct_places, same.duct_draft) = (self.cfg.duct_places.clone(), self.cfg.duct_draft.clone());
         self.sync_cams();
         if format!("{same:?}") != format!("{:?}", self.cfg) {
             self.rebuild_pending = true;
