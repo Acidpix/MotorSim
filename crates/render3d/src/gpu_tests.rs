@@ -250,6 +250,57 @@ fn the_arc_lights_its_own_chamber() {
     }
 }
 
+/// From afar the lighter meshes are drawn, whole or cut, and nobody sees it; from near the whole ones are.
+#[test]
+fn far_views_draw_lighter_meshes_unseen() {
+    let Some(gpu) = device() else { return };
+    let g = crate::scene::tests::geometry(RoofGeom::PentRoof(0.35, 0.35), 4, 0.0);
+    let scene = EngineScene::new(&g);
+    let snap = crate::scene::tests::snapshot(&g, 30.0);
+    let (lo, hi) = scene.core_bounds();
+    let (mut whole, mut light) = (RasterRenderer::new(&gpu), RasterRenderer::new(&gpu));
+    whole.set_meshes(&gpu, &scene.meshes);
+    light.set_scene(&gpu, &scene);
+    let size = [640u32, 480];
+    for section in [Section::Closed, Section::Longitudinal, Section::Transverse] {
+        for far in [0.1, 1.0, 3.0] {
+            let mut orbit = Orbit { yaw: 1.2, pitch: 0.3, ..Orbit::default() };
+            orbit.frame(lo, hi);
+            orbit.distance *= far;
+            let cam = orbit.camera();
+            let mut opt = SceneOptions { section, look: crate::scene::Look::Real, camera: cam.position, ..SceneOptions::default() };
+            opt.particles.on = false;
+            let frame = scene.frame(&snap, &opt, &Grey);
+            let shoot = |r: &mut RasterRenderer| {
+                let px = r.render(&gpu, size, &cam, &frame, &RenderSettings::default()).read(&gpu).unwrap();
+                let t = std::time::Instant::now();
+                for _ in 0..9 {
+                    r.render(&gpu, size, &cam, &frame, &RenderSettings::default());
+                }
+                r.render(&gpu, size, &cam, &frame, &RenderSettings::default()).read(&gpu).unwrap();
+                (px, r.triangles_drawn(), t.elapsed().as_secs_f64() * 100.0)
+            };
+            let ((a, na, ta), (b, nb, tb)) = (shoot(&mut whole), shoot(&mut light));
+            // Seen over 2 × 2 pixels.
+            let at = |v: &[u8], x: usize, y: usize| (0..4).map(|k| v[4 * ((y + k / 2) * size[0] as usize + x + k % 2) + 1] as f32).sum::<f32>() / 4.0;
+            let mut off = 0;
+            let mut mean = 0.0;
+            for y in (0..480).step_by(2) {
+                for x in (0..640).step_by(2) {
+                    let e = (at(&a, x, y) - at(&b, x, y)).abs();
+                    mean += e / 76800.0;
+                    off += (e > 40.0) as u32;
+                }
+            }
+            println!("{section:?} ×{far}: {na} -> {nb} triangles, {ta:.2} -> {tb:.2} ms, mean {mean:.2}, {off} blocks off");
+            assert!(mean < 1.5 && off < 400, "{section:?} ×{far}: mean {mean}, {off} blocks");
+            if far > 1.0 {
+                assert!(nb * 4 < na, "{nb} of {na} triangles");
+            }
+        }
+    }
+}
+
 /// A picture comes out with its own colours, the right way up, in both renderers, and another
 /// environment than the one that lights the engine does not depend on the exposure.
 #[test]

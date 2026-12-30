@@ -43,7 +43,7 @@ fn main() {
     let settings = RenderSettings { ev100: ev100_for_illuminance(map.incident_illuminance()) - LIGHT.exposure_bias(), background: render3d::Background::Colour([0.10, 0.11, 0.12]), ..Default::default() };
     let mut raster = RasterRenderer::new(&gpu);
     raster.set_environment(EnvTexture::new(&gpu, &map));
-    raster.set_meshes(&gpu, &scene.meshes);
+    raster.set_scene(&gpu, &scene);
 
     let d = &scene.dims;
     let b = d.b;

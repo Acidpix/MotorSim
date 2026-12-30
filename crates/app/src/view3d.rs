@@ -759,7 +759,7 @@ impl View3d {
         if let Some(rx) = &self.building {
             match rx.try_recv() {
                 Ok(b) => {
-                    self.raster.set_meshes(&self.gpu, &b.scene.meshes);
+                    self.raster.set_scene(&self.gpu, &b.scene);
                     self.raster.set_flow_paths(&self.gpu, &b.scene.flow_paths());
                     let same_engine = self.scene.as_ref().is_some_and(|s| s.scene.geometry == b.scene.geometry);
                     self.scene = Some(b);

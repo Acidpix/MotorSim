@@ -640,6 +640,8 @@ struct DuctPart {
 pub struct EngineScene {
     /// All meshes.
     pub meshes: Vec<Mesh>,
+    /// Lighter versions of each mesh, for the views from afar.
+    pub lighter: Vec<Vec<crate::lod::Lighter>>,
     /// Geometry the scene was built from.
     pub geometry: EngineGeometry,
     /// Derived dimensions.
@@ -968,6 +970,7 @@ impl EngineScene {
 
         let mut scene = EngineScene {
             meshes,
+            lighter: Vec::new(),
             geometry: geometry.clone(),
             dims: d,
             layout: Layout::default(),
@@ -1102,6 +1105,7 @@ impl EngineScene {
         }
         scene.layout = layout;
         scene.boxes = scene.meshes.iter().map(Mesh::bounds).collect();
+        scene.lighter = crate::lod::all(&scene.meshes);
         scene
     }
 

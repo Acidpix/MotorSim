@@ -180,7 +180,7 @@ fn run(inp: Inputs, progress: &Mutex<Progress>, cancel: &AtomicBool) -> Result<S
         tracer = Some(t);
     } else {
         let mut r = RasterRenderer::new(&gpu);
-        r.set_meshes(&gpu, &scene.meshes);
+        r.set_scene(&gpu, &scene);
         r.set_flow_paths(&gpu, &scene.flow_paths());
         r.set_environment(EnvTexture::new(&gpu, &env));
         if let Some(b) = backdrop {
@@ -382,7 +382,7 @@ mod tests {
         film.film_look();
         magic.magic();
         let mut raster = RasterRenderer::new(&gpu);
-        raster.set_meshes(&gpu, &scene.meshes);
+        raster.set_scene(&gpu, &scene);
         let mut pt = PathTracer::new(&gpu);
         pt.set_meshes(&gpu, &scene.meshes);
         let mut all = Vec::new();

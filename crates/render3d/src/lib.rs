@@ -23,6 +23,7 @@ pub mod env;
 pub mod gas;
 pub mod gpu;
 pub mod lights;
+pub mod lod;
 pub mod mesh;
 pub mod particles;
 pub mod parts;
