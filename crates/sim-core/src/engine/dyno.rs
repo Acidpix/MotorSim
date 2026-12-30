@@ -200,7 +200,7 @@ impl DynoRun {
         // Back to the real engine.
         e.cfg.cyclic_variability = cfg.cyclic_variability;
         if let Some(d) = &mut e.ducts {
-            for t in &mut d.sys.turbos {
+            for t in &mut std::sync::Arc::make_mut(&mut d.sys).turbos {
                 t.inertia *= SHAFT_LIGHTER;
             }
             d.set_capacity_scale(cfg.thermal_acceleration);

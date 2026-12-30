@@ -13,10 +13,24 @@ const GROUP_CELLS: usize = 40;
 /// Most pipes in a group.
 pub const MAX_GROUP: usize = 16;
 
-#[derive(Clone)]
 enum Kernels {
+    /// In a copy that has not stepped yet: the columns are rebuilt from the pipes. `true` for double precision.
+    Missing(bool),
     Single(Faces<f32x8>),
     Double(Faces<f64x4>),
+}
+
+impl Kernels {
+    fn new(pipes: &[&Pipe], double: bool) -> Self {
+        if double { Kernels::Double(Faces::new(pipes)) } else { Kernels::Single(Faces::new(pipes)) }
+    }
+}
+
+impl Clone for Kernels {
+    /// The columns hold nothing from one step to the next: not copied.
+    fn clone(&self) -> Self {
+        Kernels::Missing(matches!(self, Kernels::Double(_) | Kernels::Missing(true)))
+    }
 }
 
 /// A fixed set of pipes stepped as one job.
@@ -54,7 +68,7 @@ impl PipeGroup {
     /// The group of the pipes `members` (at most [`MAX_GROUP`]).
     pub fn new(pipes: &[Pipe], members: Vec<usize>, double: bool) -> PipeGroup {
         let of: Vec<&Pipe> = members.iter().map(|&i| &pipes[i]).collect();
-        let kernels = if double { Kernels::Double(Faces::new(&of)) } else { Kernels::Single(Faces::new(&of)) };
+        let kernels = Kernels::new(&of, double);
         PipeGroup { members, kernels }
     }
 
@@ -66,7 +80,12 @@ impl PipeGroup {
     /// Advances the pipes of the group by `dt`; `pipes[k]` (all present) is pipe `members()[k]` and `flux[k]` its
     /// boundary fluxes (left, right). A pipe that needs CFL sub-steps is stepped alone, by `alone(k, pipe)`.
     pub fn step(&mut self, pipes: &mut [Option<&mut Pipe>], flux: &[[FaceFlux; 2]], gas: &GasModel, dt: f64, alone: &mut dyn FnMut(usize, &mut Pipe)) {
+        if let Kernels::Missing(double) = self.kernels {
+            let of: Vec<&Pipe> = pipes.iter().flatten().map(|p| &**p).collect();
+            self.kernels = Kernels::new(&of, double);
+        }
         match &mut self.kernels {
+            Kernels::Missing(_) => unreachable!("built above"),
             Kernels::Single(f) => step(f, pipes, flux, gas, dt, alone),
             Kernels::Double(f) => step(f, pipes, flux, gas, dt, alone),
         }

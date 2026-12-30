@@ -1142,7 +1142,7 @@ pub fn apply_hot(e: &mut Engine, id: &str, v: f64) -> bool {
             // Type of discharge of a blow-off valve: the running ducts have their own copy.
             if let (Some(("valve", name, "discharge")), Some(d)) = (pipe_name(id), &mut e.ducts) {
                 if let Some(i) = d.sys.pipes.iter().position(|p| p.name == name) {
-                    d.sys.set_discharge(i, crate::engine::ducts::Discharge::from_index(v.max(0.0).round() as usize));
+                    std::sync::Arc::make_mut(&mut d.sys).set_discharge(i, crate::engine::ducts::Discharge::from_index(v.max(0.0).round() as usize));
                 }
             }
         }
