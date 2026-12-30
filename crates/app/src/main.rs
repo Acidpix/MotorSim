@@ -77,6 +77,9 @@ struct Prefs {
     /// Art direction the colours were chosen under ([`ART_DIRECTION`]); 0 in older files.
     #[serde(default)]
     theme_version: u32,
+    /// Each card in its own frame with a gap around it, instead of the joined grid.
+    #[serde(default)]
+    detached_cards: bool,
     /// Interface language. Files written before the choice existed belong to French users.
     #[serde(default = "Language::french")]
     language: Language,
@@ -84,7 +87,7 @@ struct Prefs {
 
 /// Version of the art direction. A preference file from an older one takes its colours once; the choice made
 /// afterwards is kept.
-const ART_DIRECTION: u32 = 1;
+const ART_DIRECTION: u32 = 2;
 
 /// Interface language as stored: its ISO 639-1 code. A new user starts with the system's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,10 +160,13 @@ impl Prefs {
             .adopt_art_direction()
     }
 
-    /// Gives the colours of the current art direction to preferences made under an older one.
+    /// Gives the colours of the current art direction to preferences made under an older one. Since the first
+    /// one, only its default colours are replaced: a set chosen by the user stays.
     fn adopt_art_direction(mut self) -> Self {
         if self.theme_version < ART_DIRECTION {
-            self.colors = theme::Colors::default();
+            if self.theme_version == 0 || self.colors == theme::FORMER_DEFAULT {
+                self.colors = theme::Colors::default();
+            }
             self.theme_version = ART_DIRECTION;
         }
         self
@@ -1411,6 +1417,11 @@ pub(crate) mod tests {
         let mut old = Prefs { colors: theme::THEMES[2].1, ..Default::default() };
         old = serde_json::from_str::<Prefs>(&serde_json::to_string(&old).unwrap()).unwrap().adopt_art_direction();
         assert_eq!((old.colors, old.theme_version), (theme::Colors::default(), ART_DIRECTION));
+        // Under the first art direction, its default colours are replaced and a chosen set stays.
+        for (colors, expected) in [(theme::FORMER_DEFAULT, theme::Colors::default()), (theme::THEMES[2].1, theme::THEMES[2].1)] {
+            let p = Prefs { colors, theme_version: 1, ..Default::default() };
+            assert_eq!(p.adopt_art_direction().colors, expected);
+        }
         // A set chosen afterwards stays.
         old.colors = theme::THEMES[2].1;
         assert_eq!(old.adopt_art_direction().colors, theme::THEMES[2].1);

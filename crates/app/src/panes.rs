@@ -337,6 +337,19 @@ impl App {
             }
         });
         ui.add_space(10.0);
+        section(ui, t!("Card layout"));
+        ui.horizontal(|ui| {
+            for (detached, label, tooltip) in [
+                (false, t!("Joined"), t!("The cards touch, separated by a rule.")),
+                (true, t!("Detached"), t!("Each card has its own frame, with a space around it.")),
+            ] {
+                if crate::ui_kit::text_button(ui, label, tooltip, self.prefs.detached_cards == detached).clicked() {
+                    self.prefs.detached_cards = detached;
+                    let _ = self.prefs.save();
+                }
+            }
+        });
+        ui.add_space(10.0);
         section(ui, t!("Colours"));
         // Defaults of the per-colour reset: the closest ready-made set (most colours in common).
         let base: Colors = THEMES.iter().map(|t| t.1).max_by_key(|t| t.0.iter().zip(&c.0).filter(|(a, b)| a == b).count()).unwrap_or_default();
