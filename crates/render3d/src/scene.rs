@@ -18,7 +18,7 @@ use crate::route::{self, ElementKind, Layout, Obstacle, PortSite, Site};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot, RoofGeom};
 use sim_core::thermal::materials::Material as WallMaterial;
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::f32::consts::FRAC_PI_2;
 
 /// Index of a mesh in [`EngineScene::meshes`].
 pub type MeshId = u32;
@@ -559,7 +559,9 @@ struct Ids {
     rings: MeshId,
     coating: MeshId,
     rod: MeshId,
+    /// Webs of a throw of the crankshaft, its ground journals.
     throw: MeshId,
+    journals: MeshId,
     flywheel: MeshId,
     /// Spring of each valve.
     /// Springs, a set for each valve: first mesh of its poses, from closed to the largest lift.
@@ -568,6 +570,7 @@ struct Ids {
     cups: Vec<(MeshId, MeshId)>,
     plug_metal: MeshId,
     plug_ceramic: MeshId,
+    plug_tips: MeshId,
     /// Steel parts and moulded body of an injector, fuel rail of each bank (world frame).
     injector: Option<(MeshId, MeshId)>,
     rails: Vec<MeshId>,
@@ -852,7 +855,6 @@ impl EngineScene {
         ids.coating = add(ep::skirt_coating(rr - ep::SKIRT_STEP * b + 0.0001, 0.03 * b - d.skirt, belt - 0.05 * b));
 
         // Connecting rod (local: small end at the origin, big end at −l on z, pin axis along y).
-        let rp = d.rp;
         let pin_r = 0.11 * b;
         let (rod, rod_bolts, bush, shells) = ep::rod(&d, pin_r, q);
         ids.pin = add(ep::piston_pin(b, pin_r));
@@ -863,29 +865,11 @@ impl EngineScene {
         ids.bead = add(Mesh::sphere(12, 6));
 
         // Crank throw (local: x along the crankshaft, crankpin at +z, distance r).
-        let (r, tw, pl, rj, rc) = (d.r, d.tw, d.pl, d.rj, d.rc);
-        let mut web_pts = Vec::new();
-        for k in 0..32 {
-            let a = TAU * k as f32 / 32.0;
-            web_pts.push(Vec2::new(0.0, r) + Vec2::from_angle(a) * (rp + 0.07 * b));
-            web_pts.push(Vec2::from_angle(a) * (rj + 0.08 * b));
-        }
-        for k in 0..=16 {
-            let a = PI * (1.12 + 0.76 * k as f32 / 16.0);
-            web_pts.push(Vec2::from_angle(a) * rc);
-        }
-        let web = hull(web_pts);
-        // Outline in the y-z plane, extruded along x: (a, b, c) -> (c, a, b).
-        let cyc = Mat4::from_cols(Vec4::Y, Vec4::Z, Vec4::X, Vec4::W);
-        let mut throw = Mesh::default();
-        throw.append(&ep::bevelled(&web, -pl / 2.0 - tw, -pl / 2.0, 0.025 * b).transformed(cyc));
-        throw.append(&ep::bevelled(&web, pl / 2.0, pl / 2.0 + tw, 0.025 * b).transformed(cyc));
-        let along_x = |r_: f32, x0: f32, x1: f32, z: f32| Mesh::cylinder(40).transformed(segment(Vec3::new(x0, 0.0, z), Vec3::new(x1, 0.0, z), r_));
-        throw.append(&along_x(rp, -pl / 2.0, pl / 2.0, r));
+        let (tw, pl) = (d.tw, d.pl);
         let half = (0.5 * d.pitch.max(pl + 2.0 * tw + 0.1 * b)).min(0.5 * d.near);
-        throw.append(&along_x(rj, pl / 2.0 + tw, half, 0.0));
-        throw.append(&along_x(rj, -half, -pl / 2.0 - tw, 0.0));
-        ids.throw = add(throw);
+        let (webs, journals) = ep::throw(&d, half, q);
+        ids.throw = add(webs);
+        ids.journals = add(journals);
 
         let (fly, pulley) = ep::wheels(&d);
         ids.flywheel = add(fly);
@@ -921,16 +905,11 @@ impl EngineScene {
             spring_len.push((height, lift));
         }
 
-        // Spark plug, M14×1.25 proportions (ISO 28741 thread; 20.8 mm hex) [S] (local: tip at the
-        // origin, axis +z).
-        let plug = Mat4::from_scale(Vec3::splat(ep::plug_size(geometry, &d, &plan)));
-        let rt = ep::PLUG[0];
-        ids.plug_metal = add({
-            let mut m = Mesh::lathe(&[(0.0, -0.0015), (0.0009, -0.0015), (0.0009, 0.0), (rt, 0.0), (rt, 0.019), (ep::PLUG[1], 0.019), (ep::PLUG[1], 0.031), (0.0075, 0.031), (0.0, 0.031)], 6);
-            m.append(&Mesh::lathe(&[(0.0, 0.066), (0.0035, 0.066), (0.0035, 0.074), (0.0, 0.074)], 16));
-            m.transformed(plug)
-        });
-        ids.plug_ceramic = add(Mesh::lathe_smooth(&[(0.0, 0.031), (0.0062, 0.031), (0.0062, 0.040), (0.0050, 0.045), (0.0050, 0.066), (0.0, 0.066)], 32).transformed(plug));
+        // Spark plug (local: tip at the origin, axis +z).
+        let (metal, ceramic, tips) = ep::spark_plug(ep::plug_size(geometry, &d, &plan));
+        ids.plug_metal = add(metal);
+        ids.plug_ceramic = add(ceramic);
+        ids.plug_tips = add(tips);
 
         // Bore liner (local: bore axis, deck at z = 0).
         let (bz, ro) = (d.bore_bottom - d.deck, 0.5 * b + ep::LINER);
@@ -1321,8 +1300,8 @@ impl EngineScene {
                 PartView::Valves => first && (any(&ids.valves, m) || any(&ids.keepers, m)) || spring(m) && springs <= 3 * ids.valves.len(),
                 PartView::Piston => first && [ids.piston, ids.crown, ids.rings, ids.coating, ids.pin].contains(&m),
                 PartView::Rod => first && [ids.rod, ids.rod_bolts, ids.bush, ids.shells].contains(&m),
-                PartView::Crank => [ids.throw, ids.crank_end, ids.flywheel, ids.pulley].contains(&m),
-                PartView::Plug => first && [ids.plug_metal, ids.plug_ceramic].contains(&m),
+                PartView::Crank => [ids.throw, ids.journals, ids.crank_end, ids.flywheel, ids.pulley].contains(&m),
+                PartView::Plug => first && [ids.plug_metal, ids.plug_ceramic, ids.plug_tips].contains(&m),
                 PartView::Camshafts => any(&ids.cams, m) || any(&ids.cam_flanks, m) || ids.cam_shafts.iter().any(|s| s.0 == m || s.1 == m),
                 PartView::Block => [ids.block, ids.bulkheads, ids.bore, ids.screws].contains(&m),
             }
@@ -1411,7 +1390,9 @@ impl EngineScene {
             if c == 0 {
                 psi0 = psi;
             }
-            push(ids.throw, Mat4::from_translation(Vec3::new(cyl.axial as f32, 0.0, 0.0)) * Mat4::from_rotation_x(psi), mt.steel.finished(finish::PEENED));
+            let turned = Mat4::from_translation(Vec3::new(cyl.axial as f32, 0.0, 0.0)) * Mat4::from_rotation_x(psi);
+            push(ids.throw, turned, forged(mt.steel));
+            push(ids.journals, turned, mt.polished_steel);
 
             // Exact slider-crank in the cylinder frame (the simulation's kinematics, §4.1).
             let crankpin = Vec3::new(d.r * phi.sin(), 0.0, d.r * phi.cos());
@@ -1484,8 +1465,10 @@ impl EngineScene {
             for p in &self.geometry.plugs {
                 let (tip, ax) = ep::plug_frame(&self.geometry, d, &self.plan, side, 0.0, p);
                 let t = frame * Mat4::from_translation(tip) * z_to(ax);
-                push(ids.plug_metal, t, mt.steel);
+                // Nickel-plated shell.
+                push(ids.plug_metal, t, Material { base: std::array::from_fn(|k| mt.steel.base[k] * [1.12, 1.08, 1.0][k]), ..mt.steel });
                 push(ids.plug_ceramic, t, CERAMIC);
+                push(ids.plug_tips, t, mt.polished_steel);
             }
             if let (Some((steel, body)), Some(Some(i))) = (ids.injector, self.injectors.get(c)) {
                 let t = Mat4::from_translation(i.tip) * z_to(i.axis);
@@ -1529,7 +1512,7 @@ impl EngineScene {
 
         // Families of moving parts: hidden, or cut with the rest on demand (they keep whole by
         // default: they are what a section is for).
-        let crank = [ids.throw, ids.rod, ids.rod_bolts, ids.bush, ids.shells, ids.piston, ids.crown, ids.rings, ids.coating, ids.pin, ids.crank_end, ids.flywheel, ids.pulley];
+        let crank = [ids.throw, ids.journals, ids.rod, ids.rod_bolts, ids.bush, ids.shells, ids.piston, ids.crown, ids.rings, ids.coating, ids.pin, ids.crank_end, ids.flywheel, ids.pulley];
         let spring = |m: MeshId| ids.springs.iter().any(|&s| (s..s + SPRING_POSES).contains(&m));
         let shaft = |m: MeshId| ids.cam_shafts.iter().any(|s| s.0 == m || s.1 == m);
         let gear = |m: MeshId| ids.valves.contains(&m) || ids.keepers.contains(&m) || ids.cams.contains(&m) || spring(m) || ids.cups.iter().any(|c| c.0 == m || c.1 == m) || ids.cam_flanks.contains(&m) || shaft(m);
@@ -1823,6 +1806,11 @@ fn finish_material(f: Finish, su: &Surfaces, mt: &Palette3) -> Material {
     m.finished(grain)
 }
 
+/// Forged and shot-peened steel left as it is: darker and rougher than its machined parts **[S]**.
+fn forged(m: Material) -> Material {
+    Material { base: m.base.map(|c| 0.72 * c), roughness: (m.roughness + 0.14).min(1.0), ..m }.finished(finish::PEENED)
+}
+
 /// Aluminium that the flame has tanned: chamber walls, piston crown **[S]**.
 fn burned(m: Material) -> Material {
     Material { base: std::array::from_fn(|k| m.base[k] * [0.60, 0.55, 0.49][k]), roughness: m.roughness.max(0.42), ..m }.finished(finish::PEENED)
@@ -1956,6 +1944,26 @@ pub(crate) mod tests {
                 }
                 let (lo, hi) = s.bounds();
                 assert!(lo.is_finite() && hi.is_finite() && hi.z > lo.z);
+            }
+        }
+    }
+
+    /// Every vertex has a finite place and a unit normal, whatever the size and the arrangement: a zero normal turns into
+    /// invalid light in the traced views.
+    #[test]
+    fn meshes_are_sound_at_every_size() {
+        for (bore, stroke, n, bank) in [(0.030, 0.026, 1, 0.0), (0.054, 0.0545, 2, 0.0), (0.150, 0.200, 3, 0.0), (0.100, 0.060, 12, 1.05), (0.070, 0.110, 8, std::f64::consts::FRAC_PI_2)] {
+            let mut g = geometry(RoofGeom::PentRoof(0.3, 0.3), n, bank);
+            let k = bore / g.bore;
+            (g.bore, g.stroke, g.rod_length) = (bore, stroke, 1.7 * stroke);
+            for v in &mut g.valves {
+                (v.x, v.y, v.head_diameter, v.stem_diameter) = (v.x * k, v.y * k, v.head_diameter * k, v.stem_diameter * k);
+            }
+            g.cylinders.iter_mut().for_each(|c| c.axial *= k);
+            let s = EngineScene::new(&g);
+            for (i, m) in s.meshes.iter().enumerate() {
+                let bad = m.positions.iter().zip(&m.normals).filter(|(p, q)| !p.is_finite() || (q.length() - 1.0).abs() > 1e-2).count();
+                assert_eq!(bad, 0, "bore {bore}: {bad} vertices of {} of {}", m.positions.len(), s.name_of(i as MeshId));
             }
         }
     }
@@ -2267,7 +2275,7 @@ pub(crate) mod tests {
     impl EngineScene {
         fn name_of(&self, m: MeshId) -> String {
             let i = &self.ids;
-            let one = [("piston", i.piston), ("rings", i.rings), ("crown", i.crown), ("coating", i.coating), ("rod", i.rod), ("throw", i.throw), ("flywheel", i.flywheel), ("plug", i.plug_metal), ("ceramic", i.plug_ceramic), ("liner", i.bore), ("block", i.block), ("bulkheads", i.bulkheads), ("sump", i.sump), ("front", i.front), ("screws", i.screws), ("rod_bolts", i.rod_bolts), ("shells", i.bush), ("shells", i.shells), ("pulley", i.pulley), ("pin", i.pin), ("crank_end", i.crank_end), ("shaft", i.cylinder_lo), ("cylinder", i.cylinder)];
+            let one = [("piston", i.piston), ("rings", i.rings), ("crown", i.crown), ("coating", i.coating), ("rod", i.rod), ("throw", i.throw), ("journals", i.journals), ("flywheel", i.flywheel), ("plug", i.plug_metal), ("plug", i.plug_tips), ("ceramic", i.plug_ceramic), ("liner", i.bore), ("block", i.block), ("bulkheads", i.bulkheads), ("sump", i.sump), ("front", i.front), ("screws", i.screws), ("rod_bolts", i.rod_bolts), ("shells", i.bush), ("shells", i.shells), ("pulley", i.pulley), ("pin", i.pin), ("crank_end", i.crank_end), ("shaft", i.cylinder_lo), ("cylinder", i.cylinder)];
             if let Some((n, _)) = one.iter().find(|x| x.1 == m) {
                 return n.to_string();
             }
@@ -2345,6 +2353,7 @@ pub(crate) mod tests {
                         let shape = known.unwrap_or_else(|| {
                             // The crown closes the piston.
                             let whole = (i.mesh == s.ids.piston).then(|| { let mut m = s.meshes[s.ids.piston as usize].clone(); m.append(&s.meshes[s.ids.crown as usize]); m });
+                            let whole = whole.or((i.mesh == s.ids.throw).then(|| { let mut m = s.meshes[s.ids.throw as usize].clone(); m.append(&s.meshes[s.ids.journals as usize]); m }));
                             let new = std::sync::Arc::new(Shape::new(whole.as_ref().or(head).unwrap_or(&s.meshes[i.mesh as usize])));
                             shapes.lock().unwrap().insert(i.mesh, new.clone());
                             new
@@ -2409,7 +2418,7 @@ pub(crate) mod tests {
     }
 
     /// Moving parts of the engine.
-    const MOVING: [&str; 15] = ["piston", "coating", "rings", "pin", "rod", "rod_bolts", "shells", "throw", "crank_end", "flywheel", "pulley", "valve", "keeper", "cam", "spring"];
+    const MOVING: [&str; 16] = ["piston", "coating", "rings", "pin", "rod", "rod_bolts", "shells", "throw", "journals", "crank_end", "flywheel", "pulley", "valve", "keeper", "cam", "spring"];
 
     /// Instants of a cycle at which the contacts are looked for: every 10° of the two turns.
     const POSES: usize = 72;
@@ -2419,7 +2428,7 @@ pub(crate) mod tests {
     fn check_contacts(name: &str) {
         // Bodies made of several meshes.
         let body = |n: &str| match n {
-            "throw" | "crank_end" | "pulley" | "flywheel" => "crankshaft",
+            "throw" | "journals" | "crank_end" | "pulley" | "flywheel" => "crankshaft",
             "rod" | "rod_bolts" | "shells" => "rod",
             "piston" | "crown" | "coating" | "rings" => "piston",
             "valve" | "keeper" | "spring" => "valve",

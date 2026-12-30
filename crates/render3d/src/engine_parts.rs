@@ -206,6 +206,101 @@ pub fn plug_size(g: &EngineGeometry, d: &Dims, plan: &HeadPlan) -> f32 {
 
 /// Radii of an M14 plug, m: thread, corners of its hexagon, well around them **[S]**.
 pub const PLUG: [f32; 3] = [0.007, 0.00924, 0.0106];
+/// Distance of the middle of the spark gap from the roof along the plug, m: the place where the simulation lights the
+/// charge (`PLUG_PROTRUSION_MM` of sim-core).
+pub const GAP_DEPTH: f32 = 0.002;
+/// Half of the spark gap, m: 0.8 mm between the electrodes **[S]**.
+pub const HALF_GAP: f32 = 0.0004;
+
+/// Spark plug of size `k` (see [`plug_size`]; local: axis +z, roof of the chamber at the origin): its shell with the
+/// ground electrode and the terminal, its alumina insulator, and the noble-metal tips of the electrodes. Proportions of
+/// an M14 plug with a tapered 1.25 mm thread **[S]**.
+pub fn spark_plug(k: f32) -> (Mesh, Mesh, Mesh) {
+    let (r, hex) = (PLUG[0], PLUG[1]);
+    // Written for an M14 plug, then scaled; the gap keeps its place and its width.
+    let (gap, h) = (-GAP_DEPTH / k, HALF_GAP / k);
+    let mut thread = vec![(0.0046, 0.0100), (0.0048, 0.0004), (0.0052, 0.0), (0.0060, 0.0), (r - 0.0007, 0.0010)];
+    let pitch = 0.00125;
+    for i in 0..13 {
+        let z = 0.0012 + pitch * i as f32;
+        thread.extend([(r - 0.0007, z), (r, z + 0.42 * pitch), (r, z + 0.54 * pitch), (r - 0.0007, z + 0.96 * pitch)]);
+    }
+    thread.extend([(r - 0.0008, 0.0178), (r - 0.0008, 0.0192), (0.0088, 0.0192)]);
+    let mut metal = Mesh::lathe(&thread, 48);
+    // Crushed gasket, collar, hexagon, rolled edge over the insulator.
+    metal.append(&Mesh::lathe_smooth(&(0..=12).map(|i| { let a = TAU * i as f32 / 12.0; (0.0082 + 0.0012 * a.cos(), 0.0200 + 0.0008 * a.sin()) }).collect::<Vec<_>>(), 40));
+    metal.append(&Mesh::lathe_soft(&[(0.0088, 0.0192), (0.0090, 0.0206), (0.0090, 0.0232), (0.0070, 0.0232)], 48, 0.0004));
+    let flats: Vec<Vec2> = (0..6).map(|i| Vec2::from_angle(TAU * i as f32 / 6.0) * hex).collect();
+    metal.append(&bevelled(&flats, 0.0230, 0.0318, 0.0007));
+    metal.append(&Mesh::lathe_soft(&[(0.0076, 0.0316), (0.0076, 0.0332), (0.0068, 0.0342), (0.0060, 0.0342)], 48, 0.0005));
+    // Terminal.
+    metal.append(&Mesh::lathe_soft(&[(0.0, 0.0600), (0.0030, 0.0600), (0.0030, 0.0632), (0.0024, 0.0640), (0.0024, 0.0656), (0.0032, 0.0664), (0.0032, 0.0690), (0.0022, 0.0700), (0.0, 0.0700)], 40, 0.0003));
+    // Ground electrode: a flat wire welded on the end of the shell, bent over the centre one.
+    let (w, t) = (0.0013, 0.0013);
+    let low = gap - h - 0.0003 - 0.5 * t;
+    let bend = 0.0017;
+    let x = 0.0056;
+    let mut path = vec![Vec2::new(x, 0.0006), Vec2::new(x, 0.4 * (low + bend))];
+    path.extend((0..=10).map(|i| { let a = 0.5 * PI * i as f32 / 10.0; Vec2::new(x - bend + bend * a.cos(), low + bend - bend * a.sin()) }));
+    path.push(Vec2::new(-0.0009, low));
+    metal.append(&flat_wire(&path, w, 0.5 * t));
+
+    // Insulator: nose inside the shell, ribs against flashover, neck of the terminal.
+    let mut nose = vec![(0.0012, gap + h + 0.0016), (0.0021, gap + h + 0.0017), (0.0025, gap + h + 0.0024), (0.0042, 0.0096), (0.0046, 0.0100)];
+    nose.dedup();
+    let mut ceramic = Mesh::lathe_soft(&nose, 40, 0.0004);
+    let mut body = vec![(0.0060, 0.0336), (0.0060, 0.0385)];
+    for i in 0..5 {
+        let z = 0.0385 + 0.0030 * i as f32;
+        body.extend([(0.0050, z + 0.0005), (0.0050, z + 0.0014), (0.0060, z + 0.0020), (0.0060, z + 0.0030)]);
+    }
+    body.extend([(0.0052, 0.0550), (0.0046, 0.0604), (0.0, 0.0604)]);
+    ceramic.append(&Mesh::lathe_soft(&body, 48, 0.0004));
+
+    // Centre electrode with its fine tip, and the pad of the other one.
+    let (a, fine) = (gap + h, 0.0004 / k.max(0.5));
+    let mut tips = Mesh::lathe_soft(&[(0.0, a), (fine, a), (fine, a + 0.0007), (0.0011, a + 0.0012), (0.0011, a + 0.0030), (0.0, a + 0.0030)], 32, 0.00008);
+    tips.append(&Mesh::lathe_soft(&[(0.0, gap - h - 0.0004), (1.2 * fine, gap - h - 0.0004), (1.2 * fine, gap - h), (0.0, gap - h)], 32, 0.00008));
+    let size = Mat4::from_scale(Vec3::splat(k));
+    (metal.transformed(size), ceramic.transformed(size), tips.transformed(size))
+}
+
+/// Wire of rectangular section along `path` in the x-z plane: half width `w` along y, half thickness `t`.
+fn flat_wire(path: &[Vec2], w: f32, t: f32) -> Mesh {
+    let mut m = Mesh::default();
+    let n = path.len();
+    let along = |i: usize| (path[(i + 1).min(n - 1)] - path[i.saturating_sub(1)]).normalize_or(Vec2::X);
+    // Corners with their normals: two faces and two edges.
+    let ring = |i: usize| {
+        let o = along(i).perp();
+        let at = |a: f32, y: f32| { let p = path[i] + o * a; Vec3::new(p.x, y, p.y) };
+        let up = Vec3::new(o.x, 0.0, o.y);
+        [(at(t, w), up), (at(t, -w), up), (at(t, -w), -Vec3::Y), (at(-t, -w), -Vec3::Y), (at(-t, -w), -up), (at(-t, w), -up), (at(-t, w), Vec3::Y), (at(t, w), Vec3::Y)]
+    };
+    for i in 0..n - 1 {
+        let (a, b) = (ring(i), ring(i + 1));
+        for k in 0..4 {
+            let v = [a[2 * k], b[2 * k], b[2 * k + 1], a[2 * k + 1]].map(|(p, q)| m.vertex(p, q));
+            m.quad(v[0], v[1], v[2], v[3]);
+        }
+    }
+    for (i, out) in [(0, -1.0f32), (n - 1, 1.0)] {
+        let u = along(i) * out;
+        let r = ring(i);
+        let v = [r[0].0, r[2].0, r[4].0, r[6].0].map(|p| m.vertex(p, Vec3::new(u.x, 0.0, u.y)));
+        if out > 0.0 { m.quad(v[3], v[2], v[1], v[0]) } else { m.quad(v[0], v[1], v[2], v[3]) }
+    }
+    // Faces outwards whatever the way of the path.
+    let p = m.positions.clone();
+    for t in m.indices.chunks_mut(3) {
+        let n = (p[t[1] as usize] - p[t[0] as usize]).cross(p[t[2] as usize] - p[t[0] as usize]);
+        if n.dot(m.normals[t[0] as usize]) < 0.0 {
+            t.swap(1, 2);
+        }
+    }
+    m
+}
+
 /// Thickness of the tubes that lead to the plugs through the cam box, m **[S]**.
 const TUBE: f32 = 0.0014;
 /// Radius of the well of an upright injector, m **[S]**.
@@ -220,6 +315,8 @@ struct Well {
     nose: f32,
     /// Radius of the well above it.
     r: f32,
+    /// Distance from the tip to the floor of the well.
+    seat: f32,
 }
 
 /// Tip and axis of spark plug `p` in the frame of its bank. Under a pent roof or a flat head the plug
@@ -355,8 +452,8 @@ pub fn port_injector(path: &[Vec3], r: f32, at: f32, up: Vec3) -> Option<Injecto
 /// Wells of the plugs and of an upright injector.
 fn wells(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, side: f32, axial: f32) -> Vec<Well> {
     let k = plug_size(g, d, plan);
-    let mut v: Vec<_> = g.plugs.iter().map(|p| plug_frame(g, d, plan, side, axial, p)).map(|(tip, axis)| Well { tip, axis, nose: k * PLUG[0], r: k * PLUG[2] }).collect();
-    v.extend(chamber_injector(g, d, plan, side, axial).filter(|i| i.well).map(|i| Well { tip: i.tip, axis: i.axis, nose: INJECTOR[0], r: INJECTOR_WELL }));
+    let mut v: Vec<_> = g.plugs.iter().map(|p| plug_frame(g, d, plan, side, axial, p)).map(|(tip, axis)| Well { tip, axis, nose: k * PLUG[0], r: k * PLUG[2], seat: k * 0.0191 }).collect();
+    v.extend(chamber_injector(g, d, plan, side, axial).filter(|i| i.well).map(|i| Well { tip: i.tip, axis: i.axis, nose: INJECTOR[0], r: INJECTOR_WELL, seat: 0.019 }));
     v
 }
 
@@ -999,15 +1096,15 @@ fn head(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, ports: &[Port])
             s.last.push(Prim::Cone { a: seat, b: seat + u * len, ra: rs, rb: rs });
             s.last.push(Prim::Cone { a: seat + u * foot, b: seat + u * (len + 0.4 * b), ra: POCKET * dh, rb: POCKET * dh });
         }
-        for Well { tip, axis: u, nose: thread, r: well } in wells(g, d, plan, side, a) {
+        for Well { tip, axis: u, nose: thread, r: well, seat } in wells(g, d, plan, side, a) {
             if !plan.cams.is_empty() {
                 // Wall of the well where it passes beside a port.
                 let floor = tube_foot(g, d, plan, tip, u) + 0.001;
-                s.then.push(Prim::Cone { a: tip + u * 0.012, b: tip + u * 0.017, ra: thread + 0.0025, rb: thread + 0.0025 });
-                s.then.push(Prim::Cone { a: tip + u * 0.017, b: tip + u * floor, ra: well + 0.0028, rb: well + 0.0028 });
+                s.then.push(Prim::Cone { a: tip + u * 0.63 * seat, b: tip + u * 0.9 * seat, ra: thread + 0.0025, rb: thread + 0.0025 });
+                s.then.push(Prim::Cone { a: tip + u * 0.9 * seat, b: tip + u * floor, ra: well + 0.0028, rb: well + 0.0028 });
             }
-            s.last.push(Prim::Cone { a: tip - u * 0.003, b: tip + u * 0.02, ra: thread + FIT, rb: thread + FIT });
-            s.last.push(Prim::Cone { a: tip + u * 0.019, b: tip + u * 0.5, ra: well, rb: well });
+            s.last.push(Prim::Cone { a: tip - u * 0.003, b: tip + u * (seat + 0.001), ra: thread + FIT, rb: thread + FIT });
+            s.last.push(Prim::Cone { a: tip + u * seat, b: tip + u * 0.5, ra: well, rb: well });
             if !plan.cams.is_empty() {
                 // Seat of the plug tube.
                 s.last.push(Prim::Cone { a: tip + u * (tube_foot(g, d, plan, tip, u) - FIT), b: tip + u * 0.5, ra: well + TUBE + FIT, rb: well + TUBE + FIT });
@@ -1610,6 +1707,79 @@ pub fn rod(d: &Dims, pin_r: f32, q: f32) -> (Mesh, Mesh, Mesh, Mesh) {
     let bush = sleeve(pin_r + 0.0002, 0.97 * ws, Vec3::ZERO);
     let shells = sleeve(d.rp + 0.0002, 0.93 * wb, c);
     (s.mesh((0.017 * b).clamp(0.0009, 0.004) / q, &[]), hw, bush, shells)
+}
+
+/// One throw of the crankshaft (local: x along the crankshaft, crankpin at +z, `half`: end of its main journals): the
+/// forged webs, then the ground journals.
+///
+/// Each web is an arm around the two journals with a counterweight opposite the crankpin **[S]**; the journals join it
+/// by the fillets that the fatigue of a crankshaft calls for.
+pub fn throw(d: &Dims, half: f32, q: f32) -> (Mesh, Mesh) {
+    let (b, r, tw, pl, rj, rp, rc) = (d.b, d.r, d.tw, d.pl, d.rj, d.rp, d.rc);
+    let x = Vec3::X;
+    let pin = Vec3::Z * r;
+    // Wide enough for the mesh to follow it.
+    let cell = (0.019 * b).min(0.095 * tw).clamp(0.0007, 0.004);
+    let edge = (0.27 * tw).max(2.6 * cell).min(0.45 * tw);
+    // Counterweights, cut to a sector with hollow flanks.
+    let mut s = Solid { blend: 0.45 * tw, ..Default::default() };
+    for k in [-1.0f32, 1.0] {
+        let (a, c) = (x * k * (0.5 * pl + 0.04 * tw), x * k * (0.5 * pl + tw));
+        s.add.push(Prim::Disc { a, b: c, r: rc, round: edge });
+        // Arm: discs around the journals and a tapered plate between them.
+        let (a, c) = (x * k * 0.5 * pl, x * k * (0.5 * pl + 0.93 * tw));
+        let (big, small) = (rj + 0.075 * b, rp + 0.07 * b);
+        s.then.push(Prim::Disc { a, b: c, r: big, round: edge });
+        s.then.push(Prim::Disc { a: a + pin, b: c + pin, r: small, round: edge });
+        // Flanks tangent to both discs.
+        let lean = ((big - small) / r).clamp(-0.6, 0.6).asin();
+        for side in [-1.0f32, 1.0] {
+            let n = Vec2::new(side * lean.cos(), lean.sin());
+            let (p0, p1) = (n * big, Vec2::new(0.0, r) + n * small);
+            let w = 0.5 * big.min(small);
+            let mid = (p0 + p1) * 0.5 - n * w;
+            let f = Mat4::from_cols(x.extend(0.0), Vec3::new(0.0, n.x, n.y).extend(0.0), x.cross(Vec3::new(0.0, n.x, n.y)).extend(0.0), Vec3::new(0.5 * (a.x + c.x), mid.x, mid.y).extend(1.0));
+            s.then.push(slab(f, Vec3::new(-0.465 * tw, -w, -0.5 * p0.distance(p1)), Vec3::new(0.465 * tw, w, 0.5 * p0.distance(p1)), edge));
+        }
+    }
+    let far = 0.5 * pl + 2.0 * tw;
+    // Top of the counterweights, and the hollows between them and the arm.
+    s.cut.push(slab(Mat4::IDENTITY, Vec3::new(-far, -2.0 * rc, -0.10 * rc), Vec3::new(far, 2.0 * rc, 3.0 * rc), 0.0));
+    for side in [-1.0f32, 1.0] {
+        let c = Vec3::new(0.0, side * 1.06 * rc, 0.02 * rc);
+        s.cut.push(Prim::Cone { a: c - x * far, b: c + x * far, ra: 0.42 * rc, rb: 0.42 * rc });
+    }
+    // Journals; their fillets are those of the joints made here.
+    s.then.push(Prim::Cone { a: pin - x * (0.5 * pl + 0.4 * tw), b: pin + x * (0.5 * pl + 0.4 * tw), ra: rp, rb: rp });
+    for k in [-1.0f32, 1.0] {
+        s.then.push(Prim::Cone { a: x * k * (0.5 * pl + 0.6 * tw), b: x * k * half, ra: rj, rb: rj });
+    }
+    // Oil holes with their countersinks, balancing holes in the rims.
+    let hole = 0.020 * b;
+    let u = Vec3::new(0.0, 0.5, 0.866);
+    s.last.push(Prim::Cone { a: pin, b: pin + u * (rp - 0.8 * hole), ra: hole, rb: hole });
+    s.last.push(Prim::Cone { a: pin + u * (rp - 0.8 * hole), b: pin + u * (rp + 0.6 * hole), ra: hole, rb: 2.2 * hole });
+    for k in [-1.0f32, 1.0] {
+        let m = x * k * 0.5 * (0.5 * pl + tw + half);
+        if half - 0.5 * pl - tw > 5.0 * hole {
+            s.last.push(Prim::Cone { a: m, b: m + u * 1.2 * rj, ra: hole, rb: hole });
+        }
+        for a in [-0.16f32, 0.13] {
+            let w = Vec3::new(0.0, a.sin(), -a.cos());
+            let p = x * k * (0.5 * pl + 0.52 * tw) + w * rc;
+            let rb = 0.24 * tw;
+            s.last.push(Prim::Cone { a: p - w * 0.16 * rc, b: p + w * rc, ra: rb, rb });
+        }
+    }
+    let m = s.mesh(cell / q.max(1.0), &[]);
+    // The journals are what was ground to size.
+    let ground = |c: Vec3| {
+        let ax = c.x.abs();
+        let on = |r: f32, z: f32| (Vec2::new(c.y, c.z - z).length() - r).abs() < 0.0015 * b;
+        usize::from(ax < 0.5 * pl - 0.12 * tw && on(rp, r) || ax > 0.5 * pl + 1.05 * tw && on(rj, 0.0))
+    };
+    let mut parts = split(&m, 1, ground).into_iter();
+    (parts.next().unwrap_or_default(), parts.next().unwrap_or_default())
 }
 
 /// Flywheel with its ring gear and front pulley: `(flywheel, pulley)`, axis +z.

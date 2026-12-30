@@ -21,6 +21,17 @@ pub enum Prim {
         /// Radius at `b`.
         rb: f32,
     },
+    /// Disc from `a` to `b` whose edges are rounded to `round`.
+    Disc {
+        /// Centre of a face.
+        a: Vec3,
+        /// Centre of the other.
+        b: Vec3,
+        /// Radius.
+        r: f32,
+        /// Edge radius.
+        round: f32,
+    },
     /// Capsule-like cone with spherical ends (`ra` at `a`, `rb` at `b`).
     Round {
         /// First centre.
@@ -79,6 +90,13 @@ impl Prim {
                 let s = if cbx < 0.0 && cay < 0.0 { -1.0 } else { 1.0 };
                 s * (cax * cax + cay * cay * baba).min(cbx * cbx + cby * cby * baba).sqrt()
             }
+            Prim::Disc { a, b, r, round } => {
+                let e = b - a;
+                let l = e.length().max(1e-9);
+                let t = (p - a).dot(e) / l;
+                let q = glam::Vec2::new((p - a - e * (t / l)).length() - r, (t - 0.5 * l).abs() - 0.5 * l) + round;
+                q.max(glam::Vec2::ZERO).length() + q.max_element().min(0.0) - round
+            }
             Prim::Round { a, b, ra, rb } => {
                 let ba = b - a;
                 let t = ((p - a).dot(ba) / ba.length_squared().max(1e-12)).clamp(0.0, 1.0);
@@ -100,6 +118,7 @@ impl Prim {
     pub fn bounds(&self) -> (Vec3, Vec3) {
         match *self {
             Prim::Cone { a, b, ra, rb } | Prim::Round { a, b, ra, rb } => ((a - Vec3::splat(ra)).min(b - Vec3::splat(rb)), (a + Vec3::splat(ra)).max(b + Vec3::splat(rb))),
+            Prim::Disc { a, b, r, .. } => (a.min(b) - r, a.max(b) + r),
             Prim::Slab { inv, half, .. } => {
                 let m = inv.inverse();
                 let c = m.transform_point3(Vec3::ZERO);
