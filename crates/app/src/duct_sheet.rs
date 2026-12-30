@@ -279,10 +279,12 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, cfg: &EngineConfig, sheet: Rect) -> Opt
     let place = if cfg.ducts.is_some() {
         Rect::from_min_size(sheet.min + vec2(14.0, 12.0), vec2(sheet.width() - 134.0, 24.0))
     } else {
-        Rect::from_center_size(sheet.center() + vec2(0.0, 36.0), vec2(220.0, 28.0))
+        Rect::from_center_size(sheet.center() + vec2(0.0, 36.0), vec2(320.0, 28.0))
     };
+    let mut wizard = false;
     ui.scope_builder(egui::UiBuilder::new().max_rect(place), |ui| {
         ui.horizontal_wrapped(|ui| {
+            wizard = ui.button(t!("Assistant…")).on_hover_text(t!("Makes a whole duct plan in a few steps. Nothing changes before the last one.")).clicked();
             let Some(d) = &cfg.ducts else {
                 command(ui, cfg, &mut cmd, false, t!("Create the network"), DuctCommand::Create);
                 return;
@@ -301,7 +303,7 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, cfg: &EngineConfig, sheet: Rect) -> Opt
             }
         });
     });
-    cmd.map(|c| SheetAction::Ducts(c, false))
+    wizard.then_some(SheetAction::Wizard).or_else(|| cmd.map(|c| SheetAction::Ducts(c, false)))
 }
 
 /// Marker of a joint or an end, `r` px around `c`.

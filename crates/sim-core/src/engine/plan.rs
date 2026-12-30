@@ -53,6 +53,18 @@ pub enum Dim {
     PrimaryDiameter,
 }
 
+impl Dim {
+    /// Values accepted, SI: those of the settings it writes.
+    pub fn range(self) -> (f64, f64) {
+        match self {
+            Dim::RunnerLength | Dim::PrimaryLength => (10e-3, 3.0),
+            Dim::RunnerDiameter | Dim::PrimaryDiameter => (5e-3, 200e-3),
+            Dim::ThrottleBore => (10e-3, 150e-3),
+            Dim::Plenum => (0.05e-3, 100e-3),
+        }
+    }
+}
+
 /// A duct plan.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DuctPlan {
@@ -151,8 +163,11 @@ impl DuctPlan {
             .chain(exhaust)
             .filter_map(|&dim| {
                 let proposed = dimension(&built, dim)?;
-                // The empty plan is short tubes by definition.
-                let kept = (extent == Extent::Replace && layout != Layout::Open).then(|| dimension(cfg, dim)).flatten();
+                // The empty plan is short tubes by definition. A throttle or a plenum keeps its size only if there are as
+                // many throttles as before: otherwise it feeds another number of cylinders.
+                let count = |c: &EngineConfig| c.ducts.as_ref().map_or(0, |d| d.links.iter().filter(|l| matches!(l, DuctLink::Throttle { .. })).count());
+                let same = matches!(dim, Dim::RunnerLength | Dim::RunnerDiameter) || count(cfg) == count(&built);
+                let kept = (extent == Extent::Replace && layout != Layout::Open && same).then(|| dimension(cfg, dim)).flatten();
                 Some((dim, kept.unwrap_or(proposed)))
             })
             .collect())

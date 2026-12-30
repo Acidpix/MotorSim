@@ -17,6 +17,7 @@ mod camera_rig;
 mod cinema;
 mod duct_edit;
 mod duct_sheet;
+mod duct_wizard;
 mod dyno_pane;
 mod ecu_pane;
 mod history;
@@ -268,6 +269,7 @@ struct App {
     settings_error: Option<String>,
     /// What the user should know about the last change of the ducts.
     duct_note: Option<&'static str>,
+    duct_wizard: Option<duct_wizard::Wizard>,
     rebuild_pending: bool,
     // Bench.
     bench: Option<Bench>,
@@ -360,6 +362,7 @@ impl App {
             history_cfg: history::History::default(),
             settings_error: None,
             duct_note: None,
+            duct_wizard: None,
             rebuild_pending: false,
             bench: None,
             bench_points: Vec::new(),
@@ -495,6 +498,7 @@ impl App {
                 self.history.clear();
                 self.history_cfg = history::History::default();
                 self.duct_note = None;
+                self.duct_wizard = None;
                 self.ecu_ui.forget();
                 (self.calibration, self.ecu_msg) = (None, None);
                 self.bench_points.clear();
@@ -723,6 +727,7 @@ impl App {
                 self.cards(ui);
             });
         self.library_dialogs(ctx);
+        self.duct_wizard_window(ctx);
         if self.splash.as_mut().is_some_and(|s| s.show(ctx, loaded)) {
             self.splash = None;
         }
@@ -775,6 +780,13 @@ impl App {
             }
             if let Some(t) = std::env::var("PISTONFORGE_SHOT_THEME").ok().and_then(|n| theme::THEMES.iter().find(|t| t.0.contains(&n.as_str()))) {
                 theme::set_colors(ctx, &t.1);
+            }
+            // `PISTONFORGE_SHOT_WIZARD=n` opens the wizard of duct plans at step n (0 to 3).
+            if let Some(step) = std::env::var("PISTONFORGE_SHOT_WIZARD").ok().and_then(|v| v.parse().ok()) {
+                self.open_duct_wizard();
+                if let Some(w) = &mut self.duct_wizard {
+                    w.go(&self.cfg, step);
+                }
             }
             if let Ok(g) = std::env::var("PISTONFORGE_SHOT_GROUP") {
                 let groups = settings::config_groups(&sim_core::params::registry(&self.cfg));
