@@ -175,10 +175,10 @@ impl FlowPaths {
             }
             InjectorPlace::Port(_) => {
                 for (c, i) in sites.iter().enumerate() {
-                    let pipe = g.links.iter().find_map(|l| match l {
+                    let pipe = g.single_point().map(|s| s.0).or_else(|| g.links.iter().find_map(|l| match l {
                         LinkGeom::Valves { cylinder, exhaust: false, port: (p, _) } if *cylinder == c => Some(*p),
                         _ => None,
-                    });
+                    }));
                     let at = i.zip(pipe).and_then(|(i, p)| self.place_in(p, i.tip, 0.9));
                     let Some(at) = at else { return self };
                     n.ports.push(at);

@@ -3675,8 +3675,7 @@ l'annulation. La fenêtre garde la même taille d'une étape à l'autre ; les ch
   est un nœud par cylindre, posé sur un tube d'admission qui mène à son cylindre. `FuelSystem::injector_pipes` garde ce
   tube et la simulation y injecte, à la distance réglée depuis l'extrémité côté soupapes. Le système d'alimentation du
   moteur suit les nœuds : pièces neuves dimensionnées, gicleurs réglés sur un essai, ceux d'avant gardés. Signalés :
-  carburateurs et injecteurs ensemble, papillon en trop derrière un carburateur, cylindre sans carburant. La vue 3D et la
-  coupe laissent les injecteurs sur le conduit de culasse ; la vue 2D des conduits les montre à leur place.
+  carburateurs et injecteurs ensemble, papillon en trop derrière un carburateur, cylindre sans carburant. La vue 2D des conduits les montre à leur place ; la vue 3D et la coupe laissent ceux des cylindres sur le conduit de culasse, mais dessinent l'injecteur unique une seule fois, sur son tube (sans rampe).
 - **Injecteur unique** : un seul nœud, posé sur un tube commun à tous les cylindres (avant ou après le papillon). Les
   impulsions de chaque cylindre y injectent à tour de rôle. Il remplace les injecteurs par cylindre, qui restent possibles.
 - **Pose sur un fil** : un nœud encore libre, lâché sur un fil, s'insère entre les deux nœuds reliés. Avec « Tous les

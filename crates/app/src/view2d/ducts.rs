@@ -530,8 +530,10 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
     }
     // Injectors: on the intake pipe of each cylinder, or in its chamber (drawn with the cylinder below).
     if let Some(InjectorPlace::Port(_)) = geom.injector.map(|i| i.place) {
-        for (cylinder, &(pipe, at)) in geom.injector_sites.iter().enumerate() {
-            if !shown.contains(&cylinder) {
+        // A single injector is drawn once, and sprays whenever a cylinder asks for fuel.
+        let single = geom.single_point().is_some();
+        for (cylinder, &(pipe, at)) in geom.injector_sites.iter().enumerate().take(if single { 1 } else { usize::MAX }) {
+            if !single && !shown.contains(&cylinder) {
                 continue;
             }
             let Some(k) = placed_pipe(pipe) else { continue };
@@ -540,7 +542,7 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
             let tip = pos2(r.max.x - f * r.width(), r.min.y);
             let size = (row_h * 0.3).clamp(10.0, 34.0);
             fuel_parts::injector(&painter, tip, vec2(-0.42, -0.91), size);
-            if snap.injecting(cylinder) {
+            if if single { (0..n_cyl).any(|c| snap.injecting(c)) } else { snap.injecting(cylinder) } {
                 fuel_parts::drops(&painter, tip, vec2(0.7 * size, 0.9 * r.height()), 0.25, 24, finite(snap.time, 0.0), 1.4);
             }
         }

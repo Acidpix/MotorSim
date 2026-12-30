@@ -45,7 +45,9 @@ pub fn draw(ui: &mut egui::Ui, geom: &EngineGeometry, snap: &EngineSnapshot, opt
     let carb_scale = 0.75;
     let carb_x = -(0.95 * b + 0.15 * b + (carb_scale * fuel_parts::HALF_LENGTH) as f64);
     // Port injector: distance from the intake valve.
+    // A single injector stands up the duct, well clear of the port of this cylinder.
     let port_injector = match geom.injector.map(|i| i.place) {
+        Some(InjectorPlace::Port(_)) if geom.single_point().is_some() => Some(1.7 * b),
         Some(InjectorPlace::Port(at)) => Some(finite(at, 0.05).clamp(0.3 * b, 2.0 * b)),
         _ => None,
     };

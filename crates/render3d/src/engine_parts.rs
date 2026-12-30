@@ -987,7 +987,8 @@ pub fn envelopes(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, crank_x: [f32; 2
 /// the ducts are not placed yet.
 pub fn rail_boxes(g: &EngineGeometry, d: &Dims, plan: &HeadPlan) -> Vec<(Vec3, Vec3)> {
     use sim_core::engine::snapshot::LinkGeom;
-    let Some(place) = g.injector.map(|i| i.place) else { return Vec::new() };
+    // A single injector stands on a duct: no rail, nothing to keep clear at the ports.
+    let Some(place) = g.injector.map(|i| i.place).filter(|_| g.single_point().is_none()) else { return Vec::new() };
     (0..d.tilt.len()).filter_map(|k| {
         let side = if d.tilt[k] > 1e-6 { -1.0 } else { 1.0 };
         let ends = g.cylinders.iter().enumerate().filter(|(_, c)| c.bank == k).filter_map(|(i, c)| {
@@ -1287,7 +1288,7 @@ fn head(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, ports: &[Port])
             s.last.push(Prim::Cone { a: i.tip + i.axis * (i.nose - 0.002), b: i.tip + i.axis * 0.3, ra: INJECTOR[1] + FIT, rb: INJECTOR[1] + FIT });
         }
     }
-    if let Some(InjectorPlace::Port(at)) = g.injector.map(|i| i.place) {
+    if let Some(InjectorPlace::Port(at)) = g.injector.map(|i| i.place).filter(|_| g.single_point().is_none()) {
         for port in ports.iter().filter(|p| p.bank == k && !p.exhaust) {
             let path: Vec<Vec3> = port.path.iter().map(|&q| world.transform_point3(q)).collect();
             if let Some(i) = port_injector(&path, port.r, at as f32, Vec3::Z) {

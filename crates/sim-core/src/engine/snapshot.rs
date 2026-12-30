@@ -246,6 +246,15 @@ pub struct EngineGeometry {
 }
 
 impl EngineGeometry {
+    /// Pipe and distance from its end nearest the valves of the single injector that feeds all the cylinders, if so.
+    pub fn single_point(&self) -> Option<(usize, f64)> {
+        let first = *self.injector_sites.first()?;
+        let n = self.cylinders.len();
+        (n > 1 && self.injector_sites.len() == n && self.injector_sites.iter().all(|s| s.0 == first.0)).then_some(first)
+    }
+}
+
+impl EngineGeometry {
     /// Takes the cam laws of the engine: its lift curves and valve events. The only part of the
     /// geometry that changes on a running engine, the cam settings being applied at once.
     pub fn set_cam_laws(&mut self, intake: &LiftLaw, exhaust: &LiftLaw) {
