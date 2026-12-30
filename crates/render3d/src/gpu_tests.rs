@@ -7,7 +7,7 @@ use crate::raster::{RasterRenderer, RenderSettings};
 use crate::scene::{EngineScene, Palette, SceneOptions, Section};
 use sim_core::engine::snapshot::RoofGeom;
 
-struct Grey;
+pub(crate) struct Grey;
 impl Palette for Grey {
     fn gas(&self, _: f64, t: f64, _: f64, _: f64) -> [f32; 3] {
         [(t / 3000.0) as f32, 0.2, 0.1]

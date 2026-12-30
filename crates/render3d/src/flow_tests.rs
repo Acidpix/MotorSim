@@ -1,0 +1,215 @@
+//! How the particles move and are drawn from one image to the next, on an engine that runs: nothing blinks in a paused
+//! picture, nothing trembles in slow motion, nothing goes through a closed valve.
+
+use crate::gpu_tests::{Grey, TestGpu, device};
+use crate::particles::{ParticleOptions, Particles};
+use crate::scene::{EngineScene, Frame, Look, SceneOptions, Section};
+use glam::Vec3;
+use sim_core::engine::{Engine, EngineConfig};
+
+type Particle = Vec<[f32; 4]>;
+
+/// The single-cylinder engine with ducts at 3000 rpm, and its particles.
+struct Run {
+    gpu: TestGpu,
+    engine: Engine,
+    scene: EngineScene,
+    particles: Particles,
+    options: ParticleOptions,
+}
+
+impl Run {
+    /// At `deg` after the firing top dead centre of the third cycle.
+    fn new(deg: f64, options: ParticleOptions) -> Option<Run> {
+        let gpu = device()?;
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/single_cylinder_4t_si_ducts.toml");
+        let mut engine = Engine::new(EngineConfig::load(path).unwrap(), 314.0).unwrap();
+        while engine.theta().to_degrees() < 1440.0 + deg {
+            engine.step().unwrap();
+        }
+        let scene = EngineScene::new(&engine.geometry());
+        let mut particles = Particles::new(&gpu, crate::gpu::HDR_FORMAT, None, 1);
+        particles.set_paths(&gpu, &scene.flow_paths());
+        Some(Run { gpu, engine, scene, particles, options })
+    }
+
+    fn run(&mut self, dt: f64) {
+        let end = self.engine.time() + dt;
+        while self.engine.time() < end {
+            self.engine.step().unwrap();
+        }
+    }
+
+    fn frame(&self, camera: Vec3) -> Frame {
+        self.scene.frame(&self.engine.snapshot(), &SceneOptions { section: Section::Transverse, look: Look::Real, camera, particles: self.options, ..SceneOptions::default() }, &Grey)
+    }
+
+    /// The particles at the present instant.
+    fn image(&mut self) -> Vec<Particle> {
+        let f = self.frame(Vec3::X);
+        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        self.particles.advance(&self.gpu, &mut enc, &f.flow, &f.gas, &f.particles);
+        self.gpu.queue.submit([enc.finish()]);
+        self.particles.read(&self.gpu).iter().map(|p| p.to_vec()).collect()
+    }
+}
+
+fn place(p: &Particle) -> Vec3 {
+    Vec3::new(p[1][0], p[1][1], p[1][2])
+}
+
+/// A paused picture stays the same: neither the particles nor what is drawn of them change.
+#[test]
+fn a_paused_flow_is_a_still_picture() {
+    use crate::camera::Orbit;
+    use crate::pathtrace::{MeshData, TraceSettings};
+    use crate::realtime::{Realtime, RealtimeSettings};
+    let Some(mut r) = Run::new(400.0, ParticleOptions { count: 60_000, ..Default::default() }) else { return };
+    for _ in 0..30 {
+        r.run(1e-4);
+        r.image();
+    }
+    // The colours settle in a few images.
+    for _ in 0..30 {
+        r.image();
+    }
+    let a = r.image();
+    for _ in 0..100 {
+        r.image();
+    }
+    let b = r.image();
+    let moved = a.iter().zip(&b).filter(|(p, q)| place(p).distance(place(q)) > 1e-6).count();
+    let aged = a.iter().zip(&b).filter(|(p, q)| p[2][3] != q[2][3]).count();
+    let seen = a.iter().zip(&b).filter(|(p, q)| (p[3][3] - q[3][3]).abs() > 0.02).count();
+    println!("paused: {moved} moved, {aged} aged, {seen} changed opacity, of {}", a.len());
+    assert_eq!((moved, aged, seen), (0, 0, 0));
+
+    let env = crate::env::EnvMap::preset(crate::env::EnvPreset::Studio, 256);
+    let render = crate::RenderSettings { ev100: crate::env::ev100_for_illuminance(env.incident_illuminance()), ..Default::default() };
+    let mut orbit = Orbit::default();
+    let (lo, hi) = r.scene.core_bounds();
+    orbit.frame(lo, hi);
+    let cam = orbit.camera();
+    let size = [960, 600];
+    let mut change = [[0.0f64; 2]; 2];
+    for (k, on) in [false, true].into_iter().enumerate() {
+        r.options.on = on;
+        let mut rt = Realtime::new(&r.gpu).ok();
+        if let Some(rt) = &mut rt {
+            rt.set_environment(&r.gpu, &env);
+            rt.set_scene(&r.gpu, &MeshData::new(&r.scene.meshes, false), &r.scene.flow_paths());
+        }
+        let mut raster = crate::RasterRenderer::new(&r.gpu);
+        raster.set_scene(&r.gpu, &r.scene);
+        raster.set_flow_paths(&r.gpu, &r.scene.flow_paths());
+        let frame = r.frame(cam.position);
+        let set = RealtimeSettings { trace: TraceSettings { render, max_bounces: 2 }, quality: Default::default(), samples: 1 };
+        let mut last: [Vec<u8>; 2] = Default::default();
+        for i in 0..70 {
+            let mut now = [raster.render(&r.gpu, size, &cam, &frame, &render).read(&r.gpu).unwrap(), Vec::new()];
+            if let Some(rt) = &mut rt {
+                now[1] = rt.render(&r.gpu, size, &cam, &frame, &set).unwrap().read(&r.gpu).unwrap();
+            }
+            if i >= 60 {
+                for (c, (a, b)) in change[k].iter_mut().zip(now.iter().zip(&last)) {
+                    // Pixels that change by more than 12 of 255, per thousand.
+                    let n = a.chunks(4).zip(b.chunks(4)).filter(|(p, q)| p.iter().zip(*q).any(|(x, y)| x.abs_diff(*y) > 12)).count();
+                    *c += n as f64 * 1e3 / (size[0] * size[1]) as f64 / 10.0;
+                }
+            }
+            last = now;
+        }
+        if let Ok(folder) = std::env::var("FLOW_IMAGES") {
+            for (name, px) in ["fast", "live"].iter().zip(&last).filter(|x| !x.1.is_empty()) {
+                image::save_buffer(format!("{folder}/pause_{name}_{on}.png"), px, size[0], size[1], image::ExtendedColorType::Rgba8).unwrap();
+            }
+        }
+    }
+    println!("pixels that change in a paused picture, per thousand: fast {:.2} (without particles {:.2}), real time {:.2} ({:.2})", change[1][0], change[0][0], change[1][1], change[0][1]);
+    assert!(change[1][0] < 0.01 + change[0][0] && change[1][1] < 1.0 + 1.5 * change[0][1], "{change:?}");
+}
+
+/// Behind a closed valve the particles go to and fro no more than the gas, and never through it.
+#[test]
+fn nothing_goes_through_a_closed_valve() {
+    // Both valves shut: from 180 deg before the firing top dead centre to 100 after it.
+    let o = ParticleOptions { count: 40_000, turbulence: 0.0, life: 1e6, cylinders: false, spray: false, ..Default::default() };
+    for dt in [1e-4, 2e-3] {
+        let Some(mut r) = Run::new(620.0, o) else { return };
+        let ends: Vec<(usize, f32)> = r.scene.flow_paths().valve_ends();
+        let mut before = r.image();
+        let (mut gone, mut came, mut images) = (0, 0, 0);
+        while r.engine.theta().to_degrees() < 1440.0 + 800.0 {
+            r.run(dt);
+            assert!(r.engine.snapshot().cylinders[0].valve_lifts.iter().all(|&l| l < 1e-4));
+            let now = r.image();
+            for (p, q) in before.iter().zip(&now) {
+                let near = |p: &Particle| ends.iter().any(|&(k, x)| p[0][3] == k as f32 && (p[0][0] - x).abs() < 0.4);
+                gone += usize::from(p[4][3] >= 0.0 && q[4][3] < 0.0 && near(p));
+                came += usize::from(p[4][3] < 0.0 && q[4][3] >= 0.0 && near(q));
+            }
+            before = now;
+            images += 1;
+        }
+        println!("dt {dt}: {gone} out and {came} in through closed valves in {images} images");
+        assert_eq!((gone, came), (0, 0), "dt {dt}");
+    }
+}
+
+/// In slow motion a particle goes on its way: however short the time between two images, it does not turn back at random.
+#[test]
+fn slow_motion_does_not_tremble() {
+    // Compression: the charge turns, both valves are shut.
+    let mut worst = 0.0f32;
+    for dt in [1e-5, 1e-4, 4e-4] {
+        let Some(mut r) = Run::new(620.0, ParticleOptions { count: 40_000, life: 1e6, spray: false, ..Default::default() }) else { return };
+        let (mut turned, mut all) = ([0usize; 2], [0usize; 2]);
+        let mut last = [r.image(), Vec::new()];
+        for _ in 0..12 {
+            r.run(dt);
+            let now = r.image();
+            if !last[1].is_empty() {
+                for ((a, b), c) in last[1].iter().zip(&last[0]).zip(&now) {
+                    let (u, v) = (place(b) - place(a), place(c) - place(b));
+                    if [a, b, c].iter().all(|p| p[4][3] == 0.0) && u.length().min(v.length()) > 1e-6 {
+                        let k = usize::from(b[0][3] < -0.5);
+                        all[k] += 1;
+                        turned[k] += usize::from(u.dot(v) < 0.5 * u.length() * v.length());
+                    }
+                }
+            }
+            last = [now, std::mem::take(&mut last[0])];
+        }
+        let share = [0, 1].map(|k| turned[k] as f32 / all[k].max(1) as f32);
+        println!("dt {dt}: turned by more than 60 deg from one image to the next: ducts {:.3}, cylinder {:.3}", share[0], share[1]);
+        if dt <= 1e-4 {
+            worst = worst.max(share[0]).max(share[1]);
+        }
+    }
+    assert!(worst < 0.1, "{worst}");
+}
+
+/// At full speed, 60 images a second, the particles still move from one place to the next, and keep their size.
+#[test]
+fn full_speed_does_not_blink() {
+    let Some(mut r) = Run::new(0.0, ParticleOptions { count: 40_000, spray: false, ..Default::default() }) else { return };
+    for _ in 0..20 {
+        r.run(1.0 / 60.0);
+        r.image();
+    }
+    let mut before = r.image();
+    let (mut jumps, mut faint, mut all) = (0, 0, 0);
+    for _ in 0..30 {
+        r.run(1.0 / 60.0);
+        let now = r.image();
+        for (p, q) in before.iter().zip(&now).filter(|(p, _)| p[3][3] > 0.0) {
+            all += 1;
+            jumps += usize::from(q[3][3] > 0.0 && place(p).distance(place(q)) > 0.05);
+            faint += usize::from(q[3][3] < p[3][3] - 0.5);
+        }
+        before = now;
+    }
+    let share = |n: usize| n as f32 / all as f32;
+    println!("full speed: {:.3} jump more than 5 cm, {:.3} go out at once", share(jumps), share(faint));
+    assert!(share(jumps) < 0.02 && share(faint) < 0.02);
+}

@@ -2,7 +2,7 @@
 //! the instances of a frame.
 
 use crate::gpu::Gpu;
-use crate::particles::{FlowPaths, Particles};
+use crate::particles::{FlowPaths, Particles, STRETCH};
 use crate::scene::{Frame, Instance, Material, MeshId};
 use glam::{Mat4, Quat, Vec3};
 
@@ -105,7 +105,7 @@ impl Beads {
     /// `kept`: how much of a bead is kept, 0 to 1, for its place and its height over the section plane, m.
     pub fn add_to(&self, frame: &mut Frame, mesh: MeshId, shutter: Option<f32>, kept: impl Fn(Vec3, f32) -> f32) {
         let white = frame.gas.b[3].max(1e-6);
-        let half = 0.5 * shutter.unwrap_or(0.7 * self.dt * frame.particles.trail);
+        let half = 0.5 * shutter.unwrap_or(STRETCH * self.dt * frame.particles.trail);
         let plane = frame.plane;
         let thin = self.last.len().div_ceil(MOST).max(1);
         let all = self.last.iter().step_by(thin).map(|b| (b, 1.0)).chain(self.leaving.iter().map(|l| (&l.0, l.1)));
@@ -120,7 +120,7 @@ impl Beads {
             let mut m = Material::dielectric(b.colour.map(|c| (0.8 * c / white).clamp(0.0, 1.0)), 0.25);
             m.emission = b.colour.map(|c| c * near);
             let turn = Quat::from_rotation_arc(Vec3::Z, b.v.try_normalize().unwrap_or(Vec3::Z));
-            let long = (half * b.v.length()).min(6.0 * r);
+            let long = (half * b.v.length()).min(r);
             Some(Instance { mesh, transform: Mat4::from_scale_rotation_translation(Vec3::new(r, r, r + long), turn, b.at), material: m, clip: None, cells: None, bore: [0.0; 2] })
         }));
     }

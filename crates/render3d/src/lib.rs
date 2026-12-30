@@ -41,6 +41,8 @@ pub mod spark;
 
 #[cfg(test)]
 mod gpu_tests;
+#[cfg(test)]
+mod flow_tests;
 
 pub use glam;
 

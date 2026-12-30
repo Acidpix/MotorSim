@@ -20,6 +20,10 @@ const NODES: usize = 32;
 pub const MAX_VALVES: usize = 12;
 /// Depth of the pass of [`Particles::over_depth`], in which the beads hide one another.
 pub const OVER_DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// Samples of that pass: the layer is not smoothed by the past images as the traced one is.
+pub const OVER_SAMPLES: u32 = 4;
+/// Share of the way done in one image that a lit bead is drawn out along, for a trail of 1 **[S]**.
+pub const STRETCH: f32 = 0.15;
 /// Bytes of a particle.
 const PARTICLE: u64 = 80;
 
@@ -142,6 +146,12 @@ impl Nozzle {
 }
 
 impl FlowPaths {
+    /// Pipes that end at valves, and which end (0 left, 1 right).
+    #[cfg(test)]
+    pub(crate) fn valve_ends(&self) -> Vec<(usize, f32)> {
+        self.pipes.iter().enumerate().filter(|(_, p)| p.size[2] != 0.0).map(|(k, p)| (k, if p.size[2] > 0.0 { 1.0 } else { 0.0 })).collect()
+    }
+
     /// Pipe, fraction of its length and place in its section (`out` of the radius towards `tip`) nearest to `tip`.
     fn place_in(&self, pipe: usize, tip: Vec3, out: f32) -> Option<[f32; 4]> {
         let k = self.source.iter().position(|&s| s == pipe)?;
@@ -413,6 +423,8 @@ pub struct Particles {
     paths: FlowPaths,
     body: [[f32; 4]; 72],
     time: Option<f64>,
+    /// Simulated time between the last two images of different instants, s: the shapes keep it in a pause.
+    shutter: f32,
     count: u32,
     /// With the droplets.
     total: u32,
@@ -428,7 +440,7 @@ impl Particles {
     /// For an image whose depth is in a texture (distance along the view axis) instead of a depth
     /// buffer; see [`Particles::view_over`]. The pass has a depth buffer of its own ([`OVER_DEPTH`]).
     pub fn over_depth(gpu: &Gpu, format: wgpu::TextureFormat) -> Particles {
-        Particles::build(gpu, format, Some(OVER_DEPTH), 1, true)
+        Particles::build(gpu, format, Some(OVER_DEPTH), OVER_SAMPLES, true)
     }
 
     fn build(gpu: &Gpu, format: wgpu::TextureFormat, depth: Option<wgpu::TextureFormat>, samples: u32, over: bool) -> Particles {
@@ -460,7 +472,7 @@ impl Particles {
             }),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: depth.map(|format| wgpu::DepthStencilState { format, depth_write_enabled: Some(bead), depth_compare: Some(wgpu::CompareFunction::Less), stencil: Default::default(), bias: Default::default() }),
-            multisample: wgpu::MultisampleState { count: samples, alpha_to_coverage_enabled: bead && samples > 1, ..Default::default() },
+            multisample: wgpu::MultisampleState { count: samples, alpha_to_coverage_enabled: bead && !over && samples > 1, ..Default::default() },
             multiview_mask: None,
             cache: None,
         });
@@ -483,6 +495,7 @@ impl Particles {
             paths: FlowPaths::default(),
             body,
             time: None,
+            shutter: 0.0,
             count: 0,
             total: 0,
             steps: 0,
@@ -524,6 +537,9 @@ impl Particles {
         self.steps = if dt.is_some() { self.steps.wrapping_add(1).clamp(1, 1 << 22) } else { 0 };
         let dt = dt.unwrap_or(0.0) as f32;
         self.time = Some(flow.time);
+        if dt > 0.0 {
+            self.shutter = dt;
+        }
         // The flow of every cell, then its data colour.
         let mut data = flow.cells.clone();
         data.extend_from_slice(&flow.colours);
@@ -588,7 +604,7 @@ impl Particles {
             a: [dt, self.steps as f32, self.count as f32, if o.ducts { self.paths.pipes.len() as f32 } else { 0.0 }],
             b: [share, o.turbulence.max(0.0), o.life.max(0.1) * rev, o.size_mm.clamp(0.05, 5.0) * 1e-3],
             c: [self.paths.valves.len() as f32, gas.a[1], self.paths.displacement, 0.5 * gas.b[2]],
-            d: [dt * o.trail.max(0.0), 0.03 * o.trail.max(0.0), gas.b[3], if gas.c[2] > 0.5 && o.beads { 2.0 } else { gas.c[2] }],
+            d: [self.shutter * o.trail.max(0.0) * if o.beads { STRETCH } else { 1.0 }, 0.03 * o.trail.max(0.0), gas.b[3], if gas.c[2] > 0.5 && o.beads { 2.0 } else { gas.c[2] }],
             cyl,
             body: self.body,
             tone,
