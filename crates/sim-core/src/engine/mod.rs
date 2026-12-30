@@ -8,6 +8,7 @@ pub mod duct_runtime;
 pub mod ducts;
 pub mod dyno;
 pub mod firing;
+pub mod plan;
 pub mod sim;
 pub mod snapshot;
 pub mod starter;

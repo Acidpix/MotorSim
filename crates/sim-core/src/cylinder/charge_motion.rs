@@ -205,15 +205,18 @@ impl ChargeMotion {
         let h = shape.height(v);
         let room = shape.eddy_room(v);
         let l_g = C_LEN * room;
+        // The shape does not change during the step.
+        let (cell, inertia) = (shape.cell(h), shape.swirl_inertia(v));
+        let ordered = |c: &Self| 0.5 * c.swirl * c.swirl / inertia + cell.1 * c.tumble * c.tumble;
         // Entering gas: momentum and energy mixed into the charge.
         for inflow in inflows.iter().filter(|i| i.mass > 0.0) {
             let share = (inflow.mass / m).min(1.0);
-            let before = self.ordered(shape, v);
+            let before = ordered(self);
             self.swirl += share * (inflow.speed * inflow.swirl_arm - self.swirl);
-            let j_to_gamma = PI * PI / 8.0 / shape.cell(h).0;
+            let j_to_gamma = PI * PI / 8.0 / cell.0;
             self.tumble += share * (inflow.speed * inflow.tumble_arm * j_to_gamma - self.tumble);
             // Energy of the jet that is in neither vortex.
-            let entered = C_IN * (share * 0.5 * inflow.speed * inflow.speed - (self.ordered(shape, v) - (1.0 - share) * before)).max(0.0);
+            let entered = C_IN * (share * 0.5 * inflow.speed * inflow.speed - (ordered(self) - (1.0 - share) * before)).max(0.0);
             self.eps = (1.0 - share) * self.eps + entered * self.k.sqrt() / if inflow.scale > 0.0 { inflow.scale } else { l_g };
             self.k = (1.0 - share) * self.k + entered;
         }
@@ -227,7 +230,7 @@ impl ChargeMotion {
         let mut produced = 0.0;
 
         // Tumble: shear of the cell, then friction on the walls around it.
-        let e = shape.cell(h).1 * self.tumble * self.tumble;
+        let e = cell.1 * self.tumble * self.tumble;
         if e > 0.0 {
             let speed = (2.0 * e).sqrt();
             let wall = 0.5 * PI * b * b + PI * b * h;
@@ -238,7 +241,6 @@ impl ChargeMotion {
         }
         // Swirl: friction torque on the liner, the head and the piston (flat-plate coefficient).
         if self.swirl != 0.0 {
-            let inertia = shape.swirl_inertia(v);
             let w = (self.swirl / inertia).abs();
             let r = 0.5 * b;
             let torque = friction(w * r * b / nu) * PI * w * w * r.powi(4) * (h + 0.4 * r); // over ρ

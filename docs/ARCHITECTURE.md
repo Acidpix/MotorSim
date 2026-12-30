@@ -2529,8 +2529,8 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
 
 - **Aucune pièce n'en traverse une autre.** Un test mesure, à plusieurs instants du cycle, la profondeur à laquelle
   les sommets de chaque pièce entrent dans les autres (nombre d'enroulement par lancer de rayons, distance au
-  triangle le plus proche). Seuils : 2,5 mm pour une pièce mobile, 7,5 mm pour un conduit (brides et raccords).
-  Six préréglages sont vérifiés ; `AUDIT=<preset> cargo test -p render3d audit -- --ignored --nocapture` liste tout.
+  triangle le plus proche). Seuils : 0,5 mm pour une pièce mobile (§34.20), 7,5 mm pour un conduit (brides et
+  raccords). Les préréglages livrés sont vérifiés ; `AUDIT=<preset> cargo test -p render3d audit -- --ignored --nocapture` liste tout.
 - **Placement des conduits** (`route.rs`) : la pose gloutonne est suivie de `refine`. Chaque volume et le turbo y
   sont repris tour à tour, en connaissant leurs voisins (longueurs, contacts, ports d'équerre). Trois variantes
   d'entrée de plénum sont calculées en parallèle, la meilleure est gardée ; les lignes libres sont retracées à la fin.
@@ -2691,6 +2691,48 @@ La simulation ne change pas : `CylinderSample` et `EngineGeometry` montrent des 
 
   MetalFX en prend 13 à 15 ms en Qualité et 9 à 11 ms en Performance ; le reste est surtout le tracé.
 
+### 34.20 F9 — pièces affinées, étincelle, niveau de détail (réalisé)
+
+- **Contacts** : 72 instants, tous les 10° sur 720°, 0,5 mm entre deux pièces dont l'une bouge. Les emboîtements
+  voulus sont listés un par un dans le test. Corrigés à leur cause : puits de bougie plus étroits que l'écart entre
+  ressorts et cames, place des vis de bielle dans le bloc, injecteurs, rampe d'injection évitée par les conduits.
+- **Pièces** : toutes les cotes dérivent de `Dims` et de `EngineGeometry` ; les formes ajoutées sont **[S]**. Chapeaux et
+  vis d'arbres à cames, chambre et calotte brunies ; soupapes d'échappement d'une autre nuance, clavettes ; segments
+  coupés, axe creux et circlips, revêtement de jupe ; bague et coussinets de bielle ; vilebrequin forgé (congés, trous
+  d'huile et d'équilibrage) ; bougie complète (filets, joint, isolant nervuré, électrode de masse). Le maillage des
+  champs de distance est réparti sur plusieurs fils. `lathe_soft` arrondit les arêtes des pièces tournées.
+- **Étincelle simulée** : `CylinderSample::sparks` garde les quatre dernières (numéro, instant interpolé dans le pas,
+  angle, allumage ou raté). Affichage seulement. Un raté de richesse donne une étincelle sans flamme ; contact coupé,
+  rupteur ou diesel : aucune.
+- **Arc** (`spark.rs`) : seize lignes brisées entre les électrodes (déplacement du point milieu), choisies, tournées et
+  étirées selon le numéro de l'étincelle : chaque allumage diffère, une image rejouée est identique. Durée de 1,2 ms
+  simulée **[S]** : éclair, puis décharge qui faiblit en se courbant (phases : Heywood 1988, §9.5.1).
+- **Haut régime** : l'étincelle reste 60 ms réelles dans l'œil **[S]**, converties en temps simulé par la vitesse de la
+  vue. La somme des dernières est normalisée : éclairs séparés au ralenti moteur, lueur presque constante à 7000 tr/min
+  (moins de 8 % d'écart entre deux images). À l'arrêt, seule la décharge elle-même est montrée.
+- **Lumière** : `Cyl::spark` porte l'éclat, la teinte, le rayon du halo et la part de flamme. Halo analytique, jamais
+  plus petit que quelques pixels. Vue rapide : lumière sans ombre, limitée à l'intérieur du cylindre. Rayons tracés :
+  un arc tiré selon sa contribution, avec rayon d'ombre ; l'arc n'est compté comme surface émissive que vu directement
+  ou par reflet. La flamme naît au même point et prend le relais pendant la décharge.
+- **Niveau de détail** (`lod.rs`) : les maillages de plus de 4000 triangles ont jusqu'à trois versions allégées, sommets
+  regroupés par cellules de 1, 2 et 5 mm (Rossignac et Borrel 1993). La position ne dépend que de la cellule : un solide
+  fermé le reste, ce qu'exigent les coupes. La vue rapide prend la plus légère dont la cellule couvre moins de deux
+  pixels. Quatre cylindres, 640 × 480 : 2,47 M de triangles de près, 1,07 M moteur cadré, 0,49 M trois fois plus loin
+  (1,7 → 0,9 ms par image). Les rayons tracés gardent les pièces complètes.
+- **Outils** : `examples/parts.rs` (pièces seules, cadrage fixe) et `examples/spark.rs` (âges de l'arc, deux avances).
+
+**Commande des soupapes** (`finger.rs`, réglage `valves.drive`, enregistré avec le moteur ; il ne change que le
+dessin, la levée reste la loi simulée).
+- **Linguet à galet** (défaut, moteurs de voiture actuels) : butée hydraulique fixe, linguet qui appuie son patin
+  sur la queue, galet attaqué par la came. Le basculement du linguet est résolu pour la levée simulée, et la came est
+  l'enveloppe du galet. Les butées se logent entre les arbres à cames, sinon à l'extérieur quand un puits, un
+  ressort ou un arbre gêne.
+- **Poussoir** (motos) : godet à dessus bombé qui coiffe le ressort et coulisse dans la culasse. Le bombé est le
+  plus grand qui laisse la came sans creux ni repli, calculé sur la levée. Deux arbres à cames trop proches (soupapes
+  droites rapprochées, comme sur le monocylindre diesel) gardent les linguets.
+- La largeur de la culasse et le tracé des conduits de culasse ne dépendent pas de la commande. Le §34.13 et les
+  « poussoirs à galet » ci-dessus décrivent les versions précédentes.
+
 ## 35. Passe d'optimisation de la simulation
 
 Mesures sur Ryzen 5 5600X (6 cœurs, 12 fils) : µs par pas interne, meilleur de trois, exemple `realtime`.
@@ -2813,7 +2855,7 @@ fréquence interne, et toute l'interface ramait.
   résultats identiques au bit près).
 - Mesures :
   - un point de reprise (clone du moteur à chaque cycle) coûte environ 210 µs, et un instantané de
-    télémétrie 7 µs. Le partage des données immuables par `Arc` n'est donc pas nécessaire ;
+    télémétrie 7 µs (tables de flamme et tracé du cycle partagés depuis : §41.3) ;
   - l'exemple `realtime` affiche désormais ces deux coûts ;
   - le test ignoré `ui_frame_cost` de l'application mesure le coût d'une image par espace et par volet.
 
@@ -3596,3 +3638,88 @@ de décharge). Il est complété, sans second format.
 Tous les papillons suivent la même commande. Pas de carburateur sur un moteur turbo, ni de turbos étagés. Retirer le turbo
 enlève tous les turbos. Les places des pièces ajoutées en 3D sont inventées, comme les autres **[S]**.
 
+
+### 40.7 Assistant de plan de conduits (`engine/plan.rs`, `duct_wizard.rs`)
+
+Quatre étapes : étendue, architecture, dimensions principales, aperçu. Le moteur ne change qu'à la validation, qui compte
+pour une étape de l'annulation.
+
+- **Réseau neuf** : celui de « Créer le réseau » (§40.5), tiré d'un monocylindre à conduits, mis à l'alésage et à la
+  course du moteur puis à son nombre de cylindres (§37.1). **Nouveau plan** : ce réseau entier. **Remplacement** : son
+  admission seule, greffée sur les conduits aux soupapes d'admission (`ducts/graft.rs`) ; l'échappement reste.
+- **Architectures** : un papillon avant un plénum, un par cylindre derrière une boîte à air, ou le plan vide (un tube de
+  100 mm ouvert par cylindre). Un réseau sans papillon (deux temps) en reçoit un.
+- **Moteur turbo** : le compresseur et sa ligne restent, seuls les papillons changent. **Carburateur** : retiré puis
+  remonté devant chaque papillon, gicleurs réglés à nouveau.
+- **Valeurs proposées** : celles du réseau neuf. En remplacement, les longueurs et diamètres actuels sont gardés ;
+  l'alésage du papillon et le volume du plénum seulement si le nombre de papillons ne change pas **[S]**.
+- **Refus** : nouveau plan ou plan vide sur un turbo ; nouveau plan sur un deux temps qui a son échappement accordé ;
+  papillons sur un diesel ; plan vide avec un carburateur.
+- **Ralenti et calculateur** : la butée laisse la même section d'air qu'avant ; les cartes sont réestimées si le lieu de
+  mesure de la pression change (axe pression sans papillon).
+
+## 41. Passe d'optimisation de l'application entière
+
+Mesures sur Ryzen 5 5600X, RTX 3080, écran à 144 Hz, version release, son coupé, versions alternées, machine calme.
+Physique, son et image : identiques au bit près.
+
+### 41.1 Mesurer
+
+- `PISTONFORGE_PERF=<fichier.json>` (`app/src/perf.rs`) met l'interface en place avec les variables de
+  `PISTONFORGE_SHOT`, attend la fin de l'écran de démarrage, mesure, écrit le fichier et quitte.
+  `…_WARM` et `…_TIME` : durées (s). `…_FREE` : cadence libre. `…_STALL=<ms>` : bloque l'interface une fois par seconde.
+- `longest_gap_ms` est la plus longue attente d'une image depuis l'écran de démarrage. À regarder toujours : le nombre
+  d'images par seconde, lui, ne dit rien de ce qui précède la mesure.
+- L'exemple `dyno_curve` (`sim-core`) écrit la courbe de pleine charge en pleine précision, pour comparer deux versions.
+
+### 41.2 Résultats
+
+Avant → après, 3 répétitions (V12 : 8).
+
+| | Monocylindre, 2D | V12, 3D | 4 cylindres, cinéma |
+|---|---|---|---|
+| Images/s | 58,4 → 60,0 | 53,6 → 60,0 | 53,5 → 60,0 |
+| Intervalle, 99e centile (ms) | 17,9 → 17,6 | 20,3 → 18,2 | 20,4 → 18,1 |
+| Calcul d'une image (ms) | 0,69 → 0,68 | 2,25 → 2,18 | 2,17 → 2,17 |
+| Charge de la simulation | 25 → 25 % | 100 → 100 % | 49 → 49 % |
+| Facteur temps réel | 1 → 1 | 0,93 → 0,92 (± 0,02) | 1 → 1 |
+| Coupures du son en 8 s | 0 → 0 | 151 → 168 (± 32) | 0 → 0 |
+| Mémoire (Mo) | 655 → 622 | 1344 → 1239 | 2071 → 1994 |
+| Mémoire, pic (Mo) | 770 → 764 | 1569 → 1633 | 2270 → 2183 |
+| Première image (s) | 2,7 → 2,7 | 2,8 → 2,8 | 2,7 → 2,8 |
+| 3D prête (s) | 3,2 → 3,0 | 11,0 → 8,4 | 8,3 → 6,7 |
+
+L'écran de démarrage dure autant qu'avant : son film est joué en entier.
+
+### 41.3 Ce qui a été corrigé
+
+1. **Cadence de l'interface** : la pause était comptée après le dessin, dont la durée s'ajoutait. L'échéance se compte
+   depuis la précédente (`next_due`). Une image dessinée en avance (souris, film de démarrage) ne la repousse pas : sans
+   cette borne, l'interface restait figée plusieurs secondes après le film.
+2. **Mailleur** (`render3d/src/sdf.rs`) : tranches réparties sur la moitié des fils, et primitives d'un bloc gardées pour
+   ses cellules. Mêmes maillages au bit près sur les 15 préréglages.
+3. **Maillages** : la copie en mémoire centrale est libérée une fois sur la carte graphique.
+4. **Points de reprise** : tables de flamme et tracé du dernier cycle partagés (`Arc`). Monocylindre : 107 → 70 µs par
+   copie ; sans effet visible sur les autres.
+5. **Swirl** : forme de la chambre calculée une fois par pas, 160 → 143 ns par pas et par cylindre. Il pèse 2 à 4 % du
+   calcul.
+
+### 41.4 Simulation et son indépendants de l'affichage
+
+Interface bloquée 500 ms par seconde : même facteur temps réel et mêmes coupures que sans blocage, sur les 3 cas. Le test
+`a_frozen_interface_holds_neither_the_simulation_nor_the_sound` le vérifie.
+
+### 41.5 Essayé et écarté
+
+- **Swirl en `x·√x`** au lieu d'une puissance (−26 % sur le swirl) : l'écart d'arrondi grandit de cycle en cycle, et 61
+  références sur 99 changent, dont 2 courbes du banc.
+- **Carte graphique et moteur préparés en parallèle au démarrage** : aucun gain.
+- **7 ou 8 fils pour le V12** : +2 %, sous le seuil de 3 %.
+- **Réécrire le plus ancien point de reprise** au lieu d'en allouer un : +0,7 %, dans la dispersion. Les points de
+  reprise coûtent environ 5 % au V12, surtout parce que la copie chasse du cache les données du calcul.
+- **Rythme réduit de l'interface quand la simulation est en retard** : aucun effet mesurable sur le V12.
+
+### 41.6 Ce qui reste
+
+Le V12 reste un peu sous le temps réel : le calcul occupe tout son temps, l'affichage n'y est pour rien. La piste mesurée
+est une copie plus petite aux points de reprise (5 % au mieux).

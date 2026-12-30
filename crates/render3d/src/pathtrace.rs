@@ -19,6 +19,7 @@ const F_PASS: u32 = 8;
 const F_GAS: u32 = 16;
 const F_FILM: u32 = 32;
 const F_LIQUID: u32 = 64;
+const F_ARC: u32 = 128;
 
 /// Most motion-blur poses per image.
 pub const MAX_SLICES: usize = 16;
@@ -142,6 +143,9 @@ fn pt_instance(i: &Instance, root: u32, cell_offset: u32, tint: [f32; 3]) -> Opt
             return None;
         }
         f |= F_PASS;
+        if m.flags & flags::ARC != 0 {
+            f |= F_ARC;
+        }
     }
     if f & F_GLASS == 0 {
         f |= m.flags & flags::FINISH;

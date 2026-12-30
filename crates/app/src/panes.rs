@@ -206,6 +206,7 @@ impl App {
         match action {
             Some(crate::blueprint::SheetAction::Touch(id)) => self.param_touch = Some((id, std::time::Instant::now())),
             Some(crate::blueprint::SheetAction::Ducts(cmd, all)) => self.duct_command(&cmd, all),
+            Some(crate::blueprint::SheetAction::Wizard) => self.open_duct_wizard(),
             Some(crate::blueprint::SheetAction::Set { values, base }) => {
                 self.param_touch = values.first().map(|v| (v.0.clone(), std::time::Instant::now()));
                 let values = values.into_iter().flat_map(|(id, v)| self.same_on_all_cylinders(id).into_iter().map(move |i| (i, v))).collect();
@@ -421,6 +422,7 @@ impl App {
                 return wait(ui);
             };
             let (geom, snap, opts) = (&h.geometry, &t.snapshot, &self.view);
+            let speed = self.time_speed();
             match self.view_kind {
                 ViewKind::Scene3d => match (&mut self.view3d, &self.gpu) {
                     (Some(v), _) => {
@@ -448,6 +450,7 @@ impl App {
                             }
                             ui.ctx().request_repaint();
                         }
+                        v.speed = speed;
                         v.show(ui, &self.prefs.view3d, geom, snap, opts.color_by, opts.wall_temperatures, studio);
                         if studio {
                             v.show_rig(ui, view_rect, &mut self.prefs.view3d, &self.prefs.shot, self.cinema_play.is_some());

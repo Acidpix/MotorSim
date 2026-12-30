@@ -27,10 +27,12 @@ pub enum Slot {
     DuctBefore,
     DuctAfter,
     CylEvents,
+    /// Part of `CylEvents`.
+    ChargeMotion,
 }
 
 /// Number of [`Slot`]s.
-pub const N_SLOTS: usize = 21;
+pub const N_SLOTS: usize = 22;
 
 /// Display names, in the order of [`Slot`].
 pub const NAMES: [&str; N_SLOTS] = [
@@ -55,6 +57,7 @@ pub const NAMES: [&str; N_SLOTS] = [
     "ducts, before pipes",
     "ducts, after pipes",
     "cyl books, events",
+    "  of which swirl",
 ];
 
 #[cfg(all(feature = "fine-profile", target_arch = "x86_64"))]

@@ -365,7 +365,7 @@ fn direct_injection(cfg: &mut EngineConfig) -> Result<(), String> {
 }
 
 /// Takes the carburettors off the ducts, leaving the fuel system as it is (the caller replaces it).
-fn remove_carburettors(cfg: &mut EngineConfig) -> Result<(), String> {
+pub(super) fn remove_carburettors(cfg: &mut EngineConfig) -> Result<(), String> {
     let FuelSystemKind::Carburettor(list) = &cfg.fuel_system.kind else { return Ok(()) };
     let throats: Vec<_> = list.iter().map(|k| k.venturi).collect();
     if let Some(d) = &mut cfg.ducts {
@@ -379,7 +379,7 @@ fn remove_carburettors(cfg: &mut EngineConfig) -> Result<(), String> {
 /// cylinder it feeds draws (0.5 to 0.85 bore) **[S]**, float level, jet length and idle circuit of the carburettor
 /// preset, the latter in proportion to the displacement fed. The main jets are then set on a test run
 /// ([`tune_main_jet`]).
-fn carburettor(cfg: &mut EngineConfig) -> Result<(), String> {
+pub(super) fn carburettor(cfg: &mut EngineConfig) -> Result<(), String> {
     let n = cfg.cylinders.len();
     let cycle = cfg.cycle_angle();
     let gas = GasModel::new(cfg.fuel.clone());

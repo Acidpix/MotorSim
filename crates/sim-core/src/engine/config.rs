@@ -167,9 +167,22 @@ pub struct CylinderPlacement {
     pub axial: f64,
 }
 
+/// What stands between a cam and its valve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum ValveDrive {
+    /// Roller finger follower on a hydraulic lash adjuster (current car engines).
+    #[default]
+    Finger,
+    /// Bucket tappet straight on the stem (motorcycle engines).
+    Bucket,
+}
+
 /// Complete description of a four-stroke SI engine with one or more identical cylinders.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct EngineConfig {
+    /// How the cams drive the valves. It only changes the shapes drawn: the simulated lift is the law of the cam.
+    #[serde(default)]
+    pub valve_drive: ValveDrive,
     /// Display name.
     pub name: String,
     /// Cylinders, in numbering order (cylinder 1 first).
@@ -576,6 +589,7 @@ impl EngineConfig {
             dissociation: bool_or(&t, "mixture.dissociation", true),
             fuel,
             turbulence: TurbulenceModel::default(),
+            valve_drive: if t.choice_or("valves.drive", &["finger", "bucket"], "finger")? == "bucket" { ValveDrive::Bucket } else { ValveDrive::Finger },
             flame_constant: t.number_or("ignition.flame_speed_constant", ZIMONT_CONSTANT)?,
             flame_prandtl: TURBULENT_PRANDTL,
             dilution: {

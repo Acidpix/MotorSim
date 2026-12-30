@@ -291,7 +291,7 @@ pub fn run(case: &Case, p: &Point, extra: &[(String, f64)], trace: Option<&str>)
     o.motion = [at(-180.0).tumble_ratio, at(0.0).u_prime / e.cfg.kin.mean_piston_speed(omega)];
     if let Some(path) = trace {
         let mut s = String::from("angle_deg,p_bar,t_u,t_b,x_b,flame_radius_mm,u_prime,lift_intake_mm,lift_exhaust_mm,mdot_intake,mdot_exhaust\n");
-        for t in &e.last_trace {
+        for t in e.last_trace.iter() {
             s += &format!("{:.2},{:.4},{:.1},{:.1},{:.5},{:.3},{:.3},{:.3},{:.3},{:.5},{:.5}\n", t.angle_deg, t.p / 1e5, t.t_u, t.t_b, t.x_b, t.flame_radius * 1e3, t.u_prime, t.lift_intake * 1e3, t.lift_exhaust * 1e3, t.mdot_intake, t.mdot_exhaust);
         }
         std::fs::write(format!("{path}_{:.0}_{:.2}.csv", p.rpm, p.bmep), s).map_err(|e| e.to_string())?;
