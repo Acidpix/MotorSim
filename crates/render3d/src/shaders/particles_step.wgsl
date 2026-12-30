@@ -1060,12 +1060,25 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
                     let d = h.l - origin;
                     let r = length(d);
                     let r3 = r * r * r + 3.0 * valve_flow(k, to) * time / 6.2831853;
-                    let gate = 0.56 * g.w;
-                    if (r3 < gate * gate * gate) {
-                        let e = across(ax);
+                    let gate = 0.60 * g.w;
+                    // Close to the valve, by way of the nearest place of its rim: those under its head too.
+                    let e = across(ax);
+                    let turn = atan2(dot(d, e[1]), dot(d, e[0]));
+                    let low = way_point(k, to, vec3<f32>(1.0, turn, 0.0));
+                    let high = way_point(k, to, vec3<f32>(1.0, turn, 1.0));
+                    let lane = clamp(dot(h.l - low, high - low) / max(dot(high - low, high - low), 1e-12), 0.0, 1.0);
+                    let rim = mix(low, high, lane) - h.l;
+                    let left = length(rim);
+                    let reach = abs(F.cyl[k][side_of(to)]) * time;
+                    let near = r3 < gate * gate * gate;
+                    if (near && left > max(0.5 * reach, 0.0015)) {
+                        // The gas gathers speed as it comes near: half that of the gap on the way [S].
+                        h.l += rim * (0.5 * reach / left);
+                        vl += rim * (0.5 * reach / (left * time));
+                    } else if (near) {
                         // As far along as it can be in this step.
-                        let far = min(0.5, abs(F.cyl[k][side_of(to)]) * time / (WAY * g.w));
-                        p.aux = vec4<f32>(1.0 - far * rand(), atan2(dot(d, e[1]), dot(d, e[0])), rand(), f32(to) + 1.0);
+                        let far = min(0.5, reach / (WAY * g.w));
+                        p.aux = vec4<f32>(1.0 - far * rand(), turn, lane, f32(to) + 1.0);
                         l = way_point(k, to, p.aux.xyz);
                         vl = (way_point(k, to, p.aux.xyz) - way_point(k, to, p.aux.xyz - vec3<f32>(0.02, 0.0, 0.0))) * (F.cyl[k][side_of(to)] / (0.02 * WAY * g.w));
                     } else {

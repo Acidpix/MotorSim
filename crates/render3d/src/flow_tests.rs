@@ -315,3 +315,26 @@ fn settings_leave_the_other_particles_in_place() {
     let inside = c[..8000].iter().filter(|p| p[0][3] < -0.5).count() as f32 / 8000.0;
     assert!((inside - 0.8).abs() < 0.02, "{inside} in the cylinder");
 }
+
+/// When the flow through a valve turns back, the gas under its head goes round it: nothing jumps.
+#[test]
+fn a_valve_that_turns_back_does_not_snatch_the_gas() {
+    // The intake shuts late: the gas goes back out after the bottom dead centre.
+    let Some(mut r) = Run::new(545.0, ParticleOptions { count: 40_000, life: 1e6, spray: false, ..Default::default() }) else { return };
+    let mut before = r.image();
+    let (mut worst, mut round) = (0, 0);
+    let dt = 1.1e-4;
+    for _ in 0..22 {
+        r.run(dt);
+        let now = r.image();
+        let jumped = before.iter().zip(&now).filter(|(p, q)| {
+            let v = |p: &Particle| Vec3::new(p[2][0], p[2][1], p[2][2]).length();
+            p[0][3] < -0.5 && p[3][3] > 0.1 && q[3][3] > 0.1 && place(p).distance(place(q)) > 0.004 + 3.0 * v(p).max(v(q)) * dt as f32
+        }).count();
+        round += now.iter().filter(|q| q[0][3] < -0.5 && q[4][3] > 0.0).count();
+        worst = worst.max(jumped);
+        before = now;
+    }
+    println!("flow turning back: at most {worst} beads jump in one image, {round} seen round the valves");
+    assert!(worst <= 3 && round > 100);
+}
