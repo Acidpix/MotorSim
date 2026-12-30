@@ -1115,18 +1115,21 @@ L'interface du jalon 4 est fonctionnelle mais brute. Une refonte est demandée :
       (plateau de −4 dB autour de 5 kHz), un **gain fixe par moteur et par point d'écoute**, puis un **compresseur**
       qui suit le signal. L'ancienne normalisation (suiveur de crête, retour en 2 s) faisait pomper le son de
       10 à 13 dB pendant une montée et montait jusqu'à +40 dB dans les silences ;
-    - compresseur (`runtime/stage.rs`) : sous −20 LUFS, les deux tiers de l'écart sont rendus (rapport 3), 24 dB
-      au plus, rien sous −75 LUFS ; niveau pondéré K moyenné sur 100 ms, gain descendu en 30 ms, remonté en
+    - compresseur (`runtime/stage.rs`) : sous le niveau de normalisation, les deux tiers de l'écart sont rendus par défaut (rapport 3, 24 dB
+      au plus), rien sous −75 LUFS ; niveau pondéré K moyenné sur 100 ms, gain descendu en 30 ms, remonté en
       800 ms. Sans lui le ralenti est 20 à 40 dB sous la pleine charge. Des claquements isolés (ratés au ralenti
       du V12) le font encore descendre puis remonter ;
     - le gain vient du niveau perçu à pleine charge (pondération K, UIT-R BS.1770, `sim_audio::loudness`), à
-      mi-régime et à 90 % du régime maximal, le plus fort des deux ramené à −20 LUFS. Moteurs livrés :
+      mi-régime et à 90 % du régime maximal, le plus fort des deux ramené au niveau de normalisation (−14 LUFS par défaut). Moteurs livrés :
       `crates/app/src/levels.toml`, à réécrire après un changement du son ou d'un moteur
       (`cargo test --release -p app write_shipped_levels -- --ignored`). Autres moteurs : calcul en arrière-plan
       à l'ouverture ou à l'enregistrement, gardé dans le dossier des réglages. Pendant la modification d'un
       moteur, ce gain ne bouge pas ;
     - **niveau calibré** (case décochée) : 200 Pa = pleine échelle, sans filtre ni compresseur ;
-    - le volume principal vient après le compresseur ; dans les deux cas, **limiteur de sécurité** à anticipation (3 ms, −1 dBFS, retour 150 ms), qui baisse le
+    - réglages de l'onglet son, gardés dans les préférences : niveau de normalisation (−24 à −8 LUFS), compression
+      (0 à 100 %) et gain de sortie (−18 à +12 dB, après le compresseur). Les monocylindres à échappement ouvert,
+      très impulsionnels, n'atteignent pas le niveau demandé : le limiteur les retient à plein régime ;
+    - dans les deux cas, **limiteur de sécurité** à anticipation (3 ms, −1 dBFS, retour 150 ms), qui baisse le
       gain sans déformer l'onde ;
     - la sortie attend 20 ms de réserve avant de commencer, ou de reprendre après un trou ;
     - contrôle hors ligne de tous les moteurs :

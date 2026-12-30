@@ -2,7 +2,7 @@
 //!
 //! Allocated once, then free of allocation and lock: it runs in the audio callback.
 
-use crate::loudness::{KWeighting, TARGET_LUFS};
+use crate::loudness::{COMPRESSION, KWeighting, TARGET_LUFS};
 use std::collections::VecDeque;
 
 /// Low cut: corner of the second-order high-pass that removes the offset and what no speaker plays, Hz.
@@ -17,10 +17,8 @@ const LOOKAHEAD_SECONDS: f32 = 0.003;
 /// Time constant of the return of the limiter gain, s.
 const RELEASE_SECONDS: f32 = 0.150;
 
-/// Compressor: below the target level, this share of what is missing is given back (2/3: a ratio of 3).
-const MAKE_UP: f64 = 2.0 / 3.0;
-/// Most it raises a quiet passage, dB.
-const MOST_GAIN_DB: f64 = 24.0;
+/// Most the compressor raises a quiet passage when it gives back everything that is missing, dB.
+const MOST_GAIN_DB: f64 = 36.0;
 /// Below the first level (LUFS) nothing is raised: silence stays silent; in full from the second.
 const GATE_LUFS: [f64; 2] = [-75.0, -65.0];
 /// Time the level is averaged over, then time constants of the gain going down and coming back up, s.
@@ -30,9 +28,12 @@ const UP_SECONDS: f64 = 0.800;
 
 /// Upward compressor of the output, after the fixed gain of the engine: it brings idle and light load closer to
 /// full load. It follows the perceived level of the signal (ITU-R BS.1770 weighting), down quickly and up slowly
-/// so as not to pump; at and above [`TARGET_LUFS`] it does nothing.
+/// so as not to pump; at and above its target level it does nothing.
 #[derive(Debug, Clone)]
 pub struct Compressor {
+    /// Share of what is missing under the target that is given back, 0..1.
+    amount: f64,
+    target: f64,
     weighting: KWeighting,
     power: f64,
     gain_db: f64,
@@ -45,20 +46,26 @@ impl Compressor {
     /// Compressor for a signal at `rate` Hz.
     pub fn new(rate: f32) -> Self {
         let step = |seconds: f64| 1.0 - (-1.0 / (f64::from(rate) * seconds)).exp();
-        Self { weighting: KWeighting::default(), power: 0.0, gain_db: 0.0, detector: step(DETECTOR_SECONDS), down: step(DOWN_SECONDS), up: step(UP_SECONDS) }
+        Self { amount: COMPRESSION, target: TARGET_LUFS, weighting: KWeighting::default(), power: 0.0, gain_db: 0.0, detector: step(DETECTOR_SECONDS), down: step(DOWN_SECONDS), up: step(UP_SECONDS) }
+    }
+
+    /// Strength (0: nothing, 1: everything under the target brought up to it) and target level, LUFS.
+    pub fn set(&mut self, amount: f32, target: f32) {
+        self.amount = f64::from(amount).clamp(0.0, 1.0);
+        self.target = f64::from(target);
     }
 
     /// Gain wanted for a steady signal of `level` LUFS, dB.
-    fn curve(level: f64) -> f64 {
+    fn curve(&self, level: f64) -> f64 {
         let open = ((level - GATE_LUFS[0]) / (GATE_LUFS[1] - GATE_LUFS[0])).clamp(0.0, 1.0);
-        (MAKE_UP * (TARGET_LUFS - level)).clamp(0.0, MOST_GAIN_DB) * open
+        (self.amount * (self.target - level)).clamp(0.0, MOST_GAIN_DB * self.amount) * open
     }
 
     /// One sample.
     pub fn process(&mut self, x: f32) -> f32 {
         let y = self.weighting.process(x);
         self.power += (y * y - self.power) * self.detector;
-        let wanted = Self::curve(KWeighting::lufs(self.power.max(1e-12)));
+        let wanted = self.curve(KWeighting::lufs(self.power.max(1e-12)));
         let step = if wanted < self.gain_db { self.down } else { self.up };
         self.gain_db += (wanted - self.gain_db) * step;
         x * 10f64.powf(self.gain_db / 20.0) as f32
@@ -251,13 +258,13 @@ mod tests {
     #[test]
     fn compressor_raises_the_quiet_keeps_the_order_and_does_not_pump() {
         let mut c = Compressor::new(48_000.0);
-        // Amplitude 0.14 reads about −20 LUFS: untouched.
-        assert!(settled(&mut c, 0.2, 3).0 < 0.1);
+        // Amplitude 0.28 reads about −14 LUFS: untouched.
+        assert!(settled(&mut c, 0.4, 3).0 < 0.1);
         // 30 dB below: two thirds of it are given back, without moving once settled.
-        let (gain, span) = settled(&mut c, 0.141 * 10f32.powf(-1.5), 8);
+        let (gain, span) = settled(&mut c, 0.282 * 10f32.powf(-1.5), 8);
         assert!((gain - 20.0).abs() < 0.5 && span < 0.1, "{gain} {span}");
         // A louder sound is raised less but stays louder, and the gain comes down within a tenth of a second.
-        sine(500.0, 0.141, 4800).for_each(|x| {
+        sine(500.0, 0.282, 4800).for_each(|x| {
             c.process(x);
         });
         assert!(c.gain_db() < 4.0, "{}", c.gain_db());

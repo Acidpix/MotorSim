@@ -53,6 +53,35 @@ use panes::{HistorySample, ViewKind};
 use spectrum::Spectrum;
 use view2d::ViewOptions;
 
+/// Sound settings of the output (all non-physical), kept between sessions.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct SoundPrefs {
+    /// Level the loudest full-load point of an engine is brought to, LUFS.
+    level_lufs: f32,
+    /// Strength of the compressor, %.
+    compression: f32,
+    /// Gain after the compressor, dB.
+    gain_db: f32,
+}
+
+impl Default for SoundPrefs {
+    fn default() -> Self {
+        Self {
+            level_lufs: sim_audio::loudness::TARGET_LUFS as f32,
+            compression: (100.0 * sim_audio::loudness::COMPRESSION).round() as f32,
+            gain_db: 0.0,
+        }
+    }
+}
+
+impl SoundPrefs {
+    /// Linear gain after the compressor.
+    fn gain(self) -> f32 {
+        10f32.powf(self.gain_db / 20.0)
+    }
+}
+
 /// Small user preferences kept between sessions.
 #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 struct Prefs {
@@ -70,6 +99,8 @@ struct Prefs {
     /// Display of the preset library.
     #[serde(default)]
     library: library::LibraryPrefs,
+    #[serde(default)]
+    sound: SoundPrefs,
     /// Camera shot of the cinematic mode.
     #[serde(default)]
     shot: render3d::cinema::Shot,
@@ -296,7 +327,6 @@ struct App {
     gains: Vec<f32>,
     mutes: Vec<bool>,
     solos: Vec<bool>,
-    master: f32,
     listener: host::Listener,
     /// Fixed gain per engine; off, the calibrated level.
     equalised: bool,
@@ -391,7 +421,6 @@ impl App {
             gains: Vec::new(),
             mutes: Vec::new(),
             solos: Vec::new(),
-            master: 1.0,
             listener: host::Listener::Rider,
             equalised: true,
             level: Default::default(),
@@ -419,7 +448,11 @@ impl App {
     /// Sends the gain of the engine at the listening point to the output.
     fn apply_level(&self) {
         if let Some(h) = &self.host {
-            h.runtime.set_level_gain(self.level.gain(self.listener));
+            let sound = self.prefs.sound;
+            // The engine's gain is measured for the default level.
+            let chosen = 10f32.powf((sound.level_lufs - sim_audio::loudness::TARGET_LUFS as f32) / 20.0);
+            h.runtime.set_level_gain(self.level.gain(self.listener) * chosen);
+            h.runtime.set_compression(sound.compression / 100.0, sound.level_lufs);
         }
     }
 
@@ -434,10 +467,10 @@ impl App {
                 self.gains = vec![1.0; n];
                 self.mutes = vec![false; n];
                 self.solos = vec![false; n];
-                h.runtime.set_master_gain(if self.muted_all { 0.0 } else { self.master });
+                h.runtime.set_master_gain(if self.muted_all { 0.0 } else { self.prefs.sound.gain() });
                 h.runtime.set_equalised(self.equalised);
-                h.runtime.set_level_gain(self.level.gain(self.listener));
                 self.host = Some(h);
+                self.apply_level();
             }
             Err(e) => self.banner = Some(tf!("The engine cannot start: {e}")),
         }
@@ -609,7 +642,7 @@ impl App {
             Action::MuteAll => {
                 self.muted_all = !self.muted_all;
                 h.runtime
-                    .set_master_gain(if self.muted_all { 0.0 } else { self.master });
+                    .set_master_gain(if self.muted_all { 0.0 } else { self.prefs.sound.gain() });
             }
             _ => {}
         }

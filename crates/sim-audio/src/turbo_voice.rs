@@ -21,13 +21,13 @@ use crate::model::{TurboSample, TurboSource};
 use std::f64::consts::{SQRT_2, TAU};
 
 /// Rms level of the shaft-order-1 tone at 1 m for a 60 mm wheel at tip Mach 1, Pa (not physical).
-const TONE_LEVEL: f64 = 0.20;
+const TONE_LEVEL: f64 = 0.063;
 /// Relative amplitudes of shaft order 1, shaft order 2, main blades, all blades.
 const TONES: [f64; 4] = [1.0, 0.35, 0.75, 0.5];
 /// Rms level of the rush of air in the same conditions, Pa (not physical).
-const RUSH_LEVEL: f64 = 0.14;
+const RUSH_LEVEL: f64 = 0.044;
 /// Rms level of a flutter burst at 1 m at a pressure ratio of 2, Pa (not physical).
-const FLUTTER_LEVEL: f64 = 7.0;
+const FLUTTER_LEVEL: f64 = 3.5;
 /// Wheel diameter the levels are given for, m.
 const REF_TIP: f64 = 0.06;
 /// Flow coefficient of a compressor at its best efficiency (order of magnitude, Dixon & Hall 2014).
@@ -239,8 +239,8 @@ mod tests {
         let x: Vec<f64> = (0..30_000).map(|_| v.step(&s).0).skip(20_400).collect();
         let f1 = 119_000.0 / 60.0;
         let (t1, t6, t12, off) = (tone(&x, f1), tone(&x, 6.0 * f1), tone(&x, 12.0 * f1), tone(&x, 1.5 * f1));
-        assert!(t1 > 0.1 && t1 > 5.0 * off, "order 1: {t1}, beside: {off}");
-        assert!(t6 > 0.03, "main blades: {t6}");
+        assert!(t1 > 0.03 && t1 > 5.0 * off, "order 1: {t1}, beside: {off}");
+        assert!(t6 > 0.01, "main blades: {t6}");
         assert!(t12 < 0.05 * t1, "beyond hearing: {t12}");
     }
 

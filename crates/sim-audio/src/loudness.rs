@@ -12,8 +12,11 @@ use crate::physical::{AcousticOptions, PhysicalRenderer};
 use crate::runtime::Tone;
 use sim_core::engine::{EngineConfig, dyno};
 
-/// Level an engine is brought to at its loudest full-load point, LUFS.
-pub const TARGET_LUFS: f64 = -20.0;
+/// Level an engine is brought to at its loudest full-load point unless another is chosen, LUFS.
+pub const TARGET_LUFS: f64 = -14.0;
+/// Share of what is missing under the target that the compressor gives back unless another is chosen (a ratio
+/// of 3).
+pub const COMPRESSION: f64 = 2.0 / 3.0;
 
 /// Fixed gain (full scale per Pa) of an engine whose full-load level is `level` LUFS re 1 Pa.
 pub fn gain_for(level: f64) -> f32 {

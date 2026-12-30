@@ -5,6 +5,7 @@
 //! frames from an `rtrb` ring: no allocation, no lock, no syscall.
 
 use super::stage::{Compressor, Limiter, Tone};
+use crate::loudness::{COMPRESSION, TARGET_LUFS};
 use rtrb::Consumer;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -36,6 +37,8 @@ pub struct MixerShared {
     level_gain: AtomicU32,
     limiter_gain: AtomicU32,
     compressor_db: AtomicU32,
+    compression: AtomicU32,
+    target_lufs: AtomicU32,
     /// Audio gate: `true` lets the ring content through, `false` fades to silence.
     pub(crate) gate: AtomicBool,
     /// Flush requested by the simulation thread (epoch counter).
@@ -60,6 +63,8 @@ impl MixerShared {
             level_gain: AtomicU32::new((1.0 / pa_per_full_scale.max(1e-9)).to_bits()),
             limiter_gain: AtomicU32::new(1.0f32.to_bits()),
             compressor_db: AtomicU32::new(0),
+            compression: AtomicU32::new((COMPRESSION as f32).to_bits()),
+            target_lufs: AtomicU32::new((TARGET_LUFS as f32).to_bits()),
             gate: AtomicBool::new(false),
             flush_req: AtomicU64::new(0),
             flush_ack: AtomicU64::new(0),
@@ -115,6 +120,12 @@ impl MixerShared {
     /// Fixed gain of the equalised level, full scale per Pa.
     pub fn level_gain(&self) -> f32 {
         f32::from_bits(self.level_gain.load(Ordering::Relaxed))
+    }
+
+    /// Strength of the compressor (0..1) and level it aims at, LUFS; see [`Compressor::set`].
+    pub fn set_compression(&self, amount: f32, target_lufs: f32) {
+        self.compression.store(amount.to_bits(), Ordering::Relaxed);
+        self.target_lufs.store(target_lufs.to_bits(), Ordering::Relaxed);
     }
 
     /// Gain of the compressor at the end of the last callback, dB (0: it did nothing).
@@ -263,6 +274,8 @@ impl CallbackMixer {
         if self.gate_gain == 0.0 {
             (self.level, self.master) = (level, master); // nothing is heard: no ramp
         }
+        let get = |a: &AtomicU32| f32::from_bits(a.load(Ordering::Relaxed));
+        self.compressor.set(get(&sh.compression), get(&sh.target_lufs));
         let mut least = 1.0f32;
         for t in 0..tracks {
             let audible = !sh.mute[t].load(Ordering::Relaxed)

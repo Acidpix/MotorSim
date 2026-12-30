@@ -127,6 +127,7 @@ impl App {
     /// Listening point, levels and track gains (the spectrum is its own pane).
     pub(crate) fn tab_sound_tracks(&mut self, ui: &mut egui::Ui) {
         let mut new_listener = None;
+        let (mut apply, mut save) = (false, false);
         if let Some(h) = &self.host {
             ui.horizontal(|ui| {
                 ui.label(t!("Listening point"));
@@ -154,11 +155,22 @@ impl App {
                     tf!("Gain of this engine: {:+.1} dB", 20.0 * (h.runtime.level_gain() * crate::host::PA_FULL_SCALE).log10())
                 });
             }
-            if ui
-                .add(crate::ui_kit::slider(&mut self.master, 0.0..=2.0).text(t!("Master volume")))
-                .changed()
-            {
-                h.runtime.set_master_gain(self.master);
+            let sound = &mut self.prefs.sound;
+            let equalised = self.equalised;
+            let level = ui
+                .add_enabled(equalised, crate::ui_kit::slider(&mut sound.level_lufs, -24.0..=-8.0).suffix(" LUFS").fixed_decimals(0).text(t!("Normalisation level")))
+                .on_hover_text(t!("Perceived level every engine is brought to at full load. Higher is louder, and the safety limiter works more."));
+            let compression = ui
+                .add_enabled(equalised, crate::ui_kit::slider(&mut sound.compression, 0.0..=100.0).suffix(" %").fixed_decimals(0).text(t!("Compression (sound)")))
+                .on_hover_text(t!("How much idle and light load are brought up towards full load. 0 %: the real differences of the simulation."));
+            let gain = ui
+                .add(crate::ui_kit::slider(&mut sound.gain_db, -18.0..=12.0).suffix(" dB").fixed_decimals(1).text(t!("Output gain")))
+                .on_hover_text(t!("Volume of everything you hear, after the compressor."));
+            let responses = [level, compression, gain];
+            apply |= responses.iter().any(egui::Response::changed);
+            save |= responses.iter().any(|r| r.drag_stopped() || (r.changed() && !r.dragged()));
+            if responses[2].changed() {
+                h.runtime.set_master_gain(if self.muted_all { 0.0 } else { self.prefs.sound.gain() });
             }
             ui.separator();
             let any_solo = self.solos.iter().any(|&s| s);
@@ -184,6 +196,12 @@ impl App {
                     }
                 });
             }
+        }
+        if apply {
+            self.apply_level();
+        }
+        if save {
+            let _ = self.prefs.save();
         }
         if let Some(l) = new_listener {
             self.listener = l;
