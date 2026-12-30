@@ -302,10 +302,10 @@ impl Solid {
         // Blocks far from the surface get the distance of their centre.
         let mut f = vec![f32::MAX; nx * ny * nz];
         const B: usize = 6;
-        // Slabs of a block of layers, shared between the cores.
+        let tasks = std::thread::available_parallelism().map_or(1, |n| n.get()).min(nz.div_ceil(B)).min(if nx * ny * nz < 60_000 { 1 } else { 8 });
         {
+            // Slabs of a block of layers, shared between the cores.
             let slabs = std::sync::Mutex::new(f.chunks_mut(nx * ny * B).enumerate());
-            let tasks = std::thread::available_parallelism().map_or(1, |n| n.get()).min(nz.div_ceil(B)).min(if nx * ny * nz < 60_000 { 1 } else { 8 });
             let sample = || loop {
                 let Some((k, slab)) = slabs.lock().unwrap_or_else(|e| e.into_inner()).next() else { break };
                 let bz = k * B;
