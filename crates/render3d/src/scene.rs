@@ -944,7 +944,12 @@ impl EngineScene {
 
         // Bore liner (local: bore axis, deck at z = 0).
         let (bz, ro) = (d.bore_bottom - d.deck, 0.5 * b + ep::LINER);
-        ids.bore = add(Mesh::lathe(&[(0.5 * b, bz), (ro, bz), (ro, 0.0), (0.5 * b, 0.0), (0.5 * b, bz)], 96));
+        // A two-stroke has its port windows through it.
+        ids.bore = add(if geometry.valves.is_empty() {
+            ep::ported_liner(geometry, &d)
+        } else {
+            Mesh::lathe(&[(0.5 * b, bz), (ro, bz), (ro, 0.0), (0.5 * b, 0.0), (0.5 * b, bz)], 96)
+        });
 
         // Housings: planned here, built once the ports are routed through the head.
         let ax_all: Vec<f32> = geometry.cylinders.iter().map(|c| c.axial as f32).collect();
@@ -1482,7 +1487,8 @@ impl EngineScene {
             // Liner.
             let bore_axis = frame * Mat4::from_translation(Vec3::new(d.e, 0.0, d.deck));
             if housings {
-                push(ids.bore, bore_axis, ghost(wall_mat(Material::metal([0.45, 0.45, 0.46], 0.35).finished(finish::HONED), liner_t, WallMaterial::CastIron.emissivity())));
+                let turn = Mat4::from_rotation_z(if side < 0.0 && self.geometry.valves.is_empty() { std::f32::consts::PI } else { 0.0 });
+                push(ids.bore, bore_axis * turn, ghost(wall_mat(Material::metal([0.45, 0.45, 0.46], 0.35).finished(finish::HONED), liner_t, WallMaterial::CastIron.emissivity())));
             }
 
             // Valves with their seats and guides, springs.

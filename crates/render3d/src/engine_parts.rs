@@ -655,8 +655,7 @@ pub fn port_ends(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, side: f32, exhau
     let w = if reeds { 0.5 * d.b + crate::reed::DEPTH } else if g.valves.is_empty() { 0.78 * d.b } else { plan.half_w };
     let out = Vec3::new(lat, 0.0, 0.0);
     if v.is_empty() {
-        // Behind reeds, the inlet port is low in the barrel, where the skirt uncovers it.
-        let z = d.deck - if reeds { 1.5 * d.r } else { 0.9 * d.r };
+        let z = barrel_port_height(g, d, exhaust);
         return (Vec3::new(d.e + lat * 0.5 * d.b, 0.0, z), out, Vec3::new(d.e + lat * w, 0.0, z), out);
     }
     let n = v.len() as f32;
@@ -665,6 +664,53 @@ pub fn port_ends(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, side: f32, exhau
     // Room for an injector and its rail under the port.
     let height = if lying(g, d) == Some(exhaust) { d.port_height(r).max(d.deck + 0.37 * d.b + r) } else { d.port_height(r) };
     (Vec3::new(d.e + side * x, y, d.deck + d.roof_at(g.roof, x, y)), Vec3::new(side * ax.x, ax.y, ax.z), Vec3::new(d.e + lat * w, y, height), out)
+}
+
+/// Height above the crank axis of the middle of a port in the barrel of a two-stroke, m.
+fn barrel_port_height(g: &EngineGeometry, d: &Dims, exhaust: bool) -> f32 {
+    // Behind reeds, the inlet port is low in the barrel, where the skirt uncovers it.
+    d.deck - if !exhaust && g.reed.is_some() { 1.5 * d.r } else { 0.9 * d.r }
+}
+
+/// What the ports of a two-stroke remove from the barrel and the liner of a cylinder: a window under
+/// each duct and the seat of the reed block. `frame`: from the bore axis, heights above the crank axis;
+/// the exhaust goes towards `side` along x. Empty with valves.
+fn port_windows(g: &EngineGeometry, d: &Dims, frame: Mat4, side: f32) -> Vec<Prim> {
+    let mut cuts = Vec::new();
+    if !g.valves.is_empty() {
+        return cuts;
+    }
+    let rb = 0.5 * d.b;
+    let span = |lat: f32, from: f32, to: f32| ((lat * from).min(lat * to), (lat * from).max(lat * to));
+    for l in &g.links {
+        let sim_core::engine::snapshot::LinkGeom::Valves { cylinder: 0, exhaust, port } = l else { continue };
+        let Some(p) = g.pipes.get(port.0) else { continue };
+        let r = 0.5 * p.d_left.max(p.d_right) as f32;
+        let z = barrel_port_height(g, d, *exhaust);
+        // Under the deck.
+        let h = r.min(d.deck - z - 0.002);
+        let lat = if *exhaust { side } else { -side };
+        let reed = g.reed.as_ref().filter(|_| !*exhaust);
+        let (x0, x1) = span(lat, 0.0, if reed.is_some() { rb + LINER + 0.002 } else { 0.78 * d.b + 0.005 });
+        cuts.push(slab(frame, Vec3::new(x0, -r, z - h), Vec3::new(x1, r, z + h), 0.8 * h));
+        if let Some(reed) = reed {
+            let (ox, oz) = crate::reed::outline(reed);
+            let (x0, x1) = span(lat, rb + LINER + FIT, rb + crate::reed::DEPTH + 0.02);
+            cuts.push(slab(frame, Vec3::new(x0, -ox - FIT, z - oz - FIT), Vec3::new(x1, ox + FIT, z + oz + FIT), 0.002));
+        }
+    }
+    cuts
+}
+
+/// Liner of a two-stroke with its port windows, the exhaust towards +x (local: bore axis, deck at z = 0).
+pub fn ported_liner(g: &EngineGeometry, d: &Dims) -> Mesh {
+    let (rb, bz) = (0.5 * d.b, d.bore_bottom - d.deck);
+    let ro = rb + LINER;
+    let mut s = Solid::default();
+    s.add.push(Prim::Cone { a: Vec3::Z * bz, b: Vec3::ZERO, ra: ro, rb: ro });
+    s.cut.push(Prim::Cone { a: Vec3::Z * (bz - 0.01), b: Vec3::Z * 0.01, ra: rb, rb });
+    s.cut.extend(port_windows(g, d, Mat4::from_translation(Vec3::new(0.0, 0.0, -d.deck)), 1.0));
+    s.mesh(0.0008, &[])
 }
 
 /// Raises the head until the valve springs stand on the roof of the ports.
@@ -1135,7 +1181,9 @@ fn block(g: &EngineGeometry, d: &Dims, crank_x: [f32; 2]) -> Solid {
                 }
             }
         }
+        let side = if tau > 1e-6 { -1.0 } else { 1.0 };
         for &a in &ax {
+            s.cut.extend(port_windows(g, d, f * Mat4::from_translation(Vec3::new(d.e, -a, 0.0)), side));
             // Bores, around the liners.
             s.cut.push(cone(f, Vec3::new(d.e, -a, 0.2 * d.bore_bottom), Vec3::new(d.e, -a, d.deck + 0.1), rb + LINER + FIT, rb + LINER + FIT));
         }

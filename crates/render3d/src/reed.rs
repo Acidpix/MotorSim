@@ -70,12 +70,23 @@ pub struct Part {
     pub segment: Option<Segment>,
 }
 
+/// Half width and half height of the outline of the housing, flange included, m.
+pub fn outline(g: &ReedGeom) -> (f32, f32) {
+    let (hx, hz) = inner(g);
+    (hx + 0.010, hz + 0.015)
+}
+
+/// Half width and half height inside the housing, about the cage, m.
+fn inner(g: &ReedGeom) -> (f32, f32) {
+    let span = g.petals.div_ceil(2).max(1) as f32 * (g.width as f32 + GAP) + GAP;
+    (0.5 * span, g.length as f32 * WEDGE.sin() + 0.002)
+}
+
 /// The parts of a block.
 pub fn parts(g: &ReedGeom) -> Vec<Part> {
     let (width, length) = (g.width as f32, g.length as f32);
     let per_face = g.petals.div_ceil(2).max(1);
-    let span = per_face as f32 * (width + GAP) + GAP;
-    let (hx, hz) = (0.5 * span, length * WEDGE.sin() + 0.002);
+    let (hx, hz) = inner(g);
     let slab = |lo: Vec3, hi: Vec3, round: f32| Prim::Slab { inv: Mat4::from_translation(-0.5 * (lo + hi)), half: 0.5 * (hi - lo), round };
     let cut = |m: Material| Material { flags: m.flags | flags::CUT, ..m };
     // Housing bolted to the barrel.

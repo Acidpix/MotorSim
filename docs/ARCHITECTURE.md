@@ -2433,7 +2433,7 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
   bielle, piston et dôme.
 - **Arbres à cames** : le profil est la loi de levée simulée (`EngineGeometry::lift_curves`), enroulée autour du
   cercle de base. Le galet touche donc toujours son poussoir ; un test le vérifie à 0,3 mm près.
-- **Refroidissement par air** : fûts et culasse à ailettes. Moteur à lumières : culasse simple sans distribution.
+- **Refroidissement par air** : fûts et culasse à ailettes. Moteur à lumières : culasse simple sans distribution. Le fût et la chemise sont percés d'une fenêtre sous chaque conduit (les transferts ne sont pas dessinés), et la boîte à clapets a son siège sur le fût.
 - **Coupe en vue temps réel** : le tampon stencil repère les pixels où la première surface d'un solide coupé est
   une face arrière ; leur profondeur est ramenée au plan de coupe, comme dans le path tracer. Auparavant la face
   de coupe gardait la profondeur du fond de la pièce.
