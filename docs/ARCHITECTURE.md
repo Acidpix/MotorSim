@@ -1941,6 +1941,21 @@ Non représentés : raies de la turbine, bruit de « scie » au-delà de Mach 1 
 - Masses thermiques des carters de turbo et du faisceau d'intercooler.
 - Décrochage tournant.
 
+### 32.6 Tôle du pot de détente (deux-temps, 30/12/2026)
+
+Le timbre métallique d'un pot de détente vient de ses parois, que le modèle ne faisait pas rayonner. Aux mailles
+de 15 mm, les fronts simulés sont aussi adoucis au-dessus de 1,6 kHz ; des mailles deux fois plus fines rendent ces
+aigus (+8 dB à 2–4 kHz, +21 dB à 4–8 kHz) mais coûtent deux fois plus que le temps réel disponible.
+
+- Piste « shell » (`shell_voice.rs`), pour les deux-temps seulement : chaque conduit d'échappement hors culasse.
+- Fréquences : coque cylindrique mince appuyée (Soedel, *Vibrations of Shells and Plates*, §6.12), à partir du
+  diamètre moyen **[S]**, de la longueur, de l'épaisseur et du matériau ; les six modes les plus bas, sous 12 kHz.
+  Un pot modifié change de timbre. Ventre du 125 : à partir de 2,9 kHz environ.
+- Excitation : variation de la pression simulée à mi-longueur. Part transmise aux modes, amortissement
+  (ζ = 0,004) et niveau **[SE]**, choisis à l'oreille : **non physiques**.
+- Position : à mi-chemin entre le moteur et la sortie, les conduits n'ayant pas de coordonnées **[S]**.
+- Lecture seule : la simulation est inchangée. Les quatre-temps n'ont pas la piste.
+
 ## 33. Notes d'implémentation — refonte de l'interface (§25.1)
 
 ### 33.1 Structure
