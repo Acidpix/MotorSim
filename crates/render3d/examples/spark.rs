@@ -2,7 +2,7 @@
 //!
 //! `cargo run --release -p render3d --example spark -- <preset> <out prefix>` writes:
 //! - `<prefix>_ages.png`: one spark at several ages, in the fast view (top) and path traced (bottom);
-//! - `<prefix>_advance.png`: the same crank angles with the advance of the preset (top) and 10° more (bottom);
+//! - `<prefix>_advance.png`: the same crank angles with the advance of the preset (top) and 10° more at full speed (bottom);
 //! - `<prefix>_gap.png`: the electrodes at the same ages, then the next spark (with `SPARK_GAP`, only this one);
 //! - `<prefix>_far.png`: the whole engine without its ducts at the spark, fast view and path traced.
 
@@ -116,7 +116,7 @@ fn main() {
     let whole = Section::Longitudinal;
     sheet("far", vec![vec![shoot(&ages[1], &far, whole, false), shoot(&ages[1], &far, whole, true)]]);
     let a = ages[0].cylinders[0].sparks.iter().max_by_key(|s| s.number).expect("spark").angle_deg;
-    let at = [a - 9.0, a + 1.0, a + 11.0, a + 21.0];
+    let at = [a - 9.0, a - 1.0, a + 1.0, a + 11.0];
     println!("spark at {a:.1}°, images at {at:.1?}");
     sheet("advance", [0.0, 10.0].map(|m| film(preset, m, false, &at).iter().map(|s| shoot(s, &near, cut, true)).collect()).into());
 }

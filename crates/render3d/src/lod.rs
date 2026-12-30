@@ -52,9 +52,16 @@ fn gather(m: &Mesh, cell: f32) -> Mesh {
         let c = ((p / cell + 0.37).floor().as_ivec3() + (1 << 19)).as_uvec3();
         c.x as u64 | (c.y as u64) << 20 | (c.z as u64) << 40
     };
+    // Places and normals weigh as much as the faces around them: a small rounding must not tilt a large flat face.
+    let mut weight = vec![1e-12f32; m.positions.len()];
+    for t in m.indices.chunks_exact(3) {
+        let [a, b, c] = [0, 1, 2].map(|k| m.positions[t[k] as usize]);
+        let area = (b - a).cross(c - a).length();
+        t.iter().for_each(|&i| weight[i as usize] += area);
+    }
     let mut places: Table<Vec4> = Table::default();
-    for &p in &m.positions {
-        *places.entry(key(p)).or_default() += p.extend(1.0);
+    for (&p, &w) in m.positions.iter().zip(&weight) {
+        *places.entry(key(p)).or_default() += p.extend(1.0) * w;
     }
     // Faces of different directions keep their own normals, at the same place.
     let coord = |i: usize| m.coords.get(i).copied().unwrap_or(0.0);
@@ -75,7 +82,7 @@ fn gather(m: &Mesh, cell: f32) -> Mesh {
             out.normals.push(Vec3::ZERO);
             out.positions.len() as u32 - 1
         });
-        out.normals[v as usize] += n;
+        out.normals[v as usize] += n * weight[i];
         to.push(v);
     }
     out.normals.iter_mut().for_each(|n| *n = n.normalize_or(Vec3::Z));
@@ -168,6 +175,23 @@ mod tests {
             }
         }
         assert!(lighter(&Mesh::cylinder(64)).is_empty());
+    }
+
+    /// The rounded rim of a disc does not shade its flat face.
+    #[test]
+    fn large_flat_faces_stay_flat() {
+        let m = Mesh::lathe_soft(&[(0.0, 0.0), (0.1, 0.0), (0.1, 0.02), (0.0, 0.02)], 720, 0.001);
+        let l = lighter(&m);
+        assert!(!l.is_empty());
+        for l in &l {
+            for t in l.mesh.indices.chunks_exact(3) {
+                let [a, b, c] = [0, 1, 2].map(|k| l.mesh.positions[t[k] as usize]);
+                let n = (b - a).cross(c - a);
+                if n.length() > 20.0 * l.cell * l.cell {
+                    assert!(t.iter().all(|&i| l.mesh.normals[i as usize].dot(n.normalize()) > 0.995), "cell {}", l.cell);
+                }
+            }
+        }
     }
 
     #[test]
