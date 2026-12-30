@@ -199,17 +199,87 @@ fn full_speed_does_not_blink() {
     }
     let mut before = r.image();
     let (mut jumps, mut faint, mut all) = (0, 0, 0);
+    let mut ducts = 0;
     for _ in 0..30 {
         r.run(1.0 / 60.0);
         let now = r.image();
-        for (p, q) in before.iter().zip(&now).filter(|(p, _)| p[3][3] > 0.0) {
+        for (p, q) in before.iter().zip(&now).filter(|(p, _)| p[3][3] > 0.0 && p[2][3] > 0.02) {
+            // Not the last instants of a life, when they are too small to be seen.
             all += 1;
-            jumps += usize::from(q[3][3] > 0.0 && place(p).distance(place(q)) > 0.05);
+            // Those of the cylinder follow the piston, which is anywhere at the next image.
+            if p[0][3] > -0.5 {
+                ducts += 1;
+                jumps += usize::from(q[3][3] > 0.0 && place(p).distance(place(q)) > 0.08);
+            }
             faint += usize::from(q[3][3] < p[3][3] - 0.5);
         }
         before = now;
     }
     let share = |n: usize| n as f32 / all as f32;
-    println!("full speed: {:.3} jump more than 5 cm, {:.3} go out at once", share(jumps), share(faint));
-    assert!(share(jumps) < 0.02 && share(faint) < 0.02);
+    println!("full speed: {:.4} of the ducts jump more than 8 cm, {:.3} go out at once", jumps as f32 / ducts as f32, share(faint));
+    assert!((jumps as f32) < 0.005 * ducts as f32 && share(faint) < 0.02);
+}
+
+/// The eddies spread the particles as the simulated viscosity does, in one image or in fifty.
+#[test]
+fn eddies_spread_the_same_in_one_image_or_many() {
+    // Still gas but for its turbulence, late in the compression.
+    let spread = |n: usize| -> Option<f32> {
+        let mut r = Run::new(620.0, ParticleOptions { count: 20_000, life: 1e6, ducts: false, spray: false, ..Default::default() })?;
+        let mut f = r.frame(Vec3::X);
+        f.flow.cylinders[0] = [0.0; 4];
+        f.flow.lifts[0] = Default::default();
+        // Turbulence of 2 m/s and 0.5 ms: 2 mm²/ms.
+        f.flow.motion[0] = [0.0, 0.0, 2.0, 2e-3];
+        let mut go = |t: f64| {
+            f.flow.time = t;
+            let mut enc = r.gpu.device.create_command_encoder(&Default::default());
+            r.particles.advance(&r.gpu, &mut enc, &f.flow, &f.gas, &f.particles);
+            r.gpu.queue.submit([enc.finish()]);
+            r.particles.read(&r.gpu)
+        };
+        let a = go(0.0);
+        let mut b = Vec::new();
+        for k in 1..=n {
+            b = go(2e-3 * k as f64 / n as f64);
+        }
+        // Along the crankshaft, away from the walls.
+        let d: Vec<f32> = a.iter().zip(&b).filter(|(p, _)| p[0][0].hypot(p[0][1]) < 0.3).map(|(p, q)| (q[1][0] - p[1][0]).powi(2)).collect();
+        Some((d.iter().sum::<f32>() / d.len() as f32).sqrt())
+    };
+    let (Some(one), Some(many)) = (spread(1), spread(50)) else { return };
+    // Of an Ornstein-Uhlenbeck velocity after four of its lives.
+    let exact = (2.0f32 * 2.0 * 2.0 * 5e-4 * (2e-3 - 5e-4 * (1.0 - (-4.0f32).exp()))).sqrt();
+    println!("spread {:.2} mm in one image, {:.2} mm in 50, {:.2} mm expected", one * 1e3, many * 1e3, exact * 1e3);
+    assert!((one / exact - 1.0).abs() < 0.06 && (many / exact - 1.0).abs() < 0.06);
+}
+
+/// While the simulation runs with the engine at rest, the particles stay: they age with the turns of the engine.
+#[test]
+fn a_still_engine_keeps_its_particles() {
+    let Some(mut r) = Run::new(620.0, ParticleOptions { count: 40_000, spray: false, ..Default::default() }) else { return };
+    let mut f = r.frame(Vec3::X);
+    f.flow.omega = 0.0;
+    f.flow.ways.clear();
+    f.flow.cells.iter_mut().for_each(|c| c[0] = 0.0);
+    (f.flow.cylinders[0], f.flow.motion[0], f.flow.lifts[0]) = ([0.0; 4], [0.0; 4], Default::default());
+    let mut go = |t: f64| {
+        f.flow.time = t;
+        let mut enc = r.gpu.device.create_command_encoder(&Default::default());
+        r.particles.advance(&r.gpu, &mut enc, &f.flow, &f.gas, &f.particles);
+        r.gpu.queue.submit([enc.finish()]);
+        r.particles.read(&r.gpu)
+    };
+    let mut a = Vec::new();
+    for k in 0..10 {
+        a = go(k as f64 / 60.0);
+    }
+    // Five seconds.
+    let mut b = Vec::new();
+    for k in 10..310 {
+        b = go(k as f64 / 60.0);
+    }
+    let changed = a.iter().zip(&b).filter(|(p, q)| (p[2][3] - q[2][3]).abs() > 1e-3 || (0..3).any(|i| (p[1][i] - q[1][i]).abs() > 1e-5)).count();
+    println!("still engine: {changed} of {} changed in five seconds", a.len());
+    assert_eq!(changed, 0);
 }

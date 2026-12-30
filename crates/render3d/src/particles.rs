@@ -15,7 +15,11 @@ use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot, InjectorGeom, I
 
 /// Most particles.
 pub const MAX_PARTICLES: u32 = 500_000;
-const NODES: usize = 32;
+const NODES: usize = 64;
+/// Longest way of the gas shown between two images, m, and its longest turn, rad or cells: beyond, the eye cannot tell
+/// where a particle went, and only a part of the way is shown **[S]**.
+const LONGEST: f32 = 0.05;
+const LONGEST_TURN: f32 = 0.5;
 /// Most valves of a cylinder (the size of the shader's array).
 pub const MAX_VALVES: usize = 12;
 /// Depth of the pass of [`Particles::over_depth`], in which the beads hide one another.
@@ -409,6 +413,7 @@ struct FlowUniform {
     nozzle: [[f32; 4]; 2],
     port: [[f32; 4]; MAX_CYLINDERS],
     spray: [[[f32; 4]; 4]; MAX_CYLINDERS],
+    f: [f32; 4],
 }
 
 #[repr(C)]
@@ -419,6 +424,14 @@ struct ViewUniform {
     plane: [f32; 4],
     opts: [f32; 4],
     fwd: [f32; 4],
+}
+
+/// Part of the time `real` between two images that is shown, s: all of it in slow motion. At full speed the gas runs
+/// through a whole pipe between two images; the particles then go the right way, but more slowly than the gas.
+fn shown_time(real: f32, cells: &[[f32; 4]], motion: &[[f32; 4]]) -> f32 {
+    let u = cells.iter().map(|c| c[0].abs()).chain(motion.iter().map(|m| m[2])).fold(0.0, f32::max);
+    let turn = motion.iter().map(|m| m[0].abs().max(m[1].abs())).fold(0.0, f32::max);
+    real.min(LONGEST / u.max(1e-6)).min(LONGEST_TURN / turn.max(1e-6))
 }
 
 /// The particle system.
@@ -554,21 +567,22 @@ impl Particles {
         // Going back in time or jumping ahead starts afresh.
         let dt = self.time.map(|t| flow.time - t).filter(|dt| (0.0..0.2).contains(dt));
         self.steps = if dt.is_some() { self.steps.wrapping_add(1).clamp(1, 1 << 22) } else { 0 };
-        let dt = dt.unwrap_or(0.0) as f32;
+        let real = dt.unwrap_or(0.0) as f32;
         self.time = Some(flow.time);
-        if dt > 0.0 {
-            self.shutter = dt;
-        }
         // The flow of every cell, then its data colour, then the speeds at the two ends of every pipe.
         let mut data = flow.cells.clone();
         // The gas may go to and fro many times between two images: it moves by what is left of it.
-        if dt > 0.0 && self.ways.len() == flow.ways.len() {
+        if real > 0.0 && self.ways.len() == flow.ways.len() {
             for (c, (now, was)) in data.iter_mut().zip(flow.ways.iter().zip(&self.ways)) {
-                c[0] = ((now - was) / dt as f64) as f32;
+                c[0] = ((now - was) / real as f64) as f32;
             }
         }
-        if dt > 0.0 || self.ways.len() != flow.ways.len() || self.steps == 0 {
+        if real > 0.0 || self.ways.len() != flow.ways.len() || self.steps == 0 {
             self.ways.clone_from(&flow.ways);
+        }
+        let dt = shown_time(real, &data, &flow.motion);
+        if dt > 0.0 {
+            self.shutter = dt;
         }
         let ends: Vec<[f32; 4]> = self.paths.pipes.iter().zip(&self.paths.source).map(|(p, &k)| {
             let (first, n) = (p.info[1] as usize, p.info[2] as usize);
@@ -592,7 +606,7 @@ impl Particles {
             (true, false) => 2.0,
             _ => 0.0,
         };
-        // A revolution, or a tenth of a second for a stopped engine.
+        // A revolution, or a tenth of a second for a stopped engine (the droplets go away then too).
         let rev = if flow.omega.abs() > 1.0 { std::f32::consts::TAU / flow.omega.abs() } else { 0.1 };
         let mut cyl = [[0.0; 4]; MAX_CYLINDERS];
         for (a, b) in cyl.iter_mut().zip(&flow.cylinders) {
@@ -637,7 +651,7 @@ impl Particles {
         at[1][3] = self.paths.volume;
         let u = FlowUniform {
             a: [dt, self.steps as f32, self.count as f32, if o.ducts { self.paths.pipes.len() as f32 } else { 0.0 }],
-            b: [share, o.turbulence.max(0.0), o.life.max(0.1) * rev, o.size_mm.clamp(0.05, 5.0) * 1e-3],
+            b: [share, o.turbulence.max(0.0), flow.omega.abs() / (std::f32::consts::TAU * o.life.max(0.1)), o.size_mm.clamp(0.05, 5.0) * 1e-3],
             c: [self.paths.valves.len() as f32, gas.a[1], self.paths.displacement, 0.5 * gas.b[2]],
             d: [self.shutter * o.trail.max(0.0) * if o.beads { STRETCH } else { 1.0 }, 0.03 * o.trail.max(0.0), gas.b[3], if gas.c[2] > 0.5 && o.beads { 2.0 } else { gas.c[2] }],
             cyl,
@@ -650,6 +664,7 @@ impl Particles {
             nozzle: at,
             port,
             spray,
+            f: [real, 0.0, 0.0, 0.0],
         };
         gpu.queue.write_buffer(&self.flow, 0, bytemuck::bytes_of(&u));
         let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {

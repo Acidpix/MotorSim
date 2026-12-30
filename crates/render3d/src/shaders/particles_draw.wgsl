@@ -27,7 +27,7 @@ fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Out {
     var o: Out;
     o.uv = c;
     // Fades in and out over its life.
-    let age = clamp(p.vel.w / max(F.b.z, 1e-9) * 8.0, 0.0, 1.0);
+    let age = clamp(p.vel.w * 8.0, 0.0, 1.0);
     var trail = p.vel.xyz * F.d.x;
     let l = length(trail);
     trail *= min(1.0, F.d.y / max(l, 1e-9));
@@ -78,7 +78,7 @@ fn vs_bead(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Be
     let p = parts[i];
     let c = array<vec2<f32>, 6>(vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0))[v];
     var o: BeadOut;
-    let life = clamp(p.vel.w / max(F.b.z, 1e-9), 0.0, 1.0);
+    let life = clamp(p.vel.w, 0.0, 1.0);
     let own = f32(pcg(i * 747796405u + 11u) >> 8u) * (1.0 / 16777216.0);
     // It grows and shrinks instead of blinking; a droplet wastes away as it evaporates.
     let drop = f32(i) >= F.a.z;

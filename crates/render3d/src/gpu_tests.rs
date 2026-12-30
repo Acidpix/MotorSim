@@ -674,7 +674,7 @@ fn particles_go_round_the_open_valves() {
                 // Not in the head of the valve, nor in its stem.
                 let up = h + lift;
                 assert!(!(0.0..0.05 * dh).contains(&up) || r > 0.499 * dh, "in the valve: {up}, {r}");
-                assert!(r > 0.5 * v.stem_diameter as f32);
+                assert!(r > 0.5 * v.stem_diameter as f32, "in the stem: {r}, h {h}, {:?}", q[4]);
             }
             if p[4][3] == 2.0 && q[4][3] == 0.0 {
                 freed += 1;

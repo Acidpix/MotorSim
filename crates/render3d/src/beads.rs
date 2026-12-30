@@ -81,11 +81,9 @@ impl Beads {
         if self.last.len() != read.len() {
             self.last = vec![Bead::default(); read.len()];
         }
-        let revolution = if frame.flow.omega.abs() > 1.0 { std::f32::consts::TAU / frame.flow.omega.abs() } else { 0.1 };
-        let life = o.life.max(0.1) * revolution;
         let mut jumps = 0;
         for (i, (p, last)) in read.iter().zip(&mut self.last).enumerate() {
-            let left = (p[2][3] / life).clamp(0.0, 1.0);
+            let left = p[2][3].clamp(0.0, 1.0);
             let droplet = i >= o.count as usize;
             let r = o.size_mm * 1e-3 * p[3][3].clamp(0.0, 1.0) * if droplet { 0.95 * left.sqrt() } else { (0.65 + 0.7 * own(i)) * (8.0 * left).min(1.0) };
             let light = if droplet { 0.9 } else { 0.6 } / 0.72;

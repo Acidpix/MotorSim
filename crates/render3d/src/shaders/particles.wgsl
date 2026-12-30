@@ -14,13 +14,13 @@ struct Particle {
     q: vec4<f32>,       // w: pipe index, or -1 - cylinder
     // world position, temperature
     pos: vec4<f32>,
-    // world velocity, life left (s of simulated time)
+    // world velocity, share of its life that is left
     vel: vec4<f32>,
     // rgb, opacity
     color: vec4<f32>,
     // cylinder: speed of the jet that carries it (local, m/s), or its way round a valve: fraction of the way in,
     // azimuth, place across the gap; w: 0 in the charge, k + 1 passing valve k, -1 out of the engine, unseen
-    // duct: w -1 out of the pipes, unseen
+    // duct: w -1 out of the pipes, unseen; k + 1 at its valve end, round valve k as above
     // Fuel droplets, in a duct or a cylinder: direction of their hole (local) or scatter in the section, and age (s);
     // a droplet passing valve k has -k - 1 there, and its way round it as above. In a cylinder their `q` is in metres.
     aux: vec4<f32>,
@@ -48,7 +48,7 @@ struct Node {
 struct Flow {
     // simulated time step, step number, particle count, pipes
     a: vec4<f32>,
-    // share in the cylinders, turbulence, life (s of simulated time), size (m)
+    // share in the cylinders, turbulence, share of a life that goes by in a second of simulated time, size (m)
     b: vec4<f32>,
     // number of valves, combustion shown, displacement (m³), emissivity of the hot particles
     c: vec4<f32>,
@@ -75,9 +75,11 @@ struct Flow {
     // two openings of the injector per cylinder: time since it opened and closed (s), speed before the break-up (m/s),
     // penetration over √t after it; then fuel flow over the most of one opening (1/s), evaporation rate (1/s)
     spray: array<vec4<f32>, 128>,
+    // simulated time between the two images (s), of which `a.x` is shown: all of it, unless the gas goes too far
+    f: vec4<f32>,
 };
 
-const NODES: u32 = 32u;
+const NODES: u32 = 64u;
 
 fn pcg(v: u32) -> u32 {
     let s = v * 747796405u + 2891336453u;
