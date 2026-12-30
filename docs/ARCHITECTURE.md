@@ -3621,22 +3621,30 @@ enlève tous les turbos. Les places des pièces ajoutées en 3D sont inventées,
 
 ### 40.7 Assistant de plan de conduits (`engine/plan.rs`, `duct_wizard.rs`)
 
-Quatre étapes : étendue, architecture, dimensions principales, aperçu. Le moteur ne change qu'à la validation, qui compte
-pour une étape de l'annulation.
+Quatre étapes : ce qu'on renouvelle, architecture de l'admission, dimensions principales, aperçu. Un échappement seul n'a
+pas d'architecture à choisir : trois étapes. Le moteur ne change qu'à la validation, qui compte pour une étape de
+l'annulation. La fenêtre garde la même taille d'une étape à l'autre ; les choix sont de grandes cartes dessinées.
 
 - **Réseau neuf** : celui de « Créer le réseau » (§40.5), tiré d'un monocylindre à conduits, mis à l'alésage et à la
-  course du moteur puis à son nombre de cylindres (§37.1). **Nouveau plan** : ce réseau entier. **Remplacement** : son
-  admission seule, greffée sur les conduits aux soupapes d'admission (`ducts/graft.rs`) ; l'échappement reste.
+  course du moteur puis à son nombre de cylindres (§37.1). **Tout nouveau** : ce réseau entier. **Admission seule** ou
+  **échappement seul** : ce côté seul, greffé sur les conduits aux soupapes (`ducts/graft.rs`) ; l'autre reste, avec pour
+  l'échappement neuf les papillons, les carburateurs et le calculateur inchangés.
 - **Architectures** : un papillon avant un plénum, un par cylindre derrière une boîte à air, ou le plan vide (un tube de
   100 mm ouvert par cylindre). Un réseau sans papillon (deux temps) en reçoit un.
 - **Moteur turbo** : le compresseur et sa ligne restent, seuls les papillons changent. **Carburateur** : retiré puis
   remonté devant chaque papillon, gicleurs réglés à nouveau.
-- **Valeurs proposées** : celles du réseau neuf. En remplacement, les longueurs et diamètres actuels sont gardés ;
+- **Valeurs proposées** : celles du réseau neuf. Quand un seul côté est refait, les longueurs et diamètres actuels sont gardés ;
   l'alésage du papillon et le volume du plénum seulement si le nombre de papillons ne change pas **[S]**.
-- **Refus** : nouveau plan ou plan vide sur un turbo ; nouveau plan sur un deux temps qui a son échappement accordé ;
+- **Refus** : tout nouveau, échappement seul ou plan vide sur un turbo ; tout nouveau et échappement seul sur un deux
+  temps qui a son échappement accordé ;
   papillons sur un diesel ; plan vide avec un carburateur.
 - **Ralenti et calculateur** : la butée laisse la même section d'air qu'avant ; les cartes sont réestimées si le lieu de
   mesure de la pression change (axe pression sans papillon).
+
+Le panneau d'un élément de la planche Conduits est une liste d'actions (`ui_kit::action`, une ligne avec son icône, grisée
+avec sa raison quand le réseau ne l'accepte pas) rangée en parties titrées ; les entrées qui en ouvrent d'autres se
+déplient sur place.
+
 
 ## 41. Passe d'optimisation de l'application entière
 

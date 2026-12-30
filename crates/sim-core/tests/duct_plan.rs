@@ -37,10 +37,12 @@ fn runs(c: &EngineConfig, what: &str) {
 #[test]
 fn every_preset_takes_every_allowed_plan() {
     for cfg in all() {
-        for extent in [Extent::New, Extent::Replace] {
+        for extent in [Extent::All, Extent::Exhaust, Extent::Intake] {
             for layout in [Layout::Single, Layout::PerCylinder, Layout::Open] {
                 let what = format!("{} {extent:?} {layout:?}", cfg.name);
-                let refused = plan::extent_refusal(&cfg, extent).or_else(|| plan::layout_refusal(&cfg, layout));
+                // The layout is that of the intake: a new exhaust has none.
+                let intake = extent != Extent::Exhaust;
+                let refused = plan::extent_refusal(&cfg, extent).or_else(|| intake.then(|| plan::layout_refusal(&cfg, layout)).flatten());
                 let built = DuctPlan { extent, layout, dims: Vec::new() }.build(&cfg);
                 if refused.is_some() {
                     assert!(built.is_err(), "{what}");
@@ -48,6 +50,7 @@ fn every_preset_takes_every_allowed_plan() {
                 }
                 let c = built.unwrap_or_else(|e| panic!("{what}: {e}"));
                 match layout {
+                    _ if !intake => assert_eq!(throttles(&c), throttles(&cfg), "{what}"),
                     Layout::Open => assert_eq!(throttles(&c), 0, "{what}"),
                     Layout::PerCylinder => assert_eq!(throttles(&c), c.cylinders.len(), "{what}"),
                     Layout::Single => assert!(throttles(&c) >= 1, "{what}"),
@@ -57,7 +60,7 @@ fn every_preset_takes_every_allowed_plan() {
                 runs(&c, &what);
                 // Every suggested dimension can be set.
                 let dims = DuctPlan::suggest(&cfg, extent, layout).unwrap_or_else(|e| panic!("{what}: {e}"));
-                assert!(dims.iter().any(|d| d.0 == Dim::RunnerLength), "{what}");
+                assert_eq!(dims.iter().any(|d| d.0 == Dim::RunnerLength), intake, "{what}");
                 DuctPlan { extent, layout, dims }.build(&cfg).unwrap_or_else(|e| panic!("{what}: {e}"));
             }
         }
@@ -68,7 +71,7 @@ fn every_preset_takes_every_allowed_plan() {
 #[test]
 fn a_replacement_keeps_the_exhaust() {
     let cfg = load("inline4_4t_si");
-    let c = DuctPlan { extent: Extent::Replace, layout: Layout::PerCylinder, dims: Vec::new() }.build(&cfg).unwrap();
+    let c = DuctPlan { extent: Extent::Intake, layout: Layout::PerCylinder, dims: Vec::new() }.build(&cfg).unwrap();
     let exhaust = |c: &EngineConfig| {
         let d = c.ducts.as_ref().unwrap();
         let mut v: Vec<String> = d.pipes.iter().enumerate().filter(|(i, _)| d.is_exhaust(*i)).map(|(_, p)| format!("{p:?}")).collect();
@@ -76,6 +79,23 @@ fn a_replacement_keeps_the_exhaust() {
         v
     };
     assert_eq!(exhaust(&c), exhaust(&cfg));
+}
+
+/// A new exhaust keeps the intake as it was.
+#[test]
+fn a_new_exhaust_keeps_the_intake() {
+    let cfg = load("inline4_4t_si");
+    let dims = vec![(Dim::PrimaryLength, 0.55)];
+    let c = DuctPlan { extent: Extent::Exhaust, layout: Layout::Single, dims }.build(&cfg).unwrap();
+    let intake = |c: &EngineConfig| {
+        let d = c.ducts.as_ref().unwrap();
+        let mut v: Vec<String> = d.pipes.iter().enumerate().filter(|(i, _)| !d.is_exhaust(*i)).map(|(_, p)| format!("{p:?}")).collect();
+        v.sort();
+        v
+    };
+    assert_eq!(intake(&c), intake(&cfg));
+    assert_eq!(plan::dimension(&c, Dim::PrimaryLength), Some(0.55));
+    assert_eq!((throttles(&c), c.idle_throttle), (throttles(&cfg), cfg.idle_throttle));
 }
 
 /// Wide open: torque at each speed, N·m.
@@ -95,7 +115,7 @@ fn curve(cfg: &EngineConfig, rpms: &[f64]) -> Vec<f64> {
 #[cfg_attr(debug_assertions, ignore)]
 fn four_individual_throttles_run_and_runner_length_shapes_the_curve() {
     let cfg = load("inline4_4t_si");
-    let at = |length: f64| DuctPlan { extent: Extent::Replace, layout: Layout::PerCylinder, dims: vec![(Dim::RunnerLength, length)] }.build(&cfg).unwrap();
+    let at = |length: f64| DuctPlan { extent: Extent::Intake, layout: Layout::PerCylinder, dims: vec![(Dim::RunnerLength, length)] }.build(&cfg).unwrap();
     let mut c = at(0.3);
     c.throttle = 0.0;
     let mut e = Engine::new(c, 0.0).unwrap();
