@@ -364,6 +364,8 @@ pub struct CylinderSample {
     pub nu_t: f64,
     /// Gas speed through the intake and the exhaust valves, m/s, positive into the cylinder.
     pub valve_jets: [f64; 2],
+    /// No gas passes the intake, the exhaust valves (or ports): the ducts end there as on a wall.
+    pub shut: [bool; 2],
     /// Last openings of the injector, oldest first; entries without mass are unused.
     pub sprays: [SprayPulse; SPRAYS],
     /// Last sparks of its plugs, oldest first; entries of number 0 are unused.
@@ -383,6 +385,8 @@ pub struct CellSample {
     pub y_burned: f64,
     /// Fuel-vapour mass fraction.
     pub y_fuel: f64,
+    /// Way gone by the gas since the start, m: `∫u dt`. Two instants give the mean velocity between them.
+    pub way: f64,
 }
 
 /// Load on the crankshaft.
@@ -697,6 +701,7 @@ impl Engine {
             u_prime,
             nu_t,
             valve_jets: self.valve_jets(c),
+            shut: self.ducts.as_ref().and_then(|d| d.valve_flux_mean.get(c)).map_or([false; 2], |f| [f[0].mass == 0.0, f[1].mass == 0.0]),
             sprays: self.sprays(c),
             sparks: self.sparks(c),
             angle_atdc_deg: self.angle_deg_pub(local),
@@ -760,11 +765,12 @@ impl Engine {
                 .map(|d| {
                     d.pipes
                         .iter()
-                        .map(|p| {
+                        .enumerate()
+                        .map(|(k, p)| {
                             (0..p.n_cells())
                                 .map(|i| {
                                     let c = p.cell(i);
-                                    CellSample { p: c.p, t: c.t, u: c.u, y_burned: c.y[2], y_fuel: c.y[1] }
+                                    CellSample { p: c.p, t: c.t, u: c.u, y_burned: c.y[2], y_fuel: c.y[1], way: d.ways[k][i] }
                                 })
                                 .collect()
                         })

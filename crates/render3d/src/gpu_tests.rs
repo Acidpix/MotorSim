@@ -460,6 +460,7 @@ fn particles_follow_the_simulated_flow() {
     gas.set_options(&GasOptions::default(), true, 100.0, 0.0, false, [0.0, 1.0, 0.0]);
     let o = ParticleOptions { count: 4096, turbulence: 0.0, life: 1e6, ..Default::default() };
     let mut flow = FlowFrame::new(&g, &snap);
+    flow.ways.clear();
     let mut go = |time: f64, u: f32| {
         flow.time = time;
         for c in &mut flow.cells {
@@ -523,6 +524,9 @@ fn particles_go_on_into_the_next_pipe() {
     for c in &mut flow.cells {
         c[0] = 30.0;
     }
+    // Speeds of its own, not those of the engine.
+    flow.ways.clear();
+    flow.shut.clear();
     let (mut before, mut crossed): (Vec<[[f32; 4]; 5]>, usize) = (Vec::new(), 0);
     for k in 0..200 {
         flow.time = k as f64 * 2e-4;

@@ -99,7 +99,7 @@ mod tests {
     }
 
     fn snapshot(angle: f64, burning: bool) -> EngineSnapshot {
-        let cell = |i: usize| CellSample { p: 101_325.0 + 5000.0 * i as f64, t: 300.0 + 20.0 * i as f64, u: 1.0, y_burned: 0.1, y_fuel: 0.01 };
+        let cell = |i: usize| CellSample { p: 101_325.0 + 5000.0 * i as f64, t: 300.0 + 20.0 * i as f64, u: 1.0, y_burned: 0.1, y_fuel: 0.01, way: 0.0 };
         EngineSnapshot {
             angle_atdc_deg: angle,
             theta: angle.to_radians(),

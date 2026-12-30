@@ -546,6 +546,13 @@ impl Pipe {
         (self.d_left, self.d_right)
     }
 
+    /// Adds to `way`, for every cell, how far its gas goes in `dt`, m (display only).
+    pub fn add_way(&self, way: &mut [f64], dt: f64) {
+        for ((w, m), p) in way.iter_mut().zip(&self.mass[..self.n]).zip(&self.mom[..self.n]) {
+            *w += p / m * dt;
+        }
+    }
+
     /// Number of cells.
     pub fn n_cells(&self) -> usize {
         self.n

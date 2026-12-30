@@ -20,10 +20,20 @@ fn disc() -> vec2<f32> {
 
 fn cell_at(pi: u32, s: f32) -> vec4<f32> {
     let i = pipes[pi].info;
-    let x = clamp(s * i.z - 0.5, 0.0, i.z - 1.0);
+    let y = clamp(s, 0.0, 1.0) * i.z - 0.5;
+    let x = clamp(y, 0.0, i.z - 1.0);
     let a = u32(i.y) + u32(x);
     let b = min(a + 1u, u32(i.y + i.z) - 1u);
-    return mix(flow[a], flow[b], fract(x));
+    var c = mix(flow[a], flow[b], fract(x));
+    // From the middle of the last cell to the end: the gas stops on a shut valve.
+    let e = end_of(pi);
+    c.x = mix(c.x, select(e.x, e.y, y > 0.0), 2.0 * abs(y - x));
+    return c;
+}
+
+// Speeds at the left and right ends of a pipe, and whether they are shut.
+fn end_of(pi: u32) -> vec4<f32> {
+    return flow[2u * u32(pipes[pi].size.y) + pi];
 }
 
 fn spawn_duct(i: u32) -> Particle {
@@ -104,6 +114,12 @@ fn pass_on(p0: Particle) -> Particle {
         }
         let pi = u32(p.q.w);
         let to = select(pipes[pi].next.xy, pipes[pi].next.zw, right);
+        let e = end_of(pi);
+        if (select(e.z, e.w, right) > 0.5) {
+            // It slides on along the wall.
+            p.q.x = clamp(p.q.x, 0.0, 1.0);
+            return p;
+        }
         if (to.x < 0.0) {
             break;
         }

@@ -169,3 +169,32 @@ fn shown_sparks_exist_only_where_plugs_fire() {
     let all = sparks(&mut lean, 3);
     assert!(all.iter().any(|s| !s.4), "{all:?}");
 }
+
+/// The way of the gas is the integral of its velocity; behind shut valves the last cell comes back to where it was.
+#[test]
+fn the_way_of_the_gas_is_the_integral_of_its_speed() {
+    let mut e = engine("presets/single_cylinder_4t_si_ducts.toml", 3000.0);
+    while e.cycles < 2 {
+        e.step().unwrap();
+    }
+    let at = |e: &Engine| e.snapshot().pipes.concat();
+    let (first, dt) = (at(&e), e.dt());
+    let mut sum = vec![0.0; first.len()];
+    let (mut closed, mut late) = (0, 0);
+    for _ in 0..4000 {
+        e.step().unwrap();
+        sum.iter_mut().zip(at(&e)).for_each(|(s, c)| *s += c.u * dt);
+        let c = e.cylinder_sample(0);
+        for (s, kind) in c.shut.iter().zip([sim_core::flow::valve::ValveKind::Intake, sim_core::flow::valve::ValveKind::Exhaust]) {
+            let lift = c.valve_lifts.iter().zip(&e.cfg.layout.valves).filter(|v| v.1.kind == kind).map(|v| *v.0).fold(0.0, f64::max);
+            // The flow of a step is that of the lift at its start.
+            late += usize::from(!*s && lift == 0.0);
+            assert!(!*s || lift < 1e-4, "shut with a lift of {lift} m");
+            closed += usize::from(*s);
+        }
+    }
+    assert!(closed > 1000 && late <= 10, "{closed} shut, {late} late");
+    for ((s, a), b) in sum.iter().zip(&first).zip(at(&e)) {
+        assert!((b.way - a.way - s).abs() < 1e-9, "{} {s}", b.way - a.way);
+    }
+}

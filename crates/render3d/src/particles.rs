@@ -274,6 +274,10 @@ pub struct FlowFrame {
     pub omega: f32,
     /// Velocity, temperature, fuel and burned fractions of every pipe cell.
     pub cells: Vec<[f32; 4]>,
+    /// Way gone by the gas of every cell since the start, m: between two images it moves by the difference.
+    pub ways: Vec<f64>,
+    /// Pipe ends (left, right) that let no gas through: shut valves, walls.
+    pub shut: Vec<[bool; 2]>,
     /// Per cylinder: speed into it through the intake and the exhaust valves (m/s, negative: out), crank speed (rad/s),
     /// upward speed of the crown (m/s).
     pub cylinders: Vec<[f32; 4]>,
@@ -295,7 +299,7 @@ pub struct FlowFrame {
 impl FlowFrame {
     /// Reads a snapshot.
     pub fn new(g: &EngineGeometry, s: &EngineSnapshot) -> FlowFrame {
-        let mut cells = Vec::new();
+        let (mut cells, mut ways) = (Vec::new(), Vec::new());
         for (k, p) in g.pipes.iter().enumerate() {
             let n = p.n_cells.max(1);
             let src = s.pipes.get(k).map(|v| v.as_slice()).unwrap_or(&[]);
@@ -304,6 +308,18 @@ impl FlowFrame {
                     Some(c) => [c.u as f32, c.t as f32, c.y_fuel as f32, c.y_burned as f32].map(|v| if v.is_finite() { v } else { 0.0 }),
                     None => [0.0, 300.0, 0.0, 0.0],
                 });
+                ways.push(src.get((i * src.len() / n).min(src.len().saturating_sub(1))).map_or(0.0, |c| c.way));
+            }
+        }
+        let mut shut = vec![[false; 2]; g.pipes.len()];
+        for l in &g.links {
+            let (closed, (p, right)) = match l {
+                LinkGeom::Valves { cylinder, exhaust, port } => (s.cylinders.get(*cylinder).is_some_and(|c| c.shut[usize::from(*exhaust)]), *port),
+                LinkGeom::Closed { port } => (true, *port),
+                _ => continue,
+            };
+            if let Some(e) = shut.get_mut(p) {
+                e[usize::from(right)] = closed;
             }
         }
         let fin = |x: f64| if x.is_finite() { x as f32 } else { 0.0 };
@@ -348,7 +364,7 @@ impl FlowFrame {
                 (c.sprays.iter().copied().filter(|p| p.mass > 0.0).collect(), rho, t)
             })
             .collect();
-        FlowFrame { time: s.time, omega: s.omega as f32, cells, cylinders, motion, lifts, sprays, jets: g.carburettors.iter().zip(&s.jet_flows).map(|(k, &m)| fin(m / k.full_mass.max(1e-9))).collect(), colours: Vec::new(), zones: Vec::new() }
+        FlowFrame { time: s.time, omega: s.omega as f32, cells, ways, shut, cylinders, motion, lifts, sprays, jets: g.carburettors.iter().zip(&s.jet_flows).map(|(k, &m)| fin(m / k.full_mass.max(1e-9))).collect(), colours: Vec::new(), zones: Vec::new() }
     }
 
     /// Gives the particles the data colours of the gas that carries them.
@@ -423,6 +439,8 @@ pub struct Particles {
     paths: FlowPaths,
     body: [[f32; 4]; 72],
     time: Option<f64>,
+    /// Ways of the gas at that instant.
+    ways: Vec<f64>,
     /// Simulated time between the last two images of different instants, s: the shapes keep it in a pause.
     shutter: f32,
     count: u32,
@@ -495,6 +513,7 @@ impl Particles {
             paths: FlowPaths::default(),
             body,
             time: None,
+            ways: Vec::new(),
             shutter: 0.0,
             count: 0,
             total: 0,
@@ -540,10 +559,26 @@ impl Particles {
         if dt > 0.0 {
             self.shutter = dt;
         }
-        // The flow of every cell, then its data colour.
+        // The flow of every cell, then its data colour, then the speeds at the two ends of every pipe.
         let mut data = flow.cells.clone();
+        // The gas may go to and fro many times between two images: it moves by what is left of it.
+        if dt > 0.0 && self.ways.len() == flow.ways.len() {
+            for (c, (now, was)) in data.iter_mut().zip(flow.ways.iter().zip(&self.ways)) {
+                c[0] = ((now - was) / dt as f64) as f32;
+            }
+        }
+        if dt > 0.0 || self.ways.len() != flow.ways.len() || self.steps == 0 {
+            self.ways.clone_from(&flow.ways);
+        }
+        let ends: Vec<[f32; 4]> = self.paths.pipes.iter().zip(&self.paths.source).map(|(p, &k)| {
+            let (first, n) = (p.info[1] as usize, p.info[2] as usize);
+            let shut = flow.shut.get(k).copied().unwrap_or_default();
+            let at = |right: bool| if shut[usize::from(right)] { 0.0 } else { data.get(first + if right { n - 1 } else { 0 }).map_or(0.0, |c| c[0]) };
+            [at(false), at(true), f32::from(shut[0]), f32::from(shut[1])]
+        }).collect();
         data.extend_from_slice(&flow.colours);
         data.resize(2 * flow.cells.len().max(1), [0.0; 4]);
+        data.extend_from_slice(&ends);
         let bytes: &[u8] = bytemuck::cast_slice(&data);
         if self.cells.as_ref().is_none_or(|c| c.1 < bytes.len()) {
             let cap = bytes.len().next_power_of_two();
