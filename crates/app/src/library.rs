@@ -268,11 +268,11 @@ type Drawings = HashMap<PathBuf, Option<Vec<egui::TextureHandle>>>;
 /// Pages of the library.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum Tab {
-    /// Engines shipped with the program.
-    #[default]
-    Shipped,
     /// Engines saved by the user, or opened from another folder.
+    #[default]
     Mine,
+    /// Engines shipped with the program.
+    Shipped,
 }
 
 /// Question asked over the interface.
@@ -486,8 +486,6 @@ impl Library {
     pub fn opened(&mut self, path: &str, ctx: Option<&egui::Context>) {
         self.current = Some(canonical(Path::new(path)));
         self.current_path = path.into();
-        let shipped = crate::host::builtin(path).is_some();
-        self.tab = if shipped { Tab::Shipped } else { Tab::Mine };
         (self.selected, self.error) = (self.current.clone(), None);
         if self.loaded {
             let n = self.entries.len();
@@ -507,6 +505,7 @@ impl Library {
             l.forget(&id);
         }
         self.warm = false;
+        self.tab = Tab::Mine;
         self.opened(&path.to_string_lossy(), Some(ctx));
     }
 
@@ -1046,10 +1045,10 @@ impl App {
         }
     }
 
-    /// Shipped engines, and those of the user.
+    /// Engines of the user, and the shipped ones.
     fn library_tabs(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            for (tab, icon, name) in [(Tab::Shipped, ic::BOOKS, t!("Shipped engines")), (Tab::Mine, ic::USER, t!("My engines"))] {
+            for (tab, icon, name) in [(Tab::Mine, ic::USER, t!("My engines")), (Tab::Shipped, ic::BOOKS, t!("Shipped engines"))] {
                 let n = self.library.entries.iter().filter(|e| e.mine == (tab == Tab::Mine)).count();
                 let on = self.library.tab == tab;
                 let g = ui.painter().layout_no_wrap(format!("{icon}  {name}  ({n})"), strong(14.5), Color32::PLACEHOLDER);
@@ -1557,6 +1556,8 @@ mod tests {
         let mut app = App::new(crate::host::load_config(&path).unwrap(), false);
         app.library.opened(&path, None);
         app.library.load();
+        assert_eq!(app.library.tab, Tab::Mine, "the page of the user comes first");
+        app.library.tab = Tab::Shipped;
         app.prefs.library = LibraryPrefs::default();
         app.workspace = crate::layout::Workspace::Library;
         app
@@ -1603,7 +1604,7 @@ mod tests {
     fn the_catalogue_reads_every_preset_and_sorts_and_filters() {
         let _alone = LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         lang::set(Lang::Fr);
-        let mut lib = Library::default();
+        let mut lib = Library { tab: Tab::Shipped, ..Library::default() };
         lib.load();
         assert!(lib.entries.len() >= 15);
         for e in &lib.entries {
@@ -1829,7 +1830,9 @@ mod tests {
         let saved = app.cfg.clone();
         // Another engine, then this one again.
         app.open_preset_path(&preset("v2_4t_si.toml"));
-        assert_eq!((app.library.tab, app.library.shown(&app.prefs.library, &[]).len()), (Tab::Shipped, shipped));
+        assert_eq!(app.library.tab, Tab::Mine, "loading an engine leaves the page");
+        app.library.tab = Tab::Shipped;
+        assert_eq!(app.library.shown(&app.prefs.library, &[]).len(), shipped);
         app.open_preset_path(&file.to_string_lossy());
         assert_eq!((app.cfg.name.as_str(), app.cfg.kin.bore), ("Mon 4 pattes: été/2 ?", saved.kin.bore));
         assert_eq!(format!("{:?}", app.cfg.ducts), format!("{:?}", saved.ducts));
