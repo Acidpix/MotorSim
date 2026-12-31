@@ -1,8 +1,8 @@
 //! Calibrates the maps of a preset and prints its `[ecu]` section.
 //!
-//! `cargo run --release -p sim-core --example ecu_calibrate -- <preset> [ve|all] [threads]`
+//! `cargo run --release -p sim-core --example ecu_calibrate -- <preset> [ve|all] [threads] [speed step, rpm]`
 
-use sim_core::ecu::calibrate::{Options, column};
+use sim_core::ecu::calibrate::{Options, column, finish};
 use sim_core::engine::EngineConfig;
 use std::sync::{Mutex, atomic::{AtomicBool, AtomicUsize, Ordering}};
 
@@ -11,6 +11,10 @@ fn main() {
     let mut cfg = EngineConfig::load(args.get(1).expect("usage: ecu_calibrate <preset> [ve|all] [threads]")).expect("preset");
     let all = args.get(2).is_none_or(|a| a == "all");
     let threads = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(8);
+    if let Some(step) = args.get(4).and_then(|s| s.parse::<f64>().ok()) {
+        let top = sim_core::ecu::map_top(&cfg);
+        cfg.ecu.set_speed_step(step * std::f64::consts::TAU / 60.0, top);
+    }
     let opt = Options { ve: true, advance: all, knock_margin: 2f64.to_radians() };
     let (t, next, points, cancel) = (std::time::Instant::now(), AtomicUsize::new(0), AtomicUsize::new(0), AtomicBool::new(false));
     let out = Mutex::new(Vec::new());
@@ -27,15 +31,19 @@ fn main() {
         }
     });
     let (mut missed, mut knock) = (0, 0);
-    for (k, c) in out.into_inner().unwrap() {
+    let mut columns = out.into_inner().unwrap();
+    columns.sort_by_key(|c| c.0);
+    for (k, c) in &columns {
         for (j, n) in c.iter().enumerate() {
-            let i = cfg.ecu.ve.index(j, k);
+            let i = cfg.ecu.ve.index(j, *k);
             if let Some(v) = n.ve { cfg.ecu.ve.values_mut()[i] = v }
             if let Some(v) = n.advance { cfg.ecu.advance.values_mut()[i] = v }
             missed += usize::from(!n.reached);
             knock += usize::from(n.knock);
         }
     }
+    let nodes: Vec<_> = columns.into_iter().map(|c| c.1).collect();
+    finish(cfg.advance_start_speed, &mut cfg.ecu, &nodes);
     eprintln!("{:.0} s, {} points, {missed} nodes out of reach, {knock} limited by knock", t.elapsed().as_secs_f64(), points.load(Ordering::Relaxed));
     println!("{}", cfg.ecu.to_toml());
 }

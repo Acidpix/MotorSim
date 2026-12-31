@@ -72,6 +72,48 @@ pub(crate) fn settle(e: &mut Engine, most: usize) -> Result<(CycleResult, bool),
     Ok((last, calm >= 2))
 }
 
+/// Mean effective pressure below which an engine with its pedal down only smoulders, Pa **[S]**: a two-stroke that
+/// went out still burns a little of what it traps (0.1 to 0.5 bar), where it gives 6 to 9 bar when it runs.
+const RUNS: f64 = 1.5e5;
+
+/// Whether the engine, pedal down, really runs once settled.
+fn runs(e: &mut Engine) -> Result<bool, SimError> {
+    let (last, settled) = settle(e, SETTLE_CYCLES)?;
+    let mut imep = last.imep;
+    if !settled {
+        imep = 0.0;
+        for _ in 0..16 {
+            imep += e.run_cycles(1)?.map_or(0.0, |c| c.imep) / 16.0;
+        }
+    }
+    Ok(imep > RUNS)
+}
+
+/// Lights `e`, held at `omega`, if it does not run there: a two-stroke near the top of its range is only filled by the
+/// waves of its own exhaust, which are not there when it starts at that speed. As on a real bench, it then comes from a
+/// lower speed where it runs (`make`: a new engine at a speed). Left as it is when it runs nowhere.
+pub(crate) fn run_up(e: &mut Engine, omega: f64, make: impl Fn(f64) -> Result<Engine, SimError>) -> Result<(), SimError> {
+    if e.cfg.combustion == CombustionKind::Motoring || runs(e)? {
+        return Ok(());
+    }
+    for part in [0.95, 0.9, 0.8, 0.65] {
+        let mut low = make(part * omega)?;
+        if !runs(&mut low)? {
+            continue;
+        }
+        let steps = ((1.0 - part) / 0.01).round() as usize;
+        for k in 1..=steps {
+            low.load = Load::ImposedSpeed { omega: omega * (part + (1.0 - part) * k as f64 / steps as f64) };
+            low.run_cycles(3)?;
+        }
+        if runs(&mut low)? {
+            *e = low;
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
 /// A warm engine held at one speed, pedal down, whose every cycle is alike.
 pub struct Bench {
     /// The engine; hot settings (advance) may be changed between two calls of [`Bench::settle`].
@@ -87,7 +129,9 @@ impl Bench {
         }
         // Random cycles never settle, and one of them would stand for the mean.
         cfg.cyclic_variability = 0.0;
-        let mut engine = Engine::new(cfg, omega)?;
+        let make = |w: f64| Engine::new(cfg.clone(), w);
+        let mut engine = make(omega)?;
+        run_up(&mut engine, omega, make)?;
         // The turbocharger first: the walls take the temperatures of the boosted engine.
         if engine.ducts.as_ref().is_some_and(|d| !d.turbos.is_empty()) {
             settle(&mut engine, SETTLE_CYCLES)?;

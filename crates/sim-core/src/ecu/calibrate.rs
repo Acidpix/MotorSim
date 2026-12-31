@@ -3,9 +3,9 @@
 
 use super::{EcuConfig, LoadAxis, has_injection};
 use crate::engine::config::ThermalStart;
-use crate::engine::dyno::{PIPE_WALLS_FASTER, SHAFT_LIGHTER, settle};
+use crate::engine::dyno::{PIPE_WALLS_FASTER, SHAFT_LIGHTER, run_up, settle};
 use crate::engine::sim::SimError;
-use crate::engine::{CycleResult, Engine, EngineConfig};
+use crate::engine::{Engine, EngineConfig};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// What to calibrate.
@@ -30,6 +30,47 @@ pub struct Node {
     pub advance: Option<f64>,
     /// The advance is limited by knock.
     pub knock: bool,
+    /// Advances that cost next to no torque, without knock, rad: see [`Spark::range`].
+    pub range: Option<[f64; 2]>,
+}
+
+/// Means of the cycles of a settled point.
+#[derive(Clone, Copy)]
+struct Steady {
+    /// Mean effective pressure, Pa.
+    imep: f64,
+    /// Air per cycle and cylinder, kg.
+    air: f64,
+    /// One of the cycles knocked.
+    knock: bool,
+    /// Most cycles burn in every cylinder.
+    fires: bool,
+    /// Standard error of `imep`, Pa.
+    error: f64,
+}
+
+/// Cycles averaged once the engine has settled, and when it never does: at low load a two-stroke fires strong and
+/// weak cycles in turn, and one of them says nothing about the mean.
+const MEAN: usize = 2;
+const MEAN_UNSETTLED: usize = 16;
+
+/// Lets the engine settle (`most` cycles at most), then averages.
+fn steady(e: &mut Engine, most: usize) -> Result<Steady, SimError> {
+    let (last, settled) = settle(e, most)?;
+    let mut s = Steady { imep: 0.0, air: 0.0, knock: last.knock_angle.is_some(), fires: false, error: 0.0 };
+    let (mut misfires, mut square) = (0, 0.0);
+    let n = if settled { MEAN } else { MEAN_UNSETTLED };
+    for _ in 0..n {
+        let r = e.run_cycles(1)?.unwrap_or_else(|| last.clone());
+        s.imep += r.imep / n as f64;
+        square += r.imep * r.imep / n as f64;
+        s.air += r.air_mass / n as f64;
+        s.knock |= r.knock_angle.is_some();
+        misfires += usize::from(r.misfires > 0);
+    }
+    s.fires = 2 * misfires < n;
+    s.error = ((square - s.imep * s.imep).max(0.0) / n as f64).sqrt();
+    Ok(s)
 }
 
 /// A stabilised operating point.
@@ -67,7 +108,9 @@ pub fn column(cfg: &EngineConfig, speed: usize, opt: &Options, cancel: &AtomicBo
     cfg.ecu.learned.values_mut().fill(0.0);
     cfg.throttle = 1.0;
     let idle = cfg.idle_throttle;
-    let mut e = Engine::new(cfg, w)?;
+    let make = |w: f64| Engine::new(cfg.clone(), w);
+    let mut e = make(w)?;
+    run_up(&mut e, w, make)?;
     let warm = |e: &mut Engine, n: usize| -> Result<(), SimError> {
         e.warm_up(n)?;
         if let Some(d) = &mut e.ducts {
@@ -78,21 +121,31 @@ pub fn column(cfg: &EngineConfig, speed: usize, opt: &Options, cancel: &AtomicBo
     warm(&mut e, 1)?;
     let displacement = e.cfg.kin.displacement() * e.n_cylinders() as f64;
     let r_air = e.gas.r(&[1.0, 0.0, 0.0]);
-    let measure = |e: &Engine, r: &CycleResult| r.air_mass * r_air * e.ecu.temperature / (e.ecu.pressure * displacement);
+    let measure = |e: &Engine, r: &Steady| r.air * r_air * e.ecu.temperature / (e.ecu.pressure * displacement);
     // One stabilised point at a throttle command. The map is filled with the value measured, so that the mixture
-    // is the target one whatever the map was.
-    let point = |e: &mut Engine, throttle: f64| -> Result<Point, SimError> {
+    // is the target one whatever the map was. An engine that went out does not always light again by itself (a two-stroke
+    // needs the waves of its pipe): the next point starts from the last one that ran.
+    let (mut lit, mut out) = (None::<Engine>, false);
+    let mut point = |e: &mut Engine, throttle: f64| -> Result<Point, SimError> {
         let throttle = throttle.clamp(0.0, 1.0);
+        if let Some(l) = lit.as_ref().filter(|_| out) {
+            *e = l.clone();
+        }
         if let Some(d) = &mut e.ducts {
             d.throttle = throttle;
         }
         // The walls take the temperatures of this load, not those of the one before.
         warm(e, 1)?;
-        let mut r = settle(e, MOVE)?.0;
+        let mut r = steady(e, MOVE)?;
         if has_injection(&e.cfg) {
             let ve = measure(e, &r).clamp(0.05, 3.0);
             e.cfg.ecu.ve.values_mut().fill(ve);
-            r = settle(e, TRIM)?.0;
+            r = steady(e, TRIM)?;
+        }
+        // Hardly any work: closed throttle, or an engine about to go out. Not a state to go on from.
+        out = !r.fires || r.imep < 0.5e5;
+        if !out {
+            lit = Some(e.clone());
         }
         done();
         Ok(Point { load: e.ecu.load(&base), throttle, ve: measure(e, &r) })
@@ -100,18 +153,19 @@ pub fn column(cfg: &EngineConfig, speed: usize, opt: &Options, cancel: &AtomicBo
     let stopped = || cancel.load(Ordering::Relaxed);
     let sparks = opt.advance && w > e.cfg.advance_start_speed;
     let start = base.advance.at(w, loads[loads.len() - 1]);
-    e.cfg.ecu.advance.values_mut().fill(start);
+    set_advance(&mut e, start);
     // Three percent of the largest load is the same node (the values are interpolated from where they were taken).
     let slack = 0.03 * loads[loads.len() - 1];
     let mut points = vec![point(&mut e, 1.0)?];
-    // Best advances: load, advance, limited by knock.
-    let mut best: Vec<(f64, f64, bool)> = Vec::new();
+    // Best advances by load.
+    let mut best: Vec<(f64, Spark)> = Vec::new();
     let mut from = start;
-    let mut spark = |e: &mut Engine, load: f64, best: &mut Vec<(f64, f64, bool)>| -> Result<(), SimError> {
-        if sparks && let Some((a, k)) = best_advance(e, from, opt.knock_margin, cancel)? {
+    let mut spark = |e: &mut Engine, load: f64, best: &mut Vec<(f64, Spark)>| -> Result<(), SimError> {
+        // Where nothing burns there is nothing to choose: the value of the nearest load is taken.
+        if sparks && let Some(s) = best_advance(e, from, opt.knock_margin, TRIM, cancel)?.filter(|s| s.fires) {
             // From full load down: the advance of the load above is a good start for the next one.
-            from = a;
-            best.push((load, a, k));
+            from = s.advance;
+            best.push((load, s));
             done();
         }
         Ok(())
@@ -205,78 +259,255 @@ pub fn column(cfg: &EngineConfig, speed: usize, opt: &Options, cancel: &AtomicBo
             let ve = points[a].ve + (points[b].ve - points[a].ve) * x;
             let spark = (!best.is_empty()).then(|| {
                 let (a, b, x) = between(&|i| best[i].0, best.len(), l);
-                (best[a].1 + (best[b].1 - best[a].1) * x, best[if x < 0.5 { a } else { b }].2)
+                let (p, q) = (best[a].1, best[b].1);
+                let mix = |u: f64, v: f64| u + (v - u) * x;
+                (mix(p.advance, q.advance), if x < 0.5 { p.knock } else { q.knock }, [0, 1].map(|i| mix(p.range[i], q.range[i])))
             });
             Node {
                 reached: l >= lo - slack && l <= hi + slack,
                 ve: (opt.ve && has_injection(&e.cfg)).then_some(ve.clamp(0.05, 3.0)),
                 advance: spark.map(|s| s.0),
                 knock: spark.is_some_and(|s| s.1),
+                range: spark.map(|s| s.2),
             }
         })
         .collect();
     Ok(Some(nodes))
 }
 
-/// Best torque without knock around `guess` (rad): steps of 4° uphill, then a parabola through the best three.
-/// Returns the advance and whether knock limits it.
-fn best_advance(e: &mut Engine, guess: f64, margin: f64, cancel: &AtomicBool) -> Result<Option<(f64, bool)>, SimError> {
-    let step = 4f64.to_radians();
-    let (low, high) = (-2.0 * step, 15.0 * step);
-    let mut seen: Vec<(i32, f64, bool)> = Vec::new();
-    let origin = guess.clamp(low, high);
-    let mut run = |e: &mut Engine, k: i32| -> Result<(f64, bool), SimError> {
-        if let Some(s) = seen.iter().find(|s| s.0 == k) {
-            return Ok((s.1, s.2));
+/// Step of the search, rad, and range of the advances tried.
+const STEP: f64 = 4.0 * std::f64::consts::PI / 180.0;
+const LOWEST: f64 = -2.0 * STEP;
+const HIGHEST: f64 = 15.0 * STEP;
+/// Torque given up for the least advance: near its top the curve is so flat that the place of the highest point is
+/// chance. The *minimum* advance for best torque is what is mapped on a real bench too; the share is a choice **[S]**.
+const FLAT: f64 = 0.002;
+
+/// Torque the smoothing of the map may cost **[S]**.
+const LOSS: f64 = 0.005;
+
+/// Same advance at every speed and load, with the maps or without them.
+fn set_advance(e: &mut Engine, a: f64) {
+    e.cfg.ecu.advance.values_mut().fill(a);
+    (e.cfg.advance, e.cfg.advance_full_speed) = (a, e.cfg.advance_start_speed);
+}
+
+/// Result of a search of the advance.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spark {
+    /// Advance, rad.
+    pub advance: f64,
+    /// Knock limits it.
+    pub knock: bool,
+    /// The engine runs there; otherwise the advance means nothing.
+    pub fires: bool,
+    /// Advances around it, among those tried, that lose less than [`LOSS`] of the torque (or what the scatter of the
+    /// cycles hides) and do not knock, rad.
+    pub range: [f64; 2],
+}
+
+/// Trials of a search: every one starts from the best engine so far, never from one that went out.
+struct Trials {
+    origin: f64,
+    most: usize,
+    /// Place in steps from the origin, and what was measured there.
+    seen: Vec<(f64, Steady)>,
+    top: Option<(f64, Engine)>,
+}
+
+impl Trials {
+    fn run(&mut self, e: &mut Engine, k: f64) -> Result<Steady, SimError> {
+        if let Some(s) = self.seen.iter().find(|s| s.0 == k) {
+            return Ok(s.1);
         }
-        e.cfg.ecu.advance.values_mut().fill(origin + k as f64 * step);
-        let r = settle(e, TRIM)?.0;
-        let s = (r.imep, r.knock_angle.is_some());
-        seen.push((k, s.0, s.1));
-        Ok(s)
-    };
-    let mut k = 0;
-    // Out of the knock first.
-    while run(e, k)?.1 && origin + (k - 1) as f64 * step > low {
-        k -= 1;
-        if cancel.load(Ordering::Relaxed) {
+        // Gone out, or on its way: without misfires, but with half of the work lost.
+        if let (Some((imep, top)), Some((_, last))) = (&self.top, self.seen.last())
+            && (!last.fires || last.imep < imep - 0.5 * imep.abs())
+        {
+            *e = top.clone();
+        }
+        set_advance(e, self.origin + k * STEP);
+        let r = steady(e, self.most)?;
+        if r.fires && self.top.as_ref().is_none_or(|t| r.imep > t.0) {
+            self.top = Some((r.imep, e.clone()));
+        }
+        self.seen.push((k, r));
+        Ok(r)
+    }
+
+    fn within(&self, k: f64) -> bool {
+        (LOWEST - 1e-9..=HIGHEST + 1e-9).contains(&(self.origin + k * STEP))
+    }
+}
+
+/// Least advance that gives the best torque without knock, searched from `guess` (rad): steps of 4° uphill, a parabola
+/// through the points around the top, and the knock limit found to 1°, less `margin`. `most`: cycles for a change of
+/// advance to settle. The engine is left at that advance. `None` if cancelled.
+pub fn best_advance(e: &mut Engine, guess: f64, margin: f64, most: usize, cancel: &AtomicBool) -> Result<Option<Spark>, SimError> {
+    let stopped = || cancel.load(Ordering::Relaxed);
+    let mut t = Trials { origin: guess.clamp(LOWEST, HIGHEST), most, seen: Vec::new(), top: None };
+    let mut k = 0.0;
+    // Lit first: a slow charge needs more advance, sometimes less.
+    if !t.run(e, k)?.fires {
+        for d in [2.0, 4.0, 6.0, 8.0, -2.0, -4.0] {
+            if stopped() {
+                return Ok(None);
+            }
+            if t.within(d) && t.run(e, d)?.fires {
+                k = d;
+                break;
+            }
+        }
+        if t.top.is_none() {
+            return Ok(Some(Spark { advance: guess, knock: false, fires: false, range: [guess; 2] }));
+        }
+    }
+    // Out of the knock.
+    while t.run(e, k)?.knock && t.within(k - 1.0) && t.run(e, k - 1.0)?.fires {
+        k -= 1.0;
+        if stopped() {
             return Ok(None);
         }
     }
-    let mut knock = run(e, k)?.1 || (k < 0 && run(e, k + 1)?.1);
     // Uphill, one way then the other.
-    for dir in [1, -1] {
-        while (low..=high).contains(&(origin + (k + dir) as f64 * step)) {
-            if cancel.load(Ordering::Relaxed) {
+    for dir in [1.0, -1.0] {
+        while t.within(k + dir) {
+            if stopped() {
                 return Ok(None);
             }
-            let (here, next) = (run(e, k)?, run(e, k + dir)?);
-            if next.1 {
-                knock = true;
-                break;
-            }
-            if next.0 <= here.0 {
-                if dir == 1 {
-                    knock = false;
-                }
+            let (here, next) = (t.run(e, k)?, t.run(e, k + dir)?);
+            if next.knock || !next.fires || next.imep <= here.imep {
                 break;
             }
             k += dir;
         }
     }
-    let here = run(e, k)?;
-    let side = |d: i32| seen.iter().find(|s| s.0 == k + d).copied();
-    let mut best = origin + k as f64 * step;
-    if let (Some(a), Some(b), false) = (side(-1), side(1), knock) {
-        let curve = a.1 - 2.0 * here.0 + b.1;
-        if curve < 0.0 {
-            best += (0.5 * (a.1 - b.1) / curve).clamp(-0.5, 0.5) * step;
+    // The step above knocks: where, by halves.
+    let mut limit = f64::INFINITY;
+    if t.run(e, k)?.knock {
+        limit = k;
+    } else if t.within(k + 1.0) && t.run(e, k + 1.0)?.knock {
+        let (mut free, mut knocks) = (k, k + 1.0);
+        for _ in 0..2 {
+            if stopped() {
+                return Ok(None);
+            }
+            let mid = 0.5 * (free + knocks);
+            if t.run(e, mid)?.knock { knocks = mid } else { free = mid }
+        }
+        limit = free;
+    }
+    // At an end of the range the top has a neighbour on one side only: one more there.
+    let near = |t: &Trials| -> Vec<(f64, f64)> { t.seen.iter().filter(|s| s.1.fires && (s.0 - k).abs() <= 2.0).map(|s| (s.0 - k, s.1.imep)).collect() };
+    for d in [-2.0, -1.0, 2.0] {
+        if near(&t).len() < 3 && t.within(k + d) {
+            t.run(e, k + d)?;
         }
     }
-    if knock {
-        best -= margin;
+    // Knocking cycles count in the shape: knock costs no torque in the model.
+    let best = k + parabola(&near(&t)).map_or(0.0, |(a, b, c)| {
+        let top = (-0.5 * b / a).clamp(-1.0, 1.0);
+        let most = c + b * top + a * top * top;
+        top - (FLAT * most.abs().max(0.5e5) / -a).sqrt().min(1.5)
+    });
+    let allowed = limit - margin / STEP;
+    let knock = allowed < best;
+    let advance = (t.origin + best.min(allowed) * STEP).clamp(LOWEST, HIGHEST);
+    // Widest stretch around it that loses next to nothing.
+    t.seen.retain(|s| s.1.fires);
+    t.seen.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let place = (advance - t.origin) / STEP;
+    let top = t.seen.iter().filter(|s| !s.1.knock).max_by(|a, b| a.1.imep.total_cmp(&b.1.imep)).map_or((0.0, 0.0), |s| (s.1.imep, s.1.error));
+    let floor = top.0 - (LOSS * top.0.abs()).max(2.0 * top.1);
+    let end = |side: Vec<&(f64, Steady)>| {
+        let mut x = place;
+        let mut last: Option<(f64, f64)> = None;
+        for (k, s) in side {
+            if s.imep < floor {
+                // Between the last good one and this one.
+                if let Some((k0, v0)) = last {
+                    x = k0 + (k - k0) * ((v0 - floor) / (v0 - s.imep)).clamp(0.0, 1.0);
+                }
+                break;
+            }
+            (x, last) = (*k, Some((*k, s.imep)));
+        }
+        x
+    };
+    let from = t.seen.iter().map(|s| s.0).filter(|k| *k <= place).fold(f64::NEG_INFINITY, f64::max);
+    let to = t.seen.iter().map(|s| s.0).filter(|k| *k >= place).fold(f64::INFINITY, f64::min);
+    let high = end(t.seen.iter().filter(|s| s.0 >= from).collect()).min(allowed).max(place);
+    let low = end(t.seen.iter().rev().filter(|s| s.0 <= to).collect()).min(place);
+    let range = [low, high].map(|k| (t.origin + k * STEP).clamp(LOWEST, HIGHEST));
+    if let Some((_, top)) = t.top {
+        *e = top;
     }
-    e.cfg.ecu.advance.values_mut().fill(best);
-    settle(e, TRIM)?;
-    Ok(Some((best, knock)))
+    set_advance(e, advance);
+    settle(e, most)?;
+    Ok(Some(Spark { advance, knock, fires: true, range }))
+}
+
+/// `a x² + b x + c` closest to the points, if it has a top.
+fn parabola(p: &[(f64, f64)]) -> Option<(f64, f64, f64)> {
+    if p.len() < 3 {
+        return None;
+    }
+    let s = |i: i32| p.iter().map(|q| q.0.powi(i)).sum::<f64>();
+    let t = |i: i32| p.iter().map(|q| q.0.powi(i) * q.1).sum::<f64>();
+    let (s0, s1, s2, s3, s4) = (p.len() as f64, s(1), s(2), s(3), s(4));
+    let (t0, t1, t2) = (t(0), t(1), t(2));
+    let det = |m: [[f64; 3]; 3]| m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    let d = det([[s4, s3, s2], [s3, s2, s1], [s2, s1, s0]]);
+    if d.abs() < 1e-9 {
+        return None;
+    }
+    let a = det([[t2, s3, s2], [t1, s2, s1], [t0, s1, s0]]) / d;
+    let b = det([[s4, t2, s2], [s3, t1, s1], [s2, t0, s0]]) / d;
+    let c = det([[s4, s3, t2], [s3, s2, t1], [s2, s1, t0]]) / d;
+    (a < 0.0).then_some((a, b, c))
+}
+
+/// Last touch once every column is there (`nodes`: one list per speed). Where two advances give nearly the same
+/// torque the search may take one here and the other next door: each value moves towards its neighbours within its
+/// range. The advance is not searched at cranking speeds: these columns take the first one that was, since only the
+/// way up from it is ever read. `start_speed`: [`EngineConfig::advance_start_speed`].
+pub fn finish(start_speed: f64, ecu: &mut EcuConfig, nodes: &[Vec<Node>]) {
+    let Some(first) = nodes.iter().position(|n| n.iter().any(|n| n.advance.is_some())) else { return };
+    let (nc, nr) = (nodes.len(), ecu.advance.loads().len());
+    for _ in 0..12 {
+        let old = ecu.advance.clone();
+        for (c, column) in nodes.iter().enumerate() {
+            for (j, node) in column.iter().enumerate() {
+                let Some([lo, hi]) = node.range else { continue };
+                let around = [(j.wrapping_sub(1), c), (j + 1, c), (j, c.wrapping_sub(1)), (j, c + 1)];
+                let v: Vec<f64> = around.into_iter().filter(|&(j, c)| j < nr && c < nc && nodes[c].get(j).is_some_and(|n| n.range.is_some())).map(|(j, c)| old.values()[old.index(j, c)]).collect();
+                if !v.is_empty() {
+                    let k = old.index(j, c);
+                    let mean = v.iter().sum::<f64>() / v.len() as f64;
+                    ecu.advance.values_mut()[k] = (0.5 * (old.values()[k] + mean)).clamp(lo.min(hi), hi);
+                }
+            }
+        }
+    }
+    let cranking = ecu.advance.speeds()[..first].iter().filter(|&&w| w <= start_speed).count();
+    for k in 0..cranking {
+        for j in 0..nr {
+            let (to, from) = (ecu.advance.index(j, k), ecu.advance.index(j, first));
+            let v = ecu.advance.values()[from];
+            ecu.advance.values_mut()[to] = v;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_parabola_goes_through_its_points() {
+        let f = |x: f64| -2.0 * x * x + 3.0 * x + 5.0;
+        let (a, b, c) = parabola(&[-2.0, -1.0, 0.0, 1.0].map(|x| (x, f(x)))).unwrap();
+        assert!((a + 2.0).abs() < 1e-9 && (b - 3.0).abs() < 1e-9 && (c - 5.0).abs() < 1e-9);
+        assert!(parabola(&[(0.0, 1.0), (1.0, 2.0), (2.0, 5.0)]).is_none());
+    }
 }
