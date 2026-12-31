@@ -128,6 +128,15 @@ impl Gpu {
     pub fn headless() -> Result<Gpu, String> {
         GpuSetup::new().map(|s| s.gpu)
     }
+
+    /// The GPU of a drawing test. None on the CI runners: their GPU is a software one, and the drawing tests take
+    /// more than the time allowed there. They run locally.
+    pub fn test_gpu() -> Result<Gpu, String> {
+        if std::env::var_os("CI").is_some() {
+            return Err("CI: the software GPU of the runners is too slow for the drawing tests".into());
+        }
+        Self::headless()
+    }
 }
 
 /// Uploads the pipe-cell surfaces of a frame into `slot`, growing it when needed.

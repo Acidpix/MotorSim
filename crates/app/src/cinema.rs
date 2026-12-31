@@ -322,7 +322,7 @@ mod tests {
     /// exactly the film duration, the sound has 48 kHz × duration samples.
     #[test]
     fn short_film_renders_frames_and_sound() {
-        let Ok(gpu) = Gpu::headless() else {
+        let Ok(gpu) = Gpu::test_gpu() else {
             eprintln!("no GPU adapter, test skipped");
             return;
         };
@@ -367,7 +367,7 @@ mod tests {
     /// `MAGIC_LOOK=<prefix>` keeps larger images, and those of the fast view.
     #[test]
     fn magic_lights_stay_close_to_the_film_environment() {
-        let Ok(gpu) = Gpu::headless() else {
+        let Ok(gpu) = Gpu::test_gpu() else {
             eprintln!("no GPU adapter, test skipped");
             return;
         };
@@ -421,7 +421,7 @@ mod tests {
     /// The ready-made film look, path-traced: blue beads of fresh gas on a black background.
     #[test]
     fn traced_film_shows_the_beads() {
-        let Ok(gpu) = Gpu::headless() else {
+        let Ok(gpu) = Gpu::test_gpu() else {
             eprintln!("no GPU adapter, test skipped");
             return;
         };

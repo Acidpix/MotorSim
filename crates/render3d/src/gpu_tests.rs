@@ -35,7 +35,7 @@ pub(crate) fn device() -> Option<TestGpu> {
     static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     // A test that failed leaves nothing behind to protect.
     let alone = ALONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    match Gpu::headless() {
+    match Gpu::test_gpu() {
         Ok(gpu) => Some(TestGpu {
             gpu,
             _alone: alone,
