@@ -1415,6 +1415,7 @@
 "valve angles too different: the ridge of the roof, {:.1} mm off the bore axis, reaches the centre of a valve" = "ángulos de válvulas demasiado distintos: la arista del techo, a {:.1} mm del eje del cilindro, alcanza el centro de una válvula"
 "valve covers" = "tapas de balancines"
 "valve gear" = "distribución"
+"timing cover" = "tapa de distribución"
 "valve lift (mm)" = "alzada de válvulas (mm)"
 "velocity" = "velocidad"
 "voltage" = "tensión"

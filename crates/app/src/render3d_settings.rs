@@ -580,6 +580,7 @@ impl App {
         group(ui, t!("Shapes"), |ui| {
             setting(ui, ic::EYE, t!("Visible parts"), &mut p.visible, &def.visible, |ui, v| {
                 ui.checkbox(&mut v.housings, t!("housings"));
+                ui.add_enabled(v.housings, egui::Checkbox::new(&mut v.timing_cover, t!("timing cover")));
                 ui.checkbox(&mut v.valve_gear, t!("valve gear"));
                 ui.checkbox(&mut v.crank, t!("crank train"));
                 ui.checkbox(&mut v.ducts, t!("ducts"));

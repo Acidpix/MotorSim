@@ -1415,6 +1415,7 @@
 "valve angles too different: the ridge of the roof, {:.1} mm off the bore axis, reaches the centre of a valve" = "angoli delle valvole troppo diversi: il colmo del tetto, a {:.1} mm dall'asse del cilindro, raggiunge il centro di una valvola"
 "valve covers" = "coperchio punterie"
 "valve gear" = "distribuzione"
+"timing cover" = "coperchio della distribuzione"
 "valve lift (mm)" = "alzata valvole (mm)"
 "velocity" = "velocità"
 "voltage" = "tensione"

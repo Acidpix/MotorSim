@@ -1415,6 +1415,7 @@
 "valve angles too different: the ridge of the roof, {:.1} mm off the bore axis, reaches the centre of a valve" = "angles de soupapes trop différents : l'arête du toit, à {:.1} mm de l'axe du cylindre, atteint le centre d'une soupape"
 "valve covers" = "couvre-culasse"
 "valve gear" = "distribution"
+"timing cover" = "carter de distribution"
 "valve lift (mm)" = "levée des soupapes (mm)"
 "velocity" = "vitesse"
 "voltage" = "tension"

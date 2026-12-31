@@ -1415,6 +1415,7 @@
 "valve angles too different: the ridge of the roof, {:.1} mm off the bore axis, reaches the centre of a valve" = "Ventilwinkel zu unterschiedlich: Der First des Dachs, {:.1} mm neben der Zylinderachse, reicht bis zur Mitte eines Ventils"
 "valve covers" = "Ventildeckel"
 "valve gear" = "Ventiltrieb"
+"timing cover" = "Steuertriebdeckel"
 "valve lift (mm)" = "Ventilhub (mm)"
 "velocity" = "Geschwindigkeit"
 "voltage" = "Spannung"

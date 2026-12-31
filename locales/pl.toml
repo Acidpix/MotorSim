@@ -1415,6 +1415,7 @@
 "valve angles too different: the ridge of the roof, {:.1} mm off the bore axis, reaches the centre of a valve" = "zbyt różne kąty zaworów: kalenica dachu, odsunięta o {:.1} mm od osi cylindra, sięga środka zaworu"
 "valve covers" = "pokrywy zaworów"
 "valve gear" = "rozrząd"
+"timing cover" = "osłona rozrządu"
 "valve lift (mm)" = "wznios zaworów (mm)"
 "velocity" = "prędkość"
 "voltage" = "napięcie"
