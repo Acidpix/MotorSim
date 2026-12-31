@@ -285,6 +285,9 @@ enum Dialog {
     Delete(PathBuf),
 }
 
+/// Extension of the engine files; `.toml`, that of earlier versions, is still read.
+pub const EXTENSION: &str = "engine";
+
 /// State of the library page.
 #[derive(Default)]
 pub struct Library {
@@ -336,7 +339,7 @@ fn shipped() -> Vec<Entry> {
 fn read(dir: &Path) -> Vec<Entry> {
     let files = std::fs::read_dir(dir).into_iter().flatten().filter_map(|e| Some(e.ok()?.path()));
     files
-        .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        .filter(|p| p.extension().is_some_and(|x| x == EXTENSION || x == "toml"))
         .map(|p| {
             let path = p.to_string_lossy().into_owned();
             Entry { cfg: crate::host::load_config(&path), id: canonical(&p), path, mine: true }
@@ -347,7 +350,29 @@ fn read(dir: &Path) -> Vec<Entry> {
 /// File name for an engine called `name`: its letters and digits, the rest as `_`.
 fn file_for(name: &str) -> Option<String> {
     let words: Vec<String> = name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect();
-    (!words.is_empty()).then(|| format!("{}.toml", words.join("_")))
+    (!words.is_empty()).then(|| format!("{}.{EXTENSION}", words.join("_")))
+}
+
+/// File of `dir` for an engine called `name`: the one an earlier version wrote, so as not to double it.
+fn path_in(dir: &Path, name: &str) -> Option<PathBuf> {
+    let path = dir.join(file_for(name)?);
+    let former = path.with_extension("toml");
+    Some(if !path.exists() && former.exists() { former } else { path })
+}
+
+/// Copies an engine file into `dir`, under its own name followed by a number if that one is taken.
+fn import_file(dir: &Path, from: &Path) -> Result<PathBuf, String> {
+    let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", file_name(&from.to_string_lossy()));
+    let text = std::fs::read_to_string(from).map_err(|e| fail(&e))?;
+    let cfg = EngineConfig::from_toml(&text).map_err(|e| fail(&e))?;
+    let stem = from.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = if file_for(&stem).is_some() { stem } else { cfg.name };
+    let base = file_for(&stem).map_or_else(|| "engine".to_string(), |f| f.trim_end_matches(&format!(".{EXTENSION}")).to_string());
+    let free = |p: &PathBuf| !p.exists() && !p.with_extension("toml").exists();
+    let numbered = (2..).map(|i| dir.join(format!("{base}_{i}.{EXTENSION}")));
+    let to = std::iter::once(dir.join(format!("{base}.{EXTENSION}"))).chain(numbered).find(free).ok_or_else(|| fail(&dir.display()))?;
+    write_whole(&to, &text).map_err(|e| fail(&e))?;
+    Ok(to)
 }
 
 /// Writes a file completely or not at all.
@@ -507,6 +532,26 @@ impl Library {
         self.warm = false;
         self.tab = Tab::Mine;
         self.opened(&path.to_string_lossy(), Some(ctx));
+    }
+
+    /// Takes engine files into those of the user and selects the last one; the running engine stays.
+    fn import(&mut self, files: &[PathBuf], ctx: &egui::Context) {
+        let Some(dir) = self.user_dir.clone() else { return };
+        self.error = None;
+        let mut failed = Vec::new();
+        for file in files {
+            match import_file(&dir, file) {
+                Ok(to) => {
+                    let (path, id) = (to.to_string_lossy().into_owned(), canonical(&to));
+                    self.entries.push(Entry { cfg: crate::host::load_config(&path), id: id.clone(), path, mine: true });
+                    (self.selected, self.tab, self.reveal) = (Some(id), Tab::Mine, true);
+                }
+                Err(e) => failed.push(e),
+            }
+        }
+        self.error = (!failed.is_empty()).then(|| failed.join("\n"));
+        self.warm = false;
+        self.draw_missing(ctx);
     }
 
     /// Deletes a file of the user.
@@ -856,6 +901,12 @@ impl App {
                 if ui.button(tf!("{}  Save the running engine…", ic::FLOPPY_DISK)).clicked() {
                     self.ask_save();
                 }
+                if ui.button(tf!("{}  Import…", ic::DOWNLOAD_SIMPLE)).clicked() {
+                    self.ask_import(ui.ctx());
+                }
+                if let Some(e) = &self.library.error {
+                    ui.colored_label(bad(), e);
+                }
             });
             return;
         }
@@ -897,7 +948,7 @@ impl App {
     /// Asks what engine to create.
     pub(crate) fn ask_new(&mut self) {
         let dir = self.library.user_dir.clone();
-        let taken = |n: &str| file_for(n).zip(dir.as_ref()).is_some_and(|(f, d)| d.join(f).exists());
+        let taken = |n: &str| dir.as_deref().and_then(|d| path_in(d, n)).is_some_and(|p| p.exists());
         let base = t!("New engine").to_string();
         let name = std::iter::once(base.clone()).chain((2..).map(|i| format!("{base} {i}"))).find(|n| !taken(n)).unwrap_or(base);
         self.library.dialog = Some(Dialog::New { spec: NewEngine::default(), name, error: None, fresh: true });
@@ -929,6 +980,31 @@ impl App {
         Ok(())
     }
 
+    /// Asks for engine files to take into those of the user.
+    fn ask_import(&mut self, ctx: &egui::Context) {
+        let dialog = rfd::FileDialog::new().add_filter(t!("PistonForge engine"), &[EXTENSION, "toml"]);
+        if let Some(files) = dialog.pick_files() {
+            self.library.import(&files, ctx);
+        }
+    }
+
+    /// Text of the engine to export: the running one with its present settings, another one as it is kept.
+    fn export_text(&mut self, path: &str, running: bool) -> Result<String, String> {
+        if !running {
+            return crate::host::read_text(path).map(Into::into).map_err(|e| e.to_string());
+        }
+        self.sync_learned();
+        self.cfg.to_saved().map_err(|e| e.to_string())
+    }
+
+    /// Asks where to write the engine called `name`, and writes it.
+    fn ask_export(&mut self, name: &str, path: &str, running: bool) {
+        let dialog = rfd::FileDialog::new().add_filter(t!("PistonForge engine"), &[EXTENSION]).set_file_name(file_for(name).unwrap_or_else(|| format!("engine.{EXTENSION}")));
+        let Some(to) = dialog.save_file() else { return };
+        let written = self.export_text(path, running).and_then(|text| write_whole(&to, &text).map_err(|e| format!("{}: {e}", to.display())));
+        self.library.error = written.err();
+    }
+
     /// Questions of the library, over any page.
     pub(crate) fn library_dialogs(&mut self, ctx: &egui::Context) {
         let Some(dialog) = self.library.dialog.take() else { return };
@@ -943,7 +1019,7 @@ impl App {
                     if std::mem::take(&mut fresh) {
                         field.request_focus();
                     }
-                    let path = file_for(&name).and_then(|f| Some(self.library.user_dir.as_ref()?.join(f)));
+                    let path = self.library.user_dir.as_deref().and_then(|d| path_in(d, &name));
                     let taken = path.as_ref().is_some_and(|p| p.exists());
                     let note = if taken { t!("An engine already has this name: it will be replaced.") } else { t!("All the settings are kept, ducts and maps included.") };
                     ui.label(RichText::new(note).size(12.5).color(if taken { warn() } else { muted() }));
@@ -987,7 +1063,7 @@ impl App {
                     if std::mem::take(&mut fresh) {
                         field.request_focus();
                     }
-                    let path = file_for(&name).and_then(|f| Some(self.library.user_dir.as_ref()?.join(f)));
+                    let path = self.library.user_dir.as_deref().and_then(|d| path_in(d, &name));
                     let taken = path.as_ref().is_some_and(|p| p.exists());
                     if taken {
                         ui.label(RichText::new(t!("An engine already has this name: it will be replaced.")).size(12.5).color(warn()));
@@ -1108,8 +1184,8 @@ impl App {
             if icon_button(ui, ic::ARROWS_CLOCKWISE, t!("Read the presets folder again"), false).clicked() {
                 self.library.refresh(ui.ctx());
             }
-            if ui.button(tf!("{}  Open a file…", ic::FOLDER_OPEN)).clicked() {
-                self.open_preset();
+            if ui.button(tf!("{}  Import…", ic::DOWNLOAD_SIMPLE)).clicked() {
+                self.ask_import(ui.ctx());
             }
         });
         self.library_filters(ui);
@@ -1330,7 +1406,7 @@ impl App {
         let (first, second) = (display_name(&cfg.name), title(cfg));
         ui.add(egui::Label::new(RichText::new(first).font(strong(20.0)).color(text())).wrap());
         ui.add(egui::Label::new(RichText::new(second).color(soft())).wrap());
-        let (mut open, mut favourite, mut save, mut save_as, mut delete) = (false, false, false, false, false);
+        let (mut open, mut favourite, mut save, mut save_as, mut delete, mut export) = (false, false, false, false, false, false);
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             if let Some(e) = entry {
@@ -1346,6 +1422,7 @@ impl App {
                 save_as = icon_button(ui, ic::FLOPPY_DISK_BACK, t!("Save under another name…"), false).clicked();
             }
             delete = mine && icon_button(ui, ic::TRASH, t!("Delete this engine…"), false).clicked();
+            export = ui.button(tf!("{}  Export…", ic::EXPORT)).clicked();
             if is_current {
                 let (r, _) = ui.allocate_exact_size(vec2(74.0, 32.0), Sense::hover());
                 badge(ui.painter(), r.left_center());
@@ -1357,7 +1434,10 @@ impl App {
         ui.add_space(6.0);
         crate::panes::engine_sheet(ui, cfg);
         let path = entry.map(|e| e.path.clone()).unwrap_or_default();
-        if favourite {
+        if export {
+            let name = display_name(&cfg.name);
+            self.ask_export(&name, &path, is_current);
+        } else if favourite {
             self.toggle_favourite(path);
         } else if open {
             self.open_preset_path(&path);
@@ -1823,7 +1903,7 @@ mod tests {
         }
         frame(&ctx, &mut app, 0.4, vec![egui::Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
         assert!(app.library.dialog.is_none(), "saved with Enter");
-        let file = dir.join("Mon_4_pattes_été_2.toml");
+        let file = dir.join("Mon_4_pattes_été_2.engine");
         assert!(file.is_file());
         assert_eq!((app.library.tab, app.library.current.clone()), (Tab::Mine, Some(canonical(&file))));
         assert_eq!(app.library.shown(&app.prefs.library, &[]).len(), 1);
@@ -1851,6 +1931,42 @@ mod tests {
         let id = canonical(Path::new(&preset("v2_4t_si.toml")));
         app.library.delete(&id).unwrap();
         assert!(app.library.entries.iter().any(|e| e.id == id));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_exported_engine_is_imported_as_it_was_and_replaces_none() {
+        let dir = std::env::temp_dir().join(format!("pistonforge_exchange_{}", std::process::id()));
+        let ctx = egui::Context::default();
+        let mut app = app();
+        app.library.user_dir = Some(dir.join("mine"));
+        app.apply_param("geometry.bore", 0.0835);
+        let current = app.library.current.clone();
+        let text = app.export_text(&preset("inline4_4t_si.toml"), true).unwrap();
+        let out = dir.join("Mon moteur.engine");
+        write_whole(&out, &text).unwrap();
+        let broken = dir.join("broken.engine");
+        std::fs::write(&broken, "name = 1").unwrap();
+        app.library.tab = Tab::Shipped;
+        app.library.import(&[out.clone(), broken, out], &ctx);
+        assert!(app.library.error.as_ref().is_some_and(|e| e.starts_with("broken.engine")), "{:?}", app.library.error);
+        assert_eq!((app.library.tab, app.library.current.clone()), (Tab::Mine, current));
+        let files = ["Mon_moteur.engine", "Mon_moteur_2.engine"];
+        let made: Vec<bool> = files.iter().map(|f| dir.join("mine").join(f).is_file()).collect();
+        assert_eq!(made, [true, true], "{:?}", std::fs::read_dir(dir.join("mine")).unwrap().collect::<Vec<_>>());
+        app.open_preset_path(&dir.join("mine").join(files[1]).to_string_lossy());
+        assert_eq!(app.cfg.kin.bore.si(), 0.0835);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn engines_of_earlier_versions_are_read_and_not_doubled() {
+        let dir = std::env::temp_dir().join(format!("pistonforge_former_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(crate::host::presets_dir().join("v2_4t_si.toml"), dir.join("Old.toml")).unwrap();
+        assert!(read(&dir).iter().any(|e| e.cfg.is_ok()));
+        assert_eq!(path_in(&dir, "Old"), Some(dir.join("Old.toml")));
+        assert_eq!(path_in(&dir, "New"), Some(dir.join("New.engine")));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

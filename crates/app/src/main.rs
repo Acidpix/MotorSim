@@ -557,7 +557,7 @@ impl App {
 
     fn open_preset(&mut self) {
         let dialog = rfd::FileDialog::new()
-            .add_filter(t!("TOML preset"), &["toml"]);
+            .add_filter(t!("PistonForge engine"), &[library::EXTENSION, "toml"]);
         if let Some(path) = dialog.pick_file() {
             self.open_preset_path(&path.to_string_lossy());
         }
