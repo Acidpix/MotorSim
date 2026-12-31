@@ -456,12 +456,22 @@ fn path(ro0: vec3<f32>, rd0: vec3<f32>, ndc: vec2<f32>, slice: u32) -> vec3<f32>
             ns = ng;
             let tb = onb(P.plane.xyz);
             let k = fract((dot(p, tb[0]) + dot(p, tb[1])) / (0.007 * GAS.d.z));
+            // A painted casting is bare metal inside (7: wrinkle paint).
+            let metal = select(s.metallic, 1.0, ((I.flags >> 8u) & 15u) == 7u);
             if ((I.flags & F_LIQUID) == 0u) {
                 // A port cast in a head is cut like its casting, whatever colours its surface.
-                s.base = mix(vec3<f32>(0.62, 0.63, 0.65), select(s.base, vec3<f32>(0.913, 0.922, 0.924), (I.flags & F_GAS) != 0u), 0.25) * select(1.0, 1.0 - GAS.d.y, k < 0.14);
+                s.base = mix(vec3<f32>(0.78, 0.79, 0.81), select(s.base, vec3<f32>(0.913, 0.922, 0.924), (I.flags & F_GAS) != 0u), 0.4) * select(1.0, 1.0 - GAS.d.y, k < 0.14);
             }
             s.metallic = 0.0;
             s.rough = select(0.9, 0.35, (I.flags & F_LIQUID) != 0u);
+            if (metal > 0.5 && (I.flags & F_LIQUID) == 0u && GAS.d.w > 0.0) {
+                let px = length(p - P.cam_pos.xyz) * 2.0 * P.lens.z / f32(P.info.y);
+                let d = cut_detail(p, ng, px, GAS.d.w);
+                s.base = clamp(s.base * d.tint, vec3<f32>(0.0), vec3<f32>(1.0));
+                s.metallic = 0.5;
+                s.rough = clamp(0.40 + d.rough, 0.04, 1.0);
+                ns = normalize(ns - d.grad);
+            }
         } else if (!h.front) {
             ns = -ns;
             ng = -ng;

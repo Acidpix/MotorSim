@@ -66,9 +66,9 @@ fn grain(q: vec3<f32>, size: f32, px: f32) -> vec4<f32> {
 
 // One family of honing scratches, winding around the bore (axis z); `way`: ±1.
 fn hone(q: vec3<f32>, pitch: f32, way: f32, px: f32, d: ptr<function, Detail>) {
-    // 50° between the two families (usual crosshatch: 40 to 60°).
-    let ca = 0.906;
-    let sa = 0.423;
+    // 40° between the two families (usual crosshatch: 40 to 60°).
+    let ca = 0.940;
+    let sa = 0.342;
     let s = seen(pitch, px);
     let rad = length(q.xy);
     if (s <= 0.0 || rad < 1e-4) {
@@ -81,19 +81,67 @@ fn hone(q: vec3<f32>, pitch: f32, way: f32, px: f32, d: ptr<function, Detail>) {
     let line = i32(cell - n * floor(cell / n));
     let depth = max(hash3(vec3<i32>(line, i32(way * 3.0), i32(n))), 0.0);
     // Broken along their length.
-    let along = 0.6 + 0.4 * noise(vec3<f32>(q.z / (6.0 * pitch), f32(line) * 7.31, way)).w;
+    let along = 0.5 + 0.5 * noise(vec3<f32>(q.z / (3.0 * pitch), f32(line) * 7.31, way)).w;
     let x = (fract(phase) - 0.5) / 0.22;
     let g = max(1.0 - x * x, 0.0) * depth * along * s;
-    (*d).tint *= 1.0 - 0.35 * g;
-    (*d).rough += 0.22 * g;
+    (*d).tint *= 1.0 - 0.10 * g;
+    (*d).rough += 0.10 * g;
     let dphase = vec3<f32>(-q.y * n / (TAU * rad * rad), q.x * n / (TAU * rad * rad), way * ca / pitch);
     if (abs(x) < 1.0) {
-        (*d).grad += normalize(dphase) * (0.5 * x * depth * along * s);
+        (*d).grad += normalize(dphase) * (0.16 * x * depth * along * s);
     }
 }
 
 // How much finer than the sizes written below everything is drawn.
 const FINE: f32 = 2.5;
+
+// Strokes along the circles about `c`, uneven in depth and broken along their length: slope in xy, tone in w.
+fn strokes(q: vec2<f32>, c: vec2<f32>, px: f32, own: f32) -> vec4<f32> {
+    let r = length(q - c);
+    let out = (q - c) / r;
+    let along = atan2(out.x, out.y) * r;
+    var tone = 0.0;
+    var slope = 0.0;
+    var pitch = 0.00017;
+    var part = 1.0;
+    for (var i = 0; i < 3; i += 1) {
+        let s = part * seen(pitch, px);
+        if (s > 0.0) {
+            let a = noise(vec3<f32>(along / (0.004 + 16.0 * pitch), r / pitch, 3.7 * f32(i) + own));
+            tone += s * a.w;
+            slope += s * a.y;
+        }
+        pitch *= 2.1;
+        part *= 0.72;
+    }
+    return vec4<f32>(out * slope, 0.0, tone);
+}
+
+// Cut face of a metal part of normal `n` at `p` (world): the marks of a large disc, hardly curved, dressed by hand
+// afterwards: uneven from place to place, with a few stray scratches. The slope is in the world frame.
+fn cut_detail(p: vec3<f32>, n: vec3<f32>, px: f32, k: f32) -> Detail {
+    let e = normalize(cross(n, select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.z) > 0.9)));
+    let f = cross(n, e);
+    let q = vec2<f32>(dot(p, e), dot(p, f));
+    let a = strokes(q, vec2<f32>(-0.38, 0.62), px, 0.0);
+    let b = strokes(q, vec2<f32>(0.62, 0.48), px, 19.0);
+    // Where the disc bit, and where the hand went over it the other way.
+    let wa = noise(vec3<f32>(q / vec2<f32>(0.016, 0.011), 5.0)).w;
+    let wb = noise(vec3<f32>(q / vec2<f32>(0.013, 0.017), 15.0)).w;
+    let first = 0.85 + 0.45 * wa;
+    let second = 0.30 + 0.45 * wb;
+    let tone = first * a.w + second * b.w;
+    let slope = first * a.xy + second * b.xy;
+    let stray = smoothstep(0.62, 0.9, noise(vec3<f32>((0.8 * q.x + 0.6 * q.y) / 0.014, (0.8 * q.y - 0.6 * q.x) / 0.00035, 61.0)).w) * seen(0.0004, px);
+    let pore = grain(p, 0.0007, px).w;
+    let wave = noise(vec3<f32>(q / vec2<f32>(0.04, 0.03), 41.0));
+    var d = Detail(vec3<f32>(1.0), 0.0, vec3<f32>(0.0));
+    d.tint = vec3<f32>(1.0 + k * clamp(0.13 * tone + 0.06 * pore + 0.06 * wave.w - 0.14 * stray, -0.45, 0.35));
+    d.rough = k * (0.05 * tone + 0.05 * wave.w + 0.08 * stray);
+    let g = 0.11 * slope + 0.035 * wave.xy;
+    d.grad = k * (e * g.x + f * g.y);
+    return d;
+}
 
 // Kinds: `scene::finish`.
 fn surface_detail(kind: u32, place: vec3<f32>, pixel: f32, k: f32) -> Detail {
@@ -126,12 +174,12 @@ fn surface_detail(kind: u32, place: vec3<f32>, pixel: f32, k: f32) -> Detail {
             d.tint *= 1.0 + 0.03 * s * sin(phase);
         }
         case 4u: {
-            // Honed liner: two families of crossed scratches over smooth plateaus.
-            d.rough = -0.08 + 0.04 * grain(q, 0.008, px).w;
-            hone(q, 0.0032, 1.0, px, &d);
-            hone(q, 0.0032, -1.0, px, &d);
-            hone(q, 0.0014, 1.0, px, &d);
-            hone(q, 0.0014, -1.0, px, &d);
+            // Honed liner: two families of fine crossed scratches, close together and hardly deep, over smooth plateaus.
+            d.rough = -0.04 + 0.03 * grain(q, 0.008, px).w;
+            hone(q, 0.0011, 1.0, px, &d);
+            hone(q, 0.0011, -1.0, px, &d);
+            hone(q, 0.0006, 1.0, px, &d);
+            hone(q, 0.0006, -1.0, px, &d);
         }
         case 5u: {
             // Moulded plastic: the spark-eroded grain of the mould.

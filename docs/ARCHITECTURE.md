@@ -2344,6 +2344,7 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
   - surfaces de données lumineuses traversées (fronts de flamme).
 - **Coupe** : les impacts du côté retiré sont ignorés. Un rayon qui touche la face arrière d'un solide coupé
   est entré par la coupe : l'impact est placé sur le plan, avec un hachurage tous les 7 mm.
+  Une pièce en métal y montre les stries du disque, un peu courbes et inégales (`cut_detail`, réglées avec le grain).
 - **Caméra** : lentille mince de pupille f/2N, mise au point au centre de l'orbite.
 - **Flou de mouvement** : jusqu'à 16 poses de la scène dans l'obturateur ; chaque chemin en tire une (utilisé
   par le rendu hors ligne de R3).
@@ -2574,7 +2575,12 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
   levée simulée, décalage latéral compris) : contact à 0,6 mm près sur tout le cycle. Un rayon égal à la levée
   mordrait sur les flancs, et la loi simulée est trop vive pour un poussoir plat (came creuse).
 - **Sièges et guides de soupapes** : bague frittée à portée de 45° sur laquelle repose la soupape fermée, guide en
-  bronze ; logements usinés dans la culasse. Diamètre de soupape simulé, reste [S].
+  bronze qui s'arrête au ras du plafond du conduit (hauteur calculée sur la forme du conduit) ; logements usinés
+  dans la culasse. Diamètre de soupape simulé, reste [S].
+- **Culasse** [S] : chambres d'eau sous le plancher des cames, creusées en laissant une paroi d'épaisseur constante
+  autour des conduits, puits, guides et chambres (`sdf::Jacket`) ; aucune sur un moteur à air. Les poussoirs coulissent
+  dans des blocs massifs reliés aux parois, avec une galerie d'huile (`tappet_blocks`), sous la came à sa levée
+  maximale. Le moteur thermique de la simulation n'en dépend pas.
 - Plans de joint dressés (les congés des champs de distance les faisaient gonfler), piston évidé sous la calotte,
   bouts de vilebrequin qui ne traversent plus les bielles, manetons plus étroits quand deux bielles se côtoient (V).
 - **Huile** au fond du carter jusque sous les contrepoids [S], sauf en deux-temps. Niveau immobile.

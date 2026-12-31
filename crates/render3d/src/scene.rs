@@ -915,9 +915,9 @@ impl EngineScene {
                 let (body, ground) = finger.mesh();
                 ids.fingers.push([add(body), add(ground), add(finger.adjuster())]);
             }
-            let (foot, l0) = ep::spring_place(len, dh);
-            let (ring, guide) = ep::seat(geometry, v, foot + 0.05 * dh);
-            ids.seats.push((add(ring), add(guide)));
+            let (_, l0) = ep::spring_place(len, dh);
+            // The guide comes with the ports, that it must not enter.
+            ids.seats.push((add(ep::seat(geometry, v)), add(Mesh::default())));
             stem.push(len);
             let height = ep::spring_height(dh, l0);
             let lift = geometry.lift_curves[usize::from(v.exhaust)].iter().fold(0.0, |m: f64, &x| m.max(x)) as f32;
@@ -1058,6 +1058,11 @@ impl EngineScene {
         let mut surfaces: Vec<Mesh>;
         {
             let e = ep::build(&scene.geometry, &scene.dims, &scene.plan, scene.crank_x, &ports, detail);
+            for ((v, &foot), &(_, guide)) in scene.geometry.valves.iter().zip(&e.guide_feet).zip(&scene.ids.seats) {
+                let dh = v.head_diameter as f32;
+                let spring = ep::spring_place(scene.dims.stem(scene.geometry.roof, v), dh).0;
+                scene.meshes[guide as usize] = ep::guide(v, foot, spring + 0.05 * dh);
+            }
             let meshes = &mut scene.meshes;
             let mut add = |m: Mesh| -> MeshId {
                 meshes.push(m);

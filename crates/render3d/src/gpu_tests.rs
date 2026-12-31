@@ -847,7 +847,7 @@ fn cut_faces_follow_the_solid() {
     pt.render(&gpu, [101, 41], &cam, &set, 512);
     let r = pt.read_radiance(&gpu).unwrap();
     let at = |x: f32| crate::blackbody::luminance(r[20 * 101 + (50.5 + x / (6.0 * 0.2 * 101.0 / 41.0) * 50.5) as usize]);
-    // The faces at x = ±0.8 are flat cuts of albedo (0.62, 0.63, 0.65)/hatch; the hole's bottom is
+    // The faces at x = ±0.8 are flat cuts of albedo (0.78, 0.79, 0.81)/hatch; the hole's bottom is
     // the plain wall, 0.6 behind.
     let (wall, hole) = (at(0.8), at(0.0));
     assert!((at(-0.8) / wall - 1.0).abs() < 0.25);

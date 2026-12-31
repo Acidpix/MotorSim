@@ -155,6 +155,20 @@ pub struct Solid {
     pub plain: Vec<Prim>,
     /// Removed last (bores through the bosses).
     pub last: Vec<Prim>,
+    /// Closed cavities of the casting (coolant).
+    pub jacket: Option<Jacket>,
+    /// Fillet size, m.
+    pub blend: f32,
+}
+
+/// Cavities that leave a wall of even thickness around everything else: outside, bores, ports. Where the solid is too
+/// thin for two walls there is none.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Jacket {
+    /// Where they may be.
+    pub within: Prim,
+    /// Thickness of the walls, m.
+    pub wall: f32,
     /// Fillet size, m.
     pub blend: f32,
 }
@@ -251,6 +265,9 @@ impl Solid {
         for q in &self.last {
             d = d.max(-q.distance(p));
         }
+        if let Some(j) = &self.jacket {
+            d = d.max(smin(-j.within.distance(p), -d - j.wall, j.blend));
+        }
         d
     }
 
@@ -274,25 +291,29 @@ impl Solid {
         let d: Vec<f32> = self.add.iter().map(|q| q.distance(p)).collect();
         let b: Vec<f32> = self.branches.iter().map(|q| q.distance(p)).collect();
         let limit = d.iter().chain(&b).copied().fold(f32::MAX, f32::min) + self.blend + 2.0 * r;
+        // What a removal shapes: its own surface, and the wall that a jacket leaves around it.
+        let jacket = self.jacket.filter(|j| j.within.distance(p) <= 2.0 * r + j.blend);
+        let removed = 2.0 * r + jacket.map_or(0.0, |j| j.wall + j.blend);
         Solid {
+            jacket,
             add: self.add.iter().zip(&d).filter(|x| *x.1 <= limit).map(|x| *x.0).collect(),
             branches: self.branches.iter().zip(&b).filter(|x| *x.1 <= limit).map(|x| x.0.clone()).collect(),
             mouths: self.mouths.clone(),
             // A removal farther than `r` outside leaves the neighbourhood alone.
-            cut: self.cut.iter().filter(|q| q.distance(p) <= 2.0 * r).copied().collect(),
+            cut: self.cut.iter().filter(|q| q.distance(p) <= removed).copied().collect(),
             hollow: self
                 .hollow
                 .iter()
-                .filter(|q| q.distance(p) <= 2.0 * r)
+                .filter(|q| q.distance(p) <= removed)
                 .map(|q| {
                     let d: Vec<f32> = q.parts.iter().map(|q| q.distance(p)).collect();
-                    let limit = d.iter().copied().fold(f32::MAX, f32::min) + 2.0 * q.blend + 2.0 * r;
+                    let limit = d.iter().copied().fold(f32::MAX, f32::min) + 2.0 * q.blend + removed;
                     Cavity { parts: q.parts.iter().zip(&d).filter(|x| *x.1 <= limit).map(|x| *x.0).collect(), blend: q.blend }
                 })
                 .collect(),
             then: self.then.iter().filter(|q| q.distance(p) <= limit.max(0.0) + self.blend + 2.0 * r).copied().collect(),
             plain: self.plain.iter().filter(|q| q.distance(p) <= limit.max(0.0) + self.blend + 2.0 * r).copied().collect(),
-            last: self.last.iter().filter(|q| q.distance(p) <= 2.0 * r).copied().collect(),
+            last: self.last.iter().filter(|q| q.distance(p) <= removed).copied().collect(),
             blend: self.blend,
         }
     }

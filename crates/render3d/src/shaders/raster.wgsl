@@ -239,13 +239,22 @@ fn fs_main(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32
             if ((flags & 16u) == 0u) {
                 let h = fract((i.clip.x + i.clip.y) / (10.0 * GAS.d.z));
                 // A port cast in a head is cut like its casting, whatever colours its surface.
-                base = mix(vec3<f32>(0.62, 0.63, 0.65), select(base, vec3<f32>(0.913, 0.922, 0.924), (flags & 8u) != 0u), 0.25);
+                base = mix(vec3<f32>(0.78, 0.79, 0.81), select(base, vec3<f32>(0.913, 0.922, 0.924), (flags & 8u) != 0u), 0.4);
                 if (h < 0.14) {
                     base = base * (1.0 - GAS.d.y);
                 }
             }
+            // A painted casting is bare metal inside (7: wrinkle paint).
+            let metal = (metallic > 0.5 || ((flags >> 8u) & 15u) == 7u) && (flags & 16u) == 0u && GAS.d.w > 0.0;
             metallic = 0.0;
             rough = select(0.9, 0.35, (flags & 16u) != 0u);
+            if (metal) {
+                let d = cut_detail(i.world, n, px, GAS.d.w);
+                base = clamp(base * d.tint, vec3<f32>(0.0), vec3<f32>(1.0));
+                metallic = 0.5;
+                rough = clamp(0.40 + d.rough, 0.04, 1.0);
+                n = normalize(n - d.grad);
+            }
             emission = vec3<f32>(0.0);
         } else {
             n = -n;

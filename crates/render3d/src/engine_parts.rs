@@ -10,7 +10,7 @@ use crate::finger::{self, Bucket, Finger};
 use crate::mesh::Mesh;
 use crate::parts::{Detail, bolt, pose, ring};
 use crate::scene::{Dims, bank_frame, lobe_width};
-use crate::sdf::{Cavity, Prim, Solid};
+use crate::sdf::{Cavity, Jacket, Prim, Solid};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use sim_core::engine::config::ValveDrive;
 use sim_core::engine::snapshot::{EngineGeometry, InjectorPlace, RoofGeom, ValveGeom};
@@ -293,6 +293,8 @@ pub struct EngineParts {
     /// Heads as closed solids, for the tests.
     #[cfg(test)]
     pub solid_heads: Vec<Mesh>,
+    /// Lower end of the guide of each valve, along the valve from its seat, m.
+    pub guide_feet: Vec<f32>,
     /// Port surfaces of the heads, in the order of the ports (world frame).
     pub ports: Vec<Mesh>,
 }
@@ -1125,6 +1127,7 @@ pub fn build(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, crank_x: [f32; 2], p
             out.covers.push(c);
         }
     });
+    out.guide_feet = guide_feet(g, d, plan, ports);
     out.bulkheads = bulkheads(g, d, crank_x);
     out.front = front(d, plan, crank_x);
     out.screws = screws(d, crank_x);
@@ -1260,6 +1263,7 @@ fn head(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, ports: &[Port])
     let side = if d.tilt[k] > 1e-6 { -1.0 } else { 1.0 };
     let world = bank_frame(d.tilt[k], 0.0).inverse();
     let z0 = d.deck + GAP;
+    let feet = guide_feet(g, d, plan, ports);
     let mut s = Solid { blend: 0.05 * b, ..Default::default() };
     if plan.cams.is_empty() {
         // Piston-ported engine: a plain finned or jacketed cap.
@@ -1290,9 +1294,17 @@ fn head(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, ports: &[Port])
         }
         s.hollow.push(port_cavity(g, d, plan, k, port));
     }
+    if !plan.cams.is_empty() && !g.air_cooled {
+        // Coolant, up to the floor of the cam box. Under the ports only slits would be left.
+        let far = plan.half_w + hi - lo + 2.0 * b;
+        s.jacket = Some(Jacket { within: slab(id, Vec3::new(d.e - far, -hi - far, z0 + 0.27 * b), Vec3::new(d.e + far, -lo + far, cam_floor(g, d, plan)), 0.0), wall: (0.05 * b).clamp(0.0035, 0.006), blend: 0.05 * b });
+    }
     for &a in &ax {
+        if plan.buckets {
+            tappet_blocks(&mut s, g, d, plan, side, a);
+        }
         s.cut.extend(chamber(g, d, Vec3::new(d.e, -a, d.deck), side));
-        for v in &g.valves {
+        for (v, guide_foot) in g.valves.iter().zip(&feet) {
             let (seat, u) = seat_frame(g, d, side, a, v);
             let dh = v.head_diameter as f32;
             let len = d.stem(g.roof, v);
@@ -1302,8 +1314,11 @@ fn head(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, ports: &[Port])
             let ro = seat_radius(g, v) + FIT;
             s.last.push(Prim::Cone { a: seat - u * 0.004, b: seat + u * (SEAT_DEPTH * dh + FIT), ra: ro, rb: ro });
             s.last.push(Prim::Cone { a: seat - u * 0.004, b: seat + u * 0.35 * dh, ra: THROAT * dh, rb: THROAT * dh });
-            let rs = 0.5 * v.stem_diameter as f32 + 0.0015 + FIT;
-            s.last.push(Prim::Cone { a: seat, b: seat + u * len, ra: rs, rb: rs });
+            // The guide stops short of the port: under it, only the way of the stem.
+            let rs = 0.5 * v.stem_diameter as f32;
+            s.last.push(Prim::Cone { a: seat, b: seat + u * len, ra: rs + 0.0003, rb: rs + 0.0003 });
+            let rs = rs + GUIDE + FIT;
+            s.last.push(Prim::Cone { a: seat + u * (guide_foot - FIT), b: seat + u * len, ra: rs, rb: rs });
             s.last.push(Prim::Cone { a: seat + u * foot, b: seat + u * (len + 0.4 * b), ra: POCKET * dh, rb: POCKET * dh });
             // Boss and bore of the hydraulic adjuster, or guide of the bucket.
             let [boss, bore] = if plan.buckets {
@@ -1362,6 +1377,44 @@ fn head(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, ports: &[Port])
     s
 }
 
+/// Blocks of the casting that hold the bucket tappets of a cylinder: on each side a mass around the bores, along the
+/// valves, and the shelf that ties it to the outer wall, with its oil gallery **[S]** (after sectioned heads with two
+/// camshafts).
+fn tappet_blocks(s: &mut Solid, g: &EngineGeometry, d: &Dims, plan: &HeadPlan, side: f32, axial: f32) {
+    let b = d.b;
+    let floor = cam_floor(g, d, plan) - 0.03 * b;
+    for exhaust in [false, true] {
+        let v: Vec<_> = g.valves.iter().filter(|v| v.exhaust == exhaust).map(|v| bucket_place(g, d, plan, side, axial, v)).collect();
+        let Some((first, _)) = v.first() else { continue };
+        let r = first.r;
+        let tip = v.iter().map(|(_, at)| at.w_axis.truncate()).sum::<Vec3>() / v.len() as f32;
+        let up = v.iter().map(|(_, at)| at.z_axis.truncate()).sum::<Vec3>().with_y(0.0).normalize_or(Vec3::Z);
+        // Room for the screws and the bearings between the cylinders.
+        let reach = v.iter().map(|(_, at)| (at.w_axis.y - tip.y).abs()).fold(0.0, f32::max) + r;
+        let half = (reach + 0.09 * b).min(0.5 * d.pitch - 0.12 * b).max(reach);
+        let out = if exhaust { side } else { -side };
+        // Under the lobe at its lowest, over the skirt of the lifted bucket.
+        let lift = g.lift_curves[usize::from(exhaust)].iter().fold(0.0, |a: f64, &l| a.max(l)) as f32;
+        let top = (0.40 * first.low).min(first.top - lift - 0.0018);
+        let frame = Mat4::from_cols(Vec3::Y.cross(up).extend(0.0), Vec3::Y.extend(0.0), up.extend(0.0), tip.extend(1.0));
+        let w = r + 0.12 * b;
+        // Its lower corners are under the floor of the cam box, on the inner side too.
+        s.then.push(slab(frame, Vec3::new(-w, -half, (floor - tip.z - w * up.x.abs()) / up.z.max(0.3)), Vec3::new(w, half, top), 0.03 * b));
+        let wall = d.e + out * (plan.half_w - 0.05 * b);
+        let shelf = tip.z + 1.15 * first.low;
+        if shelf > floor + 0.06 * b {
+            s.then.push(slab(Mat4::IDENTITY, Vec3::new(tip.x.min(wall), tip.y - half, floor), Vec3::new(tip.x.max(wall), tip.y + half, shelf), 0.02 * b));
+        }
+        // Clear of the bores, that lean outwards.
+        let foot = tip + up * ((shelf - 0.07 * b - tip.z) / up.z.max(0.3));
+        let x = foot.x + out * (r / up.z.max(0.3) + 0.075 * b);
+        if (wall - x) * out > 0.04 * b {
+            let at = |y: f32| Vec3::new(x, tip.y + y, shelf - 0.07 * b);
+            s.last.push(Prim::Cone { a: at(-half - 0.01), b: at(half + 0.01), ra: 0.032 * b, rb: 0.032 * b });
+        }
+    }
+}
+
 /// Depth of a valve seat insert over the valve head diameter **[S]**.
 pub const SEAT_DEPTH: f32 = 0.24;
 
@@ -1373,21 +1426,43 @@ pub fn seat_radius(g: &EngineGeometry, v: &ValveGeom) -> f32 {
     (0.56 * dh).min(near).max(0.515 * dh)
 }
 
-/// Seat insert and guide of a valve (local: valve face at z = 0, stem along +z): a sintered ring
-/// with the 45° face the closed valve rests on, and the tube that guides the stem. `top`: end of
-/// the guide, under the spring.
-pub fn seat(g: &EngineGeometry, v: &ValveGeom, top: f32) -> (Mesh, Mesh) {
+/// Thickness of a valve guide, m **[S]**.
+const GUIDE: f32 = 0.0015;
+
+/// Lower end of the guide of each valve, from its seat: just above the roof of the port all around, so that nothing
+/// stands in the flow. The same in every head.
+fn guide_feet(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, ports: &[Port]) -> Vec<f32> {
+    let cavities: Vec<_> = ports.iter().filter(|p| p.bank < d.tilt.len()).map(|p| (p, port_cavity(g, d, plan, p.bank, p))).collect();
+    g.valves.iter().map(|v| {
+        let dh = v.head_diameter as f32;
+        let r = 0.5 * v.stem_diameter as f32 + GUIDE + FIT;
+        let top = spring_place(d.stem(g.roof, v), dh).0 - 0.25 * dh;
+        cavities.iter().filter(|(p, _)| p.exhaust == v.exhaust).map(|(p, cavity)| {
+            let (seat, u) = seat_frame(g, d, if d.tilt[p.bank] > 1e-6 { -1.0 } else { 1.0 }, p.axial, v);
+            let (e, f) = u.any_orthonormal_pair();
+            let open = |z: f32| (0..12).any(|i| { let a = Vec2::from_angle(TAU * i as f32 / 12.0) * r; cavity.distance(seat + u * z + e * a.x + f * a.y) < 0.0006 });
+            (0..).map(|i| top - 0.0003 * i as f32).take_while(|&z| z > 0.5 * dh && !open(z)).last().unwrap_or(top)
+        }).fold(0.55 * dh, f32::max)
+    }).collect()
+}
+
+/// Guide of a valve (local: valve face at z = 0, stem along +z) from `foot` to `top`, under the spring.
+pub fn guide(v: &ValveGeom, foot: f32, top: f32) -> Mesh {
+    let rs = 0.5 * v.stem_diameter as f32;
+    let (a, b) = (foot, top.max(foot + 0.08 * v.head_diameter as f32));
+    Mesh::lathe(&[(rs + 0.0001, a), (rs + GUIDE - 0.0004, a), (rs + GUIDE, a + 0.0004), (rs + GUIDE, b), (rs + 0.0001, b), (rs + 0.0001, a)], 32)
+}
+
+/// Seat insert of a valve (local: valve face at z = 0, stem along +z): a sintered ring with the 45° face the closed
+/// valve rests on.
+pub fn seat(g: &EngineGeometry, v: &ValveGeom) -> Mesh {
     let dh = v.head_diameter as f32;
     let ro = seat_radius(g, v);
     // The valve has its rim at 0.05 dh and a 45° face above it.
     let (r1, z1) = (0.503 * dh, 0.047 * dh);
     let r2 = 0.425 * dh;
     let z2 = z1 + (r1 - r2);
-    let ring = Mesh::lathe(&[(r1, -0.0003), (ro, -0.0003), (ro, SEAT_DEPTH * dh), (r2, SEAT_DEPTH * dh), (r2, z2), (r1, z1), (r1, -0.0003)], 96);
-    let rs = 0.5 * v.stem_diameter as f32;
-    let (a, b) = (0.62 * dh, top.max(0.7 * dh));
-    let guide = Mesh::lathe(&[(rs + 0.0001, a), (rs + 0.0009, a), (rs + 0.0015, a + 0.003), (rs + 0.0015, b), (rs + 0.0001, b), (rs + 0.0001, a)], 32);
-    (ring, guide)
+    Mesh::lathe(&[(r1, -0.0003), (ro, -0.0003), (ro, SEAT_DEPTH * dh), (r2, SEAT_DEPTH * dh), (r2, z2), (r1, z1), (r1, -0.0003)], 96)
 }
 
 /// Distance from the tip of a plug to the foot of its tube.
