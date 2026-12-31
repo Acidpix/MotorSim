@@ -48,7 +48,6 @@ struct Images {
     motion: wgpu::TextureView,
     #[cfg_attr(not(test), expect(dead_code, reason = "read back by the tests"))]
     motion_tex: wgpu::Texture,
-    #[cfg_attr(not(test), expect(dead_code, reason = "read back by the tests"))]
     depth_tex: wgpu::Texture,
     hit: wgpu::TextureView,
     /// Its samples.
@@ -432,24 +431,32 @@ impl Realtime {
         }
     }
 
+    /// Distance of the first opaque surface along the axis of the camera, m, for each traced pixel of the last image, row
+    /// by row; 1000 where there is none.
+    pub fn read_depth(&self, gpu: &Gpu) -> Option<Vec<f32>> {
+        let im = self.images.as_ref()?;
+        Some(read_floats(gpu, &im.depth_tex, im.traced, 4))
+    }
+
     /// Motion vectors (pixels) and depths of the last image, row by row (tests).
     #[cfg(test)]
     pub(crate) fn read_guides(&self, gpu: &Gpu) -> (Vec<[f32; 2]>, Vec<f32>) {
         let im = self.images.as_ref().unwrap();
-        let read = |t: &wgpu::Texture, texel: u32| -> Vec<f32> {
-            let [w, h] = im.traced;
-            let row = (w * texel).div_ceil(256) * 256;
-            let b = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (row * h) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
-            let mut enc = gpu.device.create_command_encoder(&Default::default());
-            enc.copy_texture_to_buffer(t.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &b, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) } }, t.size());
-            gpu.queue.submit([enc.finish()]);
-            b.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("map"));
-            gpu.device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
-            let d = b.slice(..).get_mapped_range().expect("mapped");
-            (0..h).flat_map(|y| bytemuck::cast_slice::<u8, f32>(&d[(y * row) as usize..(y * row + w * texel) as usize]).to_vec()).collect()
-        };
-        (read(&im.motion_tex, 8).chunks(2).map(|c| [c[0], c[1]]).collect(), read(&im.depth_tex, 4))
+        (read_floats(gpu, &im.motion_tex, im.traced, 8).chunks(2).map(|c| [c[0], c[1]]).collect(), read_floats(gpu, &im.depth_tex, im.traced, 4))
     }
+}
+
+/// Reads back a texture of `texel` bytes of floats per pixel, row by row.
+fn read_floats(gpu: &Gpu, t: &wgpu::Texture, [w, h]: [u32; 2], texel: u32) -> Vec<f32> {
+    let row = (w * texel).div_ceil(256) * 256;
+    let b = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (row * h) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+    let mut enc = gpu.device.create_command_encoder(&Default::default());
+    enc.copy_texture_to_buffer(t.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &b, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) } }, t.size());
+    gpu.queue.submit([enc.finish()]);
+    b.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+    gpu.device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    let d = b.slice(..).get_mapped_range().expect("mapped");
+    (0..h).flat_map(|y| bytemuck::cast_slice::<u8, f32>(&d[(y * row) as usize..(y * row + w * texel) as usize]).to_vec()).collect()
 }
 
 fn image_size(size: [u32; 2]) -> [u32; 2] {

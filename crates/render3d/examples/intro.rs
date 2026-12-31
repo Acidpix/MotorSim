@@ -4,11 +4,14 @@
 //!
 //! `cargo run --release -p render3d --example intro` writes `crates/app/assets/intro/intro.bin`.
 //! `-- stills <prefix> [frame…]` writes a few images as PNG instead, to set the shot.
+//! The images as rendered, with their depths, stay in `target/site-media/intro`: `-- finish [f-number]` makes the film
+//! again from them, `-- preview <prefix> <f-number> [frame…]` a few images of it.
 //!
 //! File: frame count (u32 LE), the byte length of each frame (u32 LE), then the JPEG images.
 
 use glam::{Mat4, Vec3};
 use image::RgbImage;
+use image::imageops::{FilterType, resize};
 use render3d::camera::{Camera, Orbit};
 use render3d::env::{EnvMap, EnvPreset};
 use render3d::pathtrace::MeshData;
@@ -20,6 +23,8 @@ use sim_core::engine::snapshot::EngineSnapshot;
 use sim_core::engine::{Engine, EngineConfig};
 
 mod look;
+#[path = "look/defocus.rs"]
+mod defocus;
 
 /// Finish of the film; the edges fade to black on their own.
 const FINISH: look::Look = look::Look { fringe: 0.0036, halation: 0.30, bloom: 0.06, contrast: 1.05, tints: 0.35, saturation: 1.14, vignette: 0.0, grain: 3.6 };
@@ -34,6 +39,10 @@ const SPP: u32 = 2;
 const WARM: usize = 12;
 /// Image at which the camera is aimed (its height stays the same for the whole film).
 const CAMERA_REFERENCE: f64 = 170.0;
+/// Aperture of the lens. The render has a pinhole: the blur out of focus is added from the depths.
+const F_NUMBER: f32 = 4.0;
+/// Steps of the depths kept beside the images, m.
+const DEPTH_STEP: f32 = 5e-5;
 /// Poses inside the shutter interval.
 const POSES: usize = 4;
 
@@ -207,10 +216,11 @@ impl Shot {
 
     /// The denoiser follows the parts from one pose to the next: the images are rendered in their order. `settle`: the
     /// image does not follow the last one.
-    fn render(&self, gpu: &Gpu, tracer: &mut Realtime, image: usize, settle: bool) -> RgbImage {
+    fn render(&self, gpu: &Gpu, tracer: &mut Realtime, image: usize, settle: bool) -> Raw {
         let camera = self.camera(image as f64);
         let set = RealtimeSettings { trace: TraceSettings { render: self.settings, max_bounces: 6 }, quality: ReconstructionQuality::Native, samples: SPP };
         let mut sum = vec![0.0f32; 3 * (FINE[0] * FINE[1]) as usize];
+        let mut depth = Vec::new();
         // Light adds up in linear units.
         let linear: Vec<f32> = (0..256).map(|c| (c as f32 / 255.0).powf(2.2)).collect();
         for k in 0..POSES {
@@ -222,22 +232,107 @@ impl Shot {
                 gpu.device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
             }
             let pixels = tracer.output().expect("image").read(gpu).expect("readback");
+            if k == POSES / 2 {
+                depth = tracer.read_depth(gpu).expect("depths");
+            }
             sum.chunks_exact_mut(3).zip(pixels.chunks_exact(4)).for_each(|(s, p)| (0..3).for_each(|k| s[k] += linear[p[k] as usize]));
         }
         let mean = sum.iter().map(|v| (255.0 * (v / POSES as f32).powf(1.0 / 2.2)).round() as u8).collect();
-        RgbImage::from_raw(FINE[0], FINE[1], mean).expect("size")
+        let picture = resize(&RgbImage::from_raw(FINE[0], FINE[1], mean).expect("size"), SIZE[0], SIZE[1], FilterType::Lanczos3);
+        let depth = image::ImageBuffer::from_fn(SIZE[0], SIZE[1], |x, y| {
+            let at = |v: u32, k: usize| ((v as f32 + 0.5) * FINE[k] as f32 / SIZE[k] as f32) as usize;
+            image::Luma([(depth[at(y, 1) * FINE[0] as usize + at(x, 0)] / DEPTH_STEP).min(65535.0) as u16])
+        });
+        // Sharp on the near valves and the front of the crown.
+        let d = &self.scene.dims;
+        let subject = Vec3::new(0.0, d.e, d.deck);
+        let focus = (subject - camera.position).dot((camera.target - camera.position).normalize()) - 0.25 * d.b;
+        Raw { picture, depth, focus }
     }
 }
 
-/// The rendered image as it is shown.
-fn finish(picture: &RgbImage, image: usize) -> RgbImage {
-    let mut done = FINISH.apply(picture, SIZE, image as u32);
-    fade_edges(&mut done);
-    done
+/// An image as rendered, with the distance of what it shows and that of the plane of focus, m.
+struct Raw {
+    picture: RgbImage,
+    depth: image::ImageBuffer<image::Luma<u16>, Vec<u16>>,
+    focus: f32,
+}
+
+impl Raw {
+    fn folder() -> String {
+        format!("{}/../../target/site-media/intro", env!("CARGO_MANIFEST_DIR"))
+    }
+
+    fn save(&self, image: usize) {
+        let folder = Self::folder();
+        self.picture.save(format!("{folder}/{image:03}.png")).expect("png");
+        self.depth.save(format!("{folder}/{image:03}-depth.png")).expect("png");
+        std::fs::write(format!("{folder}/{image:03}-focus.txt"), self.focus.to_string()).expect("focus");
+    }
+
+    fn load(image: usize) -> Raw {
+        let folder = Self::folder();
+        let open = |name: &str| image::open(format!("{folder}/{image:03}{name}.png")).expect("rendered image: run the example without argument first");
+        Raw { picture: open("").to_rgb8(), depth: open("-depth").to_luma16(), focus: std::fs::read_to_string(format!("{folder}/{image:03}-focus.txt")).ok().and_then(|t| t.parse().ok()).expect("focus") }
+    }
+
+    /// The image as it is shown, by a lens of 85 mm at `f_number`.
+    fn finish(&self, image: usize, f_number: f32) -> RgbImage {
+        let f = 0.085;
+        let depth: Vec<f32> = self.depth.pixels().map(|p| f32::from(p.0[0]) * DEPTH_STEP).collect();
+        let far = 65534.0 * DEPTH_STEP;
+        // Circle of confusion of a thin lens, on a picture 24 mm high. Nothing to blur in the black, and the glow of the
+        // gas in front of it has no depth of its own.
+        let radius: Vec<f32> = depth.iter().map(|&z| if z >= far { 0.0 } else { 0.5 * f * f / f_number * (z - self.focus).abs() / (z * (self.focus - f)) / 0.024 * SIZE[1] as f32 }).collect();
+        let mut done = FINISH.apply(&defocus::defocus(&self.picture, &depth, &radius), SIZE, image as u32);
+        fade_edges(&mut done);
+        done
+    }
+}
+
+/// Makes the film from the rendered images, on several threads.
+fn pack(f_number: f32) {
+    let done = std::sync::Mutex::new(vec![Vec::new(); FRAMES]);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2)) {
+        s.spawn(|| loop {
+            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if i >= FRAMES {
+                return;
+            }
+            let mut jpeg = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 80).encode_image(&Raw::load(i).finish(i, f_number)).expect("jpeg");
+            done.lock().expect("images")[i] = jpeg;
+        });
+    });
+    let jpegs = done.into_inner().expect("images");
+    let mut out = (jpegs.len() as u32).to_le_bytes().to_vec();
+    for j in &jpegs {
+        out.extend((j.len() as u32).to_le_bytes());
+    }
+    for j in &jpegs {
+        out.extend_from_slice(j);
+    }
+    let folder = format!("{}/../app/assets/intro", env!("CARGO_MANIFEST_DIR"));
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::fs::write(format!("{folder}/intro.bin"), &out).expect("write");
+    println!("intro.bin: {:.1} MB", out.len() as f64 / 1e6);
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let number = |i: usize| args.get(i).and_then(|a| a.parse().ok()).unwrap_or(F_NUMBER);
+    match args.first().map(String::as_str) {
+        Some("finish") => return pack(number(1)),
+        Some("preview") => {
+            let prefix = args.get(1).expect("usage: intro preview <prefix> <f-number> [frame…]");
+            for i in args.iter().skip(3).filter_map(|a| a.parse().ok()) {
+                Raw::load(i).finish(i, number(2)).save(format!("{prefix}_{i:03}.png")).expect("png");
+            }
+            return;
+        }
+        _ => {}
+    }
     let preset = format!("{}/../../validation/reference/single_cylinder_4t_si.toml", env!("CARGO_MANIFEST_DIR"));
     let mut engine = Engine::new(EngineConfig::load(&preset).expect("preset"), 2500.0 * std::f64::consts::TAU / 60.0).expect("engine");
     let records = record(&mut engine);
@@ -261,43 +356,17 @@ fn main() {
         }
         for i in images {
             tracer.reset();
-            finish(&shot.render(&gpu, &mut tracer, i, true), i).save(format!("{prefix}_{i:03}.png")).expect("png");
+            shot.render(&gpu, &mut tracer, i, true).finish(i, F_NUMBER).save(format!("{prefix}_{i:03}.png")).expect("png");
             println!("image {i}: {:.0}° from TDC", angle_at(i as f64));
         }
         return;
     }
 
     let start = std::time::Instant::now();
-    // The finish takes longer than the render: it goes on beside it, on several threads.
-    let (send, receive) = std::sync::mpsc::sync_channel::<(usize, RgbImage)>(4);
-    let receive = std::sync::Mutex::new(receive);
-    let done = std::sync::Mutex::new(vec![Vec::new(); FRAMES]);
-    std::thread::scope(|s| {
-        for _ in 0..4 {
-            s.spawn(|| loop {
-                let next = receive.lock().expect("queue").recv();
-                let Ok((i, picture)) = next else { return };
-                let mut jpeg = Vec::new();
-                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 80).encode_image(&finish(&picture, i)).expect("jpeg");
-                done.lock().expect("images")[i] = jpeg;
-            });
-        }
-        for i in 0..FRAMES {
-            send.send((i, shot.render(&gpu, &mut tracer, i, i == 0))).expect("queue");
-            println!("{}/{FRAMES}, {:.0} s", i + 1, start.elapsed().as_secs_f64());
-        }
-        drop(send);
-    });
-    let jpegs = done.into_inner().expect("images");
-    let mut out = (jpegs.len() as u32).to_le_bytes().to_vec();
-    for j in &jpegs {
-        out.extend((j.len() as u32).to_le_bytes());
+    std::fs::create_dir_all(Raw::folder()).expect("folder");
+    for i in 0..FRAMES {
+        shot.render(&gpu, &mut tracer, i, i == 0).save(i);
+        println!("{}/{FRAMES}, {:.0} s", i + 1, start.elapsed().as_secs_f64());
     }
-    for j in &jpegs {
-        out.extend_from_slice(j);
-    }
-    let folder = format!("{}/../app/assets/intro", env!("CARGO_MANIFEST_DIR"));
-    std::fs::create_dir_all(&folder).expect("folder");
-    std::fs::write(format!("{folder}/intro.bin"), &out).expect("write");
-    println!("intro.bin: {:.1} MB", out.len() as f64 / 1e6);
+    pack(F_NUMBER);
 }
