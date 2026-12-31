@@ -10,6 +10,8 @@ use crate::finger::{self, Bucket, Finger};
 use crate::mesh::Mesh;
 use crate::parts::{Detail, bolt, pose, ring};
 use crate::scene::{Dims, bank_frame, lobe_width};
+use crate::timing::Drive;
+use crate::timing_parts;
 use crate::sdf::{Cavity, Jacket, Prim, Solid, Throat};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use sim_core::engine::config::ValveDrive;
@@ -47,6 +49,8 @@ pub struct HeadPlan {
     pub inside: bool,
     /// The cams run on bucket tappets, not on fingers.
     pub buckets: bool,
+    /// Belt that drives the camshafts, worked out by [`fit_head`].
+    pub drive: Option<Drive>,
 }
 
 impl HeadPlan {
@@ -95,7 +99,7 @@ impl HeadPlan {
         let half_w = (0.5 * d.width).max(reach);
         let rim = d.head_top - 0.08 * b;
         let top = cams.iter().map(|c| c.z + c.base + 0.20 * b).fold(d.head_top, f32::max);
-        Some(HeadPlan { half_w, rim, top, cams, inside: false, buckets: true })
+        Some(HeadPlan { half_w, rim, top, cams, inside: false, buckets: true, drive: None })
     }
 
     fn with_adjusters(g: &EngineGeometry, d: &Dims, inside: bool) -> HeadPlan {
@@ -132,7 +136,7 @@ impl HeadPlan {
         let half_w = (0.5 * d.width).max(reach);
         let rim = d.head_top - 0.08 * b;
         let top = cams.iter().map(|c| c.z + c.base + 0.20 * b).fold(d.head_top, f32::max);
-        HeadPlan { half_w, rim, top, cams, inside, buckets: false }
+        HeadPlan { half_w, rim, top, cams, inside, buckets: false, drive: None }
     }
 
     /// Whether the fingers and their adjusters keep clear of the wells, of the gear of the other side and of one
@@ -283,6 +287,8 @@ pub struct EngineParts {
     pub sump: Mesh,
     /// Timing cover.
     pub front: Mesh,
+    /// Fixed parts of the timing drive, but for its cover.
+    pub timing: Option<timing_parts::Fixed>,
     /// Screws of the crankcase.
     pub screws: Mesh,
     /// Cooling fins of an air-cooled engine.
@@ -756,6 +762,7 @@ pub fn fit_head(g: &EngineGeometry, d: &mut Dims) -> HeadPlan {
         d.head_top = need.min(limit);
         plan = HeadPlan::new(g, d);
     }
+    plan.drive = Drive::new(d, &plan);
     plan
 }
 
@@ -1008,8 +1015,13 @@ pub fn flange_y(d: &Dims) -> f32 {
 }
 
 /// Thickness of the timing cover and how far the front pulley stands from the crank end.
-pub fn front_depth(d: &Dims) -> f32 {
-    0.26 * d.b
+pub fn front_depth(d: &Dims, plan: &HeadPlan) -> f32 {
+    plan.drive.as_ref().map_or(0.26 * d.b, |t| timing_parts::Layers::new(t).front)
+}
+
+/// Radius of the end of the crankshaft, up to the back plate of the timing drive.
+pub fn crank_end(d: &Dims) -> f32 {
+    0.23 * d.b.min(d.rj / 0.24)
 }
 
 /// Boxes that contain the housings: `(world to local, corners)`.
@@ -1029,9 +1041,16 @@ pub fn envelopes(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, crank_x: [f32; 2
     let rf = d.r + 0.9 * b;
     v.push((Mat4::IDENTITY, Vec3::new(crank_x[0] - 0.35 * b, -rf, -rf), Vec3::new(crank_x[0], rf, rf)));
     // Timing drive: in front of the crankcase and heads.
+    if let Some(t) = &plan.drive {
+        v.extend(timing_parts::boxes(t, &d.tilt, crank_x[1], crank_end(d)));
+        // Pulley of the accessories.
+        let (r, front) = (0.62 * b, crank_x[1] + front_depth(d, plan));
+        v.push((Mat4::IDENTITY, Vec3::new(front, -r, -r), Vec3::new(front + 0.31 * b, r, r)));
+        return v;
+    }
     let top = d.tilt.iter().map(|t| t.cos() * plan.top).fold(0.0, f32::max);
     let side = d.tilt.iter().map(|t| t.sin().abs() * plan.top).fold(0.0, f32::max) + 0.6 * b;
-    v.push((Mat4::IDENTITY, Vec3::new(crank_x[1], -side, flange_z(d)), Vec3::new(crank_x[1] + front_depth(d) + 0.3 * b, side, top)));
+    v.push((Mat4::IDENTITY, Vec3::new(crank_x[1], -side, flange_z(d)), Vec3::new(crank_x[1] + front_depth(d, plan) + 0.3 * b, side, top)));
     v
 }
 
@@ -1130,7 +1149,15 @@ pub fn build(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, crank_x: [f32; 2], p
     });
     out.guide_feet = guide_feet(g, d, plan, ports);
     out.bulkheads = bulkheads(g, d, crank_x);
-    out.front = front(d, plan, crank_x);
+    match &plan.drive {
+        Some(t) => {
+            let nose = timing_parts::nose(t);
+            let mut parts = timing_parts::fixed(t, plan, crank_x[1], crank_end(d), nose + 0.0025 * t.k);
+            out.front = std::mem::take(&mut parts.cover);
+            out.timing = Some(parts);
+        }
+        None => out.front = front(d, plan, crank_x),
+    }
     out.screws = screws(d, crank_x);
     for k in 0..d.tilt.len() {
         out.trims.push(trim(g, d, plan, k));
@@ -1492,6 +1519,11 @@ fn cover(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize) -> Solid {
         s.cut.push(Prim::Round { a: Vec3::new(x, y0 + 0.05 * b + r, c.z), b: Vec3::new(x, y1 - 0.05 * b - r, c.z), ra: r - t, rb: r - t });
     }
     s.cut.push(slab(id, Vec3::new(d.e - plan.half_w - 0.2 * b, y0 - 0.2 * b, z0 - 0.4 * b), Vec3::new(d.e + plan.half_w + 0.2 * b, y1 + 0.2 * b, z0), 0.0));
+    // Way of the camshafts out to their sprockets.
+    for c in &plan.cams {
+        let (x, r) = (d.e + side * (c.x - d.e), JOURNAL * c.base + 0.0012);
+        s.last.push(Prim::Cone { a: Vec3::new(x, y0 - 0.1 * b, c.z), b: Vec3::new(x, y0 + 0.4 * b, c.z), ra: r, rb: r });
+    }
     // Holes of the plug tubes (see [`trim`]), between the lobes.
     for &a in &ax {
         for Well { tip, axis: u, r: well, .. } in wells(g, d, plan, side, a) {
@@ -1760,14 +1792,14 @@ fn front(d: &Dims, plan: &HeadPlan, crank_x: [f32; 2]) -> Mesh {
                 discs.push((Vec2::new(p.y, p.z), 0.27 * b));
             }
         }
-        out.append(&front_cover(d, &disc_hull(&discs), crank_x));
+        out.append(&front_cover(d, plan, &disc_hull(&discs), crank_x));
     }
     out
 }
 
-fn front_cover(d: &Dims, hull: &[Vec2], crank_x: [f32; 2]) -> Mesh {
+fn front_cover(d: &Dims, plan: &HeadPlan, hull: &[Vec2], crank_x: [f32; 2]) -> Mesh {
     let b = d.b;
-    let (x0, x1) = (crank_x[1] + 0.0002, crank_x[1] + front_depth(d));
+    let (x0, x1) = (crank_x[1] + 0.0002, crank_x[1] + front_depth(d, plan));
     let mut m = bevelled(hull, x0, x1, 0.035 * b).transformed(along_x());
     // Hollow: the chain space.
     let g = hull.iter().copied().sum::<Vec2>() / hull.len() as f32;

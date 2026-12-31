@@ -3,7 +3,7 @@
 //!
 //! `cargo run --release -p render3d --example parts -- <preset> <out prefix>` writes `<prefix>_parts.png` (fast view)
 //! and `<prefix>_views.png` (path traced, left out with `PARTS_FAST`). `PARTS_ONLY=<name,…>`: only these parts, each in its own large image.
-//! `PARTS_BUCKET`: the valves driven by bucket tappets.
+//! `PARTS_TRACED`: those images path traced. `PARTS_BUCKET`: the valves driven by bucket tappets.
 
 use render3d::camera::Orbit;
 use render3d::env::{EnvMap, EnvPreset, ev100_for_illuminance};
@@ -66,6 +66,7 @@ fn main() {
     let pin = first(PartView::Piston).expect("piston").w_axis.truncate();
     let (lo, hi) = scene.core_bounds();
     let long = hi.x - lo.x;
+    let tensioner = scene.tensioner().unwrap_or_default();
     let mut shots = vec![
         ("head_top", PartView::Head, shot(at(0.0, 0.0, d.head_top), 0.7, 0.75, 1.9 * b)),
         ("head_under", PartView::Head, shot(at(0.0, 0.0, d.deck), 0.7, -0.95, 1.7 * b)),
@@ -78,6 +79,10 @@ fn main() {
         ("crank", PartView::Crank, shot(Vec3::new(0.5 * (lo.x + hi.x), 0.0, 0.0), 1.0, 0.3, (0.8 * long).max(3.2 * b))),
         ("crank_throw", PartView::Crank, shot(at(0.0, 0.0, 0.0), 0.95, 0.25, 2.2 * (d.r + d.rc) * 0.7)),
         ("camshafts", PartView::Camshafts, shot(at(0.0, 0.0, d.head_top + 0.3 * b), 0.7, 0.35, 1.7 * b)),
+        ("timing", PartView::Timing, shot(Vec3::new(hi.x, 0.0, 0.5 * hi.z), 0.42, 0.12, (hi.z + 2.0 * b).max(0.9 * (hi.y - lo.y)))),
+        ("timing_crank", PartView::Timing, shot(Vec3::new(hi.x - 0.5 * b, 0.0, 0.35 * b), 0.5, 0.3, 1.9 * b)),
+        ("timing_rollers", PartView::Timing, shot(tensioner.with_x(hi.x - 0.7 * b), 0.3, 0.2, 1.25 * b)),
+        ("timing_cams", PartView::Timing, shot(at(0.0, 0.0, d.head_top + 0.25 * b).with_x(hi.x - 0.5 * b), 0.55, 0.45, 2.4 * b)),
         ("block", PartView::Block, shot((lo + hi) * 0.5, 0.8, 0.45, (0.7 * long).max(4.0 * b))),
     ];
     if let Some(t) = first(PartView::Plug) {
@@ -96,7 +101,16 @@ fn main() {
         let mut frame = pose.clone();
         scene.keep_part(&mut frame, *part);
         frame.gas = Default::default();
-        let px = raster.render(&gpu, [w, h], &cam, &frame, &settings).read(&gpu).expect("readback");
+        let px = if std::env::var_os("PARTS_TRACED").is_some() {
+            let mut tracer = PathTracer::new(&gpu);
+            tracer.set_environment(&gpu, &map);
+            tracer.set_meshes(&gpu, &scene.meshes);
+            tracer.set_frames(&gpu, &[frame]);
+            tracer.render(&gpu, [w, h], &cam, &TraceSettings { render: settings, max_bounces: 5 }, 96).read(&gpu)
+        } else {
+            raster.render(&gpu, [w, h], &cam, &frame, &settings).read(&gpu)
+        }
+        .expect("readback");
         let tile = image::RgbaImage::from_raw(w, h, px).expect("size");
         image::imageops::replace(&mut sheet, &tile, (i as u32 % cols * w) as i64, (i as u32 / cols * h) as i64);
     }

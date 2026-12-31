@@ -13,6 +13,8 @@ use crate::engine_parts::{self as ep, HeadPlan};
 use crate::mesh::Mesh;
 use crate::particles::{FlowFrame, FlowPaths, ParticleOptions};
 use crate::parts::{self, Detail, Finish, Group, Source};
+use crate::timing::Role;
+use crate::timing_parts as tp;
 use crate::surfaces::{EXHAUST, INTAKE, Palette3, Surfaces};
 use crate::route::{self, ElementKind, Layout, Obstacle, PortSite, Site};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
@@ -149,6 +151,16 @@ pub mod materials {
     pub const CAM_CORE: Material = Material::metal([0.20, 0.20, 0.21], 0.42).finished(finish::IRON);
     /// Fluorocarbon rubber of the valve stem seals **[S]**.
     pub const SEAL: Material = Material::dielectric([0.030, 0.060, 0.045], 0.45).finished(finish::RUBBER);
+    /// Rubber of the timing belt **[S]**.
+    pub const BELT: Material = Material::dielectric([0.020, 0.021, 0.024], 0.46).finished(finish::RUBBER);
+    /// Nylon fabric on the teeth of the belt, paler and dull **[S]**.
+    pub const BELT_FABRIC: Material = Material::dielectric([0.040, 0.041, 0.045], 0.75).finished(finish::RUBBER);
+    /// White ink on the belt, white paint of the timing marks **[S]**.
+    pub const PRINT: Material = Material::dielectric([0.72, 0.72, 0.69], 0.6);
+    /// Sintered steel of the timing sprockets, steam-treated: sandy grey **[S]**.
+    pub const SINTERED: Material = Material::metal([0.50, 0.47, 0.41], 0.52).finished(finish::PEENED);
+    /// Seal of the bearing of the tensioner **[S]**.
+    pub const TENSIONER_SEAL: Material = Material::dielectric([0.012, 0.075, 0.26], 0.42);
     /// Engine oil in the sump.
     pub const OIL: Material = Material::dielectric([0.30, 0.13, 0.015], 0.04);
     /// Cast iron (flywheel).
@@ -293,13 +305,15 @@ pub enum Look {
 pub struct Visible {
     /// Block, head, liners and sump.
     pub housings: bool,
+    /// Cover of the timing drive, shown with the housings.
+    pub timing_cover: bool,
     /// Pipes, volumes and their fittings.
     pub ducts: bool,
     /// Turbochargers.
     pub turbo: bool,
     /// Screws, clamps and weld beads.
     pub details: bool,
-    /// Camshafts, valves and springs.
+    /// Camshafts, valves and springs, and the belt that drives them.
     pub valve_gear: bool,
     /// Pistons, rods, crankshaft and wheels.
     pub crank: bool,
@@ -309,7 +323,7 @@ pub struct Visible {
 
 impl Default for Visible {
     fn default() -> Self {
-        Visible { housings: true, ducts: true, turbo: true, details: true, valve_gear: true, crank: true, oil: true }
+        Visible { housings: true, timing_cover: true, ducts: true, turbo: true, details: true, valve_gear: true, crank: true, oil: true }
     }
 }
 
@@ -382,6 +396,8 @@ pub enum PartView {
     Camshafts,
     /// Block, liners and bearing walls.
     Block,
+    /// Timing drive without its cover.
+    Timing,
 }
 
 /// A posed scene.
@@ -623,8 +639,39 @@ struct Ids {
     /// Shaft between the lobes (unit cylinder).
     /// First of the [`ep::OIL_POSES`] shapes of the oil in the sump (world frame).
     oil: Option<MeshId>,
+    timing: Option<TimingIds>,
     /// Compressor and turbine wheels of every placed turbocharger, with its element index.
     wheels: Vec<(usize, MeshId, MeshId)>,
+}
+
+/// Meshes of the timing drive.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct TimingIds {
+    /// Of the main belt then of those between camshafts: first shape of the rubber, first of the fabric.
+    belts: Vec<(MeshId, MeshId)>,
+    /// Body, screws and paint of the sprockets of each belt, in the order of its wheels.
+    sprockets: Vec<Vec<Option<[MeshId; 3]>>>,
+    /// Drum and seal of the rollers.
+    roller: (MeshId, MeshId),
+    /// Print on the main belt: mesh, place at rest.
+    marks: Vec<(MeshId, f32)>,
+    /// End of a camshaft (unit cylinder).
+    snout: MeshId,
+    /// Back plate, mounts, seals, paint, screws of the cover (world frame).
+    fixed: [MeshId; 5],
+}
+
+impl TimingIds {
+    fn belt(&self, m: MeshId) -> bool {
+        self.belts.iter().any(|b| (b.0..b.0 + tp::BELT_POSES).contains(&m) || (b.1..b.1 + tp::BELT_POSES).contains(&m)) || self.marks.iter().any(|k| k.0 == m)
+    }
+    fn sprocket(&self, m: MeshId) -> bool {
+        self.sprockets.iter().flatten().flatten().any(|s| s.contains(&m))
+    }
+    /// Part that turns or runs.
+    fn moving(&self, m: MeshId) -> bool {
+        self.belt(m) || self.sprocket(m) || self.snout == m || self.roller.0 == m || self.roller.1 == m
+    }
 }
 
 /// A fixed duct part: one or several [`parts::Part`]s of the same surface.
@@ -992,6 +1039,40 @@ impl EngineScene {
             }
         }
 
+        // Timing drive: belts, sprockets and rollers; its fixed parts come with the castings.
+        ids.timing = plan.drive.as_ref().map(|t| {
+            let l = tp::Layers::new(t);
+            let mut out = TimingIds { snout: add(Mesh::cylinder(64)), ..Default::default() };
+            let edges = |i: usize| if i == 0 { l.belt } else { l.link };
+            for (i, belt) in t.belts().enumerate() {
+                let w = edges(i)[1] - edges(i)[0];
+                // Poses of the same belt in a row, for the traced views.
+                let (rubber, fabric): (Vec<_>, Vec<_>) = std::thread::scope(|s| {
+                    let tasks: Vec<_> = (0..tp::BELT_POSES).map(|k| s.spawn(move || tp::belt_mesh(belt, belt.pitch * k as f32 / tp::BELT_POSES as f32, w))).collect();
+                    tasks.into_iter().map(|t| t.join().unwrap_or_default()).unzip()
+                });
+                out.belts.push((rubber.into_iter().map(&mut add).min().unwrap_or(0), fabric.into_iter().map(&mut add).min().unwrap_or(0)));
+                let marks: Vec<f32> = (0..belt.wheels.len()).map(|n| tp::mark_angle(belt, n)).collect();
+                out.sprockets.push(belt.wheels.iter().zip(marks).map(|(wheel, mark)| {
+                    let over = 0.001 * t.k;
+                    let s = match wheel.role {
+                        Role::Crank => tp::crank_sprocket(wheel, belt.pitch, w + 2.0 * over, tp::nose(t), t.k, mark),
+                        Role::Cam { cam, .. } => tp::cam_sprocket(wheel, belt.pitch, w + 2.0 * over, tp::shaft_radius(&plan, cam), t.k, (i == 0).then_some(mark)),
+                        _ => return None,
+                    };
+                    Some([add(s.body), add(s.screw), add(s.paint)])
+                }).collect());
+            }
+            if let Some(w) = t.belt.wheels.iter().find(|w| w.teeth == 0) {
+                let s = tp::roller(w.r - crate::timing::BACK * t.belt.pitch, l.belt[1] - l.belt[0] + 0.003 * t.k, t.k);
+                out.roller = (add(s.drum), add(s.seal));
+            }
+            let print = tp::print(t, l.belt[1] - l.belt[0]);
+            let shapes: Vec<MeshId> = print.shapes.into_iter().map(&mut add).collect();
+            out.marks = print.marks.iter().map(|m| (shapes[m.shape], m.at)).collect();
+            out
+        });
+
         let mut scene = EngineScene {
             meshes,
             lighter: Vec::new(),
@@ -1073,6 +1154,9 @@ impl EngineScene {
             ids.bulkheads = add(e.bulkheads);
             ids.sump = add(e.sump);
             ids.front = add(e.front);
+            if let (Some(t), Some(f)) = (&mut ids.timing, e.timing) {
+                t.fixed = [f.plate, f.mounts, f.seals, f.paint, f.screws].map(&mut add);
+            }
             // A two-stroke has its oil in the fuel.
             ids.oil = (!scene.geometry.valves.is_empty()).then(|| ep::oil_poses(&scene.dims, scene.crank_x, 0.72).into_iter().map(&mut add).min().unwrap_or(0));
             ids.screws = add(e.screws);
@@ -1304,6 +1388,12 @@ impl EngineScene {
         (lo, hi)
     }
 
+    /// Place of the tensioner of the timing belt, on the front of the crankcase.
+    pub fn tensioner(&self) -> Option<Vec3> {
+        let w = self.plan.drive.as_ref()?.push()?.0;
+        Some(Vec3::new(self.crank_x[1], w.c.x, w.c.y))
+    }
+
     /// Place of the injector of cylinder `c` in the world.
     pub fn injector_site(&self, c: usize) -> Option<ep::InjectorSite> {
         *self.injectors.get(c)?
@@ -1387,6 +1477,7 @@ impl EngineScene {
                 PartView::Crank => [ids.throw, ids.journals, ids.crank_end, ids.flywheel, ids.pulley].contains(&m),
                 PartView::Plug => first && [ids.plug_metal, ids.plug_ceramic, ids.plug_tips].contains(&m),
                 PartView::Camshafts => any(&ids.cams, m) || any(&ids.cam_flanks, m) || ids.cam_shafts.iter().any(|s| s.0 == m || s.1 == m),
+                PartView::Timing => ids.timing.as_ref().is_some_and(|t| t.moving(m) || t.fixed[..4].contains(&m)) || ids.crank_end == m && i.transform.w_axis.x > self.crank_x[1],
                 PartView::Block => [ids.block, ids.bulkheads, ids.bore, ids.screws].contains(&m),
             }
         });
@@ -1394,7 +1485,7 @@ impl EngineScene {
 
     /// Poses every object for `snap`.
     pub fn frame(&self, snap: &EngineSnapshot, opt: &SceneOptions, pal: &dyn Palette) -> Frame {
-        use materials::{BRONZE, CAM_CORE, CERAMIC, SEAL, SEAT, SPRING_WIRE};
+        use materials::{BELT, BELT_FABRIC, BRONZE, CAM_CORE, CERAMIC, PRINT, SEAL, SEAT, SINTERED, SPRING_WIRE, TENSIONER_SEAL};
         let su = &opt.surfaces;
         let mt = &su.palette();
         let d = &self.dims;
@@ -1456,7 +1547,17 @@ impl EngineScene {
                 oil.flags |= flags::LIQUID | housing_flags & flags::CUT;
                 push(m + ep::oil_pose(snap.omega, snap.time), Mat4::IDENTITY, oil);
             }
-            push(ids.front, Mat4::IDENTITY, ghost(mt.cast_aluminium));
+            if opt.visible.timing_cover || ids.timing.is_none() {
+                push(ids.front, Mat4::IDENTITY, ghost(mt.cast_aluminium));
+            }
+            if let Some(t) = &ids.timing {
+                push(t.fixed[0], Mat4::IDENTITY, ghost(mt.cast_aluminium));
+                push(t.fixed[2], Mat4::IDENTITY, ghost(SEAL));
+                push(t.fixed[3], Mat4::IDENTITY, ghost(PRINT));
+                if opt.visible.timing_cover {
+                    push(t.fixed[4], Mat4::IDENTITY, ghost(mt.zinc));
+                }
+            }
             push(ids.screws, Mat4::IDENTITY, ghost(mt.zinc));
             if let Some(m) = ids.fins {
                 push(m, Mat4::IDENTITY, ghost(wall_mat(mt.cast_aluminium, Self::wall(snap, "liner"), WallMaterial::AluminiumAlloy.emissivity())));
@@ -1598,22 +1699,80 @@ impl EngineScene {
 
         let ax0 = self.crank_x[0];
         push(ids.flywheel, Mat4::from_translation(Vec3::new(ax0 - 0.0015, 0.0, 0.0)) * Mat4::from_rotation_x(psi0) * Mat4::from_rotation_y(-FRAC_PI_2), mt.cast_iron.finished(finish::TURNED));
-        let front = self.crank_x[1] + ep::front_depth(d);
+        let front = self.crank_x[1] + ep::front_depth(d, &self.plan);
         // Ends of the crankshaft, beyond the first and last throws.
         let throws = self.geometry.cylinders.iter().fold((f32::MAX, f32::MIN), |(l, h), c| (l.min(c.axial as f32), h.max(c.axial as f32)));
         if throws.0 <= throws.1 {
             let web = 0.5 * d.pl + d.tw;
-            push(ids.crank_end, Mat4::from_rotation_x(psi0) * segment(Vec3::X * (throws.1 + 0.98 * web), Vec3::X * (front + 0.1 * b), 0.23 * b.min(d.rj / 0.24)), mt.steel);
+            // Stepped down for the sprocket of the timing belt.
+            let (end, turn) = (front + 0.1 * b, Mat4::from_rotation_x(psi0));
+            let step = self.plan.drive.as_ref().map(|t| (self.crank_x[1] + tp::Layers::new(t).plate + 0.0012 * t.k, tp::nose(t)));
+            push(ids.crank_end, turn * segment(Vec3::X * (throws.1 + 0.98 * web), Vec3::X * step.map_or(end, |s| s.0), ep::crank_end(d)), mt.steel);
+            if let Some((x, r)) = step {
+                push(ids.crank_end, turn * segment(Vec3::X * (x - 0.001), Vec3::X * end, r), mt.steel);
+            }
             push(ids.crank_end, segment(Vec3::X * (ax0 - 0.0015), Vec3::X * (throws.0 - 0.98 * web), 0.99 * d.rj), mt.steel);
         }
         push(ids.pulley, Mat4::from_translation(Vec3::X * (front + 0.05 * b)) * Mat4::from_rotation_x(psi0) * Mat4::from_rotation_y(FRAC_PI_2), Material::dielectric([0.025, 0.025, 0.027], 0.35).finished(finish::PLASTIC));
+
+        // Timing drive. The belt runs with the crankshaft from its place at the firing dead centre of the first cylinder,
+        // over the whole time simulated: its print comes back to the same sprocket teeth only after many turns.
+        if let (Some(t), Some(m)) = (&self.plan.drive, &ids.timing) {
+            let l = tp::Layers::new(t);
+            let phi = snap.cylinders.first().map_or(0.0, |s| s.angle_atdc_deg.to_radians());
+            let cycle = 4.0 * std::f64::consts::PI;
+            let turned = phi + cycle * ((snap.theta - phi) / cycle).round();
+            let turned = if turned.is_finite() { turned } else { 0.0 };
+            for (i, belt) in t.belts().enumerate() {
+                let (edges, w) = (if i == 0 { l.belt } else { l.link }, &belt.wheels[0]);
+                let x = self.crank_x[1] + edges[0];
+                // Camshafts turn at half speed.
+                let run = turned * w.r as f64 * if i == 0 { 1.0 } else { 0.5 };
+                let on = |length: f32| run.rem_euclid(length as f64) as f32;
+                let step = belt.length / belt.teeth().max(1) as f32;
+                let pose = (on(step) / step * tp::BELT_POSES as f32).round() as MeshId % tp::BELT_POSES;
+                let at = Mat4::from_translation(Vec3::X * x);
+                push(m.belts[i].0 + pose, at, BELT);
+                push(m.belts[i].1 + pose, at, BELT_FABRIC);
+                for (n, (w, s)) in belt.wheels.iter().zip(&m.sprockets[i]).enumerate() {
+                    let angle = belt.phase(n) + w.way() * on(std::f32::consts::TAU * w.r) / w.r;
+                    if let Some([body, screw, paint]) = *s {
+                        let place = tp::wheel_pose(x - 0.001 * t.k, w.c, angle);
+                        push(body, place, if w.role == Role::Crank { mt.steel.finished(finish::PEENED) } else { SINTERED });
+                        push(screw, place, mt.zinc);
+                        if i == 0 {
+                            push(paint, place, PRINT);
+                        }
+                    } else {
+                        let place = tp::wheel_pose(x - 0.0015 * t.k, w.c, angle);
+                        push(m.roller.0, place, if w.role == Role::Tensioner { mt.steel.finished(finish::TURNED) } else { mt.aluminium });
+                        push(m.roller.1, place, if w.role == Role::Tensioner { TENSIONER_SEAL } else { SEAL });
+                    }
+                    // End of the camshaft, inside the hub; the one that is not on the main belt stops at the small one.
+                    if let Role::Cam { bank, cam } = w.role
+                        && (i == 0 || !t.belt.wheels.iter().any(|o| o.role == w.role))
+                    {
+                        let from = bank_span(&self.geometry, bank).1 + ep::end_bearing(d) + 0.04 * b;
+                        let c = Vec3::new(0.0, w.c.x, w.c.y);
+                        let r = tp::shaft_radius(&self.plan, cam);
+                        push(m.snout, segment(c + Vec3::X * from, c + Vec3::X * (x + 0.5 * (edges[1] - edges[0])), r), mt.polished_steel);
+                    }
+                }
+                if i == 0 {
+                    for &(mesh, s) in &m.marks {
+                        push(mesh, tp::mark_pose(belt, s + on(belt.length), x, edges[1] - edges[0]), PRINT);
+                    }
+                }
+            }
+            push(m.fixed[1], Mat4::IDENTITY, mt.zinc);
+        }
 
         // Families of moving parts: hidden, or cut with the rest on demand (they keep whole by
         // default: they are what a section is for).
         let crank = [ids.throw, ids.journals, ids.rod, ids.rod_bolts, ids.bush, ids.shells, ids.piston, ids.crown, ids.rings, ids.coating, ids.pin, ids.crank_end, ids.flywheel, ids.pulley];
         let spring = |m: MeshId| ids.springs.iter().any(|&s| (s..s + SPRING_POSES).contains(&m));
         let shaft = |m: MeshId| ids.cam_shafts.iter().any(|s| s.0 == m || s.1 == m);
-        let gear = |m: MeshId| ids.valves.contains(&m) || ids.keepers.contains(&m) || ids.fingers.as_flattened().contains(&m) || ids.buckets.contains(&m) || ids.cams.contains(&m) || spring(m) || ids.cups.iter().any(|c| c.0 == m || c.1 == m) || ids.cam_flanks.contains(&m) || shaft(m);
+        let gear = |m: MeshId| ids.valves.contains(&m) || ids.keepers.contains(&m) || ids.fingers.as_flattened().contains(&m) || ids.buckets.contains(&m) || ids.cams.contains(&m) || spring(m) || ids.cups.iter().any(|c| c.0 == m || c.1 == m) || ids.cam_flanks.contains(&m) || shaft(m) || ids.timing.as_ref().is_some_and(|t| t.moving(m) || t.fixed[1] == m);
         let pistons: Vec<Mat4> = out.iter().filter(|i| i.mesh == ids.piston).map(|i| i.transform).collect();
         out.retain(|i| (opt.visible.crank || !crank.contains(&i.mesh)) && (opt.visible.valve_gear || !gear(i.mesh)));
         if is_cut && opt.cut.housings && opt.section != Section::Longitudinal && !opt.cut.keep_loose {
@@ -1905,7 +2064,7 @@ impl EngineScene {
         if particles.on && data {
             flow.colour(&self.geometry, snap, pal);
         }
-        Frame { instances: out, cells, gas: gases, flow, particles, plane, rim: su.glass.rim, glass: su.glass.tint, pose_sets: self.ids.springs.iter().map(|&s| s..s + SPRING_POSES).chain(self.ids.oil.map(|s| s..s + ep::OIL_POSES)).collect() }
+        Frame { instances: out, cells, gas: gases, flow, particles, plane, rim: su.glass.rim, glass: su.glass.tint, pose_sets: self.ids.springs.iter().map(|&s| s..s + SPRING_POSES).chain(self.ids.oil.map(|s| s..s + ep::OIL_POSES)).chain(self.ids.timing.iter().flat_map(|t| &t.belts).flat_map(|b| [b.0, b.1]).map(|s| s..s + tp::BELT_POSES)).collect() }
     }
 }
 
@@ -2448,6 +2607,12 @@ pub(crate) mod tests {
             if i.cam_flanks.contains(&m) || i.cam_shafts.iter().any(|s| s.0 == m || s.1 == m) {
                 return "cam".into();
             }
+            if let Some(t) = &i.timing {
+                let known = [(t.belt(m), "belt"), (t.sprockets[0][0].is_some_and(|s| s.contains(&m)), "crank_sprocket"), (t.sprocket(m), "sprocket"), (t.snout == m, "cam"), (t.roller.0 == m || t.roller.1 == m, "roller"), (t.fixed[1] == m, "mount"), (t.fixed[4] == m, "screws"), (t.fixed.contains(&m), "backplate")];
+                if let Some(k) = known.iter().find(|k| k.0) {
+                    return k.1.into();
+                }
+            }
             if i.fins == Some(m) {
                 return "fins".into();
             }
@@ -2570,7 +2735,11 @@ pub(crate) mod tests {
     }
 
     /// Moving parts of the engine.
-    const MOVING: [&str; 18] = ["bucket", "finger", "piston", "coating", "rings", "pin", "rod", "rod_bolts", "shells", "throw", "journals", "crank_end", "flywheel", "pulley", "valve", "keeper", "cam", "spring"];
+    const MOVING: [&str; 22] = ["belt", "crank_sprocket", "sprocket", "roller", "bucket", "finger", "piston", "coating", "rings", "pin", "rod", "rod_bolts", "shells", "throw", "journals", "crank_end", "flywheel", "pulley", "valve", "keeper", "cam", "spring"];
+
+    /// Parts that touch by design: the crankshaft goes through its cover, the belt runs on its wheels, which turn on
+    /// their mounts.
+    const JOINED: [(&str, &str); 5] = [("crank_end", "front"), ("belt", "sprocket"), ("belt", "crank_sprocket"), ("belt", "roller"), ("roller", "mount")];
 
     /// Instants of a cycle at which the contacts are looked for: every 10° of the two turns.
     const POSES: usize = 72;
@@ -2580,19 +2749,20 @@ pub(crate) mod tests {
     fn check_contacts(name: &str) {
         // Bodies made of several meshes.
         let body = |n: &str| match n {
-            "throw" | "journals" | "crank_end" | "pulley" | "flywheel" => "crankshaft",
+            "throw" | "journals" | "crank_end" | "pulley" | "flywheel" | "crank_sprocket" => "crankshaft",
             "rod" | "rod_bolts" | "shells" => "rod",
             "piston" | "crown" | "coating" | "rings" => "piston",
             "valve" | "keeper" | "spring" | "bucket" => "valve",
             "wheel" => "turbo",
+            "cam" | "sprocket" => "camshaft",
             _ => "",
         };
         // The crankshaft goes through the seal of its cover, a wheel turns inside its housing.
-        let joined = |a: &str, b: &str| a == b || !body(a).is_empty() && body(a) == body(b) || [(a, b), (b, a)].contains(&("crank_end", "front")) || a == "wheel" || b == "wheel";
+        let joined = |a: &str, b: &str| a == b || !body(a).is_empty() && body(a) == body(b) || [(a, b), (b, a)].iter().any(|p| JOINED.contains(p)) || a == "wheel" || b == "wheel";
         let moving = |n: &str| MOVING.contains(&n);
         let feed = |n: &str| n == "injector" || n == "rail";
         let duct = |n: &str| n.starts_with("Ducts/Wall") || n.starts_with("Ducts/Plastic") || n.starts_with("Ducts/CastAluminium end");
-        let housing = |n: &str| duct(n) || ["block", "head", "cover", "sump", "front"].contains(&n);
+        let housing = |n: &str| duct(n) || ["block", "head", "cover", "sump", "front", "backplate"].contains(&n);
         let bad: Vec<String> = contacts(name, POSES)
             .into_iter()
             .filter(|((a, b), d, ..)| {
