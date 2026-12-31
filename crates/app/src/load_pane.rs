@@ -13,7 +13,7 @@ use sim_core::load::{Drive, Load, MAX_GEARS, Vehicle};
 
 use crate::App;
 use crate::theme::{bad, good, muted, strong, warn};
-use crate::ui_kit::{fig, instrument, row, row_with, text_button};
+use crate::ui_kit::{fig, horsepower, instrument, row, row_with, text_button};
 
 const RPM: f64 = 60.0 / TAU;
 
@@ -289,10 +289,12 @@ impl App {
         let vehicle = t.snapshot.load.vehicle;
         let last = t.snapshot.last_cycle.as_ref().map(|c| (c.torque, c.power / 1e3));
         let half = ((ui.available_width() - 12.0) / 2.0).max(70.0);
-        let two = |ui: &mut egui::Ui, a: (&str, &str, String, &str), b: (&str, &str, String, &str)| {
+        // Power in kW, with its metric horsepower in the unit line.
+        let ps = |kw: f64| if kw.is_finite() { format!("kW · {:.0} {}", horsepower(kw), t!("PS")) } else { format!("kW · — {}", t!("PS")) };
+        let two = |ui: &mut egui::Ui, a: (&str, &str, String, String), b: (&str, &str, String, String)| {
             ui.horizontal(|ui| {
-                instrument(ui, a.1, &a.2, a.3, None, half);
-                instrument(ui, b.1, &b.2, b.3, None, half);
+                instrument(ui, a.1, &a.2, &a.3, None, half);
+                instrument(ui, b.1, &b.2, &b.3, None, half);
             });
         };
         let wide = |ui: &mut egui::Ui| ui.spacing_mut().slider_width = (ui.available_width() - 100.0).max(60.0);
@@ -307,7 +309,8 @@ impl App {
                 let max = (1.2 * strong_torque(&self.cfg)).ceil();
                 changed |= ui.add(crate::ui_kit::slider(&mut l.brake_torque, 0.0..=max).fixed_decimals(0).suffix(" N·m")).on_hover_text(t!("Resisting torque at the crankshaft")).changed();
                 ui.add_space(4.0);
-                two(ui, (ic::SPEEDOMETER, t!("Absorbed torque"), fig(torque, 4, 0), "N·m"), (ic::LIGHTNING, t!("Absorbed power"), fig(torque * omega / 1e3, 5, 1), "kW"));
+                let absorbed = torque * omega / 1e3;
+                two(ui, (ic::SPEEDOMETER, t!("Absorbed torque"), fig(torque, 4, 0), "N·m".into()), (ic::LIGHTNING, t!("Absorbed power"), fig(absorbed, 5, 1), ps(absorbed)));
                 ui.small(RichText::new(t!("If the engine gives less than this torque, it slows down and stalls.")).color(muted()));
             }
             LoadMode::Dyno => {
@@ -317,7 +320,8 @@ impl App {
                 changed |= ui.add(crate::ui_kit::slider(&mut l.hold_rpm, 100.0..=max).fixed_decimals(0).suffix(t!(" rpm"))).on_hover_text(t!("Speed held by the dyno")).changed();
                 ui.add_space(4.0);
                 let f = |v: Option<f64>, w, p| fig(v.unwrap_or(f64::NAN), w, p);
-                two(ui, (ic::SPEEDOMETER, t!("Measured torque"), f(last.map(|l| l.0), 5, 1), "N·m"), (ic::LIGHTNING, t!("Measured power"), f(last.map(|l| l.1), 5, 1), "kW"));
+                let measured = last.map_or(f64::NAN, |l| l.1);
+                two(ui, (ic::SPEEDOMETER, t!("Measured torque"), f(last.map(|l| l.0), 5, 1), "N·m".into()), (ic::LIGHTNING, t!("Measured power"), f(last.map(|l| l.1), 5, 1), ps(measured)));
                 let throttle = self.throttle * 100.0;
                 if last.is_some_and(|l| l.0 < 0.0) {
                     ui.label(RichText::new(tf!("Engine braking: the dyno motors the engine (throttle at {throttle:.0} %).")).color(warn()));
@@ -328,7 +332,7 @@ impl App {
             LoadMode::Vehicle => {
                 let v = vehicle.map_or(0.0, |v| v.0);
                 let gear = if l.gear == 0 { "N".to_string() } else { l.gear.to_string() };
-                two(ui, (ic::SPEEDOMETER, t!("Road speed"), fig(v * 3.6, 3, 0), "km/h"), (ic::GEAR, t!("Gear"), gear, if l.auto { t!("auto") } else { t!("manual") }));
+                two(ui, (ic::SPEEDOMETER, t!("Road speed"), fig(v * 3.6, 3, 0), "km/h".into()), (ic::GEAR, t!("Gear"), gear, if l.auto { t!("auto") } else { t!("manual") }.into()));
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 3.0;
                     ui.spacing_mut().button_padding.x = 7.0;

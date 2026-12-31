@@ -4,6 +4,7 @@
 use std::f32::consts::PI;
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, UiBuilder, Vec2};
+use sim_core::t;
 
 use crate::theme::{self, BODY, BUTTON_RADIUS, CARD_RADIUS, accent, bad, bg, edge, font, light, line, medium, mix, muted, soft, strong, text, warn};
 
@@ -16,6 +17,19 @@ pub fn fig(v: f64, width: usize, prec: usize) -> String {
     // No "-0" for values that round to zero.
     let v = if v.abs() < 0.5 * 10f64.powi(-(prec as i32)) { 0.0 } else { v };
     format!("{v:>width$.prec$}").replace(' ', "\u{2007}")
+}
+
+/// Metric horsepower (PS, 735.49875 W) of a power in kilowatts.
+pub fn horsepower(kw: f64) -> f64 {
+    kw * 1000.0 / 735.49875
+}
+
+/// Power in kilowatts, then in metric horsepower: `61.3 kW (83.3 PS)`. `—` for a value not finite.
+pub fn kw_and_ps(kw: f64, prec: usize) -> String {
+    if !kw.is_finite() {
+        return "—".into();
+    }
+    format!("{kw:.prec$} kW ({:.prec$} {})", horsepower(kw), t!("PS"))
 }
 
 /// A typed number, with a point or a comma for the decimals; spaces are ignored.

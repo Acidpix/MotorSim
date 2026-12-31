@@ -193,9 +193,9 @@ impl Belt {
                     least = least.min(w.c.distance(self.wheels[i].c) - bare(w) - bare(&self.wheels[i]));
                 }
             }
-            for (j, m) in self.legs.iter().enumerate().skip(i + 2) {
+            for (j, o) in self.legs.iter().enumerate().skip(i + 2) {
                 if (j + 1) % n != i {
-                    least = least.min(between((l.start, l.start + l.dir * l.len), (m.start, m.start + m.dir * m.len)) - 2.0 * front);
+                    least = least.min(between((l.start, l.start + l.dir * l.len), (o.start, o.start + o.dir * o.len)) - 2.0 * front);
                 }
             }
         }
@@ -312,7 +312,10 @@ impl Drive {
                 }
                 w.extend(cams(h));
             }
-            w.push(smooth(Role::Idler, i));
+            // The tensioner is enough for an engine in line.
+            if heads.len() > 1 {
+                w.push(smooth(Role::Idler, i));
+            }
             Belt::new(w, pitch)
         };
         let top = heads.iter().flatten().map(|c| c.1.y).fold(f32::MIN, f32::max);
@@ -378,6 +381,17 @@ impl Drive {
         found
     }
 
+    /// Straight parts of the main belt.
+    pub fn spans(&self) -> impl Iterator<Item = (Vec2, Vec2)> + '_ {
+        self.belt.legs.iter().map(|l| (l.start, l.start + l.dir * l.len))
+    }
+
+    /// Direction in which the tensioner pushes the belt.
+    pub fn push(&self) -> Option<(Wheel, Vec2)> {
+        let i = self.belt.wheels.iter().position(|w| w.role == Role::Tensioner)?;
+        Some((self.belt.wheels[i], Vec2::from_angle(self.belt.legs[i].angle + 0.5 * self.belt.wrap(i))))
+    }
+
     /// Every belt of the drive.
     pub fn belts(&self) -> impl Iterator<Item = &Belt> {
         std::iter::once(&self.belt).chain(self.links.iter().map(|l| &l.belt))
@@ -437,6 +451,8 @@ mod tests {
                     if w.teeth == 0 && b.wrap(i) < 0.15 { bad += &format!("{name}: {:?} hardly touched\n", w.role) }
                 }
             }
+            assert_eq!(b.wheels.iter().filter(|w| w.role == Role::Tensioner).count(), 1);
+            assert!(name.contains("v") && !name.contains("inline") || name.contains("flat") || b.wheels.iter().all(|w| w.role != Role::Idler), "{name}");
             // Half speed, and all the camshafts driven once.
             let cams: Vec<_> = b.wheels.iter().filter(|w| matches!(w.role, Role::Cam { .. })).collect();
             assert!(cams.iter().all(|w| w.teeth == 2 * b.wheels[0].teeth));

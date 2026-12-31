@@ -15,7 +15,7 @@ use crate::input::Action;
 use egui_phosphor::regular as ic;
 
 use crate::theme::{accent, accent2, bg, good, line, muted, soft, strong, text, warn};
-use crate::ui_kit::{dial, fig, icon_button, instrument, legend_chip, row, row_split, row_with, section};
+use crate::ui_kit::{dial, fig, horsepower, icon_button, instrument, kw_and_ps, legend_chip, row, row_split, row_with, section};
 use crate::view2d;
 use render3d::scene::Look;
 use crate::view3d::Eye;
@@ -758,7 +758,7 @@ impl App {
         let lph = last.map(|r| r.fuel_mass * (r.rpm / 60.0 / self.cfg.revolutions_per_cycle()) / self.cfg.fuel.rho_liquid * 3.6e6);
         let mut items: Vec<(&str, &str, String, String, Option<f32>)> = vec![
             (ic::GAUGE, t!("Speed"), fig(rpm, 5, 0), t!("rpm").into(), None),
-            (ic::LIGHTNING, t!("Power"), fmt(last.map(|r| r.power / 1e3), 1), "kW".into(), None),
+            (ic::LIGHTNING, t!("Power"), fmt(last.map(|r| r.power / 1e3), 1), format!("kW · {} {}", fmt(last.map(|r| horsepower(r.power / 1e3)), 0), t!("PS")), None),
             (ic::SPEEDOMETER, t!("Torque"), fmt(last.map(|r| r.torque), 1), "N·m".into(), None),
             (ic::DROP, t!("Oil temp."), format!("{to:.0}"), "°C".into(), Some((to / 150.0) as f32)),
             (ic::THERMOMETER, if s.coolant.is_some() { t!("Coolant temp.") } else { t!("Head temp.") }, format!("{tc:.0}"), "°C".into(), Some((tc / 120.0) as f32)),
@@ -985,8 +985,9 @@ impl App {
             });
         };
         if let Some((p, r)) = best(&|p| p.result.power) {
-            line(ui, t!("Max power"), format!("{:.1} kW", p / 1e3), Some(r));
-            line(ui, t!("Specific power"), format!("{:.1} kW/L", p / 1e3 / disp), None);
+            line(ui, t!("Max power"), kw_and_ps(p / 1e3, 1), Some(r));
+            let specific = p / 1e3 / disp;
+            line(ui, t!("Specific power"), format!("{specific:.1} kW/L ({:.1} {}/L)", horsepower(specific), t!("PS")), None);
         }
         if let Some((t, r)) = best(&|p| p.result.torque) {
             line(ui, t!("Max torque"), format!("{t:.1} N·m"), Some(r));

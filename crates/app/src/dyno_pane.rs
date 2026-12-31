@@ -15,7 +15,7 @@ use sim_core::{t, tf};
 
 use crate::App;
 use crate::theme::{accent, accent2, bad, edge, good, muted, soft, strong, text, warn};
-use crate::ui_kit::{icon_button, legend_chip, text_button};
+use crate::ui_kit::{horsepower, icon_button, kw_and_ps, legend_chip, text_button};
 
 /// Engine being warmed up on its own thread; given up when dropped.
 struct Warming {
@@ -303,7 +303,7 @@ fn curves(ui: &mut egui::Ui, new: &[DynoPoint], old: &[DynoPoint], range: Option
             HoverPosition::NearDataPoint { position, .. } | HoverPosition::Elsewhere { position } => position.x,
         };
         let near = |p: &[DynoPoint]| p.iter().min_by(|a, b| (a.rpm - x).abs().total_cmp(&(b.rpm - x).abs())).copied();
-        let say = |p: DynoPoint| tf!("{:.0} rpm: {:.1} kW, {:.1} N·m", p.rpm, p.power / 1e3, p.torque);
+        let say = |p: DynoPoint| tf!("{:.0} rpm: {}, {:.1} N·m", p.rpm, kw_and_ps(p.power / 1e3, 1), p.torque);
         let mut s: Vec<String> = near(new).map(say).into_iter().collect();
         if let Some(p) = near(old) {
             s.push(tf!("Kept: {}", say(p)));
@@ -354,21 +354,32 @@ fn curves(ui: &mut egui::Ui, new: &[DynoPoint], old: &[DynoPoint], range: Option
 
 /// Highest torque and power with their speeds side by side, and under them those of the kept curve.
 fn highest(ui: &mut egui::Ui, new: &[DynoPoint], old: &[DynoPoint]) {
-    let one = |ui: &mut egui::Ui, name: &str, color: Color32, f: fn(&DynoPoint) -> f64, unit: &str| {
+    // Power (kW) also in horsepower, on the line under its value; `kw` tells it is a power.
+    let one = |ui: &mut egui::Ui, name: &str, color: Color32, f: fn(&DynoPoint) -> f64, unit: &str, kw: bool| {
         ui.spacing_mut().item_spacing.y = 1.0;
         ui.label(RichText::new(name).size(12.0).color(color));
+        let show = |ui: &mut egui::Ui, v: f64, rpm: f64, c: Color32, big: bool| {
+            if big {
+                ui.label(RichText::new(format!("{v:.1} {unit}")).font(strong(19.0)).color(text()));
+            } else {
+                ui.label(RichText::new(tf!("Kept: {}", format!("{v:.1} {unit}"))).size(12.0).color(c));
+            }
+            if kw {
+                let ps = format!("{:.1} {}", horsepower(v), t!("PS"));
+                ui.label(RichText::new(if big { ps } else { tf!("Kept: {}", ps) }).size(12.0).color(if big { soft() } else { c }));
+            }
+            ui.label(RichText::new(tf!("at {:.0} rpm", rpm)).size(12.0).color(if big { soft() } else { c }));
+        };
         if let Some(m) = most(new, f) {
-            ui.label(RichText::new(format!("{:.1} {unit}", f(m))).font(strong(19.0)).color(text()));
-            ui.label(RichText::new(tf!("at {:.0} rpm", m.rpm)).size(12.0).color(soft()));
+            show(ui, f(m), m.rpm, text(), true);
         }
         if let Some(m) = most(old, f) {
-            ui.label(RichText::new(tf!("Kept: {}", format!("{:.1} {unit}", f(m)))).size(12.0).color(muted()));
-            ui.label(RichText::new(tf!("at {:.0} rpm", m.rpm)).size(12.0).color(muted()));
+            show(ui, f(m), m.rpm, muted(), false);
         }
     };
     ui.columns(2, |c| {
-        one(&mut c[0], t!("Max power"), accent(), |p| p.power / 1e3, "kW");
-        one(&mut c[1], t!("Max torque"), accent2(), |p| p.torque, "N·m");
+        one(&mut c[0], t!("Max power"), accent(), |p| p.power / 1e3, "kW", true);
+        one(&mut c[1], t!("Max torque"), accent2(), |p| p.torque, "N·m", false);
     });
 }
 
