@@ -15,7 +15,7 @@ use crate::input::Action;
 use egui_phosphor::regular as ic;
 
 use crate::theme::{accent, accent2, bg, good, line, muted, soft, strong, text, warn};
-use crate::ui_kit::{dial, fig, horsepower, icon_button, instrument, legend_chip, row, row_split, row_with, section};
+use crate::ui_kit::{dial, fig, horsepower, icon_button, instrument, kw_and_ps, legend_chip, row, row_split, row_with, section};
 use crate::view2d;
 use render3d::scene::Look;
 use crate::view3d::Eye;
@@ -985,8 +985,9 @@ impl App {
             });
         };
         if let Some((p, r)) = best(&|p| p.result.power) {
-            line(ui, t!("Max power"), format!("{:.1} kW", p / 1e3), Some(r));
-            line(ui, t!("Specific power"), format!("{:.1} kW/L", p / 1e3 / disp), None);
+            line(ui, t!("Max power"), kw_and_ps(p / 1e3, 1), Some(r));
+            let specific = p / 1e3 / disp;
+            line(ui, t!("Specific power"), format!("{specific:.1} kW/L ({:.1} {}/L)", horsepower(specific), t!("PS")), None);
         }
         if let Some((t, r)) = best(&|p| p.result.torque) {
             line(ui, t!("Max torque"), format!("{t:.1} N·m"), Some(r));
