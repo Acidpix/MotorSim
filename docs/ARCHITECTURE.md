@@ -3249,6 +3249,9 @@ pas de cliquetis aux cinq points essayés.
 | 4 cylindres | 256 | 2 min 8 s | 20 sur 108 | 48 |
 | 4 cylindres turbo | 284 | 9 min 46 s | 41 sur 144 | 88 |
 
+Refaits le 31/12/2026, tous les 500 tr/min, sur 6 fils et une machine occupée par ailleurs : 296 points en 2 min 30 s
+(4 cylindres), 337 en 14 min 37 s (turbo).
+
 ## 37. Changer l'architecture : cylindres, carburant, alimentation
 
 Demande du 25/12/2026. Trois choix dans la Configuration, appliqués à n'importe quel préréglage
