@@ -1,5 +1,27 @@
 [
   {
+    "version": "0.6.2",
+    "date": "2026-12-31",
+    "en": {
+      "summary": "Heads with roller fingers modelled again, and the engine of the films in the library.",
+      "added": [
+        "Library: 500 cc two-valve single on bucket tappets, the engine of the fuel films of the web site; a section across the crankshaft cuts its valves, plug and cams"
+      ],
+      "improved": [
+        "Heads with roller fingers: the lash adjusters stand in a rail of the casting with its oil gallery, and a rim surrounds each spring"
+      ]
+    },
+    "fr": {
+      "summary": "Les culasses à linguets remodelées, et le moteur des films dans la bibliothèque.",
+      "added": [
+        "Bibliothèque : monocylindre 500 cm³ à deux soupapes et poussoirs, celui des films de carburant du site ; une coupe en travers du vilebrequin passe par ses soupapes, sa bougie et ses cames"
+      ],
+      "improved": [
+        "Culasses à linguets : les butées sont logées dans une rampe de la fonderie, avec sa galerie d’huile, et un rebord entoure chaque ressort"
+      ]
+    }
+  },
+  {
     "version": "0.6.1",
     "date": "2026-12-31",
     "en": {
