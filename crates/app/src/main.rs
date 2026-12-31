@@ -222,6 +222,10 @@ impl Prefs {
     }
 
     fn save(&self) -> Result<(), String> {
+        // Tests leave the preferences of the user alone.
+        if cfg!(test) {
+            return Ok(());
+        }
         let p = Self::path().ok_or(t!("no configuration folder"))?;
         if let Some(d) = p.parent() {
             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;

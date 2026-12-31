@@ -232,11 +232,22 @@ impl Filter {
         self.kept[f as usize] ^= 1 << value;
     }
 
+    /// Number of values ticked, the favourites included.
+    fn count(&self) -> u32 {
+        self.kept.iter().map(|k| k.count_ones()).sum::<u32>() + u32::from(self.favourites)
+    }
+
     /// Whether an engine passes, `but` one facet.
     fn passes(&self, c: &EngineConfig, but: Option<Facet>) -> bool {
         Facet::ALL.iter().all(|&f| but == Some(f) || self.kept[f as usize] == 0 || self.is_on(f, f.value(c)))
     }
 }
+
+/// Width of the column of filters.
+const COLUMN: f32 = 190.0;
+
+/// Narrower than this, the page keeps its width for the engines: the filters open on demand.
+const NARROW: f32 = 560.0;
 
 /// Display choices kept between sessions.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -245,6 +256,8 @@ pub struct LibraryPrefs {
     pub view: View,
     pub sort: Sort,
     pub descending: bool,
+    /// The column of filters is closed, on a wide page.
+    pub filters_closed: bool,
 }
 
 /// One file of the presets folder.
@@ -317,6 +330,8 @@ pub struct Library {
     error: Option<String>,
     search: String,
     filter: Filter,
+    /// The column of filters is open, on a narrow page.
+    filters_narrow: bool,
     /// Bring the selection into sight at the next frame.
     reveal: bool,
 }
@@ -573,6 +588,11 @@ impl Library {
     /// The file could not be loaded.
     pub fn failed(&mut self, error: String) {
         self.error = Some(error);
+    }
+
+    /// Whether the column of filters is on screen.
+    fn filters_shown(&self, prefs: &LibraryPrefs, narrow: bool) -> bool {
+        if narrow { self.filters_narrow } else { !prefs.filters_closed }
     }
 
     /// Entries that pass the filter and the search, in order.
@@ -876,8 +896,24 @@ impl App {
         self.start_live(ui.ctx());
         self.library.poll(ui.ctx());
         self.library_tabs(ui);
-        self.library_toolbar(ui);
+        let narrow = ui.available_width() < NARROW;
+        self.library_toolbar(ui, narrow);
         ui.add_space(4.0);
+        let mut rest = ui.available_rect_before_wrap();
+        if self.library.filters_shown(&self.prefs.library, narrow) {
+            let column = Rect::from_min_size(rest.min, vec2(COLUMN, rest.height()));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| self.library_filters(ui));
+            ui.painter().vline(column.max.x + 6.0, column.y_range(), Stroke::new(1.0_f32, line()));
+            rest.min.x = column.max.x + 13.0;
+        }
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rest), |ui| {
+            ui.set_clip_rect(rest.intersect(ui.clip_rect()));
+            self.library_engines(ui);
+        });
+    }
+
+    /// The engines that pass the filters.
+    fn library_engines(&mut self, ui: &mut egui::Ui) {
         if !self.library.loaded {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -1159,11 +1195,23 @@ impl App {
         let _ = self.prefs.save();
     }
 
-    fn library_toolbar(&mut self, ui: &mut egui::Ui) {
+    fn library_toolbar(&mut self, ui: &mut egui::Ui, narrow: bool) {
         let before = self.prefs.library;
         ui.horizontal_wrapped(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.library.search).hint_text(tf!("{}  search an engine", ic::MAGNIFYING_GLASS)).desired_width(190.0));
             let p = &mut self.prefs.library;
+            let open = self.library.filters_shown(p, narrow);
+            let label = match self.library.filter.count() {
+                0 => format!("{} {}", ic::FUNNEL, t!("Filters")),
+                n => format!("{} {} ({n})", ic::FUNNEL, t!("Filters")),
+            };
+            if text_button(ui, &label, t!("Show or hide the filters"), open).clicked() {
+                if narrow {
+                    self.library.filters_narrow = !open;
+                } else {
+                    p.filters_closed = open;
+                }
+            }
             egui::ComboBox::from_id_salt("library_sort").width(120.0).selected_text(p.sort.label()).show_ui(ui, |ui| {
                 for s in Sort::COLUMNS {
                     ui.selectable_value(&mut p.sort, s, s.label());
@@ -1188,62 +1236,44 @@ impl App {
                 self.ask_import(ui.ctx());
             }
         });
-        self.library_filters(ui);
         if self.prefs.library != before {
             let _ = self.prefs.save();
         }
     }
 
-    /// Filters: the architectures at hand, the other properties in menus, each value with the number of engines it
+    /// Column of filters: the favourites, then one section per property, each value with the number of engines it
     /// would show.
     fn library_filters(&mut self, ui: &mut egui::Ui) {
         let shown = self.library.shown(&self.prefs.library, &self.prefs.favorites).len();
         let Library { entries, filter, search, tab, .. } = &mut self.library;
         let entries: Vec<&Entry> = entries.iter().filter(|e| e.mine == (*tab == Tab::Mine)).collect();
         let count = |filter: &Filter, f: Facet, v: usize| entries.iter().filter_map(|e| e.cfg.as_ref().ok()).filter(|c| f.value(c) == v && filter.passes(c, Some(f))).count();
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            if text_button(ui, &format!("{} {}", ic::STAR, t!("Favourites")), t!("Favourites only"), filter.favourites).clicked() {
-                filter.favourites = !filter.favourites;
-            }
-            ui.separator();
-            for (v, name) in Facet::Layout.values().into_iter().enumerate() {
-                let n = count(filter, Facet::Layout, v);
-                if text_button(ui, name, &tf!("{n} engine(s)"), filter.is_on(Facet::Layout, v)).clicked() {
-                    filter.toggle(Facet::Layout, v);
-                }
-            }
-            ui.separator();
-            for f in Facet::ALL.into_iter().filter(|f| *f != Facet::Layout) {
-                let names = f.values();
-                let on: Vec<&str> = names.iter().enumerate().filter(|(v, _)| filter.is_on(f, *v)).map(|(_, n)| *n).collect();
-                let label = match on[..] {
-                    [] => f.label().to_string(),
-                    [one] => tf!("{}: {one}", f.label()),
-                    _ => format!("{} ({})", f.label(), on.len()),
-                };
-                let mut button = egui::Button::new(RichText::new(format!("{label}  {}", ic::CARET_DOWN)).color(if on.is_empty() { soft() } else { bg() }));
-                if !on.is_empty() {
-                    button = button.fill(text()).stroke(Stroke::NONE);
-                }
-                // Several values can be ticked in a row.
-                let config = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-                egui::containers::menu::MenuButton::from_button(button).config(config).ui(ui, |ui| {
-                    for (v, name) in names.into_iter().enumerate() {
-                        let (n, mut ticked) = (count(filter, f, v), filter.is_on(f, v));
-                        let text = RichText::new(format!("{name}   ({n})")).color(if n == 0 { muted() } else { text() });
-                        if ui.add_enabled(n > 0 || ticked, egui::Checkbox::new(&mut ticked, text)).changed() {
-                            filter.toggle(f, v);
+        // The count and the way out stay under the sections, whatever their length.
+        let height = (ui.available_height() - 52.0).max(0.0);
+        egui::ScrollArea::vertical().id_salt("library_filters").max_height(height).auto_shrink([false, false]).show(ui, |ui| {
+            ui.checkbox(&mut filter.favourites, format!("{} {}", ic::STAR, t!("Favourites"))).on_hover_text(t!("Favourites only"));
+            for f in Facet::ALL {
+                let on = (0..f.values().len()).filter(|&v| filter.is_on(f, v)).count();
+                let title = if on == 0 { f.label().to_string() } else { format!("{} ({on})", f.label()) };
+                egui::CollapsingHeader::new(RichText::new(title).font(strong(13.0)))
+                    .id_salt(("library_facet", f as usize))
+                    .default_open(matches!(f, Facet::Layout | Facet::Cylinders))
+                    .show(ui, |ui| {
+                        for (v, name) in f.values().into_iter().enumerate() {
+                            let (n, mut ticked) = (count(filter, f, v), filter.is_on(f, v));
+                            let text = RichText::new(format!("{name}   ({n})")).color(if n == 0 { muted() } else { text() });
+                            if ui.add_enabled(n > 0 || ticked, egui::Checkbox::new(&mut ticked, text)).changed() {
+                                filter.toggle(f, v);
+                            }
                         }
-                    }
-                });
+                    });
             }
-            if (*filter != Filter::default() || !search.is_empty()) && text_button(ui, &format!("{} {}", ic::X, t!("Clear")), t!("Clears the filters and the search"), false).clicked() {
-                (*filter, *search) = (Filter::default(), String::new());
-            }
-            ui.add_space(4.0);
-            ui.label(RichText::new(tf!("{shown} of {} engines", entries.len())).color(muted()));
         });
+        ui.add_space(4.0);
+        ui.label(RichText::new(tf!("{shown} of {} engines", entries.len())).color(muted()));
+        if (*filter != Filter::default() || !search.is_empty()) && text_button(ui, &format!("{} {}", ic::X, t!("Clear")), t!("Clears the filters and the search"), false).clicked() {
+            (*filter, *search) = (Filter::default(), String::new());
+        }
     }
 
     /// Titles of the table; a click sorts, a second one reverses.
@@ -1802,6 +1832,8 @@ mod tests {
     fn a_click_selects_and_a_double_click_opens() {
         let ctx = egui::Context::default();
         let mut app = app();
+        // The whole width: the engines clicked here are then on screen.
+        app.prefs.library.filters_closed = true;
         for t in 0..3 {
             frame(&ctx, &mut app, 0.1 * t as f64, vec![]);
         }
@@ -1828,9 +1860,9 @@ mod tests {
         assert!(app.cfg.name.starts_with("1.0 L parallel"), "{}", app.cfg.name);
     }
 
-    /// A menu stays open while several values are ticked, and the page follows.
+    /// Several values are ticked in the column, and the page follows; its button closes it.
     #[test]
-    fn filter_menus_take_several_values() {
+    fn the_filter_column_takes_several_values() {
         let _alone = LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         lang::set(Lang::Fr);
         let ctx = egui::Context::default();
@@ -1853,13 +1885,15 @@ mod tests {
             // Not a double click with the next one.
             time += 1.0;
         };
-        press(&mut app, "Cylindres");
         press(&mut app, "2   (");
         press(&mut app, "3   (");
         assert!(app.library.filter.is_on(Facet::Cylinders, 1) && app.library.filter.is_on(Facet::Cylinders, 2));
         assert_eq!(app.library.shown(&app.prefs.library, &[]).len(), 4);
-        press(&mut app, "En ligne");
+        press(&mut app, "En ligne   (");
         assert_eq!(app.library.shown(&app.prefs.library, &[]).len(), 2);
+        assert_eq!(app.library.filter.count(), 3);
+        press(&mut app, &format!("{} Filtres (3)", ic::FUNNEL));
+        assert!(app.prefs.library.filters_closed);
     }
 
     #[test]
