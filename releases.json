@@ -1,5 +1,31 @@
 [
   {
+    "version": "0.6.1",
+    "date": "2026-12-31",
+    "en": {
+      "summary": "A more realistic cylinder head in 3D, and a new start-up film.",
+      "added": [
+        "Cylinder head: coolant jackets around the ports and chambers of water-cooled engines, and tappet blocks with their oil gallery"
+      ],
+      "improved": [
+        "Valves: guides and seat inserts flush with the ports, with a rounded transition",
+        "3D materials: cut faces of brushed metal, finer honing of the cylinders",
+        "Start-up film: cleaner picture, with a light depth of field"
+      ]
+    },
+    "fr": {
+      "summary": "Une culasse plus réaliste en 3D, et un nouveau film d’ouverture.",
+      "added": [
+        "Culasse : chambres d’eau autour des conduits et des chambres des moteurs à eau, et blocs de poussoirs avec leur galerie d’huile"
+      ],
+      "improved": [
+        "Soupapes : guides et sièges au ras des conduits, avec un raccord arrondi",
+        "Matières 3D : faces de coupe en métal brossé, pierrage des cylindres plus fin",
+        "Film d’ouverture : image plus nette, avec une légère profondeur de champ"
+      ]
+    }
+  },
+  {
     "version": "0.6.0",
     "date": "2026-12-30",
     "en": {
