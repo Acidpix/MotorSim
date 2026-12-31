@@ -1,5 +1,37 @@
 [
   {
+    "version": "0.6.6",
+    "date": "2026-12-31",
+    "en": {
+      "summary": "Share your engines, a tidier library, and a better calibration.",
+      "added": [
+        "Export and import of engines, one .engine file each",
+        "Library: filters in a side column that can be closed",
+        "Control unit: choice of the speed step of the maps, and columns up to the rev limiter"
+      ],
+      "improved": [
+        "Library: your engines come first and open by default",
+        "The supplied engines are built into the program",
+        "Calibration and dyno bench: steadier results, smoother advance, every processor core used by the bench",
+        "Supplied four-cylinders: maps calibrated again every 500 rpm"
+      ]
+    },
+    "fr": {
+      "summary": "Partagez vos moteurs, une bibliothèque mieux rangée et une meilleure calibration.",
+      "added": [
+        "Export et import de moteurs, un fichier .engine par moteur",
+        "Bibliothèque : filtres dans une colonne latérale qu’on peut fermer",
+        "Calculateur : choix du pas de régime des cartes, et colonnes jusqu’au limiteur"
+      ],
+      "improved": [
+        "Bibliothèque : vos moteurs passent en premier et s’ouvrent par défaut",
+        "Les moteurs fournis sont intégrés au programme",
+        "Calibration et banc : résultats plus stables, avance plus lisse, tous les cœurs du processeur utilisés par le banc",
+        "Quatre cylindres fournis : cartes recalibrées tous les 500 tr/min"
+      ]
+    }
+  },
+  {
     "version": "0.6.5",
     "date": "2026-12-31",
     "en": {
