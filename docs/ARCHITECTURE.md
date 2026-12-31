@@ -3192,17 +3192,29 @@ Coût : 0,033 µs par pas, moins de 0,3 % d'un pas du 4 cylindres.
   correction en butée, injecteurs trop petits.
 - Une modification part au moteur sans le reconstruire (`ModelCommand::Ecu`). La carte apprise vit dans le moteur ;
   elle est reprise lors d'une reconstruction.
+- **Colonnes de régime** : tous les 500 tr/min par défaut, de 500 tr/min au premier multiple qui couvre le limiteur
+  (64 au plus). Pas réglable (« Pas de régime », `ecu.speed_step_rpm`) ; les cartes sont alors interpolées. Quand le
+  limiteur monte, ou à l'ouverture d'un fichier dont les cartes s'arrêtent avant lui, des colonnes sont ajoutées au
+  bout, sans changer les surfaces ; quand il redescend, celles qui ne font que répéter la dernière valeur sont retirées
+  (`EcuConfig::fit_speeds`). Une carte plus large que la place garde des cases lisibles et défile.
 - Changer d'axe de charge repart d'une carte estimée : pression et papillon ne se déduisent pas l'un de l'autre.
 
 ### 36.3 C3 — calage automatique, injecteurs, fichiers (réalisé)
 
 - **Calage** (`ecu/calibrate.rs`, tâche `app/src/calibration.rs`, exemple `ecu_calibrate`) : une copie du moteur, chaude
-  et sans dispersion cyclique, est tenue à chaque régime des cartes. Un fil par régime, sur deux tiers des cœurs.
+  et sans dispersion cyclique, est tenue à chaque régime des cartes. Un fil par régime, sur tous les cœurs sauf un.
   - Remplissage : chaque charge est cherchée au papillon par encadrement (4 essais au plus, à 3 % près). La valeur
     mesurée remplit la carte, puis la mesure est refaite : le mélange est alors celui visé, quelle que soit la carte de
     départ. Valeurs linéaires entre les points mesurés.
-  - Avance : montée par pas de 4° depuis l'optimum de la charge du dessus, parabole au sommet. Là où le cliquetis
-    limite, une marge est retirée (2° par défaut). Pas de calage sous le régime de lancement.
+  - Avance : montée par pas de 4° depuis l'optimum de la charge du dessus, puis parabole aux moindres carrés autour du
+    sommet. Est retenue la plus petite avance à 0,2 % du meilleur couple [S]. La limite de cliquetis est cherchée à 1°
+    près, puis une marge est retirée (2° par défaut). Sous le régime de lancement, l'avance de la première colonne calée.
+  - Chaque essai est la moyenne de 2 cycles une fois stable, de 16 s'il ne se stabilise pas : à faible charge, un deux
+    temps alterne cycles forts et faibles.
+  - **Moteur éteint** : un deux temps qui s'éteint (trop peu d'avance, papillon presque fermé) ne se rallume pas seul,
+    car son pot n'est plus accordé. Chaque essai repart du dernier état qui tournait.
+  - **Lissage** : chaque case garde la plage d'avance qui perd moins de 0,5 % de couple [S] sans cliquetis, d'après
+    les essais faits. Chaque valeur se rapproche de ses voisines dans cette plage (`calibrate::finish`).
   - Une charge hors d'atteinte prend la valeur de la plus proche, et elle est comptée. Limiteur de régime levé.
   - Annuler garde les colonnes finies ; tout le calage est une seule étape d'annulation.
 - **Axe de charge par défaut** : pression s'il y a un plénum, papillon sinon. Sans plénum, le conduit se remplit entre
@@ -3217,6 +3229,14 @@ Coût : 0,033 µs par pas, moins de 0,3 % d'un pas du 4 cylindres.
   jonction des polynômes NASA, dont le saut de quelques 10⁻⁴ K ne contient pas de solution. La simulation s'arrêtait. La
   température est maintenant fixée à la jonction et celle des gaz brûlés déduite de l'énergie.
 
+- **Simulation coupée** : balayage au banc, calage et étude de convergence mettent la simulation en pause, commandes du
+  temps bloquées, et la rendent telle qu'elle était (`App::cut_simulation`). Pas de séquence au banc pendant un calcul,
+  ni l'inverse.
+- **Banc** : une vitesse par fil, sur tous les cœurs sauf un ; l'avance optimale est cherchée comme au calage, et agit
+  aussi quand les cartes sont actives. L'avance affichée est celle de l'étincelle.
+- **Montée en régime** (`dyno::run_up`) : un moteur qui ne tourne pas quand il est lancé à un régime (PMI sous 1,5 bar
+  pédale au plancher [S]) y arrive depuis un régime plus bas où il tourne. Sur la 125 deux temps à 10 500 tr/min : 7,3 bar
+  au lieu de 0,1.
 - Arbres de turbo allégés 15 fois pendant le calage : même équilibre (1 % d'écart sur l'air à pleine charge, 0,02 % à
   charge partielle), en 45 cycles au lieu de 250.
 

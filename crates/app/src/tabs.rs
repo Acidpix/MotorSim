@@ -50,7 +50,12 @@ impl App {
                         bn.cancel();
                     }
                 }
-            } else if ui.button(t!("Start the sweep")).clicked() {
+            } else if ui
+                .add_enabled(!self.is_occupied(), egui::Button::new(t!("Start the sweep")))
+                .on_hover_text(t!("Computes the points on every core. The simulation is stopped meanwhile."))
+                .on_disabled_hover_text(t!("Another calculation or a dyno sequence is under way."))
+                .clicked()
+            {
                 let (lo, hi, step) = self.bench_rpm;
                 let mut rpms = Vec::new();
                 let mut r = lo.min(hi);
@@ -77,6 +82,9 @@ impl App {
         });
         if let Some(bn) = &self.bench {
             ui.add(egui::ProgressBar::new(bn.progress().clamp(0.0, 1.0)).show_percentage());
+        }
+        if running {
+            ui.small(egui::RichText::new(t!("The simulation is stopped during the calculation.")).color(crate::theme::muted()));
         }
         if let Some(m) = &self.bench_msg {
             ui.label(m);
@@ -107,7 +115,7 @@ impl App {
                         }
                     }
                 } else if ui
-                    .button(t!("Start"))
+                    .add_enabled(!self.is_occupied(), egui::Button::new(t!("Start")))
                     .on_hover_text(t!("Computes the point (full load, settled temperatures) at 192, 96 and 48 kHz with cells × 0.5, × 1 and × 2, and estimates the discretisation error of every quantity."))
                     .clicked()
                 {

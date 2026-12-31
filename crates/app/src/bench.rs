@@ -10,6 +10,8 @@ use eframe::egui;
 use egui_plot::{Legend, Line, Plot, PlotPoints, Points};
 use sim_core::engine::config::PRECISION;
 use sim_core::engine::convergence::{study, Level, Study};
+use sim_core::ecu::calibrate::best_advance;
+use sim_core::ecu::has_ignition;
 use sim_core::engine::dyno::{self, speed_range};
 use sim_core::engine::{CycleResult, EngineConfig};
 use sim_core::units::AngularVelocity;
@@ -36,7 +38,7 @@ pub struct Bench {
     cancel: Arc<AtomicBool>,
     done: Arc<AtomicUsize>,
     total: usize,
-    thread: Option<JoinHandle<()>>,
+    threads: Vec<JoinHandle<()>>,
 }
 
 /// Range of a sweep suited to an engine, rpm: from, to, step. It stops below the speed where spark or fuel is cut.
@@ -52,90 +54,58 @@ fn converge(b: &mut dyno::Bench) -> Option<CycleResult> {
     b.settle().ok().filter(|(_, settled)| *settled).map(|(r, _)| r)
 }
 
-/// Knock-limited best advance (degrees BTDC) by hot parameter changes on a warm engine: coarse
-/// scan 4..44 degrees in 4 degree steps, then refinement at +-2 degrees; best BMEP without knock.
-fn search_best_advance(e: &mut dyno::Bench, cancel: &AtomicBool) -> Option<(f64, CycleResult)> {
-    let mut best: Option<(f64, CycleResult)> = None;
-    let eval = |e: &mut dyno::Bench, adv: f64, best: &mut Option<(f64, CycleResult)>| {
-        e.engine.cfg.advance = adv.to_radians();
-        if let Some(r) = converge(e) {
-            let better = best.as_ref().is_none_or(|(_, b)| r.bmep > b.bmep);
-            if r.knock_angle.is_none() && better {
-                *best = Some((adv, r));
-            }
-        }
-    };
-    let mut adv = 4.0;
-    while adv <= 44.0 {
-        if cancel.load(Ordering::Relaxed) {
-            return None;
-        }
-        eval(e, adv, &mut best);
-        adv += 4.0;
-    }
-    if let Some((a0, _)) = best.clone() {
-        for a in [a0 - 2.0, a0 + 2.0] {
-            if cancel.load(Ordering::Relaxed) {
-                return None;
-            }
-            if a >= 0.0 {
-                eval(e, a, &mut best);
-            }
-        }
-    }
-    best
-}
+/// Cycles for a change of advance to settle: the boost of a turbocharger follows it.
+const ADVANCE_CYCLES: usize = 60;
 
-fn run_point(cfg: &EngineConfig, rpm: f64, best_advance: bool, cancel: &AtomicBool) -> Option<BenchPoint> {
-    let fixed_advance = cfg.advance;
-    let mut e = dyno::Bench::new(cfg, AngularVelocity::from_rpm(rpm).si()).ok()?;
+/// One point; `None` if the engine does not run or settle there, or if cancelled.
+fn run_point(cfg: &EngineConfig, rpm: f64, search: bool, cancel: &AtomicBool) -> Option<BenchPoint> {
+    let mut b = dyno::Bench::new(cfg, AngularVelocity::from_rpm(rpm).si()).ok()?;
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
-    let (advance_deg, result) = if best_advance {
-        match search_best_advance(&mut e, cancel) {
-            Some(x) => x,
-            None => {
-                // No non-knocking advance (or cancelled): fall back to a conservative 4 degrees.
-                if cancel.load(Ordering::Relaxed) {
-                    return None;
-                }
-                e.engine.cfg.advance = 4f64.to_radians();
-                (4.0, converge(&mut e)?)
-            }
-        }
-    } else {
-        e.engine.cfg.advance = fixed_advance;
-        (fixed_advance.to_degrees(), converge(&mut e)?)
-    };
-    Some(BenchPoint { rpm, advance_deg, result })
+    if search && has_ignition(cfg) {
+        let guess = b.engine.spark_advance();
+        best_advance(&mut b.engine, guess, 0.0, ADVANCE_CYCLES, cancel).ok()?.filter(|s| s.fires)?;
+    }
+    let result = converge(&mut b)?;
+    Some(BenchPoint { rpm, advance_deg: b.engine.spark_advance().to_degrees(), result })
+}
+
+/// Threads for a computation while the simulation is stopped: every core but one, left to the interface.
+pub fn workers(jobs: usize) -> usize {
+    std::thread::available_parallelism().map_or(2, |n| n.get()).saturating_sub(1).clamp(1, jobs.max(1))
 }
 
 impl Bench {
-    /// Starts a sweep over `rpms` (full load) on a clone of `cfg`; `best_advance` searches the
-    /// knock-limited best advance at each speed.
-    pub fn start(cfg: EngineConfig, rpms: Vec<f64>, best_advance: bool) -> Self {
+    /// Starts a sweep over `rpms` (full load) on a clone of `cfg`; `search` looks for the
+    /// knock-limited best advance at each speed. One thread per speed at a time.
+    pub fn start(mut cfg: EngineConfig, rpms: Vec<f64>, search: bool) -> Self {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let done = Arc::new(AtomicUsize::new(0));
         let total = rpms.len();
-        let (c2, d2) = (Arc::clone(&cancel), Arc::clone(&done));
-        let thread = std::thread::Builder::new()
-            .name("pistonforge-bench".into())
-            .spawn(move || {
-                for rpm in rpms {
-                    if c2.load(Ordering::Relaxed) {
-                        break;
+        cfg.threads = 1;
+        let work = Arc::new((cfg, rpms, AtomicUsize::new(0)));
+        let threads = (0..workers(total))
+            .filter_map(|_| {
+                let (work, tx, cancel, done) = (Arc::clone(&work), tx.clone(), Arc::clone(&cancel), Arc::clone(&done));
+                let run = move || {
+                    let (cfg, rpms, next) = &*work;
+                    while let Some(&rpm) = rpms.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        if cancel.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let p = run_point(cfg, rpm, search, &cancel);
+                        if cancel.load(Ordering::Relaxed) || tx.send((rpm, p)).is_err() {
+                            break;
+                        }
+                        done.fetch_add(1, Ordering::Relaxed);
                     }
-                    let p = run_point(&cfg, rpm, best_advance, &c2);
-                    if c2.load(Ordering::Relaxed) || tx.send((rpm, p)).is_err() {
-                        break;
-                    }
-                    d2.fetch_add(1, Ordering::Relaxed);
-                }
+                };
+                std::thread::Builder::new().name("pistonforge-bench".into()).spawn(run).ok()
             })
-            .ok();
-        Bench { points: Vec::new(), unsettled: Vec::new(), rx: Some(rx), cancel, done, total, thread }
+            .collect();
+        Bench { points: Vec::new(), unsettled: Vec::new(), rx: Some(rx), cancel, done, total, threads }
     }
 
     /// Collects finished points; returns all points so far.
@@ -146,6 +116,9 @@ impl Bench {
                     Some(p) => self.points.push(p),
                     None => self.unsettled.push(rpm),
                 }
+                // The speeds end in any order.
+                self.points.sort_by(|a, b| a.rpm.total_cmp(&b.rpm));
+                self.unsettled.sort_by(f64::total_cmp);
             }
         }
         &self.points
@@ -166,10 +139,10 @@ impl Bench {
 
     /// Still running.
     pub fn is_running(&self) -> bool {
-        self.thread.as_ref().is_some_and(|t| !t.is_finished())
+        self.threads.iter().any(|t| !t.is_finished())
     }
 
-    /// Stops the sweep (the thread finishes its current engine run first).
+    /// Stops the sweep (each thread finishes its current engine run first).
     pub fn cancel(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
@@ -183,7 +156,7 @@ impl Bench {
 impl Drop for Bench {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
-        if let Some(t) = self.thread.take() {
+        for t in self.threads.drain(..) {
             let _ = t.join();
         }
     }
@@ -360,7 +333,7 @@ mod tests {
                 cancel: Arc::default(),
                 done: Arc::default(),
                 total: 0,
-                thread: None,
+                threads: Vec::new(),
             }
         }
     }
@@ -439,6 +412,46 @@ mod tests {
             assert_eq!(num(12), 700.0);
         }
         assert!(lines.next().is_none());
+    }
+
+    /// The simulation stops for a sweep, stays stopped whatever is pressed, and goes on afterwards.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "runs real engine cycles")]
+    fn the_simulation_is_cut_during_a_sweep() {
+        use sim_audio::runtime::ModeKind;
+        let mut app = crate::App::new(crate::host::load_config(&crate::host::default_preset()).unwrap(), false);
+        let wait = |app: &mut crate::App, done: &dyn Fn(&crate::App) -> bool| {
+            let t0 = std::time::Instant::now();
+            while !done(app) {
+                assert!(t0.elapsed().as_secs() < 120);
+                app.poll();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        let mode = |app: &crate::App| app.host.as_ref().unwrap().runtime.stats().mode;
+        wait(&mut app, &|a| mode(a) == ModeKind::RealTime);
+        app.bench = Some(Bench::start(app.cfg.clone(), vec![3000.0, 4000.0, 5000.0], false));
+        app.poll();
+        wait(&mut app, &|a| mode(a) == ModeKind::Pause);
+        assert!(app.is_computing());
+        app.do_action(crate::input::Action::Pause);
+        app.start_dyno();
+        app.poll();
+        assert!(app.is_computing() && mode(&app) == ModeKind::Pause);
+        wait(&mut app, &|a| !a.is_computing());
+        wait(&mut app, &|a| mode(a) == ModeKind::RealTime);
+        assert_eq!(app.bench_points.iter().map(|p| p.rpm).collect::<Vec<_>>(), [3000.0, 4000.0, 5000.0]);
+    }
+
+    /// Near the top of its range the two-stroke only runs when it comes there already lit, and goes out with too
+    /// little advance: neither may spoil a point.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "runs real engine cycles")]
+    fn the_two_stroke_has_a_point_where_it_does_not_light_by_itself() {
+        let cfg = crate::host::load_config(concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/single_cylinder_2t_125_gp.toml")).unwrap();
+        let p = run_point(&cfg, 10_500.0, true, &AtomicBool::new(false)).unwrap();
+        println!("{:.1}°, {:.2} bar", p.advance_deg, p.result.imep / 1e5);
+        assert!(p.result.imep > 7e5 && (25.0..50.0).contains(&p.advance_deg), "{} {}", p.advance_deg, p.result.imep);
     }
 
     #[test]

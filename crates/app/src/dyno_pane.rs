@@ -62,6 +62,10 @@ impl Dyno {
 impl App {
     /// Starts the sequence: the same engine, new and warm, takes the place of the running one as soon as it is ready.
     pub(crate) fn start_dyno(&mut self) {
+        // The sequence needs the simulation, which a calculation stops.
+        if self.is_computing() {
+            return;
+        }
         // Settings waiting to be applied belong to the engine to measure.
         if self.rebuild_pending {
             self.rebuild();
@@ -173,7 +177,12 @@ impl App {
             if self.dyno.is_busy() {
                 stop = text_button(ui, t!("Interrupt"), t!("Stops the sequence and releases the engine. The points already measured stay."), true).clicked();
             } else {
-                start = text_button(ui, t!("Start the sequence"), t!("Full throttle, warm engine: the brake lets the speed rise from the bottom to the top of the range, about 40 s."), true).clicked();
+                let free = !self.is_computing();
+                start = ui
+                    .add_enabled_ui(free, |ui| text_button(ui, t!("Start the sequence"), t!("Full throttle, warm engine: the brake lets the speed rise from the bottom to the top of the range, about 40 s."), free))
+                    .inner
+                    .on_disabled_hover_text(t!("Another calculation or a dyno sequence is under way."))
+                    .clicked();
             }
             if self.dyno.points().is_some() && !self.dyno.sweeping() && text_button(ui, t!("Keep the curve"), t!("Keeps this curve in the background to compare the next ones"), false).clicked() {
                 self.dyno.kept = self.dyno.points().cloned();

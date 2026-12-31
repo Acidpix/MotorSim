@@ -7,7 +7,7 @@ use std::time::Instant;
 use eframe::egui::{self, RichText};
 use egui_phosphor::regular as ic;
 use sim_audio::model::ModelCommand;
-use sim_core::ecu::calibrate::{Node, Options, column};
+use sim_core::ecu::calibrate::{Node, Options, column, finish};
 use sim_core::ecu::{EcuConfig, LoadAxis, Map2, NoConversion, convert_to_injection, has_ignition, has_injection};
 use sim_core::engine::EngineConfig;
 use sim_core::{t, tf};
@@ -34,18 +34,20 @@ pub struct Calibration {
     took: Option<f64>,
     /// Axes the results are for.
     axes: Map2,
+    /// Finished columns, and the speed below which the advance is the cranking one, rad/s.
+    columns: Vec<Vec<Node>>,
+    start_speed: f64,
     alive: Vec<Arc<()>>,
 }
 
 impl Calibration {
-    /// Starts on a copy of the engine. One thread per speed at a time, on two thirds of the cores.
+    /// Starts on a copy of the engine. One thread per speed at a time.
     pub fn start(cfg: &EngineConfig, opt: Options) -> Calibration {
         let (tx, rx) = mpsc::channel();
         let (cancel, points, next) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
         let total = cfg.ecu.ve.speeds().len();
-        let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
         let mut alive = Vec::new();
-        for _ in 0..(cores * 2 / 3).clamp(1, total) {
+        for _ in 0..crate::bench::workers(total) {
             let (cfg, tx, cancel, points, next) = (cfg.clone(), tx.clone(), cancel.clone(), points.clone(), next.clone());
             let token = Arc::new(());
             alive.push(token.clone());
@@ -68,7 +70,7 @@ impl Calibration {
                 }
             });
         }
-        Calibration { rx, cancel, points, started: Instant::now(), total, done: 0, missed: 0, knock: 0, error: None, took: None, axes: cfg.ecu.ve.clone(), alive }
+        Calibration { rx, cancel, points, started: Instant::now(), total, done: 0, missed: 0, knock: 0, error: None, took: None, axes: cfg.ecu.ve.clone(), columns: vec![Vec::new(); total], start_speed: cfg.advance_start_speed, alive }
     }
 
     /// Still computing.
@@ -95,7 +97,7 @@ impl Calibration {
                 Ok(_) if !self.axes.same_axes(&e.ve) => self.cancel(),
                 Ok(nodes) => {
                     came = true;
-                    for (j, n) in nodes.into_iter().enumerate() {
+                    for (j, n) in nodes.iter().enumerate() {
                         let i = e.ve.index(j, k);
                         if let Some(v) = n.ve {
                             e.ve.values_mut()[i] = v;
@@ -106,7 +108,12 @@ impl Calibration {
                         self.missed += usize::from(!n.reached);
                         self.knock += usize::from(n.knock);
                     }
+                    self.columns[k] = nodes;
                 }
+            }
+            if self.took.is_some() && self.axes.same_axes(&e.ve) {
+                finish(self.start_speed, e, &self.columns);
+                came = true;
             }
         }
         came
@@ -185,6 +192,7 @@ impl App {
         }
         let inject = has_injection(&self.cfg);
         let running = self.calibration.as_ref().is_some_and(Calibration::is_running);
+        let busy = !running && self.is_occupied();
         ui.add_enabled_ui(!running, |ui| {
             let o = &mut self.calibration_options;
             if inject {
@@ -219,12 +227,14 @@ impl App {
                 }
                 ui.label(RichText::new(tf!("{:.0} s elapsed", spent)).color(muted()));
             });
+            ui.small(RichText::new(t!("The simulation is stopped during the calculation.")).color(muted()));
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
         } else {
             let o = Options { ve: self.calibration_options.ve && inject, ..self.calibration_options };
             if ui
-                .add_enabled(o.ve || o.advance, egui::Button::new(format!("{}  {}", ic::MAGIC_WAND, t!("Calibrate on the bench"))))
-                .on_hover_text(t!("Runs a copy of the engine, warm, at every speed and load of the maps, and fills the cells. The engine on screen slows down meanwhile. Order of magnitude on 6 cores, advance included: 2 min for a four-cylinder, 10 min with a turbocharger."))
+                .add_enabled((o.ve || o.advance) && !busy, egui::Button::new(format!("{}  {}", ic::MAGIC_WAND, t!("Calibrate on the bench"))))
+                .on_hover_text(t!("Runs a copy of the engine, warm, at every speed and load of the maps, and fills the cells. The simulation is stopped meanwhile. Order of magnitude on 6 cores, advance included: 2 min for a four-cylinder, 10 min with a turbocharger."))
+                .on_disabled_hover_text(t!("Another calculation or a dyno sequence is under way."))
                 .clicked()
             {
                 // One step of undo for the whole calibration.
@@ -256,7 +266,7 @@ impl App {
                 Err(NoConversion::NoDucts) => Some(t!("This engine has no intake ducts to inject into.")),
             };
             ui.add_space(4.0);
-            if ui.add_enabled(r.is_ok() && !running, egui::Button::new(format!("{}  {}", ic::DROP, t!("Fit injectors")))).on_hover_text(t!("Replaces the premixed charge by one injector per cylinder, sized for this engine, and rebuilds it. Open the preset again to go back.")).clicked() {
+            if ui.add_enabled(r.is_ok() && !running && !busy, egui::Button::new(format!("{}  {}", ic::DROP, t!("Fit injectors")))).on_hover_text(t!("Replaces the premixed charge by one injector per cylinder, sized for this engine, and rebuilds it. Open the preset again to go back.")).clicked() {
                 let before = std::mem::replace(&mut self.cfg, trial);
                 self.history_cfg.record(before, &self.cfg, "injectors");
                 self.rebuild();

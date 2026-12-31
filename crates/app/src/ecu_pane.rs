@@ -6,7 +6,7 @@ use eframe::egui::{self, Align2, Color32, Key, Pos2, Rect, RichText, Sense, Stro
 use egui_phosphor::regular as ic;
 use egui_plot::{Line, Plot, PlotPoints};
 use sim_audio::model::ModelCommand;
-use sim_core::ecu::{EcuConfig, LambdaSensor, LoadAxis, LoopStatus, Map2, has_ignition, has_injection};
+use sim_core::ecu::{EcuConfig, LambdaSensor, LoadAxis, LoopStatus, Map2, has_ignition, has_injection, least_speed_step, map_top, regular_speeds};
 use sim_core::engine::snapshot::EcuSample;
 use sim_core::{t, tf};
 
@@ -177,6 +177,8 @@ pub struct EcuUi {
     redo: Vec<EcuConfig>,
     trail: VecDeque<[f64; 2]>,
     past: Vec<VecDeque<Past>>,
+    /// Speed step being dragged, rpm.
+    step: Option<f64>,
     relief: bool,
     turn: f32,
 }
@@ -369,7 +371,20 @@ impl App {
         if self.ecu_ui.relief {
             relief(ui, rect, which.of(&e), point, &mut self.ecu_ui.turn);
         } else {
-            undo = grid(ui, rect, &mut self.ecu_ui, which, &mut e, point, writable).or(undo);
+            // Many columns: they keep a readable width, and the map scrolls.
+            let width = HEAD_W + 4.0 + LEAST_CELL * e.ve.speeds().len() as f32;
+            let st = &mut self.ecu_ui;
+            let asked = if width > rect.width() {
+                let area = egui::ScrollArea::horizontal().id_salt("map columns").scroll_source(egui::scroll_area::ScrollSource { drag: egui::scroll_area::DragScroll::Never, ..Default::default() });
+                area.show(ui, |ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(width, rect.height() - 12.0), Sense::hover());
+                    grid(ui, r, st, which, &mut e, point, writable)
+                })
+                .inner
+            } else {
+                grid(ui, rect, st, which, &mut e, point, writable)
+            };
+            undo = asked.or(undo);
         }
         if let Some(r) = undo {
             return self.undo_ecu(r);
@@ -455,6 +470,29 @@ impl App {
                 }
             }
         });
+        // The columns: a calibration under way writes in the present ones.
+        let top = map_top(&self.cfg);
+        let idle = !self.calibration.as_ref().is_some_and(crate::calibration::Calibration::is_running);
+        row_with(ui, Some(ic::ARROWS_HORIZONTAL), t!("Speed step"), |ui| {
+            ui.add_enabled_ui(idle, |ui| {
+                let mut rpm = self.ecu_ui.step.unwrap_or(e.speed_step * RPM);
+                let least = least_speed_step(top) * RPM;
+                let r = ui.add(crate::ui_kit::num_field(&mut rpm).range(least..=2000.0).speed(5.0).fixed_decimals(0).suffix(t!(" rpm")));
+                if r.changed() {
+                    self.ecu_ui.step = Some((rpm / 10.0).round() * 10.0);
+                }
+                // At the end of a drag only: each change interpolates the maps again.
+                if !r.dragged() && let Some(rpm) = self.ecu_ui.step.take() {
+                    e.set_speed_step(rpm / RPM, top);
+                }
+                let regular = regular_speeds(top, e.speed_step);
+                let even = regular.len() == e.ve.speeds().len() && regular.iter().zip(e.ve.speeds()).all(|(a, b)| (a - b).abs() * RPM < 1.0);
+                if !even && ui.button(t!("Even out")).on_hover_text(t!("The columns do not follow this step: puts them back on it")).clicked() {
+                    e.set_speed_step(e.speed_step, top);
+                }
+            });
+        })
+        .on_hover_text(t!("Speed between two columns of the maps, up to the rev limiter. The values are interpolated onto the new columns."));
         let mut learned_reset = false;
         if inject {
             switch(ui, ic::ARROWS_CLOCKWISE, t!("Lambda correction"), &mut e.closed_loop, t!("The sensor corrects the injection continuously"));
@@ -519,12 +557,16 @@ impl App {
     }
 }
 
+/// Width of the load headers, and least width of a cell, for its value to stay readable.
+const HEAD_W: f32 = 52.0;
+const LEAST_CELL: f32 = 26.0;
+
 /// The table: headers, cells, operating point, mouse and keyboard. Returns an undo (`false`) or redo request.
 fn grid(ui: &mut egui::Ui, rect: Rect, st: &mut EcuUi, which: Which, e: &mut EcuConfig, point: Option<(f64, f64)>, writable: bool) -> Option<bool> {
     let (k, prec, step, bounds) = which.scale();
     let si = [bounds[0] / k, bounds[1] / k];
     let (nr, nc) = (e.ve.loads().len(), e.ve.speeds().len());
-    let (head_w, head_h) = (52.0, 22.0);
+    let (head_w, head_h) = (HEAD_W, 22.0);
     let area = Rect::from_min_max(rect.min + vec2(head_w, 0.0), rect.max - vec2(4.0, head_h + 16.0));
     let cell = vec2(area.width() / nc as f32, area.height() / nr as f32);
     if cell.x < 8.0 || cell.y < 6.0 {

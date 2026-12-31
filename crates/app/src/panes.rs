@@ -1133,7 +1133,7 @@ impl App {
                         j.cancel();
                     }
                 }
-            } else if ui.button(t!("Start")).on_hover_text(t!("Three resolution levels, observed order, Richardson extrapolation and GCI index.")).clicked() {
+            } else if ui.add_enabled(!self.is_occupied(), egui::Button::new(t!("Start"))).on_hover_text(t!("Three resolution levels, observed order, Richardson extrapolation and GCI index.")).clicked() {
                 self.conv = Some(crate::bench::ConvergenceJob::start(self.cfg.clone(), self.conv_rpm));
             }
         });

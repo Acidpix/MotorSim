@@ -87,6 +87,9 @@ impl App {
                 // A rail lit up to its handle.
                 ui.visuals_mut().slider_trailing_fill = true;
                 ui.set_min_height(38.0);
+                if app.is_computing() {
+                    ui.disable();
+                }
                 let start = ui.cursor().min.x;
                 app.driver_controls(ui);
                 let driver = ui.min_rect().max.x - start;
@@ -106,6 +109,9 @@ impl App {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         ui.visuals_mut().slider_trailing_fill = true;
                         ui.set_min_height(38.0);
+                        if self.is_computing() {
+                            ui.disable();
+                        }
                         let start = ui.cursor().min.x;
                         self.time_controls(ui);
                         ui.min_rect().max.x - start

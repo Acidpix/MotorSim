@@ -269,6 +269,8 @@ struct App {
     ecu_ui: ecu_pane::EcuUi,
     calibration: Option<calibration::Calibration>,
     calibration_options: sim_core::ecu::calibrate::Options,
+    /// The simulation is stopped for a calculation; whether it ran before.
+    cut: Option<bool>,
     /// Last message about map files (and whether it went well).
     ecu_msg: Option<(bool, String)>,
     settings_filter: Option<&'static str>,
@@ -387,6 +389,7 @@ impl App {
             ecu_ui: ecu_pane::EcuUi::default(),
             calibration: None,
             calibration_options: sim_core::ecu::calibrate::Options { ve: true, advance: false, knock_margin: 2f64.to_radians() },
+            cut: None,
             ecu_msg: None,
             settings_filter: None,
             settings_search: String::new(),
@@ -624,6 +627,10 @@ impl App {
         if let Action::GearUp | Action::GearDown = a {
             return self.shift(a == Action::GearUp);
         }
+        // Time stands still during a calculation.
+        if self.is_computing() && matches!(a, Action::Pause | Action::Slow | Action::StepDegree | Action::StepCycle | Action::CycleStart) {
+            return;
+        }
         let Some(h) = &mut self.host else { return };
         match a {
             Action::Ignition => {
@@ -716,6 +723,35 @@ impl App {
         self.poll_calibration();
         if let Some(b) = &mut self.bench {
             self.bench_points = b.poll().to_vec();
+        }
+        self.cut_simulation();
+    }
+
+    /// A bench sweep, a calibration or a convergence study is under way.
+    fn is_computing(&self) -> bool {
+        self.calibration.as_ref().is_some_and(calibration::Calibration::is_running) || self.bench.as_ref().is_some_and(Bench::is_running) || self.conv.as_ref().is_some_and(ConvergenceJob::is_running)
+    }
+
+    /// Nothing else that needs the processor may start now.
+    fn is_occupied(&self) -> bool {
+        self.is_computing() || self.dyno.is_busy()
+    }
+
+    /// Keeps the simulation stopped during a calculation, whoever started it again (a rebuilt engine runs at once),
+    /// and gives it back as it was.
+    fn cut_simulation(&mut self) {
+        use sim_audio::runtime::{ModeKind, SpeedMode};
+        let computing = self.is_computing();
+        let slow = SpeedMode::SlowMotion { k: 10f64.powf(self.slow_exp).clamp(1e-5, 0.999) };
+        let Some(h) = &mut self.host else { return };
+        let running = !matches!(h.runtime.stats().mode, ModeKind::Pause | ModeKind::Step);
+        if computing {
+            self.cut.get_or_insert(running);
+            if running {
+                let _ = h.runtime.set_mode(SpeedMode::Pause);
+            }
+        } else if self.cut.take() == Some(true) {
+            let _ = h.runtime.set_mode(if self.slow_on { slow } else { SpeedMode::RealTime });
         }
     }
 
@@ -1057,6 +1093,7 @@ impl App {
             ui.spacing_mut().item_spacing.x = 22.0;
             let (col, txt) = match (&stats, err) {
                 (_, true) => (theme::bad(), t!("Simulation stopped")),
+                _ if self.is_computing() => (theme::warn(), t!("Stopped during the calculation")),
                 (Some(s), _) => match s.mode {
                     sim_audio::runtime::ModeKind::Pause => (theme::warn(), t!("Paused")),
                     sim_audio::runtime::ModeKind::Maximum => (theme::accent(), t!("Maximum speed")),
