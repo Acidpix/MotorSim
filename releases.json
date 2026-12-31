@@ -1,5 +1,33 @@
 [
   {
+    "version": "0.6.5",
+    "date": "2026-12-31",
+    "en": {
+      "summary": "The two-stroke rebuilt in 3D, and the timing belt.",
+      "added": [
+        "Two-stroke in 3D: real ports and transfer ducts, sloping reed valve block, water passages, crankcase in two halves with full-disc crankshaft",
+        "Two-stroke gas: the fresh charge goes through the crankcase, rises through the transfers and drives out the burned gas; the tuned pipe pushes some of it back",
+        "Timing belt in 3D on engines with valves: sprockets, rollers, tensioner and printed belt, under a cover that can be hidden",
+        "Power also in horsepower, beside the kilowatts, on the instruments, the power dyno and in the exported curves"
+      ],
+      "improved": [
+        "Sound: the metallic ring of the two-stroke expansion chamber is removed"
+      ]
+    },
+    "fr": {
+      "summary": "Le deux temps refait en 3D, et la courroie de distribution.",
+      "added": [
+        "Deux temps en 3D : vraies lumières et conduits de transfert, boîte à clapets inclinée, passages d’eau, carter en deux moitiés et vilebrequin à masses pleines",
+        "Gaz du deux temps : le mélange frais passe par le carter, monte par les transferts et chasse les gaz brûlés ; le pot de détente en renvoie une partie",
+        "Courroie de distribution en 3D sur les moteurs à soupapes : poulies, galets, tendeur et courroie imprimée, sous un carter qu’on peut masquer",
+        "Puissance aussi en chevaux, à côté des kilowatts, sur les instruments, au banc de puissance et dans les courbes exportées"
+      ],
+      "improved": [
+        "Son : le bruit métallique du pot de détente des deux temps est supprimé"
+      ]
+    }
+  },
+  {
     "version": "0.6.2",
     "date": "2026-12-31",
     "en": {
