@@ -2785,6 +2785,29 @@ dessin, la levée reste la loi simulée).
 - **Fenêtres de lumière** : percées dans le fût et la chemise à la place des lumières, sur la hauteur de la jupe [S].
 - **Carburateur du 125** : boisseau, aiguille et cuve comme au §34.9, avec le venturi et le ralenti du préréglage.
 
+### 34.22 Distribution par courroie (réalisé)
+
+Tous les moteurs à soupapes ; un moteur à lumières garde son avant. Dessin seulement : la simulation ne connaît que les
+arbres à cames et leur demi-vitesse, tout le reste est **[S]**.
+
+- **Tracé** (`timing.rs`) : plan (y, z) vu de l'avant, courroie dans le sens horaire. Tangentes et arcs exacts entre
+  cercles. Pas de 8 mm (réduit sous 70 mm d'alésage), 14 à 22 dents au vilebrequin, le double sur les cames.
+- **Galets** : places cherchées sur une grille, avec au moins 6 dents en prise sur chaque pignon et 4 mm visés autour de la
+  courroie. Un moteur en ligne n'a que le tendeur, sur le brin mou ; V et plat ont deux galets fixes au plus. Le tendeur
+  est ensuite avancé jusqu'à une longueur d'un nombre entier de dents.
+- **Arbres trop proches** (diesels à soupapes droites) : l'arbre d'admission porte la grande poulie et entraîne l'autre par
+  une petite courroie, dans un second plan.
+- **Mouvement** : 16 maillages couvrent un pas de dent. Le déplacement suit `EngineSnapshot::theta` : les marquages ne
+  reviennent devant les mêmes dents qu'après de nombreux tours, comme sur une vraie courroie.
+- **Marquages** (`timing_parts::print`) : nom, nombre de dents, largeur et pas de la courroie dessinée, flèches, traits de
+  calage. Ce sont des pièces minces, sans texture : même rendu en vue rapide et en rayons tracés. C'est le marquage d'une
+  pièce, pas un texte d'interface : il n'est pas traduit. Les traits sont face aux repères au PMH d'allumage du cylindre 1.
+- **Pièces** : proportions d'après des photos de Wikimedia Commons (catégorie *Timing belts (camshaft)*) : poulies
+  frittées à quatre bras évasés, tendeur à excentrique, index et ressort, joint de roulement bleu.
+- **Carter** : contour calculé autour du tracé. `Visible::timing_cover` l'enlève seul ; il suit sinon les carters.
+- **Conduits** : ils évitent une boîte par rangée de cylindres si le V dépasse 75°, une seule sinon.
+- **Limites** : pas de pompe à eau ni d'accessoires ; le tendeur est fixe ; la courroie ne vibre pas.
+
 ## 35. Passe d'optimisation de la simulation
 
 Mesures sur Ryzen 5 5600X (6 cœurs, 12 fils) : µs par pas interne, meilleur de trois, exemple `realtime`.
