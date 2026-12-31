@@ -17,14 +17,13 @@ use render3d::pathtrace::MeshData;
 use render3d::realtime::{Realtime, RealtimeSettings};
 use render3d::reconstruct::ReconstructionQuality;
 use render3d::scene::{SectionCut, flags, materials};
-use render3d::{Background, EngineScene, Gpu, Light, Lights, Look, Palette, ParticleOptions, PathTracer, RenderSettings, SceneOptions, Section, Stage, TraceSettings, Visible};
+use render3d::{Background, EngineScene, Gpu, Light, Lights, Look, Palette, ParticleOptions, RenderSettings, SceneOptions, Section, Stage, TraceSettings, Visible};
 use sim_core::engine::{Engine, EngineConfig};
 use sim_core::flow::valve::ValveKind;
 use sim_core::head::layout::HeadInjector;
 use sim_core::units::Length;
 
-const SIZE: [u32; 2] = [1600, 900];
-/// Size of the sections: larger than the film, for the marks of the metal to outlast the denoiser.
+/// Size of the render: larger than the film, for the marks of the metal to outlast the denoiser.
 const FINE: [u32; 2] = [2400, 1350];
 /// Crank angle between two images, deg.
 const STEP: f64 = 2.0;
@@ -66,7 +65,7 @@ fn main() {
     let (direct, carb) = (shot == "direct", shot == "carburettor");
     // Head with two valves, cut through the axes of all that it holds.
     let in_line = shot != "particles";
-    let (spp, first, last) = (number(2, if in_line { 4 } else { 32 }) as u32, number(3, 0), number(4, CYCLE + BLEND));
+    let (spp, first, last) = (number(2, 4) as u32, number(3, 0), number(4, CYCLE + BLEND));
     // One image out of `every`, for a trial.
     let every = number(5, 1).max(1);
     // Section seen close.
@@ -134,22 +133,20 @@ fn main() {
     let ev100 = ev100_for_illuminance(map.incident_illuminance()) - preset.exposure_bias() + if valves { 0.45 } else { 0.0 };
     let mut settings = RenderSettings { ev100, env_intensity: 1.0, env_yaw: 1.6, background: Background::Black, ..Default::default() };
     let white = 2f32.powf(ev100);
-    if in_line {
-        // A cold strip that grazes the section from above, a small warm one behind on the other side, and little
-        // around them: the beads light what is near them.
-        settings.env_intensity = 0.7;
-        let stage = Stage::new(scene.core_bounds());
-        let at = |p: Vec3| (p - stage.centre) / stage.radius;
-        let aim = Vec3::new(geometry.cylinders[0].axial as f32, if carb { -0.08 } else { -0.03 }, 0.25);
-        let lamp = |from: Vec3, size: [f32; 2], kelvin: f32, level: f32| {
-            let mut l = Light { position: at(aim + from), size, tint: Tint::Kelvin(kelvin), softness: 0.8, ..Light::default() };
-            l.aim(at(aim));
-            l.set_luminance(level * white);
-            l
-        };
-        let lamps = [lamp(Vec3::new(0.16, -0.36, 0.34), [1.1, 0.35], 6200.0, 80.0), lamp(Vec3::new(0.09, 0.42, 0.10), [0.35, 0.9], 3000.0, 40.0)];
-        settings.lights = Lights::new(&lamps, stage, 1.0);
-    }
+    // A cold strip that grazes the section from above, a small warm one behind on the other side, and little
+    // around them: the beads light what is near them.
+    settings.env_intensity = 0.7;
+    let stage = Stage::new(scene.core_bounds());
+    let at = |p: Vec3| (p - stage.centre) / stage.radius;
+    let aim = Vec3::new(geometry.cylinders[0].axial as f32, if carb { -0.08 } else { -0.03 }, 0.25);
+    let lamp = |from: Vec3, size: [f32; 2], kelvin: f32, level: f32| {
+        let mut l = Light { position: at(aim + from), size, tint: Tint::Kelvin(kelvin), softness: 0.8, ..Light::default() };
+        l.aim(at(aim));
+        l.set_luminance(level * white);
+        l
+    };
+    let lamps = [lamp(Vec3::new(0.16, -0.36, 0.34), [1.1, 0.35], 6200.0, 80.0), lamp(Vec3::new(0.09, 0.42, 0.10), [0.35, 0.9], 3000.0, 40.0)];
+    settings.lights = Lights::new(&lamps, stage, 1.0);
 
     // The intake valve nearest to the camera, which looks along the crankshaft, intake on the left.
     let axial = geometry.cylinders[0].axial as f32;
@@ -174,16 +171,10 @@ fn main() {
     };
 
     println!("injector {site:?}, block {lo} {hi}, valves {:?}", geometry.valves);
-    let mut tracer = PathTracer::with_backend(&gpu, true);
-    tracer.set_environment(&gpu, &map);
-    tracer.set_meshes(&gpu, &scene.meshes);
     // The denoiser of the application: four rays per pixel with it are cleaner than sixteen without.
-    let mut live = in_line.then(|| {
-        let mut rt = Realtime::new(&gpu).expect("reconstruction");
-        rt.set_environment(&gpu, &map);
-        rt.set_scene(&gpu, &MeshData::new(&scene.meshes, false), &scene.flow_paths());
-        rt
-    });
+    let mut live = Realtime::new(&gpu).expect("reconstruction");
+    live.set_environment(&gpu, &map);
+    live.set_scene(&gpu, &MeshData::new(&scene.meshes, false), &scene.flow_paths());
     let preroll = (1440.0 / STEP) as usize;
     let mut beads = Beads::new(&gpu, &scene.flow_paths());
     let clock = std::time::Instant::now();
@@ -219,24 +210,14 @@ fn main() {
             let cut = if valves { kept(at, ahead) } else { 1.0 };
             if at.distance(centre) > 1.2 * distance { 0.0 } else { cut }
         });
-        if let Some(rt) = &mut live {
-            frame.particles.on = false;
-            // Several passes on each pose: the beads are settled again after they moved, and leave no trail.
-            let set = RealtimeSettings { trace: TraceSettings { render: settings, max_bounces: 5 }, quality: ReconstructionQuality::Native, samples: 1 };
-            for _ in 0..spp {
-                rt.render(&gpu, FINE, &camera, &frame, &set).expect("image");
-                gpu.device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
-            }
-            rt.output().expect("image").save_png(&gpu, std::path::Path::new(&format!("{folder}/{image:04}.png"))).expect("png");
-        } else {
-            tracer.set_frames(&gpu, &[frame]);
-            let trace = TraceSettings { render: settings, max_bounces: 5 };
-            for done in (0..spp).step_by(8) {
-                tracer.render(&gpu, SIZE, &camera, &trace, (spp - done).min(8));
-                gpu.device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
-            }
-            tracer.output().expect("image").save_png(&gpu, std::path::Path::new(&format!("{folder}/{image:04}.png"))).expect("png");
+        frame.particles.on = false;
+        // Several passes on each pose: the beads are settled again after they moved, and leave no trail.
+        let set = RealtimeSettings { trace: TraceSettings { render: settings, max_bounces: 5 }, quality: ReconstructionQuality::Native, samples: 1 };
+        for _ in 0..spp {
+            live.render(&gpu, FINE, &camera, &frame, &set).expect("image");
+            gpu.device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
         }
+        live.output().expect("image").save_png(&gpu, std::path::Path::new(&format!("{folder}/{image:04}.png"))).expect("png");
         println!("{image}: {:.0} deg, injecting {}, lift {:.2} mm, fuel {:.3} mg, {jumps} beads moved elsewhere, {:.0} s", image as f64 * STEP, snap.injecting(0), snap.cylinders[0].valve_lifts[0] * 1e3, engine.fuel_delivered() * 1e6, clock.elapsed().as_secs_f32());
     }
 }
