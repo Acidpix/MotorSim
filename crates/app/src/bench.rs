@@ -277,7 +277,7 @@ pub fn convergence_table(ui: &mut egui::Ui, s: &Study) {
 }
 
 /// CSV header of [`points_to_csv`].
-pub const CSV_HEADER: &str = "rpm,advance_deg,imep_bar,bmep_bar,torque_nm,power_kw,ve,bsfc_g_kwh,p_max_bar,knock_deg,egt_k,coolant_k,exhaust_valve_k";
+pub const CSV_HEADER: &str = "rpm,advance_deg,imep_bar,bmep_bar,torque_nm,power_kw,ve,bsfc_g_kwh,p_max_bar,knock_deg,egt_k,coolant_k,exhaust_valve_k,power_ps";
 
 /// Formats the points as CSV (header + one row per point; empty `knock_deg` means no knock).
 pub fn points_to_csv(points: &[BenchPoint]) -> String {
@@ -288,7 +288,7 @@ pub fn points_to_csv(points: &[BenchPoint]) -> String {
         let knock = r.knock_angle.map(|k| format!("{k}")).unwrap_or_default();
         let _ = writeln!(
             s,
-            "{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             p.rpm,
             p.advance_deg,
             r.imep / 1e5,
@@ -302,6 +302,8 @@ pub fn points_to_csv(points: &[BenchPoint]) -> String {
             r.exhaust_temperature,
             r.wall_temperatures[4],
             r.wall_temperatures[1],
+            // Metric horsepower (735.49875 W), last so that the columns above keep their place.
+            r.power / 735.49875,
         );
     }
     s
