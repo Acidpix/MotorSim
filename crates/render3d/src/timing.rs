@@ -193,9 +193,9 @@ impl Belt {
                     least = least.min(w.c.distance(self.wheels[i].c) - bare(w) - bare(&self.wheels[i]));
                 }
             }
-            for j in i + 2..n {
+            for (j, m) in self.legs.iter().enumerate().skip(i + 2) {
                 if (j + 1) % n != i {
-                    least = least.min(between((l.start, l.start + l.dir * l.len), (self.legs[j].start, self.legs[j].start + self.legs[j].dir * self.legs[j].len)) - 2.0 * front);
+                    least = least.min(between((l.start, l.start + l.dir * l.len), (m.start, m.start + m.dir * m.len)) - 2.0 * front);
                 }
             }
         }
