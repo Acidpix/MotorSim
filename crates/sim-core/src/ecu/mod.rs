@@ -84,11 +84,17 @@ pub struct EcuConfig {
     /// Pipes to put the sensors in, by name (their place is found automatically in the other lines).
     pub sensor_pipes: Vec<String>,
     /// Speed between two columns of the maps, rad/s: for new columns, the existing ones may be elsewhere.
+    #[serde(default = "default_speed_step")]
     pub speed_step: f64,
 }
 
 /// Speed between two columns by default, rad/s.
 pub const SPEED_STEP: f64 = 500.0 * RPM;
+
+/// For engines saved before the step was kept.
+fn default_speed_step() -> f64 {
+    SPEED_STEP
+}
 /// Lowest speed of the maps, rpm: the engine hardly runs below.
 const LOWEST: f64 = 500.0;
 
@@ -703,6 +709,14 @@ mod tests {
             assert!(s[s.len() - 1] >= limit - 1e-6 && s[s.len() - 1] < limit + 500.0 && e.check().is_ok(), "{s:?}");
         }
         assert!(regular_speeds(20_000.0 * RPM, 10.0 * RPM).len() <= map::MAX_AXIS);
+    }
+
+    #[test]
+    fn engines_saved_without_the_speed_step_still_open() {
+        let saved = four().to_saved().unwrap();
+        let former: String = saved.lines().filter(|l| !l.starts_with("speed_step =")).map(|l| format!("{l}\n")).collect();
+        assert_ne!(former, saved);
+        assert_eq!(EngineConfig::from_toml(&former).unwrap().ecu.speed_step, SPEED_STEP);
     }
 
     #[test]
