@@ -2581,7 +2581,10 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
 - **Culasse** [S] : chambres d'eau sous le plancher des cames, creusées en laissant une paroi d'épaisseur constante
   autour des conduits, puits, guides et chambres (`sdf::Jacket`) ; aucune sur un moteur à air. Les poussoirs coulissent
   dans des blocs massifs reliés aux parois, avec une galerie d'huile (`tappet_blocks`), sous la came à sa levée
-  maximale. Le moteur thermique de la simulation n'en dépend pas.
+  maximale. Sous des linguets, les logements des butées d'une rangée forment une rampe continue, percée en long par la
+  galerie d'huile à hauteur de leur gorge (omise si elle entrait dans un puits), reliée à la paroi, ou à l'autre rampe
+  par une vallée plus basse ; un rebord entoure le siège de chaque ressort (`adjuster_rails`). Le moteur thermique de la
+  simulation n'en dépend pas.
 - Plans de joint dressés (les congés des champs de distance les faisaient gonfler), piston évidé sous la calotte,
   bouts de vilebrequin qui ne traversent plus les bielles, manetons plus étroits quand deux bielles se côtoient (V).
 - **Huile** au fond du carter jusque sous les contrepoids [S], sauf en deux-temps. Niveau immobile.

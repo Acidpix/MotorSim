@@ -141,6 +141,16 @@ impl Finger {
         (SHOULDER + LENGTH) * self.dh
     }
 
+    /// Radius of the boss of the adjuster and that of its bore.
+    pub fn boss(&self) -> [f32; 2] {
+        [BOSS * self.dh, BODY * self.dh + FIT]
+    }
+
+    /// Heights in the frame of the finger: the top of the boss, and the oil groove of the adjuster.
+    pub fn ledge(&self) -> [f32; 2] {
+        [self.pivot.y - LEDGE * self.dh, self.pivot.y - (SHOULDER + 0.305) * self.dh]
+    }
+
     /// Farthest point of the boss of the adjuster.
     pub fn reach(&self) -> f32 {
         self.pivot.x + BOSS * self.dh

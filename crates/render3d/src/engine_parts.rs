@@ -1303,6 +1303,8 @@ fn head(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, ports: &[Port])
     for &a in &ax {
         if plan.buckets {
             tappet_blocks(&mut s, g, d, plan, side, a);
+        } else if !plan.cams.is_empty() {
+            adjuster_rails(&mut s, g, d, plan, side, a);
         }
         s.cut.extend(chamber(g, d, Vec3::new(d.e, -a, d.deck), side));
         for (v, guide_foot) in g.valves.iter().zip(&feet) {
@@ -1412,6 +1414,72 @@ fn tappet_blocks(s: &mut Solid, g: &EngineGeometry, d: &Dims, plan: &HeadPlan, s
             let at = |y: f32| Vec3::new(x, tip.y + y, shelf - 0.07 * b);
             s.last.push(Prim::Cone { a: at(-half - 0.01), b: at(half + 0.01), ra: 0.032 * b, rb: 0.032 * b });
         }
+    }
+}
+
+/// What the casting has around the fingers of a cylinder: on each side a rail that joins the bosses of the adjusters,
+/// tied to the outer wall, or to the other rail by a lower web when they stand between the camshafts; the oil gallery
+/// drilled along it at the groove of the adjusters; and a raised rim around the seat of each spring **[S]** (after
+/// sectioned heads with two camshafts).
+fn adjuster_rails(s: &mut Solid, g: &EngineGeometry, d: &Dims, plan: &HeadPlan, side: f32, axial: f32) {
+    let b = d.b;
+    let floor = cam_floor(g, d, plan) - 0.03 * b;
+    let wells = wells(g, d, plan, side, axial);
+    // Of each rail: where it stands, half its length and its top.
+    let mut rails: Vec<(Vec3, f32, f32)> = Vec::new();
+    for exhaust in [false, true] {
+        let v: Vec<_> = g.valves.iter().filter(|v| v.exhaust == exhaust).map(|v| finger_place(g, d, plan, side, axial, v)).collect();
+        let Some((finger, _)) = v.first() else { continue };
+        let ([boss, bore], [ledge, groove]) = (finger.boss(), finger.ledge());
+        let tip = v.iter().map(|(_, at)| at.w_axis.truncate()).sum::<Vec3>() / v.len() as f32;
+        let up = v.iter().map(|(_, at)| at.z_axis.truncate()).sum::<Vec3>().with_y(0.0).normalize_or(Vec3::Z);
+        let out = side * out(exhaust, plan.inside);
+        let away = Vec3::Y.cross(up) * out;
+        let at = |x: f32, z: f32| tip + away * x + up * z;
+        // Room for the screws and the bearings between the cylinders.
+        let reach = v.iter().map(|(_, at)| (at.w_axis.y - tip.y).abs()).fold(0.0, f32::max) + boss;
+        let half = (reach + 0.04 * b).min(0.5 * d.pitch - 0.12 * b).max(reach);
+        let frame = Mat4::from_cols((away * out).extend(0.0), Vec3::Y.extend(0.0), up.extend(0.0), at(finger.pivot.x, 0.0).extend(1.0));
+        // The oil gallery opens a little into the bores. None where it would enter a well.
+        let r = 0.020 * b;
+        let c = at(finger.pivot.x + bore + r - 0.0012, groove);
+        let clear = wells.iter().all(|w| {
+            let n = w.axis.cross(Vec3::Y).normalize_or(Vec3::X);
+            (c - w.tip).dot(n).abs() > w.r + TUBE + r + 0.002
+        });
+        // Wide enough for a wall behind it.
+        let back = if clear { (bore + 2.0 * r + 0.028 * b).max(boss) } else { boss };
+        let low = (floor - at(finger.pivot.x, 0.0).z - boss * up.x.abs()) / up.z.max(0.3);
+        if low < ledge - 0.02 * b {
+            s.then.push(slab(frame, Vec3::new(if out > 0.0 { -boss } else { -back }, -half, low), Vec3::new(if out > 0.0 { back } else { boss }, half, ledge), 0.02 * b));
+        }
+        let top = at(finger.pivot.x + back, ledge);
+        rails.push((at(finger.pivot.x, ledge), half, top.z.min(at(finger.pivot.x - boss, ledge).z)));
+        if !plan.inside {
+            let (from, wall) = (at(finger.pivot.x, ledge).x, d.e + out * (plan.half_w - 0.05 * b));
+            let shelf = rails[rails.len() - 1].2;
+            if shelf > floor + 0.05 * b && (wall - from) * out > 0.0 {
+                s.then.push(slab(Mat4::IDENTITY, Vec3::new(from.min(wall), tip.y - half, floor), Vec3::new(from.max(wall), tip.y + half, shelf), 0.02 * b));
+            }
+        }
+        if clear {
+            s.last.push(Prim::Cone { a: c.with_y(tip.y - half - 0.01), b: c.with_y(tip.y + half + 0.01), ra: r, rb: r });
+        }
+    }
+    if let (true, [(p, h, t), (q, k, u)]) = (plan.inside, &rails[..]) {
+        // The valley between the rails.
+        let z = floor + 0.35 * (t.min(*u) - floor);
+        if z > floor + 0.03 * b {
+            let half = h.min(*k);
+            s.then.push(slab(Mat4::IDENTITY, Vec3::new(p.x.min(q.x), p.y - half, floor), Vec3::new(p.x.max(q.x), p.y + half, z), 0.02 * b));
+        }
+    }
+    for v in &g.valves {
+        let (seat, u) = seat_frame(g, d, side, axial, v);
+        let dh = v.head_diameter as f32;
+        let (foot, l) = spring_place(d.stem(g.roof, v), dh);
+        let r = POCKET * dh + 0.035 * b;
+        s.then.push(Prim::Cone { a: seat + u * (foot - 0.05 * b), b: seat + u * (foot + 0.32 * l), ra: r, rb: r });
     }
 }
 
