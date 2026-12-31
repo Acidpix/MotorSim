@@ -354,7 +354,7 @@ impl FlowPaths {
         let hollow = 0.10 * d.b;
         // The free space the particles are drawn in, at mid stroke.
         let top = (d.l + d.pin_to_crown - hollow - 0.9 * rc).max(0.0);
-        let space = std::f32::consts::PI * (rc * rc * 1.5708 * slab + (0.45 * d.b).powi(2) * top);
+        let space = std::f32::consts::PI * (rc * rc * std::f32::consts::FRAC_PI_2 * slab + (0.45 * d.b).powi(2) * top);
         let ducts: f32 = ways[1..=transfers].iter().map(|w| length(w) * section(w)).sum();
         self.ported = Some(PortedWays {
             transfers,

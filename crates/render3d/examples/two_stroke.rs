@@ -87,7 +87,7 @@ fn main() {
     for k in 0..=360u32 {
         to(&mut e, first + 2.0 * k as f64);
         let px = raster.render(&gpu, [w, h], &cam, &scene.frame(&e.snapshot(), &opt, &Unused), &settings);
-        if k >= 180 && k < 360 && (k - 180).is_multiple_of(15) {
+        if (180..360).contains(&k) && k % 15 == 0 {
             let n = (k - 180) / 15;
             let px = px.read(&gpu).expect("readback");
             image::imageops::replace(&mut sheet, &image::RgbaImage::from_raw(w, h, px).expect("size"), (n % 6 * w) as i64, (n / 6 * h) as i64);
