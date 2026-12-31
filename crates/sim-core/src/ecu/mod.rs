@@ -186,7 +186,8 @@ impl EcuConfig {
     /// Regular columns every `step` (rad/s) up to `top`.
     pub fn set_speed_step(&mut self, step: f64, top: f64) {
         self.speed_step = step.max(least_speed_step(top));
-        self.set_axes(&regular_speeds(top, self.speed_step), &self.ve.loads().to_vec());
+        let loads = self.ve.loads().to_vec();
+        self.set_axes(&regular_speeds(top, self.speed_step), &loads);
     }
 
     /// Brings the columns to an engine that turns up to `top` (rad/s): new ones at the end when they stop short, and
@@ -210,7 +211,8 @@ impl EcuConfig {
             }
         }
         if speeds != self.ve.speeds() {
-            self.set_axes(&speeds, &self.ve.loads().to_vec());
+            let loads = self.ve.loads().to_vec();
+            self.set_axes(&speeds, &loads);
         }
     }
 
@@ -710,7 +712,8 @@ mod tests {
         let mut c = four();
         // As written by an earlier version: irregular columns that stop at 8000 rpm.
         let speeds = [600.0, 1700.0, 4100.0, 8000.0].map(|v| v * RPM);
-        c.ecu.set_axes(&speeds, &c.ecu.ve.loads().to_vec());
+        let loads = c.ecu.ve.loads().to_vec();
+        c.ecu.set_axes(&speeds, &loads);
         let old = c.ecu.clone();
         crate::params::set(&mut c, "ignition.rev_limit", 12_000.0 * RPM).unwrap();
         let s = c.ecu.ve.speeds();
