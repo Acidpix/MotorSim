@@ -35,7 +35,7 @@
 "Interrupted" = "Przerwano"
 "dashed: kept curve" = "przerywana: zachowana"
 "at {:.0} rpm" = "przy {:.0} obr/min"
-"{:.0} rpm: {:.1} kW, {:.1} N·m" = "{:.0} obr/min: {:.1} kW, {:.1} N·m"
+"{:.0} rpm: {}, {:.1} N·m" = "{:.0} obr/min: {}, {:.1} N·m"
 "Kept: {}" = "Zachowana: {}"
 "Above {cut:.0} rpm this engine is no longer at full load: spark or fuel is cut." = "Powyżej {cut:.0} obr/min ten silnik nie pracuje już pod pełnym obciążeniem: zapłon lub wtrysk jest odcięty."
 "No settled value, left out of the curves: {list} rpm." = "Brak ustalonej wartości, pominięte na krzywych: {list} obr/min."

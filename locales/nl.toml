@@ -35,7 +35,7 @@
 "Interrupted" = "Onderbroken"
 "dashed: kept curve" = "streepjes: bewaarde curve"
 "at {:.0} rpm" = "bij {:.0} tpm"
-"{:.0} rpm: {:.1} kW, {:.1} N·m" = "{:.0} tpm: {:.1} kW, {:.1} N·m"
+"{:.0} rpm: {}, {:.1} N·m" = "{:.0} tpm: {}, {:.1} N·m"
 "Kept: {}" = "Bewaard: {}"
 "Above {cut:.0} rpm this engine is no longer at full load: spark or fuel is cut." = "Boven {cut:.0} tpm draait deze motor niet meer op vollast: ontsteking of inspuiting is onderbroken."
 "No settled value, left out of the curves: {list} rpm." = "Geen stabiele waarde, niet in de curven: {list} tpm."

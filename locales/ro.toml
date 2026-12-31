@@ -35,7 +35,7 @@
 "Interrupted" = "Întrerupt"
 "dashed: kept curve" = "întrerupt: curba păstrată"
 "at {:.0} rpm" = "la {:.0} rot/min"
-"{:.0} rpm: {:.1} kW, {:.1} N·m" = "{:.0} rot/min: {:.1} kW, {:.1} N·m"
+"{:.0} rpm: {}, {:.1} N·m" = "{:.0} rot/min: {}, {:.1} N·m"
 "Kept: {}" = "Păstrată: {}"
 "Above {cut:.0} rpm this engine is no longer at full load: spark or fuel is cut." = "Peste {cut:.0} rot/min acest motor nu mai este la sarcină maximă: aprinderea sau injecția este întreruptă."
 "No settled value, left out of the curves: {list} rpm." = "Fără valoare stabilizată, excluse din curbe: {list} rot/min."

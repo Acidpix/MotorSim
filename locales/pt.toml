@@ -35,7 +35,7 @@
 "Interrupted" = "Interrompido"
 "dashed: kept curve" = "tracejado: curva guardada"
 "at {:.0} rpm" = "a {:.0} rpm"
-"{:.0} rpm: {:.1} kW, {:.1} N·m" = "{:.0} rpm: {:.1} kW, {:.1} N·m"
+"{:.0} rpm: {}, {:.1} N·m" = "{:.0} rpm: {}, {:.1} N·m"
 "Kept: {}" = "Guardada: {}"
 "Above {cut:.0} rpm this engine is no longer at full load: spark or fuel is cut." = "Acima de {cut:.0} rpm este motor já não está em plena carga: a ignição ou a injeção é cortada."
 "No settled value, left out of the curves: {list} rpm." = "Sem valor estabilizado, fora das curvas: {list} rpm."
