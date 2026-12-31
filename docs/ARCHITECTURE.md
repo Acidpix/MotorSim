@@ -68,8 +68,8 @@ Dépendances : `serde`, `toml`, `thiserror` (sim-core) ; `cpal`, `rtrb`, `hound`
 `eframe`, `egui_plot`, `realfft`, `rfd` (app) ; `criterion`. CI GitHub Actions : build + tests sur
 **Linux et Windows** (je développe sous Windows, la CI garantit la priorité Linux). **macOS** :
 `.github/workflows/macos.yml`, à la demande ou sur une étiquette `v*` (les minutes macOS coûtent dix fois celles
-de Linux) ; mêmes contrôles, puis `tools/package_macos.sh` assemble `PistonForge.app` (Apple silicon et Intel, avec
-les presets dans `Resources`), et l'application est lancée depuis son paquet pour une capture d'écran.
+de Linux) ; mêmes contrôles, puis `tools/package_macos.sh` assemble `PistonForge.app` (Apple silicon et Intel), et
+l'application est lancée depuis son paquet pour une capture d'écran.
 
 **Indépendance 2D** : `sim-core` expose un `EngineSnapshot` (angle, position piston, levée de chaque soupape,
 ouvertures de lumières, rayon et centres des fronts de flamme, températures des zones et des parois, cellules
@@ -2184,9 +2184,11 @@ Non représentés : raies de la turbine, bruit de « scie » au-delà de Mach 1 
   nom du préréglage donne le détail.
 - **Un clic sélectionne** : dessin, fiche et bouton d'ouverture à droite. Un double-clic ou Entrée charge le moteur. Les
   flèches déplacent la sélection ; tant que la page a le clavier, elles ne commandent pas le moteur.
-- **Filtres** cumulables : favoris, architecture, cylindres, cylindrée, cycle, allumage, suralimentation, alimentation,
-  refroidissement. Plusieurs valeurs d'un même critère s'ajoutent, les critères se combinent ; chaque valeur annonce le
-  nombre de moteurs qu'elle donnerait.
+- **Filtres** cumulables, dans une colonne à gauche des moteurs (demande du 31/12/2026) : favoris, puis une section
+  repliable par critère (architecture, cylindres, cylindrée, cycle, allumage, suralimentation, alimentation,
+  refroidissement). Plusieurs valeurs d'un même critère s'ajoutent, les critères se combinent ; chaque valeur annonce le
+  nombre de moteurs qu'elle donnerait. Le bouton « Filtres » ferme la colonne ; sur une page étroite, elle est fermée
+  d'office et ce bouton l'ouvre.
 - **Dessins isométriques** (`iso.rs`) : modèle 3D de la simulation en projection isométrique vraie, en plan « rayons X »
   (carters transparents, pièces mobiles ombrées). Tracés sur le processeur, sans carte graphique, à quatre tailles qui
   ont chacune leurs traits. Seule la densité d'encre est gardée : les couleurs suivent le thème. Moteur sans ses conduits
@@ -2199,9 +2201,14 @@ Non représentés : raies de la turbine, bruit de « scie » au-delà de Mach 1 
   même recette que le dessin fixe : la première image est ce dessin, un test compare les deux. La géométrie est préparée en
   arrière-plan une fois les dessins affichés, le moteur survolé d'abord, et gardée dans la limite de 400 Mo. Sans carte
   graphique, il reste la lueur.
-- **Deux onglets** : moteurs fournis et « Mes moteurs ». Le moteur en cours s'enregistre avec tous ses réglages (conduits,
-  silencieux, cartes et corrections apprises compris) dans le dossier `presets` de la configuration, et reçoit sa miniature
-  comme les autres. Un nom déjà pris est signalé, une suppression est confirmée, un moteur fourni ne peut pas être effacé.
+- **Deux onglets** : « Mes moteurs », ouvert par défaut, et les moteurs fournis. Ces derniers sont les fichiers de
+  `presets/` intégrés à l'exécutable (`host.rs`, chemins `builtin:/…`). Le moteur en cours s'enregistre avec tous ses
+  réglages (conduits, silencieux, cartes et corrections apprises compris) dans le dossier `presets` de la configuration,
+  et reçoit sa miniature comme les autres. Un nom déjà pris est signalé, une suppression est confirmée, un moteur fourni
+  ne peut pas être effacé.
+- **Échange de moteurs** : un moteur par fichier `.engine`, du TOML. « Exporter » écrit le moteur sélectionné (celui en
+  cours avec ses réglages du moment) ; « Importer » vérifie les fichiers et les copie dans « Mes moteurs » sans en
+  remplacer aucun. Les `.toml` enregistrés par les versions précédentes restent lus.
 - **Format enregistré** (`EngineConfig::to_saved`) : tous les champs en unités SI sous `[saved_engine]`, relus au bit près ;
   le carburant est désigné par sa clé, avec son pouvoir calorifique et son hydrogène. **Un champ ajouté plus tard à la
   configuration doit recevoir `#[serde(default)]`** : `tests/saved.rs` relit un moteur enregistré par la version 0.1.0.

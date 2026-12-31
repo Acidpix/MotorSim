@@ -222,6 +222,10 @@ impl Prefs {
     }
 
     fn save(&self) -> Result<(), String> {
+        // Tests leave the preferences of the user alone.
+        if cfg!(test) {
+            return Ok(());
+        }
         let p = Self::path().ok_or(t!("no configuration folder"))?;
         if let Some(d) = p.parent() {
             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
@@ -560,7 +564,7 @@ impl App {
 
     fn open_preset(&mut self) {
         let dialog = rfd::FileDialog::new()
-            .add_filter(t!("TOML preset"), &["toml"]);
+            .add_filter(t!("PistonForge engine"), &[library::EXTENSION, "toml"]);
         if let Some(path) = dialog.pick_file() {
             self.open_preset_path(&path.to_string_lossy());
         }
