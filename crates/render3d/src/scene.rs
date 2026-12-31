@@ -454,7 +454,7 @@ pub struct Dims {
 }
 
 impl Dims {
-    fn new(g: &EngineGeometry) -> Dims {
+    pub(crate) fn new(g: &EngineGeometry) -> Dims {
         let fin = |x: f64, d: f64| if x.is_finite() && x > 0.0 { x as f32 } else { d as f32 };
         let b = fin(g.bore, 0.08).max(0.01);
         let r = fin(g.stroke, 0.08).max(0.004) / 2.0;
