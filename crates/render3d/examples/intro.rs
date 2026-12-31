@@ -8,17 +8,30 @@
 //! File: frame count (u32 LE), the byte length of each frame (u32 LE), then the JPEG images.
 
 use glam::{Mat4, Vec3};
+use image::RgbImage;
 use render3d::camera::{Camera, Orbit};
 use render3d::env::{EnvMap, EnvPreset};
+use render3d::pathtrace::MeshData;
+use render3d::realtime::{Realtime, RealtimeSettings};
+use render3d::reconstruct::ReconstructionQuality;
 use render3d::scene::{Instance, Material};
-use render3d::{Background, EngineScene, Frame, GasOptions, Gpu, Look, Palette, PathTracer, RenderSettings, SceneOptions, Section, TraceSettings};
+use render3d::{Background, EngineScene, Frame, GasOptions, Gpu, Look, Palette, RenderSettings, SceneOptions, Section, TraceSettings};
 use sim_core::engine::snapshot::EngineSnapshot;
 use sim_core::engine::{Engine, EngineConfig};
 
+mod look;
+
+/// Finish of the film; the edges fade to black on their own.
+const FINISH: look::Look = look::Look { fringe: 0.0036, halation: 0.30, bloom: 0.06, contrast: 1.05, tints: 0.35, saturation: 1.14, vignette: 0.0, grain: 3.6 };
+
 const SIZE: [u32; 2] = [1920, 1080];
 const FRAMES: usize = 210;
-/// Samples per pixel of one image.
-const SPP: u32 = 256;
+/// Size of the rendered images: larger, for the marks of the metal to outlast the denoiser.
+const FINE: [u32; 2] = [2880, 1620];
+/// Samples per pixel of one pose, denoised with those of the poses before.
+const SPP: u32 = 2;
+/// Passes on the first pose, for the denoiser to settle.
+const WARM: usize = 12;
 /// Image at which the camera is aimed (its height stays the same for the whole film).
 const CAMERA_REFERENCE: f64 = 170.0;
 /// Poses inside the shutter interval.
@@ -115,11 +128,11 @@ fn fire(angle: f64) -> f32 {
 fn fade_edges(pixels: &mut [u8]) {
     let [w, h] = SIZE.map(|x| x as usize);
     let ramp = |i: usize, n: usize, share: f64| smooth(0.0, share, (i.min(n - 1 - i)) as f64 / n as f64);
-    for (y, row) in pixels.chunks_exact_mut(4 * w).enumerate() {
+    for (y, row) in pixels.chunks_exact_mut(3 * w).enumerate() {
         let fy = ramp(y, h, 0.2);
-        for (x, p) in row.chunks_exact_mut(4).enumerate() {
+        for (x, p) in row.chunks_exact_mut(3).enumerate() {
             let f = fy * ramp(x, w, 0.25);
-            for c in &mut p[..3] {
+            for c in p {
                 *c = (f32::from(*c) * f).round() as u8;
             }
         }
@@ -176,12 +189,14 @@ impl Shot {
             let right = view.cross(Vec3::Z).normalize();
             let chamber = Vec3::new(-0.34 * d.b, d.e - 0.1 * d.b, d.deck + d.roof_h + 0.10 * d.b);
             // (place, radius, colour, luminance in whites of the exposure)
+            // That of the chamber stands among the valves: it goes out with the flame, before the piston uncovers it.
+            let burning = 1.0 - smooth(8.0, 32.0, angle);
             let lamps = [
-                (chamber, 0.13, [1.0, 0.45, 0.16], 0.4),
+                (chamber, 0.13, [1.0, 0.45, 0.16], 0.4 * burning),
                 (camera.target + (-right * 3.4 - view * 0.9 + Vec3::Z * 0.9) * d.b, 0.75, [1.0, 0.50, 0.20], 12.0),
                 (camera.target + (right * 3.4 + view * 1.2 + Vec3::Z * 0.4) * d.b, 0.62, [1.0, 0.30, 0.07], 8.5),
             ];
-            for (at, radius, colour, luminance) in lamps {
+            for (at, radius, colour, luminance) in lamps.into_iter().filter(|l| l.3 > 0.0) {
                 let mut m = Material::dielectric([0.0; 3], 1.0);
                 m.emission = colour.map(|c| c * luminance * white * f * flicker);
                 frame.instances.push(Instance { mesh: self.lamp, transform: Mat4::from_translation(at) * Mat4::from_scale(Vec3::splat(radius * d.b)), material: m, clip: None, cells: None, bore: [0.0; 2] });
@@ -190,22 +205,35 @@ impl Shot {
         frame
     }
 
-    fn render(&self, gpu: &Gpu, tracer: &mut PathTracer, image: usize, spp: u32) -> Vec<u8> {
+    /// The denoiser follows the parts from one pose to the next: the images are rendered in their order. `settle`: the
+    /// image does not follow the last one.
+    fn render(&self, gpu: &Gpu, tracer: &mut Realtime, image: usize, settle: bool) -> RgbImage {
         let camera = self.camera(image as f64);
-        // A quarter of the interval between two images, as a 90° shutter (less blur on the moving parts).
-        let frames: Vec<Frame> = (0..POSES).map(|k| self.pose((image as f64 + 0.25 * (k as f64 / (POSES - 1) as f64 - 0.5)).max(0.0), &camera)).collect();
-        tracer.set_frames(gpu, &frames);
-        let trace = TraceSettings { render: self.settings, max_bounces: 6 };
-        let mut left = spp;
-        while left > 16 {
-            tracer.render(gpu, SIZE, &camera, &trace, 16);
-            gpu.device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
-            left -= 16;
+        let set = RealtimeSettings { trace: TraceSettings { render: self.settings, max_bounces: 6 }, quality: ReconstructionQuality::Native, samples: SPP };
+        let mut sum = vec![0.0f32; 3 * (FINE[0] * FINE[1]) as usize];
+        // Light adds up in linear units.
+        let linear: Vec<f32> = (0..256).map(|c| (c as f32 / 255.0).powf(2.2)).collect();
+        for k in 0..POSES {
+            // A quarter of the interval between two images, as a 90° shutter (less blur on the moving parts).
+            let mut frame = self.pose((image as f64 + 0.25 * (k as f64 / (POSES - 1) as f64 - 0.5)).max(0.0), &camera);
+            frame.particles.on = false;
+            for _ in 0..if settle && k == 0 { WARM } else { 1 } {
+                tracer.render(gpu, FINE, &camera, &frame, &set).expect("image");
+                gpu.device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+            }
+            let pixels = tracer.output().expect("image").read(gpu).expect("readback");
+            sum.chunks_exact_mut(3).zip(pixels.chunks_exact(4)).for_each(|(s, p)| (0..3).for_each(|k| s[k] += linear[p[k] as usize]));
         }
-        let mut pixels = tracer.render(gpu, SIZE, &camera, &trace, left).read(gpu).expect("readback");
-        fade_edges(&mut pixels);
-        pixels
+        let mean = sum.iter().map(|v| (255.0 * (v / POSES as f32).powf(1.0 / 2.2)).round() as u8).collect();
+        RgbImage::from_raw(FINE[0], FINE[1], mean).expect("size")
     }
+}
+
+/// The rendered image as it is shown.
+fn finish(picture: &RgbImage, image: usize) -> RgbImage {
+    let mut done = FINISH.apply(picture, SIZE, image as u32);
+    fade_edges(&mut done);
+    done
 }
 
 fn main() {
@@ -220,10 +248,9 @@ fn main() {
     let map = EnvMap::preset(EnvPreset::BlackRim, 1024);
     // The room stays dim: exposed for the combustion, the environment gives outlines only.
     let settings = RenderSettings { ev100: 9.0, env_intensity: 0.28, background: Background::Black, ..Default::default() };
-    let mut tracer = PathTracer::with_backend(&gpu, true);
-    println!("{}: RT cores {}", gpu.name, tracer.hardware());
+    let mut tracer = Realtime::new(&gpu).expect("denoiser");
     tracer.set_environment(&gpu, &map);
-    tracer.set_meshes(&gpu, &scene.meshes);
+    tracer.set_scene(&gpu, &MeshData::new(&scene.meshes, false), &scene.flow_paths());
     let shot = Shot { scene, records, lamp, settings };
 
     if args.first().is_some_and(|a| a == "stills") {
@@ -233,23 +260,35 @@ fn main() {
             images = vec![0, 60, 105, 149];
         }
         for i in images {
-            let px = shot.render(&gpu, &mut tracer, i, 256);
-            image::save_buffer(format!("{prefix}_{i:03}.png"), &px, SIZE[0], SIZE[1], image::ExtendedColorType::Rgba8).expect("png");
+            tracer.reset();
+            finish(&shot.render(&gpu, &mut tracer, i, true), i).save(format!("{prefix}_{i:03}.png")).expect("png");
             println!("image {i}: {:.0}° from TDC", angle_at(i as f64));
         }
         return;
     }
 
-    let mut jpegs = Vec::with_capacity(FRAMES);
     let start = std::time::Instant::now();
-    for i in 0..FRAMES {
-        let px = shot.render(&gpu, &mut tracer, i, SPP);
-        let rgb: Vec<u8> = px.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
-        let mut jpeg = Vec::new();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 80).encode(&rgb, SIZE[0], SIZE[1], image::ExtendedColorType::Rgb8).expect("jpeg");
-        jpegs.push(jpeg);
-        println!("{}/{FRAMES}, {:.0} s", i + 1, start.elapsed().as_secs_f64());
-    }
+    // The finish takes longer than the render: it goes on beside it, on several threads.
+    let (send, receive) = std::sync::mpsc::sync_channel::<(usize, RgbImage)>(4);
+    let receive = std::sync::Mutex::new(receive);
+    let done = std::sync::Mutex::new(vec![Vec::new(); FRAMES]);
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| loop {
+                let next = receive.lock().expect("queue").recv();
+                let Ok((i, picture)) = next else { return };
+                let mut jpeg = Vec::new();
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 80).encode_image(&finish(&picture, i)).expect("jpeg");
+                done.lock().expect("images")[i] = jpeg;
+            });
+        }
+        for i in 0..FRAMES {
+            send.send((i, shot.render(&gpu, &mut tracer, i, i == 0))).expect("queue");
+            println!("{}/{FRAMES}, {:.0} s", i + 1, start.elapsed().as_secs_f64());
+        }
+        drop(send);
+    });
+    let jpegs = done.into_inner().expect("images");
     let mut out = (jpegs.len() as u32).to_le_bytes().to_vec();
     for j in &jpegs {
         out.extend((j.len() as u32).to_le_bytes());

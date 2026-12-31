@@ -5,7 +5,7 @@
 //! `particles`: a single-cylinder engine and its ducts, the gas followed from the intake to the exhaust.
 //! `valves`: an engine with two valves and an injector in its port, cut through the axes of the valves, their guides, the
 //! ports, the plug and the injector, all in one plane. The injection ends shortly before the valve opens.
-//! `carburettor`: the same section with a carburettor. `direct`: with an injector in the chamber, under the intake port.
+//! `carburettor`: the same section with a carburettor. `direct`: with an injector in the middle of the chamber, the plug behind it.
 //! One cycle each; the images past the cycle are there to blend the loop.
 
 use glam::Vec3;
@@ -44,7 +44,6 @@ start_of_injection = "108 deg"
 "#;
 
 /// Places along the plane of the section, m: intake valve, plug, exhaust valve of the head with two valves.
-/// The intake valve leaves room at the edge of the bore for the nozzle of the direct injector.
 const IN_LINE: [f64; 3] = [-0.0200, 0.0045, 0.0270];
 
 const FUEL: [f32; 3] = [1.0, 0.72, 0.04];
@@ -107,8 +106,9 @@ fn main() {
             v.x = Length::new(IN_LINE[if v.kind == ValveKind::Intake { 0 } else { 2 }]);
             v.y = Length::new(0.0);
         }
+        // The direct injector has the place of the plug, which then stands behind it.
         config.layout.plugs[0].x = Length::new(IN_LINE[1]);
-        config.layout.plugs[0].y = Length::new(0.0);
+        config.layout.plugs[0].y = Length::new(if direct { 0.022 } else { 0.0 });
         config.layout.validate(config.min_bridge).expect("layout");
         // Cam, tappet, spring and valve all in the plane of the section.
         config.valve_drive = sim_core::engine::config::ValveDrive::Bucket;
@@ -116,8 +116,8 @@ fn main() {
     if direct {
         // The conversion of the application: 100 bar, from 420 deg, during the intake stroke.
         sim_core::engine::conversion::set_fuel_system(&mut config, 2).expect("direct injection");
-        // On its side under the intake port, its nozzle at the edge of the bore, in the plane of the section.
-        config.layout.injector = Some(HeadInjector { x: Length::new(-0.0395), y: Length::new(0.0) });
+        config.layout.injector = Some(HeadInjector { x: Length::new(IN_LINE[1]), y: Length::new(0.0) });
+        config.layout.validate_injector(config.min_bridge).expect("injector");
     }
     let mut engine = Engine::new(config, RPM * std::f64::consts::TAU / 60.0).expect("engine");
     let run_to = |engine: &mut Engine, deg: f64| while engine.theta().to_degrees() < deg { engine.step().expect("step") };
@@ -157,7 +157,7 @@ fn main() {
     let (lo, hi) = scene.core_bounds();
     let (section, offset, centre, distance, count, radius) = if valves {
         let at = axial;
-        let centre = if carb { Vec3::new(at, -0.106, 0.252) } else { Vec3::new(at, -0.030, if direct { 0.270 } else { 0.262 }) };
+        let centre = if carb { Vec3::new(at, -0.106, 0.252) } else { Vec3::new(at, -0.030, 0.262) };
         (Section::Transverse, 0.0, centre, if carb { 0.67 } else { 0.56 }, if carb { 80_000 } else { 70_000 }, if carb { 0.6 } else { 0.42f32 })
     } else {
         (Section::Transverse, 0.0, (lo + hi) * 0.5 + Vec3::new(0.0, 0.05, 0.08), 0.95, 60_000, 0.8)
