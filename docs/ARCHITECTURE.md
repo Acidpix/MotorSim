@@ -1734,7 +1734,7 @@ Source principale : G.P. Blair, *The Basic Design of Two-Stroke Engines*, SAE, 1
 - Dynamique de la valve à l'échappement ; distributeur rotatif ; deux temps diesel uniflux et
   compresseur Roots (repris avec le diesel).
 - Flamme qui survit jusqu'à l'ouverture des transferts (retour de flamme dans le carter).
-- Lumières sur la vue 2D : le cycle et les phases s'affichent, mais pas les lumières.
+- Lumières sur la vue 2D : le cycle et les phases s'affichent, mais pas les lumières (elles sont en 3D, §34.21).
 
 ## 31. Notes d'implémentation — jalon 8 (diesel)
 
@@ -2431,7 +2431,7 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
   bielle, piston et dôme.
 - **Arbres à cames** : le profil est la loi de levée simulée (`EngineGeometry::lift_curves`), enroulée autour du
   cercle de base. Le galet touche donc toujours son poussoir ; un test le vérifie à 0,3 mm près.
-- **Refroidissement par air** : fûts et culasse à ailettes. Moteur à lumières : culasse simple sans distribution. Le fût et la chemise sont percés d'une fenêtre sous chaque conduit (les transferts ne sont pas dessinés), et la boîte à clapets a son siège sur le fût.
+- **Refroidissement par air** : fûts et culasse à ailettes. Moteur à lumières : §34.21.
 - **Coupe en vue temps réel** : le tampon stencil repère les pixels où la première surface d'un solide coupé est
   une face arrière ; leur profondeur est ramenée au plan de coupe, comme dans le path tracer. Auparavant la face
   de coupe gardait la profondeur du fond de la pièce.
@@ -2669,7 +2669,7 @@ La simulation ne change pas : `CylinderSample` et `EngineGeometry` montrent des 
   - Le gaz sorti n'est plus montré ; il revient avec celui qui entre.
   - Entre conduit et cylindre, les particules de l'un relaient celles de l'autre, une par une, autour de la soupape ; la
     température passe de l'un à l'autre le long de ce trajet **[S]**.
-  - Deux temps : lumières comme avant, illustratives [S].
+  - Deux temps : passage par le carter et les transferts, §34.21.
 - **Bol** : piston creusé aux dimensions simulées, couronne relevée pour laisser tourner le pied de bielle [S]. Le rayon des
   particules est placé par fraction de volume : elles y entrent quand le piston monte (chasse).
 - **Injecteurs** (`engine_parts::InjectorSite`) : corps, logement dans la culasse et rampe par banc, formes [S].
@@ -2772,9 +2772,35 @@ dessin, la levée reste la loi simulée).
 
 ### 34.21 Deux temps en 3D (réalisé)
 
-- **Bloc à clapets** (`reed.rs`) : lames qui se courbent sous la levée simulée, posées sur leur siège, qui est repéré dans la jupe.
-- **Fenêtres de lumière** : percées dans le fût et la chemise à la place des lumières, sur la hauteur de la jupe [S].
+Modèle visuel : 125 de compétition à clapets, refroidi par eau (`two_stroke.rs`). La 3D montre le calcul du §30 sans le modifier.
+
+- **Lumières** : hauteur, largeur, position et rayons sont ceux des `Port` simulés. Le piston les découvre donc aux angles du
+  calcul ; un test compare les aires découvertes tous les 3°, à 3 % près. Leur place autour de l'alésage est **[S]** :
+  échappement en face de l'admission, transferts par paires, symétriques, à l'écart de l'échappement. Si elles ne tiennent
+  pas sur la circonférence, elles sont rétrécies ensemble.
+- **Transferts** : conduits creusés dans le fût, du carter à la lumière, ouverts au pied du cylindre **[S]**.
+- **Admission et échappement** : la boîte à clapets est inclinée de 0,36 rad et son conduit passe du rectangle des lames à la
+  lumière sans marche ; l'échappement descend de 0,30 rad **[S]**.
+- **Bloc à clapets** (`reed.rs`) : lames qui se courbent sous la levée simulée, posées sur leur siège.
 - **Carburateur du 125** : boisseau, aiguille et cuve comme au §34.9, avec le venturi et le ralenti du préréglage.
+- **Eau** : chambre autour de la chemise au-dessus des transferts, passages au plan de joint, chambre de culasse, raccords
+  d'entrée et de sortie. Un test vérifie qu'elle ne touche ni les gaz, ni l'alésage, ni le carter. L'eau en mouvement n'est
+  pas montrée. Refroidi par air : ailettes, sans chambre.
+- **Bas moteur** : deux demi-carters, une chambre étanche par cylindre, masses pleines, roulements et joints, bielle à
+  aiguilles, piston à deux segments dont la jupe couvre l'échappement au PMH. Les cylindres sont écartés pour loger tout cela.
+- **Particules** (`particles_ported.wgsl`) : conduit d'admission → clapets → carter → transferts → cylindre → échappement, et
+  retour quand le débit s'inverse.
+  - Les débits viennent de `CrankcaseSample::passed`, masses cumulées aux trois passages : la différence entre deux images est
+    le débit moyen, retours compris. Le calcul ne relit pas ces compteurs.
+  - Le gaz qui sort a la composition du modèle de balayage de Blair (`leaving`) : brûlé d'abord, puis de plus en plus frais.
+  - Retour du pot : les particules fraîches ne reviennent que si l'onde simulée inverse le débit à la lumière.
+  - La trajectoire dans le cylindre (jets à l'opposé de l'échappement, montée, retournement sous la culasse), l'entraînement
+    par les masses et les températures séparées du frais et du brûlé sont **[S]** : le cylindre simulé est 0D.
+- **Limites** : les transferts restent un orifice sans inertie (§30.3) ; boîte de vitesses et allumage ne sont pas dessinés ; le
+  volume dessiné du carter n'est pas ajusté au volume simulé ; les particules sont moins denses dans le tube d'échappement que
+  dans la lumière, car leur nombre par volume y est réglé à part.
+- Images de contrôle : exemple `two_stroke` (`shapes` ou `flow`). Références : photos de cylindres et de vilebrequins de
+  Wikimedia Commons (« 2 stroke cylinder », « Cilindro Cagiva SXT 350 », « 80erwelle »).
 
 ### 34.22 Distribution par courroie (réalisé)
 

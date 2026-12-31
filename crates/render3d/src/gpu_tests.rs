@@ -1401,3 +1401,95 @@ fn shadows_soften_with_the_size_of_the_light() {
         assert!(depth[1][0] > 0.3 && depth[1][1] < depth[0][1], "{depth:?}");
     }
 }
+
+/// Two-stroke: the particles go by the crankcase and the transfers, in the simulated amounts, only through open ports; the
+/// tuned pipe sends some back into the cylinder; the fresh charge is told from the burned gas.
+#[test]
+fn particles_go_through_the_crankcase_of_a_two_stroke() {
+    use sim_core::twostroke::PortKind;
+    let Some(gpu) = device() else { return };
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/single_cylinder_2t_125_gp.toml");
+    let mut e = sim_core::engine::Engine::new(sim_core::engine::EngineConfig::load(path).unwrap(), 11_500.0 / 60.0 * std::f64::consts::TAU).unwrap();
+    let g = e.geometry();
+    let scene = EngineScene::new(&g);
+    let transfers = g.two_stroke.as_ref().unwrap().ports.iter().filter(|p| p.kind == PortKind::Transfer).map(|p| p.count).sum::<usize>() as f32;
+    let exhaust = g.two_stroke.as_ref().unwrap().ports.iter().find(|p| p.kind == PortKind::Exhaust).unwrap().open_at;
+    let up = g.two_stroke.as_ref().unwrap().ports.iter().find(|p| p.kind == PortKind::Transfer).unwrap().open_at;
+    let o = crate::particles::ParticleOptions { count: 40_000, inside: 1.0, ..Default::default() };
+    let mut p = crate::particles::Particles::new(&gpu, crate::gpu::HDR_FORMAT, None, 1);
+    p.set_paths(&gpu, &scene.flow_paths());
+    let mut before: Vec<[[f32; 4]; 6]> = Vec::new();
+    let mut last = (0.0, [0.0; 3], 1.0);
+    let (mut rose, mut back, mut images) = (0, 0, 0);
+    // Beads that the blowdown took out of the cylinder before the transfers open, and as many as the share of its mass that leaves in
+    // the calculation.
+    let mut blown = [0.0f64; 2];
+    let (mut amounts, mut freshness) = ([0.0f64; 2], [0.0f64; 2]);
+    // Eight turns for the engine to fire and the pipe to resonate, one for the particles to settle, two that are looked at.
+    for k in 0..=(3 * 180) {
+        while e.theta().to_degrees() < 8.0 * 360.0 + 2.0 * k as f64 {
+            e.step().unwrap();
+        }
+        let snap = e.snapshot();
+        let c = &snap.cylinders[0];
+        let cc = c.crankcase.unwrap();
+        let frame = scene.frame(&snap, &SceneOptions { particles: o, ..SceneOptions::default() }, &Grey);
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        p.advance(&gpu, &mut enc, &frame.flow, &frame.gas, &frame.particles);
+        gpu.queue.submit([enc.finish()]);
+        let now: Vec<_> = p.read(&gpu)[..40_000].to_vec();
+        let x = c.piston_from_tdc;
+        let shut = |open_at: f64| x < open_at && last.0 < open_at;
+        let crown = -(x as f32) - g.deck_clearance as f32;
+        if k > 180 {
+            images += 1;
+            let mut count = [0usize; 3];
+            for (q, was) in now.iter().zip(&before) {
+                let (_, l) = in_head(&scene, q);
+                let (state, old) = (q[4][3], was[4][3]);
+                if shut(up) && cc.passed[2] > last.1[2] && old == 0.0 && state != 0.0 {
+                    blown[0] += 1.0;
+                }
+                if state == 0.0 {
+                    count[0] += 1;
+                    count[2] += usize::from(q[5][3] > 1.5);
+                    assert!(l.truncate().length() < 0.5 * scene.dims.b && l.z > crown - 1e-4 && l.z < 1e-4, "{l} with the crown at {crown}");
+                } else if state == 2.0 || state >= 11.0 && state < 10.5 + transfers {
+                    count[1] += 1;
+                    if state == 2.0 {
+                        assert!(l.z < crown && l.z > -scene.dims.deck - scene.dims.rc, "{l} under the crown at {crown}");
+                    }
+                }
+                // Up through a transfer, or in from the exhaust.
+                if state == 0.0 && old >= 11.0 && old < 10.5 + transfers && was[4][0] <= 1.0 {
+                    assert!(!shut(up), "through shut transfers");
+                    rose += 1;
+                }
+                if state == 0.0 && old == 11.0 + transfers && was[4][0] >= 0.0 {
+                    assert!(!shut(exhaust), "through a shut exhaust");
+                    assert!(cc.passed[2] < last.1[2], "against the flow");
+                    back += 1;
+                }
+            }
+            let share = count[0] as f64 / (count[0] + count[1]) as f64;
+            let (under, over) = (cc.density * cc.volume, c.density * c.volume);
+            if shut(up) {
+                blown[1] += (cc.passed[2] - last.1[2]).max(0.0) / last.2 * before.iter().filter(|q| q[4][3] == 0.0).count() as f64;
+            }
+            amounts[0] += share;
+            amounts[1] += over / (under + over);
+            if !c.burning {
+                freshness[0] += count[2] as f64 / count[0] as f64 - (1.0 - c.y_burned);
+                freshness[1] += 1.0;
+            }
+        }
+        last = (x, cc.passed, c.density * c.volume);
+        before = now;
+    }
+    let [seen, simulated] = amounts.map(|a| a / images as f64);
+    println!("{rose} through the transfers, {back} back from the pipe, {blown:?} in the blowdown, {seen:.3} of the gas over the piston ({simulated:.3} simulated), fresh share {:+.3}", freshness[0] / freshness[1]);
+    assert!(rose > 2000 && back > 50, "{rose} rose, {back} came back");
+    assert!(blown[1] > 1000.0 && (blown[0] / blown[1] - 1.0).abs() < 0.25, "blown out, simulated: {blown:?}");
+    assert!((seen / simulated - 1.0).abs() < 0.2, "{seen} over the piston, {simulated} simulated");
+    assert!((freshness[0] / freshness[1]).abs() < 0.12, "{}", freshness[0] / freshness[1]);
+}

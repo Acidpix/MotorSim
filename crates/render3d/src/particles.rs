@@ -11,7 +11,8 @@ use crate::scene::{Dims, Palette};
 use glam::{Mat4, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 use sim_core::engine::sim::SprayPulse;
-use sim_core::engine::snapshot::{EngineGeometry, EngineSnapshot, InjectorGeom, InjectorPlace, LinkGeom};
+use sim_core::engine::snapshot::{CrankcaseSample, CylinderSample, EngineGeometry, EngineSnapshot, InjectorGeom, InjectorPlace, LinkGeom};
+use sim_core::twostroke::PortKind;
 
 /// Most particles.
 pub const MAX_PARTICLES: u32 = 500_000;
@@ -122,6 +123,47 @@ pub struct FlowPaths {
     jets: Vec<(usize, [f32; 4])>,
     /// Volume of the ducts, m³.
     volume: f32,
+    ported: Option<PortedWays>,
+}
+
+/// Ways of the gas through the ports of a two-stroke cylinder, after the pipes in [`FlowPaths::pipes`]: intake, transfers,
+/// exhaust.
+#[derive(Debug, Clone, Copy)]
+struct PortedWays {
+    transfers: usize,
+    /// Radius of the webs, half width between them, crank axis above the deck, piston crown to its hollow, m.
+    shape: [f32; 4],
+    /// Section of the intake passage, of the exhaust passage, m².
+    sections: [f32; 2],
+    /// Length of a transfer duct, m.
+    length: f32,
+    /// Share of the drawn free space of the crankcase that is in the transfer ducts, at mid stroke.
+    share: f32,
+    /// Mass that the particles of a cylinder stand for, those outside with it, kg **[S]**.
+    mass: f32,
+    /// Mouth of the exhaust port in the frame of the gas, radius of the bore, m.
+    mouth: [f32; 4],
+}
+
+impl PortedWays {
+    /// Mean over the cylinder, `high` m of gas under the deck, of the weight that the nearness of the exhaust port gives
+    /// to a particle in the shader: divided by it, as much leaves as in the calculation.
+    fn nearness(&self, high: f32) -> f32 {
+        const N: usize = 6;
+        let [x, y, z, rb] = self.mouth;
+        let mut sum = 0.0;
+        for i in 0..N {
+            let r = rb * ((i as f32 + 0.5) / N as f32).sqrt();
+            for j in 0..N {
+                let (s, c) = ((j as f32 + 0.5) / N as f32 * std::f32::consts::TAU).sin_cos();
+                for k in 0..N {
+                    let p = Vec3::new(r * c, r * s, -high * (k as f32 + 0.5) / N as f32);
+                    sum += (1.9 - 0.75 * p.distance(Vec3::new(x, y, z)) / rb).clamp(0.2, 1.9);
+                }
+            }
+        }
+        sum / (N * N * N) as f32
+    }
 }
 
 /// Where the fuel comes out, and how much.
@@ -296,7 +338,45 @@ impl FlowPaths {
             // The data colours follow the cells in the same buffer.
             p.size[1] = cell as f32;
         }
+        f.add_ways(g, d, cell);
         f
+    }
+
+    /// Adds the ways through the ports of a two-stroke, in the frame of the gas of a cylinder (bore axis at the deck, exhaust
+    /// towards +x). The normals lie across the ducts, with the half width there; the radii are the other half width.
+    fn add_ways(&mut self, g: &EngineGeometry, d: &Dims, cell: usize) {
+        let Some(t) = &g.two_stroke else { return };
+        let ways = crate::two_stroke::ways(g, d);
+        let length = |w: &crate::two_stroke::Way| crate::route::length(&w.line).max(1e-3);
+        let section = |w: &crate::two_stroke::Way| { let [a, b] = w.half[w.half.len() / 2]; std::f32::consts::PI * a * b };
+        let transfers = ways.len() - 2;
+        let (rc, slab) = (0.98 * d.rc, 0.45 * d.pl);
+        let hollow = 0.10 * d.b;
+        // The free space the particles are drawn in, at mid stroke.
+        let top = (d.l + d.pin_to_crown - hollow - 0.9 * rc).max(0.0);
+        let space = std::f32::consts::PI * (rc * rc * 1.5708 * slab + (0.45 * d.b).powi(2) * top);
+        let ducts: f32 = ways[1..=transfers].iter().map(|w| length(w) * section(w)).sum();
+        self.ported = Some(PortedWays {
+            transfers,
+            shape: [rc, slab, -d.deck, hollow],
+            sections: [section(&ways[0]), section(&ways[transfers + 1])],
+            length: ways[1..=transfers].iter().map(length).sum::<f32>() / transfers.max(1) as f32,
+            share: ducts / (ducts + space).max(1e-9),
+            mass: 1.35 * 1.18 * (t.crankcase as f32 + 2.0 * self.displacement),
+            mouth: ways[transfers + 1].line[0].extend(0.5 * d.b).to_array(),
+        });
+        for w in &ways {
+            let first = self.nodes.len();
+            let s = arc_fractions(&w.line);
+            for i in 0..NODES {
+                let x = i as f32 / (NODES - 1) as f32;
+                let j = s.partition_point(|&v| v < x).clamp(1, s.len() - 1);
+                let t = ((x - s[j - 1]) / (s[j] - s[j - 1]).max(1e-9)).clamp(0.0, 1.0);
+                let half = |k: usize| w.half[j - 1][k] + (w.half[j][k] - w.half[j - 1][k]) * t;
+                self.nodes.push([w.line[j - 1].lerp(w.line[j], t).extend(half(1)).to_array(), w.across.extend(half(0)).to_array()]);
+            }
+            self.pipes.push(Pipe { info: [first as f32, 0.0, 1.0, 1.0], size: [length(w), cell as f32, 0.0, 0.0], next: [-1.0; 4] });
+        }
     }
 }
 
@@ -329,6 +409,50 @@ pub struct FlowFrame {
     pub colours: Vec<[f32; 4]>,
     /// Data colours of the unburned and burned zones of every cylinder.
     pub zones: Vec<[[f32; 4]; 2]>,
+    /// Gas about the ports of every cylinder of a two-stroke.
+    pub ported: Vec<PortedGas>,
+}
+
+/// Volumes and ports of a two-stroke cylinder at an instant.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct PortedGas {
+    /// Under the piston, and what has gone through the ports since the start.
+    pub crankcase: CrankcaseSample,
+    /// Mass (kg), density (kg/m³), temperature (K), fuel and burned fractions of the cylinder.
+    pub cylinder: [f32; 5],
+    /// Temperature and fuel fraction of its fresh charge, temperature of its burned gas.
+    pub parts: [f32; 3],
+    /// Temperature and burned fraction in the exhaust duct at the port.
+    pub outside: [f32; 2],
+    /// Open area of the transfers, m².
+    pub transfers: f32,
+    /// Data colours: crankcase, fresh charge, burned gas.
+    pub tones: [[f32; 4]; 3],
+}
+
+impl PortedGas {
+    fn new(g: &EngineGeometry, s: &EngineSnapshot, k: usize, c: &CylinderSample) -> Option<PortedGas> {
+        let t = g.two_stroke.as_ref()?;
+        let cc = c.crankcase?;
+        // Fresh charge squeezed from the crankcase to the pressure of the cylinder, and burned gas for the rest of its
+        // energy **[S]**: the calculation has one temperature in the cylinder.
+        let x = (1.0 - c.y_burned).clamp(0.0, 1.0);
+        let fresh = (cc.t * (c.p / cc.p.max(1.0)).max(0.0).powf(0.27)).min(c.t_unburned);
+        let burned = if x < 0.98 { ((c.t_unburned - x * fresh) / (1.0 - x)).clamp(c.t_unburned, 2.5 * c.t_unburned) } else { c.t_unburned };
+        let outside = g.links.iter().find_map(|l| match l {
+            LinkGeom::Valves { cylinder, exhaust: true, port: (p, right) } if *cylinder == k => { let v = s.pipes.get(*p)?; if *right { v.last() } else { v.first() } }
+            _ => None,
+        }).map_or([c.t_unburned, 1.0], |c| [c.t, c.y_burned]);
+        let area: f64 = t.ports.iter().filter(|p| p.kind == PortKind::Transfer).map(|p| p.area(c.piston_from_tdc, 0.0)).sum();
+        Some(PortedGas {
+            crankcase: cc,
+            cylinder: [c.density * c.volume, c.density, c.t_unburned, c.y_fuel, c.y_burned].map(|v| v as f32),
+            parts: [fresh, (c.y_fuel / x.max(0.05)).min(cc.y_fuel.max(c.y_fuel)), burned].map(|v| v as f32),
+            outside: outside.map(|v| v as f32),
+            transfers: area as f32,
+            tones: [[0.0; 4]; 3],
+        })
+    }
 }
 
 impl FlowFrame {
@@ -370,17 +494,6 @@ impl FlowFrame {
             })
             .collect();
         cylinders.resize(g.cylinders.len(), [0.0; 4]);
-        if g.valves.is_empty() {
-            // Piston ports: the speed in the ducts next to the cylinder.
-            for l in &g.links {
-                if let LinkGeom::Valves { cylinder, exhaust, port: (p, right) } = l
-                    && let (Some(c), Some(v)) = (cylinders.get_mut(*cylinder), s.pipes.get(*p))
-                    && let Some(cell) = if *right { v.last() } else { v.first() }
-                {
-                    c[usize::from(*exhaust)] = fin(if *right { cell.u } else { -cell.u });
-                }
-            }
-        }
         let motion = s
             .cylinders
             .iter()
@@ -399,7 +512,7 @@ impl FlowFrame {
                 (c.sprays.iter().copied().filter(|p| p.mass > 0.0).collect(), rho, t)
             })
             .collect();
-        FlowFrame { time: s.time, omega: s.omega as f32, cells, ways, shut, cylinders, motion, lifts, sprays, jets: g.carburettors.iter().zip(&s.jet_flows).map(|(k, &m)| fin(m / k.full_mass.max(1e-9))).collect(), colours: Vec::new(), zones: Vec::new() }
+        FlowFrame { time: s.time, omega: s.omega as f32, cells, ways, shut, cylinders, motion, lifts, sprays, jets: g.carburettors.iter().zip(&s.jet_flows).map(|(k, &m)| fin(m / k.full_mass.max(1e-9))).collect(), colours: Vec::new(), zones: Vec::new(), ported: s.cylinders.iter().enumerate().filter_map(|(k, c)| PortedGas::new(g, s, k, c)).collect() }
     }
 
     /// Gives the particles the data colours of the gas that carries them.
@@ -424,6 +537,45 @@ impl FlowFrame {
                 }
             })
             .collect();
+        for (t, c) in self.ported.iter_mut().zip(&s.cylinders) {
+            let cc = t.crankcase;
+            let [fresh, fuel, burned] = t.parts.map(f64::from);
+            t.tones = [pal.gas(cc.p, cc.t, cc.y_burned, cc.y_fuel), pal.gas(c.p, fresh, 0.0, fuel), pal.gas(c.p, burned, 1.0, 0.0)].map(rgba);
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct PortedUniform {
+    flow: [f32; 4],
+    mass: [f32; 4],
+    speed: [f32; 4],
+    gas: [f32; 4],
+    inside: [f32; 4],
+    beyond: [f32; 4],
+    tone: [[f32; 4]; 3],
+}
+
+impl PortedUniform {
+    /// `gone`: mass that went through the ports between the two images, kg, in the time `real`, s.
+    fn new(w: &PortedWays, t: &PortedGas, gone: [f64; 3], real: f32) -> PortedUniform {
+        let cc = &t.crankcase;
+        let flow = gone.map(|m| if real > 0.0 { m as f32 / real } else { 0.0 });
+        let [mass, density, _, _, burned] = t.cylinder;
+        let (under, density) = (((cc.density * cc.volume) as f32).max(1e-9), density.max(0.02));
+        let rho = (cc.density as f32).max(0.02);
+        let fresh = (1.0 - burned).clamp(0.0, 1.0);
+        PortedUniform {
+            flow: [flow[0], flow[1], flow[2], w.share],
+            mass: [under, mass.max(1e-9), (w.mass - under - mass).max(0.1 * w.mass), fresh],
+            // In the transfers, so that as much goes through the drawn duct as the crankcase loses.
+            speed: [flow[0] / (rho * w.sections[0]), flow[1] / (under * w.share.max(1e-3)) * w.length, flow[2] / (density * w.sections[1]), (flow[1].abs() / (rho * t.transfers.max(1e-5))).min(400.0)],
+            gas: [cc.t as f32, cc.y_fuel as f32, cc.y_burned as f32, (1.0 - cc.leaving[1] as f32).clamp(0.0, 1.0)],
+            inside: [t.parts[0], t.parts[1], t.parts[2], t.outside[1]],
+            beyond: [t.outside[0], w.nearness(mass / density / (std::f32::consts::PI * w.mouth[3] * w.mouth[3])), 0.0, 0.0],
+            tone: t.tones,
+        }
     }
 }
 
@@ -446,6 +598,8 @@ struct FlowUniform {
     spray: [[[f32; 4]; 4]; MAX_CYLINDERS],
     f: [f32; 4],
     colours: [[f32; 4]; 5],
+    shape: [f32; 4],
+    ported: [PortedUniform; MAX_CYLINDERS],
 }
 
 #[repr(C)]
@@ -484,8 +638,9 @@ pub struct Particles {
     paths: FlowPaths,
     body: [[f32; 4]; 72],
     time: Option<f64>,
-    /// Ways of the gas at that instant.
+    /// Ways of the gas at that instant, and what had gone through the ports of a two-stroke.
     ways: Vec<f64>,
+    passed: Vec<[f64; 3]>,
     /// Simulated time between the last two images of different instants, s: the shapes keep it in a pause.
     shutter: f32,
     count: u32,
@@ -509,7 +664,7 @@ impl Particles {
     fn build(gpu: &Gpu, format: wgpu::TextureFormat, depth: Option<wgpu::TextureFormat>, samples: u32, over: bool) -> Particles {
         let d = &gpu.device;
         let module = |label: &str, src: &str| d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(src.into()) });
-        let step_m = module("particle step", concat!(include_str!("shaders/gas.wgsl"), include_str!("shaders/particles.wgsl"), include_str!("shaders/particles_step.wgsl")));
+        let step_m = module("particle step", concat!(include_str!("shaders/gas.wgsl"), include_str!("shaders/particles.wgsl"), include_str!("shaders/particles_step.wgsl"), include_str!("shaders/particles_ported.wgsl")));
         let draw_m = module("particle draw", if over { concat!(include_str!("shaders/particles.wgsl"), include_str!("shaders/particles_draw.wgsl"), include_str!("shaders/particles_over.wgsl")) } else { concat!(include_str!("shaders/particles.wgsl"), include_str!("shaders/particles_draw.wgsl")) });
         let entry = |binding: u32, visibility: wgpu::ShaderStages, ty: wgpu::BufferBindingType| wgpu::BindGroupLayoutEntry { binding, visibility, ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None }, count: None };
         let (uni, ro, rw) = (wgpu::BufferBindingType::Uniform, wgpu::BufferBindingType::Storage { read_only: true }, wgpu::BufferBindingType::Storage { read_only: false });
@@ -559,6 +714,7 @@ impl Particles {
             body,
             time: None,
             ways: Vec::new(),
+            passed: Vec::new(),
             shutter: 0.0,
             count: 0,
             total: 0,
@@ -620,7 +776,18 @@ impl Particles {
         if real > 0.0 || self.ways.len() != flow.ways.len() || self.steps == 0 {
             self.ways.clone_from(&flow.ways);
         }
-        let dt = shown_time(real, &data, &flow.motion);
+        let mut dt = shown_time(real, &data, &flow.motion);
+        let mut ported = [<PortedUniform as bytemuck::Zeroable>::zeroed(); MAX_CYLINDERS];
+        if let Some(w) = &self.paths.ported {
+            for (i, (to, t)) in ported.iter_mut().zip(&flow.ported).enumerate() {
+                let was = self.passed.get(i).copied().unwrap_or(t.crankcase.passed);
+                *to = PortedUniform::new(w, t, std::array::from_fn(|k| t.crankcase.passed[k] - was[k]), real);
+                dt = dt.min(LONGEST / to.speed[..3].iter().fold(1e-6, |m, u| u.abs().max(m)));
+            }
+        }
+        if real > 0.0 || self.passed.len() != flow.ported.len() || self.steps == 0 {
+            self.passed = flow.ported.iter().map(|t| t.crankcase.passed).collect();
+        }
         if dt > 0.0 {
             self.shutter = dt;
         }
@@ -641,7 +808,7 @@ impl Particles {
         let cells = &self.cells.as_ref().unwrap().0;
         gpu.queue.write_buffer(cells, 0, bytes);
         gpu.queue.write_buffer(&self.gas, 0, bytemuck::bytes_of(gas));
-        let share = match (o.cylinders && gas.cylinders() > 0, o.ducts && !self.paths.pipes.is_empty()) {
+        let share = match (o.cylinders && gas.cylinders() > 0, o.ducts && !self.paths.source.is_empty()) {
             (true, true) => o.inside.clamp(0.0, 1.0),
             (true, false) => 2.0,
             _ => 0.0,
@@ -690,7 +857,7 @@ impl Particles {
         }
         at[1][3] = self.paths.volume;
         let u = FlowUniform {
-            a: [dt, self.steps as f32, self.count as f32, if o.ducts { self.paths.pipes.len() as f32 } else { 0.0 }],
+            a: [dt, self.steps as f32, self.count as f32, if o.ducts { self.paths.source.len() as f32 } else { 0.0 }],
             b: [share, o.turbulence.max(0.0), flow.omega.abs() / (std::f32::consts::TAU * o.life.max(0.1)), o.size_mm.clamp(0.05, 5.0) * 1e-3],
             c: [self.paths.valves.len() as f32, gas.a[1], self.paths.displacement, 0.5 * gas.b[2]],
             d: [self.shutter * o.trail.max(0.0) * if o.beads { STRETCH } else { 1.0 }, 0.03 * o.trail.max(0.0), gas.b[3], if gas.c[2] > 0.5 && o.beads { 2.0 } else { gas.c[2] }],
@@ -704,8 +871,10 @@ impl Particles {
             nozzle: at,
             port,
             spray,
-            f: [real, 0.0, 0.0, 0.0],
+            f: [real, f32::from(self.paths.ported.is_some() && !flow.ported.is_empty()), self.paths.source.len() as f32, self.paths.ported.map_or(0.0, |w| w.transfers as f32)],
             colours: [o.colours.fresh, o.colours.warm, o.colours.hot, o.colours.flame.map(|c| FLAME * c), o.colours.fuel].map(|c| [c[0], c[1], c[2], 0.0]),
+            shape: self.paths.ported.map_or([0.0; 4], |w| w.shape),
+            ported,
         };
         gpu.queue.write_buffer(&self.flow, 0, bytemuck::bytes_of(&u));
         let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {

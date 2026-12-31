@@ -45,6 +45,24 @@ struct Node {
     n: vec4<f32>,
 };
 
+// Volumes and flows of a two-stroke cylinder, see particles_ported.wgsl.
+struct Ported {
+    // mass flows (kg/s): intake to crankcase, crankcase to cylinder, cylinder to exhaust; share of the crankcase gas in the ducts
+    flow: vec4<f32>,
+    // masses (kg): crankcase, cylinder, what stands for the outside; share of fresh charge in the cylinder
+    mass: vec4<f32>,
+    // speeds along the intake, the transfers, the exhaust passage; of the jets of the transfers (m/s)
+    speed: vec4<f32>,
+    // crankcase: temperature, fuel and burned fractions; share of fresh charge in the gas that leaves
+    gas: vec4<f32>,
+    // cylinder: temperature and fuel fraction of the fresh charge, temperature of the burned gas; burned fraction in the exhaust duct
+    inside: vec4<f32>,
+    // exhaust duct at the port: temperature; mean weight of the nearness to the port in the cylinder
+    beyond: vec4<f32>,
+    // data colours: crankcase, fresh charge, burned gas
+    tone: array<vec4<f32>, 3>,
+};
+
 struct Flow {
     // simulated time step, step number, particle count, pipes
     a: vec4<f32>,
@@ -75,10 +93,14 @@ struct Flow {
     // two openings of the injector per cylinder: time since it opened and closed (s), speed before the break-up (m/s),
     // penetration over √t after it; then fuel flow over the most of one opening (1/s), evaporation rate (1/s)
     spray: array<vec4<f32>, 128>,
-    // simulated time between the two images (s), of which `a.x` is shown: all of it, unless the gas goes too far
+    // simulated time between the two images (s), of which `a.x` is shown: all of it, unless the gas goes too far;
+    // two-stroke (0/1), its first way in the pipes (intake, transfers, exhaust), number of transfers
     f: vec4<f32>,
     // colours of the lit beads: fresh, warm, hot gas, flame, fuel
     colours: array<vec4<f32>, 5>,
+    // two-stroke: radius of the webs, half width between them, crank axis in the frame of the gas, piston crown to its hollow (m)
+    shape: vec4<f32>,
+    ported: array<Ported, 32>,
 };
 
 const NODES: u32 = 64u;

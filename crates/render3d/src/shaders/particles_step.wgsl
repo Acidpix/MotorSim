@@ -85,11 +85,6 @@ fn spawn_cyl(k: u32) -> Particle {
     var p: Particle;
     p.q = vec4<f32>(disc() * 0.96, rand(), -1.0 - f32(k));
     p.vel.w = 0.3 + 0.7 * rand();
-    // Without valves (two-stroke) the charge comes in at the top [S].
-    if (F.c.x < 0.5 && F.cyl[k].x > 2.0 && rand() < 0.6) {
-        let a = 6.2831853 * rand();
-        p.q = vec4<f32>(vec2<f32>(cos(a), sin(a)) * 0.30, 0.90 + 0.06 * rand(), p.q.w);
-    }
     return p;
 }
 
@@ -864,6 +859,10 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
     // Reset, end of life, or a domain that is gone.
     let k0 = i % max(ncyl, 1u);
     let wrong = (in_cyl != (p.q.w < -0.5)) || (!in_cyl && p.q.w >= F.a.w);
+    if (in_cyl && F.f.y > 0.5) {
+        parts[i] = ported(p, own, k0, F.a.y < 0.5 || wrong || p.eddy.w < 0.5);
+        return;
+    }
     if (F.a.y < 0.5 || wrong) {
         p = spawn_duct(i);
         if (in_cyl) {
@@ -980,7 +979,6 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
     } else {
         let k = k0;
         let c = GAS.cyl[k];
-        let fl = F.cyl[k];
         let rb = c.dims.x;
         let nv = u32(F.c.x);
         var time = dt;
@@ -1106,15 +1104,6 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
                     } else {
                         h.l = origin + d * (pow(r3, 1.0 / 3.0) / r);
                         vl += d / r * valve_flow(k, to) / (6.2831853 * r * r);
-                    }
-                } else if (nv == 0u && fl.y < -2.0) {
-                    // Two-stroke: towards the exhaust side [S].
-                    let e = vec3<f32>(0.0, 0.0, 0.96) - q;
-                    let r = max(length(e), 0.08);
-                    q += e / r * min(-fl.y * time / rb * 0.10 / (r * r), 0.6);
-                    h.l = to_local(c, q);
-                    if (length(vec3<f32>(0.0, 0.0, 0.96) - q) < 0.14) {
-                        h.l = to_local(c, spawn_cyl(k).q.xyz);
                     }
                 }
                 if (p.aux.w == 0.0) {
