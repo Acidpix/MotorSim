@@ -77,7 +77,7 @@ pub fn outline(g: &ReedGeom) -> (f32, f32) {
 }
 
 /// Half width and half height inside the housing, about the cage, m.
-fn inner(g: &ReedGeom) -> (f32, f32) {
+pub(crate) fn inner(g: &ReedGeom) -> (f32, f32) {
     let span = g.petals.div_ceil(2).max(1) as f32 * (g.width as f32 + GAP) + GAP;
     (0.5 * span, g.length as f32 * WEDGE.sin() + 0.002)
 }

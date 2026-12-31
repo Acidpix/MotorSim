@@ -505,7 +505,7 @@ impl Dims {
         let banks = g.cylinders.iter().map(|c| c.bank).max().unwrap_or(0) + 1;
         let ba = if g.bank_angle.is_finite() { g.bank_angle as f32 } else { 0.0 };
         let tilt = (0..banks).map(|k| if banks == 1 { 0.0 } else if k == 0 { -ba / 2.0 } else { ba / 2.0 }).collect();
-        Dims {
+        let mut dims = Dims {
             b,
             r,
             l,
@@ -525,7 +525,9 @@ impl Dims {
             near,
             rc,
             tilt,
-        }
+        };
+        crate::two_stroke::fit(g, &mut dims);
+        dims
     }
 
     /// Height of the centre of a port flange of radius `r` above the crank axis.
@@ -695,6 +697,8 @@ pub struct EngineScene {
     pub lighter: Vec<Vec<crate::lod::Lighter>>,
     /// Geometry the scene was built from.
     pub geometry: EngineGeometry,
+    /// The engine as it was given, when its cylinders are drawn farther apart.
+    source: Option<EngineGeometry>,
     /// Derived dimensions.
     pub dims: Dims,
     /// Placed duct system.
@@ -853,6 +857,11 @@ fn dome_cap(d: &Dims, roof: RoofGeom, dome: f32, rr: f32, z0: f32) -> Mesh {
 }
 
 impl EngineScene {
+    /// The engine it was built for, the cylinders of which may be drawn farther apart.
+    pub fn built_for(&self) -> &EngineGeometry {
+        self.source.as_ref().unwrap_or(&self.geometry)
+    }
+
     /// Outer surfaces of the ducts and vessels.
     #[cfg(test)]
     pub(crate) fn duct_surfaces(&self) -> impl Iterator<Item = &Mesh> {
@@ -866,6 +875,10 @@ impl EngineScene {
 
     /// Same with a mesh fineness.
     pub fn with_detail(geometry: &EngineGeometry, detail: Detail) -> EngineScene {
+        let source = geometry;
+        let spread = crate::two_stroke::spread(geometry);
+        let geometry = spread.as_ref().unwrap_or(geometry);
+        let ported = geometry.two_stroke.is_some();
         let mut d = Dims::new(geometry);
         let plan = ep::fit_head(geometry, &mut d);
         let mut meshes: Vec<Mesh> = Vec::new();
@@ -889,15 +902,17 @@ impl EngineScene {
         let rr = 0.5 * b * 0.996;
         let g = 0.018 * b;
         let (pc, sk) = (d.pin_to_crown, d.skirt);
-        let grooves = [pc - 0.085 * b, pc - 0.135 * b, pc - 0.185 * b];
+        // Two plain rings on a two-stroke.
+        let grooves = if ported { vec![pc - 0.075 * b, pc - 0.135 * b] } else { vec![pc - 0.085 * b, pc - 0.135 * b, pc - 0.185 * b] };
         let gw = 0.022 * b;
         let _ = sk;
         // Crown and ring belt; the skirt hangs below.
-        let belt = grooves[2] - 0.03 * b;
+        let lowest = grooves[grooves.len() - 1];
+        let belt = lowest - 0.03 * b;
         // Hollow under the crown, where the small end of the rod turns.
         let bowl = geometry.bowl.map(|(r, depth)| ((r as f32).min(rr - 0.08 * b), depth as f32));
         let (ri, cav) = (0.37 * b, pc - bowl.map_or(0.09 * b, |(_, depth)| depth + BOWL_FLOOR * b));
-        let mut prof = vec![(0.0, cav), (ri - 0.04 * b, cav), (ri, cav - 0.04 * b), (ri, belt), (rr, belt), (rr, grooves[2])];
+        let mut prof = vec![(0.0, cav), (ri - 0.04 * b, cav), (ri, cav - 0.04 * b), (ri, belt), (rr, belt), (rr, lowest)];
         for (i, &gz) in grooves.iter().rev().enumerate() {
             prof.extend_from_slice(&[(rr - g, gz), (rr - g, gz + gw), (rr, gz + gw)]);
             let next = if i + 1 < grooves.len() { grooves[grooves.len() - 2 - i] } else { pc - 0.012 * b };
@@ -913,19 +928,24 @@ impl EngineScene {
         let mut piston = Mesh::lathe_soft(&prof, 144, 0.004 * b);
         let mut crown = Mesh::lathe_soft(&face, 144, 0.02 * b);
         let q = detail.0.clamp(0.4, 2.0);
-        piston.append(&ep::piston_skirt(&d, rr, belt, cav, 0.11 * b, q));
+        piston.append(&if ported { crate::two_stroke::piston_skirt(geometry, &d, rr, belt, cav, 0.11 * b, q) } else { ep::piston_skirt(&d, rr, belt, cav, 0.11 * b, q) });
         let dome = (geometry.dome_height as f32).clamp(0.0, d.roof_h);
         if dome.is_finite() && dome > 0.0 {
             crown.append(&dome_cap(&d, geometry.roof, dome, rr - 0.012 * b, pc));
         }
         ids.piston = add(piston);
         ids.crown = add(crown);
-        ids.rings = add(ep::piston_rings(b, rr, [grooves[0], grooves[1], grooves[2]], gw, g));
-        ids.coating = add(ep::skirt_coating(rr - ep::SKIRT_STEP * b + 0.0001, 0.03 * b - d.skirt, belt - 0.05 * b));
+        ids.rings = add(if let [top, second, oil] = grooves[..] { ep::piston_rings(b, rr, [top, second, oil], gw, g) } else { crate::two_stroke::rings(b, rr, &grooves, gw, g) });
+        ids.coating = add(if ported { Mesh::default() } else { ep::skirt_coating(rr - ep::SKIRT_STEP * b + 0.0001, 0.03 * b - d.skirt, belt - 0.05 * b) });
 
         // Connecting rod (local: small end at the origin, big end at −l on z, pin axis along y).
         let pin_r = 0.11 * b;
-        let (rod, rod_bolts, bush, shells) = ep::rod(&d, pin_r, q);
+        let (rod, rod_bolts, bush, shells) = if ported {
+            let (rod, small, big) = crate::two_stroke::rod(&d, pin_r, q);
+            (rod, Mesh::default(), small, big)
+        } else {
+            ep::rod(&d, pin_r, q)
+        };
         ids.pin = add(ep::piston_pin(b, pin_r));
         ids.rod = add(rod);
         ids.rod_bolts = add(rod_bolts);
@@ -936,11 +956,11 @@ impl EngineScene {
         // Crank throw (local: x along the crankshaft, crankpin at +z, distance r).
         let (tw, pl) = (d.tw, d.pl);
         let half = (0.5 * d.pitch.max(pl + 2.0 * tw + 0.1 * b)).min(0.5 * d.near);
-        let (webs, journals) = ep::throw(&d, half, q);
+        let (webs, journals) = if ported { crate::two_stroke::throw(&d, half, q) } else { ep::throw(&d, half, q) };
         ids.throw = add(webs);
         ids.journals = add(journals);
 
-        let (fly, pulley) = ep::wheels(&d);
+        let (fly, pulley) = if ported { (crate::two_stroke::pinion(&d), Mesh::default()) } else { ep::wheels(&d) };
         ids.flywheel = add(fly);
         ids.pulley = add(pulley);
 
@@ -994,8 +1014,8 @@ impl EngineScene {
         // Bore liner (local: bore axis, deck at z = 0).
         let (bz, ro) = (d.bore_bottom - d.deck, 0.5 * b + ep::LINER);
         // A two-stroke has its port windows through it.
-        ids.bore = add(if geometry.valves.is_empty() {
-            ep::ported_liner(geometry, &d)
+        ids.bore = add(if ported {
+            crate::two_stroke::liner(geometry, &d)
         } else {
             Mesh::lathe(&[(0.5 * b, bz), (ro, bz), (ro, 0.0), (0.5 * b, 0.0), (0.5 * b, bz)], 96)
         });
@@ -1077,6 +1097,7 @@ impl EngineScene {
             meshes,
             lighter: Vec::new(),
             geometry: geometry.clone(),
+            source: spread.is_some().then(|| source.clone()),
             dims: d,
             layout: Layout::default(),
             ids,
@@ -1115,6 +1136,7 @@ impl EngineScene {
             route::layout(&s.geometry, &site)
         };
         crate::carburettor::stand_in_line(&mut layout, geometry);
+        crate::two_stroke::straighten_intake(&mut layout, geometry);
         // Castings, with the ports the layout ran through the heads.
         let (mut ports, mut port_pipes) = (Vec::new(), Vec::new());
         for l in &scene.geometry.links {
@@ -1158,7 +1180,7 @@ impl EngineScene {
                 t.fixed = [f.plate, f.mounts, f.seals, f.paint, f.screws].map(&mut add);
             }
             // A two-stroke has its oil in the fuel.
-            ids.oil = (!scene.geometry.valves.is_empty()).then(|| ep::oil_poses(&scene.dims, scene.crank_x, 0.72).into_iter().map(&mut add).min().unwrap_or(0));
+            ids.oil = (!ported).then(|| ep::oil_poses(&scene.dims, scene.crank_x, 0.72).into_iter().map(&mut add).min().unwrap_or(0));
             ids.screws = add(e.screws);
             ids.fins = (!e.fins.positions.is_empty()).then(|| add(e.fins));
             surfaces = e.ports;
@@ -1262,10 +1284,12 @@ impl EngineScene {
             let Some(Some(pipe)) = layout.pipes.get(p) else { continue };
             let (Some(&first), Some(&last)) = (pipe.path.first(), pipe.path.last()) else { continue };
             let end = if right { last } else { first };
-            // Towards the barrel: across the cylinder axis.
+            // Towards the barrel, on the slope of its face.
             let (frame, side) = self.cylinder_frame(c);
-            let along = frame.transform_vector3(Vec3::X * side).normalize_or(Vec3::X);
-            let up = frame.transform_vector3(Vec3::Z).normalize_or(Vec3::Z);
+            let (_, _, _, out) = crate::two_stroke::port_ends(&self.geometry, &self.dims, side, false);
+            let along = frame.transform_vector3(-out).normalize_or(Vec3::X);
+            let up = frame.transform_vector3(Vec3::Z);
+            let up = (up - along * up.dot(along)).normalize_or(Vec3::Z);
             let place = Mat4::from_cols(along.cross(up).extend(0.0), along.extend(0.0), up.extend(0.0), end.extend(1.0));
             let parts = crate::reed::parts(&reed)
                 .into_iter()

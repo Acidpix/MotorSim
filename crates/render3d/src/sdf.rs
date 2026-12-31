@@ -68,6 +68,15 @@ pub enum Prim {
         /// Offset of every face.
         grow: f32,
     },
+    /// Duct whose section, a rectangle with rounded corners across local z, goes smoothly from one to another.
+    Loft {
+        /// World to local: the first section at z = 0.
+        inv: Mat4,
+        /// Length.
+        len: f32,
+        /// Half widths along x and y and corner radius of the two sections.
+        ends: [[f32; 3]; 2],
+    },
 }
 
 impl Prim {
@@ -111,6 +120,17 @@ impl Prim {
                 let face = |slope: f32, x: f32| (q.z - slope * (r0 + x)) / (1.0 + slope * slope).sqrt();
                 (q.truncate().length() - r).max(face(slopes[0], q.x)).max(face(slopes[1], -q.x)).max(z0 - q.z) - grow
             }
+            Prim::Loft { inv, len, ends: [a, b] } => {
+                let q = inv.transform_point3(p);
+                let t = (q.z / len).clamp(0.0, 1.0);
+                let t = t * t * (3.0 - 2.0 * t);
+                let [x, y, round] = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t);
+                let e = q.truncate().abs() - glam::Vec2::new(x, y) + round;
+                let side = e.max(glam::Vec2::ZERO).length() + e.max_element().min(0.0) - round;
+                // Steepest at the middle: 1.5 times the mean slope.
+                let slope = 1.5 * (b[0] - a[0]).abs().max((b[1] - a[1]).abs()) / len;
+                (side / (1.0 + slope * slope).sqrt()).max(-q.z).max(q.z - len)
+            }
         }
     }
 
@@ -130,6 +150,11 @@ impl Prim {
                 let k = r + 2.0 * r0 * slopes[0].min(slopes[1]).abs() + z0.abs() + grow;
                 let c = m.transform_point3(Vec3::ZERO);
                 (c - Vec3::splat(k), c + Vec3::splat(k))
+            }
+            Prim::Loft { inv, len, ends: [a, b] } => {
+                let m = inv.inverse();
+                let (x, y) = (a[0].max(b[0]), a[1].max(b[1]));
+                (0..8).map(|i| m.transform_point3(Vec3::new(if i & 1 == 0 { -x } else { x }, if i & 2 == 0 { -y } else { y }, if i & 4 == 0 { 0.0 } else { len }))).fold((Vec3::MAX, Vec3::MIN), |(l, h), p| (l.min(p), h.max(p)))
             }
         }
     }
@@ -157,6 +182,8 @@ pub struct Solid {
     pub last: Vec<Prim>,
     /// Closed cavities of the casting (coolant).
     pub jacket: Option<Jacket>,
+    /// Removed after everything else, into those cavities too (holes of the coolant).
+    pub drill: Vec<Prim>,
     /// Fillet size, m.
     pub blend: f32,
 }
@@ -301,6 +328,9 @@ impl Solid {
         if let Some(j) = &self.jacket {
             d = d.max(smin(-j.within.distance(p), -d - j.wall, j.blend));
         }
+        for q in &self.drill {
+            d = d.max(-q.distance(p));
+        }
         d
     }
 
@@ -347,6 +377,7 @@ impl Solid {
             then: self.then.iter().filter(|q| q.distance(p) <= limit.max(0.0) + self.blend + 2.0 * r).copied().collect(),
             plain: self.plain.iter().filter(|q| q.distance(p) <= limit.max(0.0) + self.blend + 2.0 * r).copied().collect(),
             last: self.last.iter().filter(|q| q.distance(p) <= removed).copied().collect(),
+            drill: self.drill.iter().filter(|q| q.distance(p) <= removed).copied().collect(),
             blend: self.blend,
         }
     }

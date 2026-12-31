@@ -467,15 +467,15 @@ const INJECTOR_WELL: f32 = 0.0100;
 
 /// Hole that goes through a head to a chamber from its top, in the frame of the bank.
 #[derive(Debug, Clone, Copy)]
-struct Well {
-    tip: Vec3,
-    axis: Vec3,
+pub(crate) struct Well {
+    pub(crate) tip: Vec3,
+    pub(crate) axis: Vec3,
     /// Radius of the thread or nose.
-    nose: f32,
+    pub(crate) nose: f32,
     /// Radius of the well above it.
-    r: f32,
+    pub(crate) r: f32,
     /// Distance from the tip to the floor of the well.
-    seat: f32,
+    pub(crate) seat: f32,
 }
 
 /// Tip and axis of spark plug `p` in the frame of its bank. Under a pent roof or a flat head the plug
@@ -611,7 +611,7 @@ pub fn port_injector(path: &[Vec3], r: f32, at: f32, up: Vec3) -> Option<Injecto
 }
 
 /// Wells of the plugs and of an upright injector.
-fn wells(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, side: f32, axial: f32) -> Vec<Well> {
+pub(crate) fn wells(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, side: f32, axial: f32) -> Vec<Well> {
     let k = plug_size(g, d, plan);
     let mut v: Vec<_> = g.plugs.iter().map(|p| plug_frame(g, d, plan, side, axial, p)).map(|(tip, axis)| Well { tip, axis, nose: k * PLUG[0], r: k * PLUG[2], seat: k * 0.0191 }).collect();
     v.extend(chamber_injector(g, d, plan, side, axial).filter(|i| i.well).map(|i| Well { tip: i.tip, axis: i.axis, nose: INJECTOR[0], r: INJECTOR_WELL, seat: 0.019 }));
@@ -655,70 +655,19 @@ pub fn fuel_rail(at: &[InjectorSite], pitch: f32) -> Mesh {
 /// Ends of the port of one side of a head, in the frame of its cylinder: `(seat, axis, flange,
 /// outwards)`. `r`: its radius.
 pub fn port_ends(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, side: f32, exhaust: bool, r: f32) -> (Vec3, Vec3, Vec3, Vec3) {
+    if g.two_stroke.is_some() {
+        return crate::two_stroke::port_ends(g, d, side, exhaust);
+    }
     let v: Vec<_> = g.valves.iter().filter(|v| v.exhaust == exhaust).collect();
     let lat = if exhaust { side } else { -side };
-    // Piston-ported engines breathe through the barrel, not through the head.
-    // A reed block stands between the barrel and its duct.
-    let reeds = !exhaust && g.reed.is_some();
-    let w = if reeds { 0.5 * d.b + crate::reed::DEPTH } else if g.valves.is_empty() { 0.78 * d.b } else { plan.half_w };
+    let w = plan.half_w;
     let out = Vec3::new(lat, 0.0, 0.0);
-    if v.is_empty() {
-        let z = barrel_port_height(g, d, exhaust);
-        return (Vec3::new(d.e + lat * 0.5 * d.b, 0.0, z), out, Vec3::new(d.e + lat * w, 0.0, z), out);
-    }
     let n = v.len() as f32;
     let (x, y) = (v.iter().map(|v| v.x as f32).sum::<f32>() / n, v.iter().map(|v| v.y as f32).sum::<f32>() / n);
     let ax = d.roof_axis(g.roof, x, y);
     // Room for an injector and its rail under the port.
     let height = if lying(g, d) == Some(exhaust) { d.port_height(r).max(d.deck + 0.37 * d.b + r) } else { d.port_height(r) };
     (Vec3::new(d.e + side * x, y, d.deck + d.roof_at(g.roof, x, y)), Vec3::new(side * ax.x, ax.y, ax.z), Vec3::new(d.e + lat * w, y, height), out)
-}
-
-/// Height above the crank axis of the middle of a port in the barrel of a two-stroke, m.
-fn barrel_port_height(g: &EngineGeometry, d: &Dims, exhaust: bool) -> f32 {
-    // Behind reeds, the inlet port is low in the barrel, where the skirt uncovers it.
-    d.deck - if !exhaust && g.reed.is_some() { 1.5 * d.r } else { 0.9 * d.r }
-}
-
-/// What the ports of a two-stroke remove from the barrel and the liner of a cylinder: a window under
-/// each duct and the seat of the reed block. `frame`: from the bore axis, heights above the crank axis;
-/// the exhaust goes towards `side` along x. Empty with valves.
-fn port_windows(g: &EngineGeometry, d: &Dims, frame: Mat4, side: f32) -> Vec<Prim> {
-    let mut cuts = Vec::new();
-    if !g.valves.is_empty() {
-        return cuts;
-    }
-    let rb = 0.5 * d.b;
-    let span = |lat: f32, from: f32, to: f32| ((lat * from).min(lat * to), (lat * from).max(lat * to));
-    for l in &g.links {
-        let sim_core::engine::snapshot::LinkGeom::Valves { cylinder: 0, exhaust, port } = l else { continue };
-        let Some(p) = g.pipes.get(port.0) else { continue };
-        let r = 0.5 * p.d_left.max(p.d_right) as f32;
-        let z = barrel_port_height(g, d, *exhaust);
-        // Under the deck.
-        let h = r.min(d.deck - z - 0.002);
-        let lat = if *exhaust { side } else { -side };
-        let reed = g.reed.as_ref().filter(|_| !*exhaust);
-        let (x0, x1) = span(lat, 0.0, if reed.is_some() { rb + LINER + 0.002 } else { 0.78 * d.b + 0.005 });
-        cuts.push(slab(frame, Vec3::new(x0, -r, z - h), Vec3::new(x1, r, z + h), 0.8 * h));
-        if let Some(reed) = reed {
-            let (ox, oz) = crate::reed::outline(reed);
-            let (x0, x1) = span(lat, rb + LINER + FIT, rb + crate::reed::DEPTH + 0.02);
-            cuts.push(slab(frame, Vec3::new(x0, -ox - FIT, z - oz - FIT), Vec3::new(x1, ox + FIT, z + oz + FIT), 0.002));
-        }
-    }
-    cuts
-}
-
-/// Liner of a two-stroke with its port windows, the exhaust towards +x (local: bore axis, deck at z = 0).
-pub fn ported_liner(g: &EngineGeometry, d: &Dims) -> Mesh {
-    let (rb, bz) = (0.5 * d.b, d.bore_bottom - d.deck);
-    let ro = rb + LINER;
-    let mut s = Solid::default();
-    s.add.push(Prim::Cone { a: Vec3::Z * bz, b: Vec3::ZERO, ra: ro, rb: ro });
-    s.cut.push(Prim::Cone { a: Vec3::Z * (bz - 0.01), b: Vec3::Z * 0.01, ra: rb, rb });
-    s.cut.extend(port_windows(g, d, Mat4::from_translation(Vec3::new(0.0, 0.0, -d.deck)), 1.0));
-    s.mesh(0.0008, &[])
 }
 
 /// Raises the head until the valve springs stand on the roof of the ports.
@@ -805,7 +754,7 @@ fn port_cavity(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, port: &P
 }
 
 /// Splits the triangles of `m` by `class` (0 keeps them in the first mesh).
-fn split(m: &Mesh, n: usize, class: impl Fn(Vec3) -> usize + Sync) -> Vec<Mesh> {
+pub(crate) fn split(m: &Mesh, n: usize, class: impl Fn(Vec3) -> usize + Sync) -> Vec<Mesh> {
     let mut kinds = vec![0usize; m.indices.len() / 3];
     let share = kinds.len().div_ceil(8).max(1);
     std::thread::scope(|s| for (kinds, t) in kinds.chunks_mut(share).zip(m.indices.chunks(3 * share)) {
@@ -897,7 +846,7 @@ pub(crate) fn chamber(g: &EngineGeometry, d: &Dims, at: Vec3, side: f32) -> Opti
 }
 
 /// Space between the deck and the head, where the gasket lies.
-const GAP: f32 = 0.0009;
+pub(crate) const GAP: f32 = 0.0009;
 
 /// Axial distance of the outer camshaft bearings from the end cylinders.
 pub fn end_bearing(d: &Dims) -> f32 {
@@ -984,18 +933,18 @@ fn head_screws(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize) -> Mesh 
 }
 
 /// Axial places of the cylinders of a bank, and their span with half a bore around.
-fn bank(g: &EngineGeometry, k: usize) -> (Vec<f32>, f32, f32) {
+pub(crate) fn bank(g: &EngineGeometry, k: usize) -> (Vec<f32>, f32, f32) {
     let a: Vec<f32> = g.cylinders.iter().filter(|c| c.bank == k).map(|c| c.axial as f32).collect();
     let (lo, hi) = a.iter().fold((f32::MAX, f32::MIN), |(l, h), &x| (l.min(x), h.max(x)));
     if lo > hi { (a, 0.0, 0.0) } else { (a, lo, hi) }
 }
 
-fn slab(frame: Mat4, lo: Vec3, hi: Vec3, round: f32) -> Prim {
+pub(crate) fn slab(frame: Mat4, lo: Vec3, hi: Vec3, round: f32) -> Prim {
     let half = (hi - lo) * 0.5;
     Prim::Slab { inv: (frame * Mat4::from_translation((lo + hi) * 0.5)).inverse(), half, round: round.min(0.95 * half.min_element()) }
 }
 
-fn cone(f: Mat4, a: Vec3, b: Vec3, ra: f32, rb: f32) -> Prim {
+pub(crate) fn cone(f: Mat4, a: Vec3, b: Vec3, ra: f32, rb: f32) -> Prim {
     Prim::Cone { a: f.transform_point3(a), b: f.transform_point3(b), ra, rb }
 }
 
@@ -1026,6 +975,9 @@ pub fn crank_end(d: &Dims) -> f32 {
 
 /// Boxes that contain the housings: `(world to local, corners)`.
 pub fn envelopes(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, crank_x: [f32; 2]) -> Vec<(Mat4, Vec3, Vec3)> {
+    if g.two_stroke.is_some() {
+        return crate::two_stroke::envelopes(g, d, crank_x);
+    }
     let b = d.b;
     let mut v = Vec::new();
     for (k, &tau) in d.tilt.iter().enumerate() {
@@ -1088,7 +1040,7 @@ fn axial_margin(d: &Dims) -> f32 {
 }
 
 /// Plate with a round hole, between z0 and z1: `outline(angle)` is the outer radius.
-fn plate(outline: impl Fn(f32) -> f32, r: f32, z0: f32, z1: f32, segs: usize) -> Mesh {
+pub(crate) fn plate(outline: impl Fn(f32) -> f32, r: f32, z0: f32, z1: f32, segs: usize) -> Mesh {
     let mut m = Mesh::default();
     for k in 0..segs {
         let (a, b) = (TAU * k as f32 / segs as f32, TAU * (k + 1) as f32 / segs as f32);
@@ -1110,6 +1062,9 @@ fn plate(outline: impl Fn(f32) -> f32, r: f32, z0: f32, z1: f32, segs: usize) ->
 
 /// Builds the fixed parts. `ports`: the ports cast in the heads.
 pub fn build(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, crank_x: [f32; 2], ports: &[Port], detail: Detail) -> EngineParts {
+    if g.two_stroke.is_some() {
+        return crate::two_stroke::build(g, d, plan, crank_x, detail);
+    }
     let q = detail.0.clamp(0.4, 2.0);
     let cell = |k: f32| (k * d.b).clamp(0.0016, 0.0060) / q;
     let mut out = EngineParts { ports: vec![Mesh::default(); ports.len()], ..Default::default() };
@@ -1213,9 +1168,7 @@ fn block(g: &EngineGeometry, d: &Dims, crank_x: [f32; 2]) -> Solid {
                 }
             }
         }
-        let side = if tau > 1e-6 { -1.0 } else { 1.0 };
         for &a in &ax {
-            s.cut.extend(port_windows(g, d, f * Mat4::from_translation(Vec3::new(d.e, -a, 0.0)), side));
             // Bores, around the liners.
             s.cut.push(cone(f, Vec3::new(d.e, -a, 0.2 * d.bore_bottom), Vec3::new(d.e, -a, d.deck + 0.1), rb + LINER + FIT, rb + LINER + FIT));
         }
@@ -1649,7 +1602,7 @@ fn gasket(g: &EngineGeometry, d: &Dims, k: usize) -> Mesh {
     let holes: Vec<(Vec2, f32)> = ax.iter().map(|&a| (Vec2::new(-a, d.e), 0.5 * d.b)).collect();
     let swap = Mat4::from_cols(Vec4::Y, Vec4::X, Vec4::Z, Vec4::W);
     let (p0, p1) = (Vec2::new(-hi - m - 0.0008, d.e - w), Vec2::new(-lo + m + 0.0008, d.e + w));
-    if g.air_cooled || g.valves.is_empty() {
+    if g.air_cooled {
         for &a in &ax {
             out.append(&ring(0.5 * d.b, 0.5 * d.b + 0.10 * d.b, 0.5 * (z1 - z0), 64).transformed(Mat4::from_translation(Vec3::new(d.e, -a, 0.5 * (z0 + z1)))));
         }
@@ -1803,7 +1756,7 @@ fn screws(d: &Dims, crank_x: [f32; 2]) -> Mesh {
 }
 
 /// Hull of discs `(centre, radius)`, counter-clockwise.
-fn disc_hull(discs: &[(Vec2, f32)]) -> Vec<Vec2> {
+pub(crate) fn disc_hull(discs: &[(Vec2, f32)]) -> Vec<Vec2> {
     let pts = discs.iter().flat_map(|&(c, r)| (0..40).map(move |k| c + Vec2::from_angle(TAU * k as f32 / 40.0) * r)).collect();
     crate::scene::hull(pts)
 }
@@ -1909,29 +1862,19 @@ fn fins(g: &EngineGeometry, d: &Dims, plan: &HeadPlan) -> Mesh {
             let half = rb + b * (0.24 + 0.14 * i as f32 / n as f32);
             m.append(&plate(square(half), rb + 0.03 * b, z - 0.0011, z + 0.0011, 96).transformed(f * Mat4::from_translation(Vec3::new(d.e, 0.0, 0.0))));
         }
-        if g.valves.is_empty() {
-            // Head of a two-stroke: fins around the plug.
-            let (z0, z1) = (d.deck + 0.10 * b, d.head_top - 0.14 * b);
-            let n = ((z1 - z0) / pitch).max(2.0) as usize;
-            for i in 0..n {
-                let z = z0 + (z1 - z0) * i as f32 / n as f32;
-                m.append(&plate(square(rb + b * (0.36 - 0.08 * i as f32 / n as f32)), 0.25 * b, z - 0.0011, z + 0.0011, 96).transformed(f * Mat4::from_translation(Vec3::new(d.e, 0.0, 0.0))));
-            }
-        } else {
-            // Head fins, below the cam box and above the gasket face.
-            let (z0, z1) = (d.deck + 0.12 * b, plan.rim - 0.10 * b);
-            let n = ((z1 - z0) / pitch).max(2.0) as usize;
-            for i in 0..n {
-                let z = z0 + (z1 - z0) * (i as f32 + 0.5) / n as f32;
-                let t = |s: f32| {
-                    // Front and rear faces only: the ports leave sideways.
-                    let (y0, y1) = (0.55 * b, axial_margin(d) + 0.17 * b);
-                    let (y0, y1) = if s > 0.0 { (y0, y1) } else { (-y1, -y0) };
-                    Mesh::block(Vec3::new(d.e - 0.6 * b, y0, z - 0.0011), Vec3::new(d.e + 0.6 * b, y1, z + 0.0011))
-                };
-                m.append(&t(1.0).transformed(f));
-                m.append(&t(-1.0).transformed(f));
-            }
+        // Head fins, below the cam box and above the gasket face.
+        let (z0, z1) = (d.deck + 0.12 * b, plan.rim - 0.10 * b);
+        let n = ((z1 - z0) / pitch).max(2.0) as usize;
+        for i in 0..n {
+            let z = z0 + (z1 - z0) * (i as f32 + 0.5) / n as f32;
+            let t = |s: f32| {
+                // Front and rear faces only: the ports leave sideways.
+                let (y0, y1) = (0.55 * b, axial_margin(d) + 0.17 * b);
+                let (y0, y1) = if s > 0.0 { (y0, y1) } else { (-y1, -y0) };
+                Mesh::block(Vec3::new(d.e - 0.6 * b, y0, z - 0.0011), Vec3::new(d.e + 0.6 * b, y1, z + 0.0011))
+            };
+            m.append(&t(1.0).transformed(f));
+            m.append(&t(-1.0).transformed(f));
         }
     }
     m
@@ -1940,7 +1883,7 @@ fn fins(g: &EngineGeometry, d: &Dims, plan: &HeadPlan) -> Mesh {
 // --- moving parts -----------------------------------------------------------------------------
 
 /// Section `profile` (closed, `(r, z)`) turned about z but for a gap of `gap` metres at the angle `at`: a split ring.
-fn split_ring(profile: &[(f32, f32)], round: f32, gap: f32, at: f32) -> Mesh {
+pub(crate) fn split_ring(profile: &[(f32, f32)], round: f32, gap: f32, at: f32) -> Mesh {
     let r = profile.iter().map(|p| p.0).fold(0.0, f32::max);
     let miss = gap / r;
     let mut m = Mesh::lathe_soft(profile, 144, round);

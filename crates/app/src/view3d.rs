@@ -764,7 +764,7 @@ impl View3d {
                     (b.scene.meshes, b.scene.lighter) = Default::default();
                     self.raster.set_flow_paths(&self.gpu, &b.scene.flow_paths());
                     // New cam settings alone keep the camera and the frozen instant.
-                    let same_engine = self.scene.as_ref().is_some_and(|s| s.scene.geometry.same_but_cams(&b.scene.geometry));
+                    let same_engine = self.scene.as_ref().is_some_and(|s| s.scene.built_for().same_but_cams(b.scene.built_for()));
                     self.scene = Some(b);
                     self.scene_gen += 1;
                     self.building = None;
@@ -777,7 +777,7 @@ impl View3d {
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
         }
-        let current = self.scene.as_ref().is_some_and(|s| &s.scene.geometry == geom && s.detail == detail && (s.software || !software));
+        let current = self.scene.as_ref().is_some_and(|s| s.scene.built_for() == geom && s.detail == detail && (s.software || !software));
         // One build at a time; if the engine changed again meanwhile, the next one follows.
         if !current && self.building.is_none() {
             let (tx, rx) = std::sync::mpsc::channel();
@@ -826,7 +826,7 @@ impl View3d {
             }
         }
         let lit = self.env_key.is_some();
-        let built = self.scene.as_ref().is_some_and(|s| &s.scene.geometry == geom);
+        let built = self.scene.as_ref().is_some_and(|s| s.scene.built_for() == geom);
         if !(lit && built) {
             return 0.45 * f32::from(u8::from(lit)) + 0.45 * f32::from(u8::from(built));
         }
