@@ -5,7 +5,7 @@
     "en": {
       "summary": "A more realistic cylinder head in 3D, and a new start-up film.",
       "added": [
-        "Cylinder head: coolant jackets around the ports and chambers of water-cooled engines, and tappet blocks with their oil gallery"
+        "Cylinder head: coolant jackets around the ports and chambers of water-cooled engines, and tappet blocks with their oil gallery on engines set to bucket tappets (Configuration, “Valve drive”)"
       ],
       "improved": [
         "Valves: guides and seat inserts flush with the ports, with a rounded transition",
@@ -16,7 +16,7 @@
     "fr": {
       "summary": "Une culasse plus réaliste en 3D, et un nouveau film d’ouverture.",
       "added": [
-        "Culasse : chambres d’eau autour des conduits et des chambres des moteurs à eau, et blocs de poussoirs avec leur galerie d’huile"
+        "Culasse : chambres d’eau autour des conduits et des chambres des moteurs à eau, et blocs de poussoirs avec leur galerie d’huile sur les moteurs réglés sur « poussoir » (Configuration, « Commande des soupapes »)"
       ],
       "improved": [
         "Soupapes : guides et sièges au ras des conduits, avec un raccord arrondi",
