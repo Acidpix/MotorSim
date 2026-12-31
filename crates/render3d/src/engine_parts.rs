@@ -10,7 +10,7 @@ use crate::finger::{self, Bucket, Finger};
 use crate::mesh::Mesh;
 use crate::parts::{Detail, bolt, pose, ring};
 use crate::scene::{Dims, bank_frame, lobe_width};
-use crate::sdf::{Cavity, Jacket, Prim, Solid};
+use crate::sdf::{Cavity, Jacket, Prim, Solid, Throat};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use sim_core::engine::config::ValveDrive;
 use sim_core::engine::snapshot::{EngineGeometry, InjectorPlace, RoofGeom, ValveGeom};
@@ -318,8 +318,8 @@ pub struct Port {
     pub n_cells: usize,
 }
 
-/// Radius of the throat above a valve seat over the head diameter **[S]**.
-const THROAT: f32 = 0.445;
+/// Radius of the throat above a valve seat, which is the bore of its insert, over the head diameter **[S]**.
+const THROAT: f32 = 0.43;
 
 /// Frame of the seat of a valve in its bank: centre of the seat and outward axis.
 fn seat_frame(g: &EngineGeometry, d: &Dims, side: f32, axial: f32, v: &ValveGeom) -> (Vec3, Vec3) {
@@ -778,6 +778,7 @@ fn port_cavity(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, port: &P
     let twin = valves.len() > 1 && blocked;
     let half = r / (valves.len() as f32).sqrt();
     let mut parts: Vec<Prim> = p[first..].iter().step_by(3).chain(p.last()).copied().collect::<Vec<_>>().windows(2).filter(|q| q[0].distance(q[1]) > 1e-5).map(|q| Prim::Round { a: q[0], b: q[1], ra: r, rb: r }).collect();
+    let throats = valves.iter().map(|&((foot, axis), dh)| Throat { foot, axis, r: THROAT * dh, ring: SEAT_DEPTH * dh, flare: 0.20 * dh, up: Vec3::Z }).collect();
     for ((s, u), dh) in valves {
         let (a, c) = (s + u * 0.30 * dh, s + u * 0.62 * dh);
         let rt = THROAT * dh;
@@ -793,7 +794,7 @@ fn port_cavity(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, port: &P
             parts.push(Prim::Round { a: c, b: p[first], ra: rt, rb: r });
         }
     }
-    Cavity { parts, blend: 0.05 * d.b }
+    Cavity { parts, blend: 0.05 * d.b, throats }
 }
 
 /// Splits the triangles of `m` by `class` (0 keeps them in the first mesh).
@@ -1297,7 +1298,7 @@ fn head(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, ports: &[Port])
     if !plan.cams.is_empty() && !g.air_cooled {
         // Coolant, up to the floor of the cam box. Under the ports only slits would be left.
         let far = plan.half_w + hi - lo + 2.0 * b;
-        s.jacket = Some(Jacket { within: slab(id, Vec3::new(d.e - far, -hi - far, z0 + 0.27 * b), Vec3::new(d.e + far, -lo + far, cam_floor(g, d, plan)), 0.0), wall: (0.05 * b).clamp(0.0035, 0.006), blend: 0.05 * b });
+        s.jacket = Some(Jacket { within: slab(id, Vec3::new(d.e - far, -hi - far, z0 + 0.32 * b), Vec3::new(d.e + far, -lo + far, cam_floor(g, d, plan)), 0.0), wall: (0.05 * b).clamp(0.0035, 0.006), blend: 0.05 * b });
     }
     for &a in &ax {
         if plan.buckets {
@@ -1309,11 +1310,10 @@ fn head(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, ports: &[Port])
             let dh = v.head_diameter as f32;
             let len = d.stem(g.roof, v);
             let (foot, _) = spring_place(len, dh);
-            // Pocket of the seat insert, throat, guide and spring seat: last, through the wall of a
+            // Pocket of the seat insert, guide and spring seat: last, through the wall of a
             // plug well that comes near.
             let ro = seat_radius(g, v) + FIT;
             s.last.push(Prim::Cone { a: seat - u * 0.004, b: seat + u * (SEAT_DEPTH * dh + FIT), ra: ro, rb: ro });
-            s.last.push(Prim::Cone { a: seat - u * 0.004, b: seat + u * 0.35 * dh, ra: THROAT * dh, rb: THROAT * dh });
             // The guide stops short of the port: under it, only the way of the stem.
             let rs = 0.5 * v.stem_diameter as f32;
             s.last.push(Prim::Cone { a: seat, b: seat + u * len, ra: rs + 0.0003, rb: rs + 0.0003 });
@@ -1416,7 +1416,7 @@ fn tappet_blocks(s: &mut Solid, g: &EngineGeometry, d: &Dims, plan: &HeadPlan, s
 }
 
 /// Depth of a valve seat insert over the valve head diameter **[S]**.
-pub const SEAT_DEPTH: f32 = 0.24;
+pub const SEAT_DEPTH: f32 = 0.17;
 
 /// Outer radius of the seat insert of a valve: 56 % of its head, less where two valves are close
 /// **[S]**.
@@ -1460,7 +1460,7 @@ pub fn seat(g: &EngineGeometry, v: &ValveGeom) -> Mesh {
     let ro = seat_radius(g, v);
     // The valve has its rim at 0.05 dh and a 45° face above it.
     let (r1, z1) = (0.503 * dh, 0.047 * dh);
-    let r2 = 0.425 * dh;
+    let r2 = THROAT * dh;
     let z2 = z1 + (r1 - r2);
     Mesh::lathe(&[(r1, -0.0003), (ro, -0.0003), (ro, SEAT_DEPTH * dh), (r2, SEAT_DEPTH * dh), (r2, z2), (r1, z1), (r1, -0.0003)], 96)
 }

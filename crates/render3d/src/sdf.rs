@@ -195,12 +195,45 @@ pub struct Cavity {
     pub parts: Vec<Prim>,
     /// Fillet size, m.
     pub blend: f32,
+    /// Rings that the cavity ends in.
+    pub throats: Vec<Throat>,
+}
+
+/// Round end of a cavity: exactly the bore of a ring set in the solid, then a rounded widening above the ring. Beside it
+/// the cavity stays above the ring.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Throat {
+    /// Centre of the foot of the ring and unit axis, into the cavity.
+    pub foot: Vec3,
+    pub axis: Vec3,
+    /// Radius of the bore.
+    pub r: f32,
+    /// Height of the ring.
+    pub ring: f32,
+    /// Height of the widening.
+    pub flare: f32,
+    /// Up: the floor of the cavity leaves the lowest side of the widening level, then goes down gently.
+    pub up: Vec3,
 }
 
 impl Cavity {
     /// Signed distance, negative inside.
     pub fn distance(&self, p: Vec3) -> f32 {
-        self.parts.iter().fold(f32::MAX, |d, q| if d == f32::MAX { q.distance(p) } else { smin(d, q.distance(p), self.blend) })
+        let free = self.parts.iter().fold(f32::MAX, |d, q| if d == f32::MAX { q.distance(p) } else { smin(d, q.distance(p), self.blend) });
+        let (mut room, mut bores) = (f32::MAX, f32::MAX);
+        for t in &self.throats {
+            let v = p - t.foot;
+            let h = v.dot(t.axis);
+            let bore = (v - t.axis * h).length() - t.r;
+            let top = t.ring + t.flare;
+            let low = t.foot + t.axis * top - (t.up - t.axis * t.up.dot(t.axis)).normalize_or_zero() * t.r;
+            let far = (bore - 0.4 * t.r).max(0.0);
+            let floor = (low - p).dot(t.up) - 0.4 * far * far / (far + t.r);
+            room = room.min(smin(bore, (top - h).max(floor), t.flare));
+            // Through the foot, for the cavity to open there.
+            bores = bores.min(bore.max(h - top).max(-0.0045 - h));
+        }
+        if self.throats.is_empty() { free } else { (-smin(-free, -room, 0.5 * self.blend)).min(bores) }
     }
 }
 
@@ -308,7 +341,7 @@ impl Solid {
                 .map(|q| {
                     let d: Vec<f32> = q.parts.iter().map(|q| q.distance(p)).collect();
                     let limit = d.iter().copied().fold(f32::MAX, f32::min) + 2.0 * q.blend + removed;
-                    Cavity { parts: q.parts.iter().zip(&d).filter(|x| *x.1 <= limit).map(|x| *x.0).collect(), blend: q.blend }
+                    Cavity { parts: q.parts.iter().zip(&d).filter(|x| *x.1 <= limit).map(|x| *x.0).collect(), blend: q.blend, throats: q.throats.clone() }
                 })
                 .collect(),
             then: self.then.iter().filter(|q| q.distance(p) <= limit.max(0.0) + self.blend + 2.0 * r).copied().collect(),

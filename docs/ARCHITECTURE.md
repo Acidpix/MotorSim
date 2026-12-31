@@ -2575,7 +2575,8 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
   levée simulée, décalage latéral compris) : contact à 0,6 mm près sur tout le cycle. Un rayon égal à la levée
   mordrait sur les flancs, et la loi simulée est trop vive pour un poussoir plat (came creuse).
 - **Sièges et guides de soupapes** : bague frittée à portée de 45° sur laquelle repose la soupape fermée, guide en
-  bronze qui s'arrête au ras du plafond du conduit (hauteur calculée sur la forme du conduit) ; logements usinés
+  bronze qui s'arrête au ras du plafond du conduit (hauteur calculée sur la forme du conduit) ; bague au ras de la paroi du conduit,
+  qui s'y raccorde par un arrondi (`sdf::Throat`) ; logements usinés
   dans la culasse. Diamètre de soupape simulé, reste [S].
 - **Culasse** [S] : chambres d'eau sous le plancher des cames, creusées en laissant une paroi d'épaisseur constante
   autour des conduits, puits, guides et chambres (`sdf::Jacket`) ; aucune sur un moteur à air. Les poussoirs coulissent
@@ -2654,7 +2655,7 @@ que l'interface eframe), sans dépendance à egui ; l'intégration est dans `app
   dure plus, la dernière image reste (abandon 20 s après la fin du film).
 - Le film (210 images JPEG 1920 × 1080, `crates/app/assets/intro/intro.bin`) est pré-calculé au path tracer par
   `cargo run --release -p render3d --example intro` : piston, bielle, soupapes, ressorts et arbres à cames vus
-  en contre-plongée, de la fermeture de l'admission à la détente, 122° après le PMH (256 échantillons par pixel, obturateur de 90°, f/8, caméra à hauteur fixe, qui avance, ralentit très progressivement quand le piston arrive en haut, puis continue doucement jusqu'à se poser). Le mouvement est celui de la simulation
+  en contre-plongée, de la fermeture de l'admission à la détente, 122° après le PMH (quatre poses par image, à 2 échantillons par pixel, débruitées par DLSS en 2880 × 1620 ; obturateur de 90°, sténopé ; rendu film du module `look` partagé avec les coupes du site : franges, halo, courbe, grain ; caméra à hauteur fixe, qui avance, ralentit très progressivement quand le piston arrive en haut, puis continue doucement jusqu'à se poser). Le mouvement est celui de la simulation
   (`validation/reference/single_cylinder_4t_si`) ; l'éclairage de la combustion est une mise en scène (lampes hors champ, flamme et
   suie atténuées). `-- stills <préfixe>` rend quelques images fixes pour le réglage.
 - Absent des captures `PISTONFORGE_SHOT`, sauf avec `PISTONFORGE_SHOT_SPLASH`.
