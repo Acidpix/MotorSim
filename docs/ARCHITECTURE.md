@@ -730,6 +730,9 @@ effectif 25 à 35 %, liquide 15 à 30 %, échappement 30 à 45 %.
     papillon ; orifice entre deux conduits.
 - Description des conduits dans le preset (`[[pipe]]`, `[[volume]]`, `[[link]]`) et graphe vérifié : chaque
   bout de conduit est utilisé une fois et une seule.
+- `presets/single_cylinder_4t_si_2v.toml` : le même moteur à deux soupapes et poussoirs, avec injection au conduit, celui des
+  films de carburant du site. `valves.intake_x`, `valves.exhaust_x`, `ignition.plug_x` (et `_y`) placent une soupape ou une
+  bougie seule de son espèce, au lieu de la recherche d'implantation : tous les axes sont ici dans un plan de coupe.
 - Preset de référence `presets/single_cylinder_4t_si_ducts.toml` :
   - admission : bouche, snorkel, boîte à air 6 L, boîtier et papillon, pipe, conduit de culasse ;
   - échappement : conduit de culasse, collecteur, tube de sortie ouvert.

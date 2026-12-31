@@ -10,7 +10,7 @@ turbocharged) whose sound is synthesized from the simulated physics: no samples,
 ## What it does
 
 - **Engines**: four-stroke spark ignition, two-stroke and diesel; naturally aspirated or turbocharged; from one to
-  32 cylinders. Fifteen engines are supplied in the library, and you can change any of them, or start from a blank sheet.
+  32 cylinders. Sixteen engines are supplied in the library, and you can change any of them, or start from a blank sheet.
 - **Ducts**: intake and exhaust drawn as a network of tubes, volumes, throttles, carburettors, injectors and
   turbochargers, with undo and redo. An assistant builds a whole duct plan in four steps.
 - **Control unit and dyno**: fuel and spark maps, a lambda loop that learns, automatic calibration, and a power

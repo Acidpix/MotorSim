@@ -1361,10 +1361,13 @@ mod tests {
                 // No valves: the layout search does not apply.
                 continue;
             }
-            // Valves and plugs are those of the layout search: the injector changes nothing else.
-            let r = c.with_counts(c.layout.intake_valves().count(), c.layout.exhaust_valves().count(), c.layout.plugs.len()).unwrap();
-            assert_eq!(r.layout.valves, c.layout.valves, "{}", path.display());
-            assert_eq!(r.layout.plugs, c.layout.plugs, "{}", path.display());
+            // Valves and plugs are those of the layout search, unless the preset gives their places: the injector changes
+            // nothing else.
+            if !std::fs::read_to_string(path).unwrap().contains("intake_x") {
+                let r = c.with_counts(c.layout.intake_valves().count(), c.layout.exhaust_valves().count(), c.layout.plugs.len()).unwrap();
+                assert_eq!(r.layout.valves, c.layout.valves, "{}", path.display());
+                assert_eq!(r.layout.plugs, c.layout.plugs, "{}", path.display());
+            }
             let is_direct = matches!(c.fuel_system.kind, crate::fuel::FuelSystemKind::DirectInjection);
             assert_eq!(c.layout.injector.is_some(), is_direct, "{}", path.display());
             if is_direct {

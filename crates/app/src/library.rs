@@ -767,6 +767,7 @@ pub fn display_name(name: &str) -> String {
     let base = match base {
         "500 cc single" => t!("500 cc single"),
         "500 cc single, carburettor" => t!("500 cc single, carburettor"),
+        "500 cc two-valve single" => t!("500 cc two-valve single"),
         "500 cc diesel single" => t!("500 cc diesel single"),
         "125 cc racing two-stroke" => t!("125 cc racing two-stroke"),
         "1.0 L parallel twin" => t!("1.0 L parallel twin"),

@@ -352,6 +352,35 @@ pub fn clearance_message(chamber: &Chamber, clearance: f64) -> String {
     }
 }
 
+/// Puts a valve or a plug that is alone of its kind where the preset wants it (`valves.intake_x`, `valves.exhaust_x`,
+/// `ignition.plug_x`, and the same with `_y`, 0 by default), instead of where the search of the layout put it.
+fn place_items(t: &Table, layout: &mut HeadLayout, min_bridge: Length) -> Result<(), PresetError> {
+    use crate::flow::valve::ValveKind;
+    use crate::head::layout::LayoutError;
+    let mut placed = None;
+    for (name, what, kind) in [("valves.intake", "intake valves", Some(ValveKind::Intake)), ("valves.exhaust", "exhaust valves", Some(ValveKind::Exhaust)), ("ignition.plug", "spark plugs", None)] {
+        let (kx, ky) = (format!("{name}_x"), format!("{name}_y"));
+        if !t.has(&kx) {
+            continue;
+        }
+        let (x, y) = (Length::new(t.quantity(&kx, Dim::Length)?), Length::new(t.quantity_or(&ky, Dim::Length, 0.0)?));
+        let mut at: Vec<(&mut Length, &mut Length)> = match kind {
+            Some(k) => layout.valves.iter_mut().filter(|v| v.kind == k).map(|v| (&mut v.x, &mut v.y)).collect(),
+            None => layout.plugs.iter_mut().map(|p| (&mut p.x, &mut p.y)).collect(),
+        };
+        let value = at.len();
+        let [(px, py)] = &mut at[..] else {
+            return Err(PresetError::Invalid { key: kx, msg: LayoutError::CountOutOfRange { what, value, min: 1, max: 1 }.to_string() });
+        };
+        (**px, **py) = (x, y);
+        placed = Some(kx);
+    }
+    match placed {
+        Some(key) => layout.validate(min_bridge).map_err(|e| PresetError::Invalid { key, msg: e.to_string() }),
+        None => Ok(()),
+    }
+}
+
 /// Checks that every valve stands on the roof face of its side: unequal valve angles move the ridge of a
 /// pent roof off the bore axis.
 pub fn check_ridge(chamber: &Chamber, layout: &HeadLayout) -> Result<(), PresetError> {
@@ -512,7 +541,8 @@ impl EngineConfig {
             plug_hole_diameter: Length::new(t.quantity_or("ignition.plug_hole_diameter", Dim::Length, 12e-3)?),
             min_bridge,
         };
-            let layout = default_layout(&spec).map_err(|e| PresetError::Invalid { key: "valves".into(), msg: e.to_string() })?;
+            let mut layout = default_layout(&spec).map_err(|e| PresetError::Invalid { key: "valves".into(), msg: e.to_string() })?;
+            place_items(&t, &mut layout, min_bridge)?;
             check_ridge(&chamber, &layout)?;
             let cycle = Angle::new(4.0 * std::f64::consts::PI);
             let law = |side: &str| -> Result<LiftLaw, PresetError> {
@@ -1123,4 +1153,22 @@ pub fn snap_rate(x: f64) -> f64 {
 
 fn bool_or(t: &Table, path: &str, default: bool) -> bool {
     t.boolean(path).unwrap_or(default)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lone_valve_and_plug_go_where_the_preset_wants() {
+        let two = include_str!("../../../../presets/single_cylinder_4t_si_2v.toml");
+        let c = EngineConfig::from_toml(two).unwrap();
+        let places: Vec<_> = c.layout.valves.iter().map(|v| (v.x.mm(), v.y.mm())).chain(c.layout.plugs.iter().map(|p| (p.x.mm(), p.y.mm()))).collect();
+        for (p, x) in places.iter().zip([-20.0, 27.0, 4.5]) {
+            assert!((p.0 - x).abs() < 1e-9 && p.1 == 0.0, "{places:?}");
+        }
+        // On top of the plug, and for one of two valves: refused.
+        assert!(EngineConfig::from_toml(&two.replace("intake_x = \"-20 mm\"", "intake_x = \"0 mm\"")).is_err());
+        assert!(EngineConfig::from_toml(&two.replace("n_exhaust = 1", "n_exhaust = 2")).is_err());
+    }
 }
