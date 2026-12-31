@@ -8,6 +8,7 @@ use sim_audio::model::ModelCommand;
 use sim_audio::runtime::{ModeKind, SpeedMode, StepAmount};
 
 use crate::App;
+use crate::ui_kit::{horsepower, kw_and_ps};
 
 const RPM: f64 = 60.0 / TAU;
 const K_ABS: f64 = 273.15;
@@ -309,7 +310,8 @@ impl App {
             ui.end_row();
             for (k, (w, pr, m, pw)) in s.turbos.iter().enumerate() {
                 ui.label(tf!("Turbo {}", k + 1));
-                ui.label(tf!("{:.0} rpm · Π {:.2} · {:.0} g/s · {:.1}/{:.1} kW", w * RPM, pr, m * 1e3, pw[0] / 1e3, pw[1] / 1e3));
+                let (p0, p1) = (pw[0] / 1e3, pw[1] / 1e3);
+                ui.label(tf!("{:.0} rpm · Π {:.2} · {:.0} g/s · {:.1}/{:.1} kW ({:.1}/{:.1} {})", w * RPM, pr, m * 1e3, p0, p1, horsepower(p0), horsepower(p1), t!("PS")));
                 ui.end_row();
             }
             for (name, open) in &s.valves {
@@ -345,7 +347,7 @@ impl App {
                     row(t!("IMEP"), fmt_or(c.imep / 1e5, 2, "bar"));
                     row(t!("BMEP"), fmt_or(c.bmep / 1e5, 2, "bar"));
                     row(t!("Torque"), fmt_or(c.torque, 1, "N·m"));
-                    row(t!("Power"), fmt_or(c.power / 1e3, 2, "kW"));
+                    row(t!("Power"), kw_and_ps(c.power / 1e3, 2));
                     row(t!("Vol. efficiency"), fmt_or(c.volumetric_efficiency * 100.0, 1, "%"));
                     row(t!("BSFC"), fmt_or(c.bsfc, 0, "g/kWh"));
                     row(t!("Unburned and CO (exhaust)"), fmt_or(c.chemical_loss * 100.0, 1, "%"));

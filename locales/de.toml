@@ -1434,7 +1434,7 @@
 "{:.0} kHz, cells × {:.2}: {t:.1} s; CFL substeps {}, combustion limiter {} steps, flow limiter {} steps" = "{:.0} kHz, Zellen × {:.2}: {t:.1} s; CFL-Unterschritte {}, Verbrennungsbegrenzer {} Schritte, Flussbegrenzer {} Schritte"
 "{:.0} minutes" = "{:.0} Minuten"
 "{:.0} rpm" = "{:.0} 1/min"
-"{:.0} rpm · Π {:.2} · {:.0} g/s · {:.1}/{:.1} kW" = "{:.0} 1/min · Π {:.2} · {:.0} g/s · {:.1}/{:.1} kW"
+"{:.0} rpm · Π {:.2} · {:.0} g/s · {:.1}/{:.1} kW ({:.1}/{:.1} {})" = "{:.0} 1/min · Π {:.2} · {:.0} g/s · {:.1}/{:.1} kW ({:.1}/{:.1} {})"
 "{:.0} s elapsed" = "{:.0} s vergangen"
 "{:.1} kHz is outside the internal rate range" = "{:.1} kHz liegt außerhalb des Bereichs der internen Frequenz"
 "{:.1}° before TDC" = "{:.1}° vor OT"

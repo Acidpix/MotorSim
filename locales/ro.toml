@@ -1434,7 +1434,7 @@
 "{:.0} kHz, cells × {:.2}: {t:.1} s; CFL substeps {}, combustion limiter {} steps, flow limiter {} steps" = "{:.0} kHz, celule × {:.2}: {t:.1} s; subpași CFL {}, limitator de ardere {} pași, limitator de debit {} pași"
 "{:.0} minutes" = "{:.0} minute"
 "{:.0} rpm" = "{:.0} rot/min"
-"{:.0} rpm · Π {:.2} · {:.0} g/s · {:.1}/{:.1} kW" = "{:.0} rot/min · Π {:.2} · {:.0} g/s · {:.1}/{:.1} kW"
+"{:.0} rpm · Π {:.2} · {:.0} g/s · {:.1}/{:.1} kW ({:.1}/{:.1} {})" = "{:.0} rot/min · Π {:.2} · {:.0} g/s · {:.1}/{:.1} kW ({:.1}/{:.1} {})"
 "{:.0} s elapsed" = "{:.0} s scurse"
 "{:.1} kHz is outside the internal rate range" = "{:.1} kHz este în afara intervalului frecvenței interne"
 "{:.1}° before TDC" = "{:.1}° înainte de PMS"
