@@ -184,8 +184,7 @@ impl App {
                     continue;
                 };
                 ui.horizontal(|ui| {
-                    let shown = if name == sim_audio::physical::SHELL_TRACK { t!("Exhaust shell") } else { name.as_str() };
-                    ui.label(format!("{shown:<12}"));
+                    ui.label(format!("{name:<12}"));
                     if ui.add(crate::ui_kit::slider(g, 0.0..=2.0)).changed() {
                         h.runtime.set_track_gain(i, *g);
                     }
