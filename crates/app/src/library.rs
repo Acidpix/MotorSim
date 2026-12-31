@@ -323,13 +323,23 @@ fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn read(dir: &Path, mine: bool) -> Vec<Entry> {
+/// The engines built into the program.
+fn shipped() -> Vec<Entry> {
+    let entry = |name: &str| {
+        let path = crate::host::builtin_path(name);
+        Entry { cfg: crate::host::load_config(&path), id: PathBuf::from(&path), path, mine: false }
+    };
+    crate::host::BUILTINS.iter().map(|(name, _)| entry(name)).collect()
+}
+
+/// The engines of a folder of the user.
+fn read(dir: &Path) -> Vec<Entry> {
     let files = std::fs::read_dir(dir).into_iter().flatten().filter_map(|e| Some(e.ok()?.path()));
     files
         .filter(|p| p.extension().is_some_and(|x| x == "toml"))
         .map(|p| {
             let path = p.to_string_lossy().into_owned();
-            Entry { cfg: crate::host::load_config(&path), id: canonical(&p), path, mine }
+            Entry { cfg: crate::host::load_config(&path), id: canonical(&p), path, mine: true }
         })
         .collect()
 }
@@ -350,16 +360,31 @@ fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
     std::fs::rename(&part, path)
 }
 
+/// Favourites of an earlier version: the shipped engines were files of a `presets` folder beside the program.
+pub fn adopt_former_favourites(favorites: &mut [String], user_dir: Option<&Path>) {
+    for f in favorites {
+        let path = Path::new(f.as_str());
+        let folder = path.parent().filter(|d| Some(*d) != user_dir && d.file_name().is_some_and(|n| n == "presets"));
+        let name = folder.and_then(|_| path.file_name()?.to_str());
+        if let Some(new) = name.map(|n| format!("{}{n}", crate::host::BUILTIN)).filter(|p| crate::host::builtin(p).is_some()) {
+            *f = new;
+        }
+    }
+}
+
+/// Folder of the engines saved by the user; none in tests, which leave them alone.
+pub fn user_dir() -> Option<PathBuf> {
+    crate::layout::config_dir().filter(|_| !cfg!(test)).map(|d| d.join("presets"))
+}
+
 impl Library {
     pub fn new() -> Self {
-        // Tests leave the engines of the user alone.
-        let user_dir = crate::layout::config_dir().filter(|_| !cfg!(test)).map(|d| d.join("presets"));
-        Library { user_dir, ..Self::default() }
+        Library { user_dir: user_dir(), ..Self::default() }
     }
 
     fn read_all(user_dir: Option<&Path>) -> Vec<Entry> {
-        let mut v = read(&crate::host::presets_dir(), false);
-        v.extend(user_dir.into_iter().flat_map(|d| read(d, true)));
+        let mut v = shipped();
+        v.extend(user_dir.into_iter().flat_map(read));
         v
     }
 
@@ -461,7 +486,7 @@ impl Library {
     pub fn opened(&mut self, path: &str, ctx: Option<&egui::Context>) {
         self.current = Some(canonical(Path::new(path)));
         self.current_path = path.into();
-        let shipped = self.current.as_deref().and_then(Path::parent) == Some(&canonical(&crate::host::presets_dir()));
+        let shipped = crate::host::builtin(path).is_some();
         self.tab = if shipped { Tab::Shipped } else { Tab::Mine };
         (self.selected, self.error) = (self.current.clone(), None);
         if self.loaded {
@@ -1524,7 +1549,7 @@ mod tests {
     use sim_core::lang::{self, Lang};
 
     fn preset(name: &str) -> String {
-        crate::host::presets_dir().join(name).to_string_lossy().into_owned()
+        crate::host::builtin_path(name.trim_end_matches(".toml"))
     }
 
     fn app() -> App {
@@ -1622,7 +1647,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::theme::apply(&ctx, &Default::default());
         let _ = crate::tests::run_ui(&ctx, Default::default(), |_| {});
-        let mut entries = read(&crate::host::presets_dir(), false);
+        let mut entries = shipped();
         entries.push(Entry { mine: false, path: "broken.toml".into(), id: PathBuf::new(), cfg: Err("key 'geometry.bore': unit missing, a rather long message".into()) });
         for (view, sizes) in [(View::Tiles, [(236.0, 214.0), (400.0, 214.0)]), (View::SmallTiles, [(132.0, 122.0), (200.0, 122.0)]), (View::List, [(330.0, 60.0), (1000.0, 60.0)]), (View::Table, [(420.0, 30.0), (1000.0, 30.0)])] {
             for (w, h) in sizes {
@@ -1763,7 +1788,7 @@ mod tests {
         std::fs::write(dir.join("broken.toml"), "name = \"x\"\n[geometry]\nbore = 86\n").unwrap();
         let ctx = egui::Context::default();
         let mut app = app();
-        let mut found = read(&dir, false);
+        let mut found = read(&dir);
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(found.len() == 1 && found[0].cfg.is_err());
         let (id, path) = (found[0].id.clone(), found[0].path.clone());
@@ -1822,7 +1847,7 @@ mod tests {
         // A shipped engine cannot be deleted.
         let id = canonical(Path::new(&preset("v2_4t_si.toml")));
         app.library.delete(&id).unwrap();
-        assert!(id.is_file());
+        assert!(app.library.entries.iter().any(|e| e.id == id));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1848,6 +1873,18 @@ mod tests {
         let Some(Dialog::New { name: next, .. }) = &app.library.dialog else { panic!("no question") };
         assert_ne!(*next, name);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn favourites_of_shipped_files_follow_the_built_in_engines() {
+        let user = Path::new("home").join("presets");
+        let kept = [user.join("v2_4t_si.toml"), Path::new("app").join("presets").join("other.toml"), Path::new("else").join("v2_4t_si.toml")];
+        let mut favorites: Vec<String> = kept.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        favorites.push(Path::new("app").join("presets").join("v2_4t_si.toml").to_string_lossy().into_owned());
+        let before = favorites.clone();
+        adopt_former_favourites(&mut favorites, Some(&user));
+        assert_eq!(favorites[..3], before[..3]);
+        assert_eq!(favorites[3], crate::host::builtin_path("v2_4t_si"));
     }
 
     #[test]

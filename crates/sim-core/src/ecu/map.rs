@@ -2,7 +2,7 @@
 
 use crate::{t, tf};
 /// Most rows or columns of a map.
-pub const MAX_AXIS: usize = 24;
+pub const MAX_AXIS: usize = 64;
 
 /// Table over engine speed (columns, rad/s) and load (rows, Pa or throttle opening), bilinear between
 /// its nodes and constant beyond its edges.

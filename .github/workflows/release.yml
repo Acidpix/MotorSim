@@ -30,7 +30,6 @@ jobs:
           name="PistonForge-${GITHUB_REF_NAME//\//-}-windows-x86_64"
           mkdir -p "dist/$name"
           cp target/release/PistonForge.exe LICENSE crates/app/assets/fonts/Inter-LICENSE.txt crates/app/assets/fonts/Figtree-LICENSE.txt "dist/$name/"
-          cp -r presets "dist/$name/presets"
           cd dist && 7z a "$name.zip" "$name"
       - uses: actions/upload-artifact@v4
         with:
@@ -55,7 +54,6 @@ jobs:
           name="PistonForge-${GITHUB_REF_NAME//\//-}-linux-x86_64"
           mkdir -p "dist/$name"
           cp target/release/PistonForge LICENSE crates/app/assets/fonts/Inter-LICENSE.txt crates/app/assets/fonts/Figtree-LICENSE.txt "dist/$name/"
-          cp -r presets "dist/$name/presets"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
       - uses: actions/upload-artifact@v4
         with:

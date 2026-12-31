@@ -869,7 +869,12 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
         }
         "ignition.advance" => cfg.advance = v,
         "ignition.cranking_advance" => cfg.cranking_advance = v,
-        "ignition.rev_limit" => cfg.rev_limit = v,
+        "ignition.rev_limit" => {
+            cfg.rev_limit = v;
+            if crate::ecu::has_ignition(cfg) {
+                cfg.ecu.fit_speeds(crate::ecu::map_top(cfg));
+            }
+        }
         "ignition.cyclic_variability" => cfg.cyclic_variability = v.max(0.0),
         "valves.drive" => cfg.valve_drive = if v > 0.5 { crate::engine::config::ValveDrive::Bucket } else { crate::engine::config::ValveDrive::Finger },
         "charge_motion.model" => cfg.charge_motion.enabled = v > 0.5,

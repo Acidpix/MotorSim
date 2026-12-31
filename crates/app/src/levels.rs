@@ -67,9 +67,8 @@ fn keep(key: String, levels: PerListener) {
 }
 
 fn shipped_level(path: &Path) -> Option<PerListener> {
-    let canonical = |p: &Path| p.canonicalize().ok();
-    let mine = canonical(path.parent()?)? == canonical(&host::presets_dir())?;
-    shipped().get(path.file_stem()?.to_str()?).copied().filter(|_| mine)
+    let (name, _) = host::builtin(path.to_str()?)?;
+    shipped().get(name).copied()
 }
 
 /// Level of the engine in use.
@@ -145,9 +144,7 @@ mod tests {
     use super::*;
 
     fn presets() -> Vec<PathBuf> {
-        let mut v: Vec<_> = std::fs::read_dir(host::presets_dir()).unwrap().map(|f| f.unwrap().path()).collect();
-        v.sort();
-        v
+        host::BUILTINS.iter().map(|(n, _)| PathBuf::from(host::builtin_path(n))).collect()
     }
 
     #[test]

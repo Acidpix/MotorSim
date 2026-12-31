@@ -77,7 +77,7 @@ fn remove(dir: &Path, prefix: &str) {
 
 fn cached_in(dir: &Path, path: &Path, cfg: &EngineConfig) -> Option<Drawing> {
     let preset = prefix(path);
-    let content = std::fs::read(path).ok()?;
+    let content = crate::host::read_text(path.to_str()?).ok()?;
     let mut h = DefaultHasher::new();
     (VERSION, env!("CARGO_PKG_VERSION"), &content).hash(&mut h);
     let file = dir.join(format!("{preset}{:016x}.png", h.finish()));

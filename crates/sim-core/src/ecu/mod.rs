@@ -83,22 +83,38 @@ pub struct EcuConfig {
     pub injector_error: f64,
     /// Pipes to put the sensors in, by name (their place is found automatically in the other lines).
     pub sensor_pipes: Vec<String>,
+    /// Speed between two columns of the maps, rad/s: for new columns, the existing ones may be elsewhere.
+    pub speed_step: f64,
 }
 
-/// Speeds of the columns proposed for an engine: `n` round values from idle to its limiter, rad/s.
-fn default_speeds(top: f64, n: usize) -> Vec<f64> {
-    let top = (top / RPM / 500.0).round().max(6.0) * 500.0;
-    let mut v: Vec<f64> = (0..n).map(|i| { let f = i as f64 / (n - 1) as f64; ((600.0 + (top - 600.0) * f.powf(1.15)) / 100.0).round() * 100.0 * RPM }).collect();
-    v.dedup();
-    v
+/// Speed between two columns by default, rad/s.
+pub const SPEED_STEP: f64 = 500.0 * RPM;
+/// Lowest speed of the maps, rpm: the engine hardly runs below.
+const LOWEST: f64 = 500.0;
+
+/// Highest speed the maps of an engine must know, rad/s: its limiter, 7000 rpm without one **[S]**.
+pub fn map_top(cfg: &EngineConfig) -> f64 {
+    if cfg.rev_limit.is_finite() { cfg.rev_limit } else { 7000.0 * RPM }
+}
+
+/// Least speed step (rad/s) for maps up to `top`: at most [`map::MAX_AXIS`] columns, and 100 rpm.
+pub fn least_speed_step(top: f64) -> f64 {
+    ((top / RPM / map::MAX_AXIS as f64 / 50.0).ceil() * 50.0).max(100.0) * RPM
+}
+
+/// Multiples of `step` from 500 rpm to the first one that covers `top`, rad/s.
+pub fn regular_speeds(top: f64, step: f64) -> Vec<f64> {
+    let step = (step.max(least_speed_step(top)) / RPM).round();
+    let first = (LOWEST / step).ceil() as usize;
+    let last = ((top / RPM / step - 1e-6).ceil() as usize).max(first + 1);
+    (first..=last).map(|k| k as f64 * step * RPM).collect()
 }
 
 impl EcuConfig {
     /// Maps to start an engine with before any calibration: constant volumetric efficiency (0.85 **[S]**),
     /// λ = 1 enriched to 0.9 near full load **[S]**, and the advance of the ideal control.
     pub fn estimate(cfg: &EngineConfig, axis: LoadAxis) -> EcuConfig {
-        let top = if cfg.rev_limit.is_finite() { cfg.rev_limit } else { 7000.0 * RPM };
-        let speeds = default_speeds(top, 12);
+        let speeds = regular_speeds(map_top(cfg), cfg.ecu.speed_step);
         // Highest intake pressure: the ambient one, or the boost set by the wastegate.
         let boost = cfg.ducts.as_ref().filter(|d| !d.turbos.is_empty()).map_or(0.0, |d| {
             d.links.iter().filter_map(|l| if let DuctLink::Valve { threshold, span, .. } = l { Some(threshold + span) } else { None }).fold(0.5e5, f64::max)
@@ -132,6 +148,7 @@ impl EcuConfig {
             sensor_heating: 15.0,
             injector_error: 1.0,
             sensor_pipes: Vec::new(),
+            speed_step: cfg.ecu.speed_step,
         }
     }
 
@@ -155,6 +172,45 @@ impl EcuConfig {
             sensor_heating: 15.0,
             injector_error: 1.0,
             sensor_pipes: Vec::new(),
+            speed_step: SPEED_STEP,
+        }
+    }
+
+    /// Puts every map on other axes, along the same surfaces.
+    pub fn set_axes(&mut self, speeds: &[f64], loads: &[f64]) {
+        for m in [&mut self.ve, &mut self.lambda, &mut self.advance, &mut self.learned] {
+            *m = m.resampled(speeds, loads);
+        }
+    }
+
+    /// Regular columns every `step` (rad/s) up to `top`.
+    pub fn set_speed_step(&mut self, step: f64, top: f64) {
+        self.speed_step = step.max(least_speed_step(top));
+        self.set_axes(&regular_speeds(top, self.speed_step), &self.ve.loads().to_vec());
+    }
+
+    /// Brings the columns to an engine that turns up to `top` (rad/s): new ones at the end when they stop short, and
+    /// those above that only repeat the last value removed. The surfaces do not change.
+    pub fn fit_speeds(&mut self, top: f64) {
+        let mut speeds = self.ve.speeds().to_vec();
+        // Within a rounding of the file.
+        let top = top - 0.6 * RPM;
+        let repeats = |k: usize| {
+            [&self.ve, &self.lambda, &self.advance, &self.learned].iter().all(|m| (0..m.loads().len()).all(|j| (m.values()[m.index(j, k)] - m.values()[m.index(j, k - 1)]).abs() < 1e-9))
+        };
+        while speeds.len() > 2 && speeds[speeds.len() - 2] >= top && repeats(speeds.len() - 1) {
+            speeds.pop();
+        }
+        if speeds[speeds.len() - 1] < top {
+            let step = self.speed_step.max(least_speed_step(top));
+            let last = (speeds[speeds.len() - 1] / step + 1e-3).floor() as usize;
+            speeds.extend((last + 1..).map(|k| k as f64 * step).take_while(|&w| w < top + step));
+            if speeds.len() > map::MAX_AXIS {
+                speeds = regular_speeds(top, step);
+            }
+        }
+        if speeds != self.ve.speeds() {
+            self.set_axes(&speeds, &self.ve.loads().to_vec());
         }
     }
 
@@ -187,6 +243,9 @@ impl EcuConfig {
         if t.has("ecu.sensor_pipes") {
             e.sensor_pipes = t.strings("ecu.sensor_pipes")?;
         }
+        if t.has("ecu.speed_step_rpm") {
+            e.set_speed_step(t.number("ecu.speed_step_rpm")?.clamp(50.0, 5000.0) * RPM, map_top(cfg));
+        }
         if t.has("ecu.speed_rpm") {
             let speeds: Vec<f64> = t.numbers("ecu.speed_rpm")?.into_iter().map(|v| v * RPM).collect();
             let (key, k) = match axis {
@@ -207,6 +266,8 @@ impl EcuConfig {
             e.lambda = read("ecu.lambda", 1.0, &e.lambda)?;
             e.advance = read("ecu.advance_deg", 1f64.to_radians(), &e.advance)?;
             e.learned = read("ecu.learned_percent", 1e-2, &e.learned)?;
+            // Maps written for a lower limiter.
+            e.fit_speeds(map_top(cfg));
         }
         e.check().map_err(|msg| PresetError::Invalid { key: "ecu".into(), msg })?;
         Ok(e)
@@ -239,7 +300,7 @@ impl EcuConfig {
             LoadAxis::Pressure => ("pressure", "load_kpa", 1e-3),
             LoadAxis::Throttle => ("throttle", "load_percent", 1e2),
         };
-        let _ = writeln!(s, "load_axis = \"{axis}\"\nspeed_rpm = [{}]\n{key} = [{}]", row(self.ve.speeds(), 1.0 / RPM, 0), row(self.ve.loads(), k, 1));
+        let _ = writeln!(s, "load_axis = \"{axis}\"\nspeed_step_rpm = {:.0}\nspeed_rpm = [{}]\n{key} = [{}]", self.speed_step / RPM, row(self.ve.speeds(), 1.0 / RPM, 0), row(self.ve.loads(), k, 1));
         let _ = write!(s, "# One row per load, one column per speed.\nve_percent = [\n{}]\nlambda = [\n{}]\n", table(&self.ve, 100.0, 1), table(&self.lambda, 1.0, 3));
         let _ = write!(s, "advance_deg = [\n{}]\n", table(&self.advance, 1f64.to_degrees(), 1));
         if self.learned.values().iter().any(|v| v.abs() > 5e-4) {
@@ -620,5 +681,50 @@ impl Ecu {
                 b.integral = c;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn four() -> EngineConfig {
+        EngineConfig::load(concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets/inline4_4t_si.toml")).unwrap()
+    }
+
+    #[test]
+    fn columns_reach_the_limiter_every_500_rpm() {
+        for limit in [6800.0, 7000.0, 12_000.0, 20_000.0] {
+            let mut c = four();
+            c.rev_limit = limit * RPM;
+            let e = EcuConfig::estimate(&c, LoadAxis::Pressure);
+            let s: Vec<f64> = e.ve.speeds().iter().map(|w| w / RPM).collect();
+            assert!((s[0] - 500.0).abs() < 1e-6 && s.windows(2).all(|w| (w[1] - w[0] - 500.0).abs() < 1e-6), "{s:?}");
+            assert!(s[s.len() - 1] >= limit - 1e-6 && s[s.len() - 1] < limit + 500.0 && e.check().is_ok(), "{s:?}");
+        }
+        assert!(regular_speeds(20_000.0 * RPM, 10.0 * RPM).len() <= map::MAX_AXIS);
+    }
+
+    #[test]
+    fn a_higher_limiter_adds_columns_and_keeps_the_surfaces() {
+        let mut c = four();
+        // As written by an earlier version: irregular columns that stop at 8000 rpm.
+        let speeds = [600.0, 1700.0, 4100.0, 8000.0].map(|v| v * RPM);
+        c.ecu.set_axes(&speeds, &c.ecu.ve.loads().to_vec());
+        let old = c.ecu.clone();
+        crate::params::set(&mut c, "ignition.rev_limit", 12_000.0 * RPM).unwrap();
+        let s = c.ecu.ve.speeds();
+        assert_eq!(s[..4], speeds);
+        assert!((s[4] / RPM - 8500.0).abs() < 1e-6 && (s[s.len() - 1] / RPM - 12_000.0).abs() < 1e-6);
+        for w in [500.0, 3000.0, 7999.0, 11_000.0] {
+            assert!((c.ecu.advance.at(w * RPM, 70e3) - old.advance.at(w * RPM, 70e3)).abs() < 1e-12);
+        }
+        // The file keeps them, and one with the old columns only opens with the new ones.
+        let read = |text: &str| EcuConfig::from_table(&Table::parse(text).unwrap(), &c).unwrap();
+        assert_eq!(read(&c.ecu.to_toml()).ve.speeds().len(), s.len());
+        assert_eq!(read(&old.to_toml()).ve.speeds().len(), s.len());
+        // Back down: the columns that hold nothing go away.
+        crate::params::set(&mut c, "ignition.rev_limit", 8000.0 * RPM).unwrap();
+        assert_eq!(c.ecu, old);
     }
 }

@@ -393,7 +393,11 @@ impl App {
             duct_tab: settings::DuctTab::default(),
             silencer_site: None,
             history: VecDeque::new(),
-            prefs: Prefs::load(),
+            prefs: {
+                let mut prefs = Prefs::load();
+                library::adopt_former_favourites(&mut prefs.favorites, library::user_dir().as_deref());
+                prefs
+            },
             library: library::Library::new(),
             ctx: None,
             last_frame: Instant::now(),
@@ -553,8 +557,7 @@ impl App {
 
     fn open_preset(&mut self) {
         let dialog = rfd::FileDialog::new()
-            .add_filter(t!("TOML preset"), &["toml"])
-            .set_directory(host::presets_dir());
+            .add_filter(t!("TOML preset"), &["toml"]);
         if let Some(path) = dialog.pick_file() {
             self.open_preset_path(&path.to_string_lossy());
         }

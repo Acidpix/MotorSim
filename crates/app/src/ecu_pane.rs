@@ -149,14 +149,6 @@ fn smooth(m: &mut Map2, b: &Block) {
     new.into_iter().for_each(|(k, v)| m.values_mut()[k] = v);
 }
 
-/// Puts every map on new axes.
-fn set_axes(e: &mut EcuConfig, speeds: &[f64], loads: &[f64]) {
-    for w in Which::ALL {
-        let m = w.of(e).resampled(speeds, loads);
-        *w.of_mut(e) = m;
-    }
-}
-
 /// A sample of the lambda history.
 #[derive(Debug, Clone, Copy)]
 struct Past {
@@ -701,7 +693,7 @@ fn grid(ui: &mut egui::Ui, rect: Rect, st: &mut EcuUi, which: Which, e: &mut Ecu
     p.text(pos2(area.center().x, rect.max.y), Align2::CENTER_BOTTOM, t!("Speed (rpm)"), crate::theme::font(11.0), muted());
     p.text(pos2(rect.min.x + 2.0, rect.max.y), Align2::LEFT_BOTTOM, if e.load_axis == LoadAxis::Pressure { "kPa" } else { t!("Throttle %") }, crate::theme::font(11.0), muted());
     if let Some((s, l)) = axes.filter(|(s, l)| Map2::new(s.clone(), l.clone(), vec![0.0; s.len() * l.len()]).is_ok() && s[0] > 0.0 && l[0] > 0.0) {
-        set_axes(e, &s, &l);
+        e.set_axes(&s, &l);
     }
     // Trail and operating point, between the centres of the cells.
     let at = |w: f64, l: f64| {
@@ -798,7 +790,7 @@ mod tests {
         let mut s = e.ve.speeds().to_vec();
         s.insert(3, 0.5 * (s[2] + s[3]));
         let l = e.ve.loads().to_vec();
-        set_axes(&mut e, &s, &l);
+        e.set_axes(&s, &l);
         assert!(Which::ALL.iter().all(|w| w.of(&e).speeds().len() == s.len()));
         assert!((e.lambda.at(300.0, 60e3) - before).abs() < 1e-12);
         assert!(e.check().is_ok());

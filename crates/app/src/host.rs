@@ -1,6 +1,6 @@
 //! Simulation host: engine model, renderer and real-time runtime (architecture §8).
 
-use std::path::{Path, PathBuf};
+use std::borrow::Cow;
 
 use sim_core::{t, tf};
 use sim_audio::engine_model::EngineModel;
@@ -10,26 +10,61 @@ use sim_audio::runtime::{NullOutput, Runtime, RuntimeConfig};
 use sim_core::engine::snapshot::EngineGeometry;
 use sim_core::engine::{EngineConfig, ThermalStart};
 
-/// Presets of the source tree the program was built from.
-const SOURCE_PRESETS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets");
+/// Start of the path of an engine built into the program.
+pub const BUILTIN: &str = "builtin:/";
 
-/// Folder of the presets: the one shipped with the program (in the resources of a macOS bundle, or next
-/// to the executable), otherwise the source tree.
-pub fn presets_dir() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| shipped_presets(exe.parent()?))
-        .unwrap_or_else(|| PathBuf::from(SOURCE_PRESETS))
+macro_rules! builtins {
+    ($($f:literal),* $(,)?) => { &[$(($f, include_str!(concat!("../../../presets/", $f, ".toml")))),*] };
 }
 
-fn shipped_presets(exe_dir: &Path) -> Option<PathBuf> {
-    let bundle = (exe_dir.file_name()? == "MacOS").then(|| exe_dir.with_file_name("Resources").join("presets"));
-    bundle.into_iter().chain([exe_dir.join("presets")]).find(|d| d.is_dir())
+/// The engines shipped with the program: file name without extension, and text.
+pub const BUILTINS: &[(&str, &str)] = builtins![
+    "flat2_4t_si",
+    "flat4_4t_si",
+    "inline2_4t_si",
+    "inline3_4t_si",
+    "inline4_4t_si",
+    "inline4_4t_si_turbo",
+    "inline6_4t_si",
+    "single_cylinder_2t_125_gp",
+    "single_cylinder_4t_diesel",
+    "single_cylinder_4t_si_2v",
+    "single_cylinder_4t_si_carb",
+    "single_cylinder_4t_si_ducts",
+    "v12_4t_si",
+    "v2_4t_si",
+    "v6_4t_si",
+    "v8_4t_si",
+];
+
+/// Path of a shipped engine.
+pub fn builtin_path(name: &str) -> String {
+    format!("{BUILTIN}{name}.toml")
+}
+
+/// Name and text of the shipped engine of `path`, if it is one.
+pub fn builtin(path: &str) -> Option<(&'static str, &'static str)> {
+    let name = path.strip_prefix(BUILTIN)?.strip_suffix(".toml")?;
+    BUILTINS.iter().copied().find(|(n, _)| *n == name)
+}
+
+/// Text of an engine, shipped or in a file.
+pub fn read_text(path: &str) -> std::io::Result<Cow<'static, str>> {
+    match builtin(path) {
+        Some((_, text)) => Ok(text.into()),
+        None => std::fs::read_to_string(path).map(Cow::Owned),
+    }
+}
+
+/// Folder of the sources of the shipped engines.
+#[cfg(test)]
+pub fn presets_dir() -> std::path::PathBuf {
+    std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../presets"))
 }
 
 /// Preset opened at start.
 pub fn default_preset() -> String {
-    presets_dir().join("single_cylinder_4t_si_ducts.toml").to_string_lossy().into_owned()
+    builtin_path("single_cylinder_4t_si_ducts")
 }
 
 /// Pressure mapped to digital full scale with the calibrated level, Pa (200 Pa = 140 dB SPL:
@@ -84,7 +119,11 @@ impl Listener {
 
 /// Loads a preset, cold thermal start.
 pub fn load_config(path: &str) -> Result<EngineConfig, String> {
-    let mut cfg = EngineConfig::load(path).map_err(|e| format!("{path}: {e}"))?;
+    let cfg = match builtin(path) {
+        Some((_, text)) => EngineConfig::from_toml(text),
+        None => EngineConfig::load(path),
+    };
+    let mut cfg = cfg.map_err(|e| format!("{path}: {e}"))?;
     cfg.thermal_start = ThermalStart::Cold;
     // The engine starts at rest: throttle released (idle stop only).
     cfg.throttle = 0.0;
@@ -168,18 +207,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn presets_are_found_in_a_macos_bundle_and_next_to_the_program() {
-        let root = std::env::temp_dir().join(format!("pistonforge_presets_test_{}", std::process::id()));
-        let exe_dir = root.join("PistonForge.app/Contents/MacOS");
-        std::fs::create_dir_all(&exe_dir).unwrap();
-        assert_eq!(shipped_presets(&exe_dir), None);
-        let beside = exe_dir.join("presets");
-        std::fs::create_dir_all(&beside).unwrap();
-        assert_eq!(shipped_presets(&exe_dir), Some(beside));
-        let resources = root.join("PistonForge.app/Contents/Resources/presets");
-        std::fs::create_dir_all(&resources).unwrap();
-        assert_eq!(shipped_presets(&exe_dir), Some(resources));
-        std::fs::remove_dir_all(&root).unwrap();
-        assert!(Path::new(&default_preset()).is_file());
+    fn every_preset_is_built_into_the_program() {
+        let mut files: Vec<String> = std::fs::read_dir(presets_dir()).unwrap().map(|f| f.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        files.sort();
+        let mut built: Vec<String> = BUILTINS.iter().map(|(n, _)| format!("{n}.toml")).collect();
+        built.sort();
+        assert_eq!(built, files);
+        assert!(load_config(&default_preset()).is_ok());
     }
 }
