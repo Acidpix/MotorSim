@@ -740,6 +740,11 @@ mod tests {
         let read = |text: &str| EcuConfig::from_table(&Table::parse(text).unwrap(), &c).unwrap();
         assert_eq!(read(&c.ecu.to_toml()).ve.speeds().len(), s.len());
         assert_eq!(read(&old.to_toml()).ve.speeds().len(), s.len());
+        // A saved engine too.
+        let mut short = c.clone();
+        short.ecu = old.clone();
+        let opened = EngineConfig::from_toml(&short.to_saved().unwrap()).unwrap();
+        assert_eq!(opened.ecu.ve.speeds().len(), s.len());
         // Back down: the columns that hold nothing go away.
         crate::params::set(&mut c, "ignition.rev_limit", 8000.0 * RPM).unwrap();
         assert_eq!(c.ecu, old);

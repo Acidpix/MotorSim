@@ -438,6 +438,10 @@ impl EngineConfig {
             c.duct_draft = c.duct_draft.filter(|d| d.is_sound());
             // Saved before the injector was positionable: a direct-injection engine gets one now.
             c.fit_injector();
+            // Saved with maps that stop short of the limiter.
+            if crate::ecu::has_ignition(&c) {
+                c.ecu.fit_speeds(crate::ecu::map_top(&c));
+            }
             return Ok(c);
         }
         let deg = |v: f64| Angle::new(v);
