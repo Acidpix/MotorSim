@@ -18,6 +18,11 @@ pub fn fig(v: f64, width: usize, prec: usize) -> String {
     format!("{v:>width$.prec$}").replace(' ', "\u{2007}")
 }
 
+/// Metric horsepower (PS, 735.49875 W) of a power in kilowatts.
+pub fn horsepower(kw: f64) -> f64 {
+    kw * 1000.0 / 735.49875
+}
+
 /// A typed number, with a point or a comma for the decimals; spaces are ignored.
 fn parse_number(s: &str) -> Option<f64> {
     s.chars().filter(|c| !c.is_whitespace()).map(|c| match c { ',' => '.', '−' => '-', c => c }).collect::<String>().parse().ok()
