@@ -40,7 +40,7 @@ const WARM: usize = 12;
 /// Image at which the camera is aimed (its height stays the same for the whole film).
 const CAMERA_REFERENCE: f64 = 170.0;
 /// Aperture of the lens. The render has a pinhole: the blur out of focus is added from the depths.
-const F_NUMBER: f32 = 4.0;
+const F_NUMBER: f32 = 6.0;
 /// Steps of the depths kept beside the images, m.
 const DEPTH_STEP: f32 = 5e-5;
 /// Poses inside the shutter interval.
