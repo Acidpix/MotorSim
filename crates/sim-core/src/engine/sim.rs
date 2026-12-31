@@ -2288,7 +2288,7 @@ impl Engine {
             cy.passed[0] += sum(&a.m_in[0]);
             cy.passed[1] += a.transfer_in * dt;
             cy.passed[2] -= sum(&a.m_in[1]);
-            cy.port_out = a.port_gas[1].y;
+            cy.port_out = w.couple.gas[1][1].y;
             let m = total(&cy.x.cc);
             if m > 0.0 {
                 cy.cc_t = self.gas.t_from_u(&fractions(&cy.x.cc), cy.x.cc_u / m, cy.cc_t);

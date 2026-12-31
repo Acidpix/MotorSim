@@ -223,3 +223,29 @@ fn shown_port_flows_are_the_simulated_ones() {
     assert!((cc1 - cc0 - (intake - transfer)).abs() < 1e-9 * scale, "crankcase: {} against {}", cc1 - cc0, intake - transfer);
     assert!((cy1 - cy0 - (transfer - exhaust)).abs() < 1e-9 * scale, "cylinder: {} against {}", cy1 - cy0, transfer - exhaust);
 }
+
+/// The gas shown at the exhaust port of a two-stroke is the burned gas of the cylinder until the transfers open.
+#[test]
+fn shown_exhaust_gas_is_what_the_cylinder_loses() {
+    let mut e = engine("presets/single_cylinder_2t_125_gp.toml", 4000.0);
+    // The first turns do not fire.
+    while e.theta() < 8.0 * std::f64::consts::TAU {
+        e.step().unwrap();
+    }
+    let from = e.theta();
+    let mut passed = e.cylinder_sample(0).crankcase.unwrap().passed;
+    let mut blowdown = 0;
+    while e.theta() < from + std::f64::consts::PI {
+        e.step().unwrap();
+        let c = e.cylinder_sample(0);
+        let cc = c.crankcase.unwrap();
+        let out = cc.passed[2] - passed[2];
+        if out > 0.0 && cc.passed[1] == passed[1] {
+            blowdown += 1;
+            assert!(c.y_burned > 0.9, "no combustion");
+            assert!((cc.leaving[1] - c.y_burned).abs() < 0.02, "{} at the port, {} in the cylinder", cc.leaving[1], c.y_burned);
+        }
+        passed = cc.passed;
+    }
+    assert!(blowdown > 50, "{blowdown} steps");
+}
