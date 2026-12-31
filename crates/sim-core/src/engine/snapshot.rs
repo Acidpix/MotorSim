@@ -211,6 +211,8 @@ pub struct EngineGeometry {
     pub injector_sites: Vec<(usize, f64)>,
     /// Carburettors.
     pub carburettors: Vec<CarburettorGeom>,
+    /// Ports and crankcase of a two-stroke.
+    pub two_stroke: Option<TwoStrokeGeom>,
     /// Reed valve block of each cylinder (two-strokes).
     pub reed: Option<ReedGeom>,
     /// Valves.
@@ -300,6 +302,15 @@ pub struct InjectorGeom {
     pub full_mass: f64,
 }
 
+/// What a two-stroke has instead of valves.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TwoStrokeGeom {
+    /// Groups of ports in the wall of each cylinder.
+    pub ports: Vec<crate::twostroke::Port>,
+    /// Volume of the crankcase of a cylinder at bottom dead centre, m³.
+    pub crankcase: f64,
+}
+
 /// Reed valve block on a two-stroke crankcase inlet.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ReedGeom {
@@ -348,9 +359,35 @@ pub struct CylinderGeom {
     pub axial: f64,
 }
 
+/// Gas under the piston of a two-stroke.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CrankcaseSample {
+    /// Pressure, Pa.
+    pub p: f64,
+    /// Temperature, K.
+    pub t: f64,
+    /// Volume, m³.
+    pub volume: f64,
+    /// Density, kg/m³.
+    pub density: f64,
+    /// Fuel-vapour mass fraction.
+    pub y_fuel: f64,
+    /// Burned-gas mass fraction.
+    pub y_burned: f64,
+    /// Mass gone since the start from the intake to the crankcase, from the crankcase to the cylinder, from the cylinder
+    /// to the exhaust, what came back taken off, kg: two instants give the mean flows between them.
+    pub passed: [f64; 3],
+    /// Fuel and burned fractions of the gas at the exhaust port (scavenging model).
+    pub leaving: [f64; 2],
+    /// How far the power valve lowers the top of the exhaust port, m.
+    pub edge_shift: f64,
+}
+
 /// Instantaneous state of one cylinder.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CylinderSample {
+    /// Under the piston of a two-stroke.
+    pub crankcase: Option<CrankcaseSample>,
     /// Tip lift of the reed petals of a two-stroke, m (0 without reeds).
     pub reed_lift: f64,
     /// Local crank angle relative to this cylinder's firing TDC, deg in (−360, 360].
@@ -567,6 +604,7 @@ impl Engine {
             injector: self.injector_geometry(),
             injector_sites: self.injector_sites(),
             carburettors: self.carburettor_geometry(),
+            two_stroke: cfg.two_stroke.as_ref().map(|t| TwoStrokeGeom { ports: t.ports.clone(), crankcase: t.crankcase.v_min }),
             reed: cfg.two_stroke.as_ref().and_then(|t| t.reed.as_ref()).map(|r| ReedGeom { petals: r.petals, width: r.width, length: r.length }),
             valves: cfg
                 .layout
@@ -743,6 +781,7 @@ impl Engine {
             shut: self.ducts.as_ref().and_then(|d| d.valve_flux_mean.get(c)).map_or([false; 2], |f| [f[0].mass == 0.0, f[1].mass == 0.0]),
             sprays: self.sprays(c),
             sparks: self.sparks(c),
+            crankcase: self.crankcase_sample(c),
             reed_lift: self.reed_lift(c),
             angle_atdc_deg: self.angle_deg_pub(local),
             piston_from_tdc: self.cfg.kin.distance_from_tdc(local),

@@ -198,3 +198,28 @@ fn the_way_of_the_gas_is_the_integral_of_its_speed() {
         assert!((b.way - a.way - s).abs() < 1e-9, "{} {s}", b.way - a.way);
     }
 }
+
+/// The masses shown at the ports of a two-stroke are those the crankcase and the cylinder won and lost.
+#[test]
+fn shown_port_flows_are_the_simulated_ones() {
+    let mut e = engine("presets/single_cylinder_2t_125_gp.toml", 9000.0);
+    let state = |e: &Engine| (e.crankcase_state(0).0, e.cylinder_state(0).mass(), e.cylinder_sample(0).crankcase.unwrap().passed);
+    let (cc0, cy0, p0) = state(&e);
+    let mut back = false;
+    let mut last = p0;
+    while e.cycles < 3 {
+        for _ in 0..40 {
+            e.step().unwrap();
+        }
+        let p = state(&e).2;
+        // The tuned pipe sends gas back into the cylinder.
+        back |= p[2] < last[2] - 1e-9;
+        last = p;
+    }
+    let (cc1, cy1, p1) = state(&e);
+    let [intake, transfer, exhaust] = [0, 1, 2].map(|i| p1[i] - p0[i]);
+    assert!(transfer > 0.0 && exhaust > 0.0 && back, "{intake} {transfer} {exhaust} {back}");
+    let scale = transfer.max(intake);
+    assert!((cc1 - cc0 - (intake - transfer)).abs() < 1e-9 * scale, "crankcase: {} against {}", cc1 - cc0, intake - transfer);
+    assert!((cy1 - cy0 - (transfer - exhaust)).abs() < 1e-9 * scale, "cylinder: {} against {}", cy1 - cy0, transfer - exhaust);
+}

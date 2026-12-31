@@ -618,6 +618,11 @@ struct Cyl {
     scav_sr: f64,
     scav_net: f64,
     scav_res: Composition,
+    /// Two-stroke, for display only, never read by the calculation: mass gone from the intake duct to the crankcase, from
+    /// there to the cylinder and on to the exhaust duct since the start, what came back taken off, kg; composition of the
+    /// gas at the exhaust port.
+    passed: [f64; 3],
+    port_out: Composition,
     /// Second injection pulse (diesel pilot) and the compression-ignition state.
     pulse2: Pulse,
     dsl: crate::combustion::diesel::DieselState,
@@ -1070,6 +1075,8 @@ impl Engine {
                 scav_sr: 0.0,
                 scav_net: 0.0,
                 scav_res: [0.0, 0.0, 1.0],
+                passed: [0.0; 3],
+                port_out: [0.0, 0.0, 1.0],
                 pulse2: Pulse::default(),
                 dsl: Default::default(),
             });
@@ -1300,6 +1307,25 @@ impl Engine {
     pub fn crankcase_state(&self, c: usize) -> (f64, f64, f64) {
         let cy = &self.cyl[c];
         (total(&cy.x.cc), cy.x.cc_u, if self.cfg.two_stroke.is_some() { cy.p_cc } else { 0.0 })
+    }
+
+    /// Two-stroke: what the display shows of the gas under the piston of cylinder `c`; `None` for a four-stroke.
+    pub fn crankcase_sample(&self, c: usize) -> Option<super::snapshot::CrankcaseSample> {
+        let ts = self.cfg.two_stroke.as_ref()?;
+        let cy = &self.cyl[c];
+        let y = fractions(&cy.x.cc);
+        let volume = ts.crankcase.volume(&self.cfg.kin, self.local_theta(c));
+        Some(super::snapshot::CrankcaseSample {
+            p: cy.p_cc,
+            t: cy.cc_t,
+            volume,
+            density: total(&cy.x.cc) / volume.max(1e-9),
+            y_fuel: y[1],
+            y_burned: y[2],
+            passed: cy.passed,
+            leaving: [cy.port_out[1], cy.port_out[2]],
+            edge_shift: ts.power_valve.as_ref().map_or(0.0, |v| v.edge_shift(self.omega())),
+        })
     }
 
     /// Two-stroke reed petal tip lift of cylinder `c`, m.
@@ -2258,6 +2284,11 @@ impl Engine {
         if self.cfg.two_stroke.is_some() {
             cy.acc.pumping += a.cc_work * dt;
             cy.p_cc = a.p_cc;
+            let sum = |m: &Composition| m.iter().sum::<f64>() * dt;
+            cy.passed[0] += sum(&a.m_in[0]);
+            cy.passed[1] += a.transfer_in * dt;
+            cy.passed[2] -= sum(&a.m_in[1]);
+            cy.port_out = a.port_gas[1].y;
             let m = total(&cy.x.cc);
             if m > 0.0 {
                 cy.cc_t = self.gas.t_from_u(&fractions(&cy.x.cc), cy.x.cc_u / m, cy.cc_t);
