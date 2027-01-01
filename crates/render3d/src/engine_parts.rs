@@ -10,6 +10,7 @@ use crate::finger::{self, Bucket, Finger};
 use crate::mesh::Mesh;
 use crate::parts::{Detail, bolt, pose, ring};
 use crate::scene::{Dims, bank_frame, lobe_width};
+use crate::casing::{Casing, Part, front_y};
 use crate::timing::Drive;
 use crate::timing_parts;
 use crate::sdf::{Cavity, Jacket, Prim, Solid, Throat};
@@ -777,8 +778,8 @@ pub(crate) fn split(m: &Mesh, n: usize, class: impl Fn(Vec3) -> usize + Sync) ->
 }
 
 /// Head casting of bank `k` as `(casting, chamber walls, port surfaces with their index)`.
-fn cast_head(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, ports: &[Port], cell: f32) -> (Mesh, Mesh, Vec<(usize, Mesh)>) {
-    let solid = head(g, d, plan, k, ports);
+fn cast_head(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, ports: &[Port], casing: Option<&Casing>, cell: f32) -> (Mesh, Mesh, Vec<(usize, Mesh)>) {
+    let solid = head(g, d, plan, k, ports, casing);
     let m = solid.mesh(cell, &[]);
     let mine: Vec<usize> = (0..ports.len()).filter(|&i| ports[i].bank == k).collect();
     let (ax, ..) = bank(g, k);
@@ -968,6 +969,11 @@ pub fn front_depth(d: &Dims, plan: &HeadPlan) -> f32 {
     plan.drive.as_ref().map_or(0.26 * d.b, |t| timing_parts::Layers::new(t).front)
 }
 
+/// Ends of the sump along the crankshaft: it goes on under the casing of the timing drive.
+pub fn sump_x(d: &Dims, plan: &HeadPlan, crank_x: [f32; 2]) -> [f32; 2] {
+    [crank_x[0], crank_x[1] + if plan.drive.is_some() { front_depth(d, plan) } else { 0.0 }]
+}
+
 /// Radius of the end of the crankshaft, up to the back plate of the timing drive.
 pub fn crank_end(d: &Dims) -> f32 {
     0.23 * d.b.min(d.rj / 0.24)
@@ -985,11 +991,13 @@ pub fn envelopes(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, crank_x: [f32; 2
         let inv = bank_frame(tau, 0.0).inverse();
         let m = axial_margin(d);
         let w = 0.5 * d.width;
-        v.push((inv, Vec3::new(d.e - w, -hi - m, 0.0), Vec3::new(d.e + w, -lo + m, d.deck)));
-        v.push((inv, Vec3::new(d.e - plan.half_w, -hi - m, d.deck), Vec3::new(d.e + plan.half_w, -lo + m, plan.top)));
+        // The castings go on in front of the cylinders.
+        let front = plan.drive.as_ref().map_or(-hi - m, |_| -crank_x[1] - front_depth(d, plan));
+        v.push((inv, Vec3::new(d.e - w, front, 0.0), Vec3::new(d.e + w, -lo + m, d.deck)));
+        v.push((inv, Vec3::new(d.e - plan.half_w, front, d.deck), Vec3::new(d.e + plan.half_w, -lo + m, plan.top)));
     }
     let y = flange_y(d) + 0.03 * b;
-    v.push((Mat4::IDENTITY, Vec3::new(crank_x[0], -y, flange_z(d) - 0.72 * b), Vec3::new(crank_x[1], y, d.rc + 0.15 * b)));
+    v.push((Mat4::IDENTITY, Vec3::new(crank_x[0], -y, flange_z(d) - 0.72 * b), Vec3::new(sump_x(d, plan, crank_x)[1], y, d.rc + 0.15 * b)));
     let rf = d.r + 0.9 * b;
     v.push((Mat4::IDENTITY, Vec3::new(crank_x[0] - 0.35 * b, -rf, -rf), Vec3::new(crank_x[0], rf, rf)));
     // Timing drive: in front of the crankcase and heads.
@@ -1068,21 +1076,33 @@ pub fn build(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, crank_x: [f32; 2], p
     let q = detail.0.clamp(0.4, 2.0);
     let cell = |k: f32| (k * d.b).clamp(0.0016, 0.0060) / q;
     let mut out = EngineParts { ports: vec![Mesh::default(); ports.len()], ..Default::default() };
+    let casing = plan.drive.as_ref().map(|t| Casing::new(t, d, plan, crank_x[1], crank_end(d)));
+    let casing = casing.as_ref();
+    let bottom = sump_x(d, plan, crank_x);
     // One task per casting.
     std::thread::scope(|s| {
-        let block = s.spawn(|| block(g, d, crank_x).mesh(cell(0.034), &[]));
-        let sump = s.spawn(|| sump(d, crank_x).mesh(cell(0.034), &[]));
+        let front = casing.map(|c| s.spawn(move || {
+            let mut parts = vec![(Part::Block, block(g, d, crank_x, casing))];
+            for k in 0..d.tilt.len() {
+                parts.push((Part::Head(k), head(g, d, plan, k, ports, casing)));
+                parts.push((Part::Cover(k), cover(g, d, plan, k, casing)));
+            }
+            c.cover(&parts.iter().map(|p| (p.0, &p.1)).collect::<Vec<_>>(), flange_z(d), cell(0.026))
+        }));
+        let block = s.spawn(|| block(g, d, crank_x, casing).mesh(cell(0.034), &[]));
+        let sump = s.spawn(|| sump(d, bottom).mesh(cell(0.034), &[]));
         let heads: Vec<_> = (0..d.tilt.len())
             .map(|k| {
                 s.spawn(move || {
-                    let head = cast_head(g, d, plan, k, ports, 0.72 * cell(0.020));
-                    let cover = if plan.cams.is_empty() { Mesh::default() } else { cover(g, d, plan, k).mesh(cell(0.032), &[]) };
+                    let head = cast_head(g, d, plan, k, ports, casing, 0.72 * cell(0.020));
+                    let cover = if plan.cams.is_empty() { Mesh::default() } else { cover(g, d, plan, k, casing).mesh(cell(0.032), &[]) };
                     (head, cover)
                 })
             })
             .collect();
         out.block = block.join().unwrap_or_default();
         out.sump = sump.join().unwrap_or_default();
+        out.front = front.and_then(|f| f.join().ok()).unwrap_or_default();
         for h in heads {
             let ((h, chamber, ports), c) = h.join().unwrap_or_default();
             #[cfg(test)]
@@ -1104,19 +1124,18 @@ pub fn build(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, crank_x: [f32; 2], p
     });
     out.guide_feet = guide_feet(g, d, plan, ports);
     out.bulkheads = bulkheads(g, d, crank_x);
-    match &plan.drive {
-        Some(t) => {
-            let nose = timing_parts::nose(t);
-            let mut parts = timing_parts::fixed(t, plan, crank_x[1], crank_end(d), nose + 0.0025 * t.k);
-            out.front = std::mem::take(&mut parts.cover);
+    match plan.drive.as_ref().zip(casing) {
+        Some((t, c)) => {
+            let mut parts = timing_parts::fixed(t, plan, crank_x[1], crank_end(d), c.eye, &c.bolts);
+            out.front.append(&std::mem::take(&mut parts.cover));
             out.timing = Some(parts);
         }
         None => out.front = front(d, plan, crank_x),
     }
-    out.screws = screws(d, crank_x);
+    out.screws = screws(d, bottom);
     for k in 0..d.tilt.len() {
-        out.trims.push(trim(g, d, plan, k));
-        out.gaskets.push(gasket(g, d, k));
+        out.trims.push(trim(g, d, plan, k, casing));
+        out.gaskets.push(gasket(g, d, k, casing));
     }
     if g.air_cooled {
         out.fins = fins(g, d, plan);
@@ -1124,27 +1143,30 @@ pub fn build(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, crank_x: [f32; 2], p
     out
 }
 
-fn block(g: &EngineGeometry, d: &Dims, crank_x: [f32; 2]) -> Solid {
+fn block(g: &EngineGeometry, d: &Dims, crank_x: [f32; 2], casing: Option<&Casing>) -> Solid {
     let b = d.b;
     let rb = 0.5 * b;
     let (x0, x1) = case_x(crank_x);
+    // Place up to which its sections go on.
+    let end = casing.map_or(x1, Casing::reach);
     let (fz, fy) = (flange_z(d), flange_y(d));
     let id = Mat4::IDENTITY;
     let rcase = (d.rc + 0.17 * b).max(big_end_reach(d) + 0.08 * b);
     let mut s = Solid { blend: 0.07 * b, ..Default::default() };
     // Crankcase: a barrel about the crankshaft on a skirt down to the sump flange.
-    s.add.push(Prim::Cone { a: Vec3::X * x0, b: Vec3::X * x1, ra: rcase, rb: rcase });
-    s.add.push(slab(id, Vec3::new(x0, -(rcase - 0.02 * b), fz), Vec3::new(x1, rcase - 0.02 * b, 0.1 * b), 0.03 * b));
-    s.add.push(slab(id, Vec3::new(x0, -fy, fz), Vec3::new(x1, fy, fz + 0.09 * b), 0.012 * b));
+    s.add.push(Prim::Cone { a: Vec3::X * x0, b: Vec3::X * end, ra: rcase, rb: rcase });
+    s.add.push(slab(id, Vec3::new(x0, -(rcase - 0.02 * b), fz), Vec3::new(end, rcase - 0.02 * b, 0.1 * b), 0.03 * b));
+    s.add.push(slab(id, Vec3::new(x0, -fy, fz), Vec3::new(end, fy, fz + 0.09 * b), 0.012 * b));
     let inner = d.rc + 0.075 * b;
     let wall = 0.075 * b;
     s.cut.push(Prim::Cone { a: Vec3::X * (x0 + wall), b: Vec3::X * (x1 - wall), ra: inner, rb: inner });
     s.cut.push(slab(id, Vec3::new(x0 + wall, -inner, fz - 0.2 * b), Vec3::new(x1 - wall, inner, 0.0), 0.02 * b));
-    s.cut.push(Prim::Cone { a: Vec3::X * (x0 - 0.1), b: Vec3::X * (x1 + 0.1), ra: d.rj + 0.01 * b, rb: d.rj + 0.01 * b });
+    s.cut.push(Prim::Cone { a: Vec3::X * (x0 - 0.1), b: Vec3::X * casing.map_or(x1 + 0.1, |_| x1 + 0.0003), ra: d.rj + 0.01 * b, rb: d.rj + 0.01 * b });
     for (k, &tau) in d.tilt.iter().enumerate() {
         let (ax, lo, hi) = bank(g, k);
         let f = bank_frame(tau, 0.0);
         let m = axial_margin(d);
+        let y0 = front_y(g, k, m, casing);
         let z0 = 0.35 * d.bore_bottom;
         if g.air_cooled {
             for &a in &ax {
@@ -1152,14 +1174,18 @@ fn block(g: &EngineGeometry, d: &Dims, crank_x: [f32; 2]) -> Solid {
                 // Barrel foot.
                 s.add.push(cone(f, Vec3::new(d.e, -a, d.bore_bottom - 0.04 * b), Vec3::new(d.e, -a, d.bore_bottom + 0.06 * b), rb + 0.26 * b, rb + 0.26 * b));
             }
+            // The tunnel stands against the first barrel.
+            if casing.is_some() {
+                s.add.push(slab(f, Vec3::new(d.e - 0.61 * b, y0, z0), Vec3::new(d.e + 0.61 * b, -hi - 0.56 * b, d.deck), 0.03 * b));
+            }
         } else {
             for &a in &ax {
                 s.add.push(cone(f, Vec3::new(d.e, -a, z0), Vec3::new(d.e, -a, d.deck), rb + 0.20 * b, rb + 0.20 * b));
             }
             // Water jacket between the barrels, deck flange, stiffening ribs, bosses.
-            s.add.push(slab(f, Vec3::new(d.e - 0.61 * b, -hi - m + 0.02 * b, z0), Vec3::new(d.e + 0.61 * b, -lo + m - 0.02 * b, d.deck), 0.03 * b));
-            s.add.push(slab(f, Vec3::new(d.e - 0.5 * d.width, -hi - m, d.deck - 0.11 * b), Vec3::new(d.e + 0.5 * d.width, -lo + m, d.deck), 0.02 * b));
-            s.add.push(slab(f, Vec3::new(d.e - 0.68 * b, -hi - m + 0.04 * b, d.bore_bottom + 0.42 * (d.deck - d.bore_bottom)), Vec3::new(d.e + 0.68 * b, -lo + m - 0.04 * b, d.bore_bottom + 0.42 * (d.deck - d.bore_bottom) + 0.05 * b), 0.01 * b));
+            s.add.push(slab(f, Vec3::new(d.e - 0.61 * b, y0 + 0.02 * b, z0), Vec3::new(d.e + 0.61 * b, -lo + m - 0.02 * b, d.deck), 0.03 * b));
+            s.add.push(slab(f, Vec3::new(d.e - 0.5 * d.width, y0, d.deck - 0.11 * b), Vec3::new(d.e + 0.5 * d.width, -lo + m, d.deck), 0.02 * b));
+            s.add.push(slab(f, Vec3::new(d.e - 0.68 * b, y0 + 0.04 * b, d.bore_bottom + 0.42 * (d.deck - d.bore_bottom)), Vec3::new(d.e + 0.68 * b, -lo + m - 0.04 * b, d.bore_bottom + 0.42 * (d.deck - d.bore_bottom) + 0.05 * b), 0.01 * b));
             for w in 0..=ax.len() {
                 let y = -(lo - 0.5 * d.pitch + d.pitch * w as f32).clamp(lo - m + 0.05 * b, hi + m - 0.05 * b);
                 for s0 in [-1.0f32, 1.0] {
@@ -1182,17 +1208,21 @@ fn block(g: &EngineGeometry, d: &Dims, crank_x: [f32; 2]) -> Solid {
     // Fillets swell the faces a little: machine the joint faces flat.
     for &tau in &d.tilt {
         let w = 0.5 * d.width + 0.06 * b;
-        s.cut.push(slab(bank_frame(tau, 0.0), Vec3::new(d.e - w, -x1 - 0.1 * b, d.deck), Vec3::new(d.e + w, -x0 + 0.1 * b, d.deck + 0.12 * b), 0.0));
+        s.cut.push(slab(bank_frame(tau, 0.0), Vec3::new(d.e - w, -end - 0.1 * b, d.deck), Vec3::new(d.e + w, -x0 + 0.1 * b, d.deck + 0.12 * b), 0.0));
     }
     let w = fy + d.deck;
-    s.cut.push(slab(id, Vec3::new(x0 - 0.2 * b, -w, fz - 0.1 * b), Vec3::new(x1 + 0.2 * b, w, fz), 0.0));
-    for (a, c) in [(x0 - 0.2 * b, x0), (x1, x1 + 0.2 * b)] {
+    s.cut.push(slab(id, Vec3::new(x0 - 0.2 * b, -w, fz - 0.1 * b), Vec3::new(end + 0.2 * b, w, fz), 0.0));
+    for (a, c) in [(x0 - 0.2 * b, x0), (end, end + 0.2 * b)] {
         s.cut.push(slab(id, Vec3::new(a, -w, fz - 0.1 * b), Vec3::new(c, w, d.deck + 0.2 * b), 0.0));
     }
     // Oil filter mount and engine-mount pads on the sides.
     let xm = 0.5 * (x0 + x1);
     for sy in [-1.0f32, 1.0] {
         s.add.push(Prim::Cone { a: Vec3::new(xm, sy * (rcase - 0.1 * b), -0.1 * b), b: Vec3::new(xm, sy * (rcase + 0.10 * b), -0.1 * b), ra: 0.17 * b, rb: 0.15 * b });
+    }
+    if let Some(c) = casing {
+        c.open(&mut s, Part::Block);
+        s.last.push(Prim::Cone { a: Vec3::X * (x1 - 0.6 * wall), b: Vec3::X * c.joint, ra: c.crank, rb: c.crank });
     }
     s
 }
@@ -1235,12 +1265,13 @@ fn bulkheads(g: &EngineGeometry, d: &Dims, crank_x: [f32; 2]) -> Mesh {
     m
 }
 
-fn head(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, ports: &[Port]) -> Solid {
+fn head(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, ports: &[Port], casing: Option<&Casing>) -> Solid {
     let b = d.b;
     let rb = 0.5 * b;
     let id = Mat4::IDENTITY;
     let (ax, lo, hi) = bank(g, k);
     let m = axial_margin(d);
+    let y0 = front_y(g, k, m, casing);
     let side = if d.tilt[k] > 1e-6 { -1.0 } else { 1.0 };
     let world = bank_frame(d.tilt[k], 0.0).inverse();
     let z0 = d.deck + GAP;
@@ -1254,9 +1285,9 @@ fn head(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, ports: &[Port])
         }
     } else {
         let w = plan.half_w;
-        s.add.push(slab(id, Vec3::new(d.e - w + 0.05 * b, -hi - m + 0.01 * b, z0), Vec3::new(d.e + w - 0.05 * b, -lo + m - 0.01 * b, plan.rim), 0.03 * b));
-        s.add.push(slab(id, Vec3::new(d.e - 0.5 * d.width, -hi - m, z0), Vec3::new(d.e + 0.5 * d.width, -lo + m, z0 + 0.10 * b), 0.015 * b));
-        s.add.push(slab(id, Vec3::new(d.e - w, -hi - m, plan.rim - 0.08 * b), Vec3::new(d.e + w, -lo + m, plan.rim), 0.015 * b));
+        s.add.push(slab(id, Vec3::new(d.e - w + 0.05 * b, y0 + 0.01 * b, z0), Vec3::new(d.e + w - 0.05 * b, -lo + m - 0.01 * b, plan.rim), 0.03 * b));
+        s.add.push(slab(id, Vec3::new(d.e - 0.5 * d.width, y0, z0), Vec3::new(d.e + 0.5 * d.width, -lo + m, z0 + 0.10 * b), 0.015 * b));
+        s.add.push(slab(id, Vec3::new(d.e - w, y0, plan.rim - 0.08 * b), Vec3::new(d.e + w, -lo + m, plan.rim), 0.015 * b));
         // Cam box.
         let t = 0.09 * b;
         s.cut.push(slab(id, Vec3::new(d.e - w + t, -hi - m + t, cam_floor(g, d, plan)), Vec3::new(d.e + w - t, -lo + m - t, plan.rim + 0.3 * b), 0.03 * b));
@@ -1278,7 +1309,7 @@ fn head(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, ports: &[Port])
     if !plan.cams.is_empty() && !g.air_cooled {
         // Coolant, up to the floor of the cam box. Under the ports only slits would be left.
         let far = plan.half_w + hi - lo + 2.0 * b;
-        s.jacket = Some(Jacket { within: slab(id, Vec3::new(d.e - far, -hi - far, z0 + 0.32 * b), Vec3::new(d.e + far, -lo + far, cam_floor(g, d, plan)), 0.0), wall: (0.05 * b).clamp(0.0035, 0.006), blend: 0.05 * b });
+        s.jacket = Some(Jacket { within: slab(id, Vec3::new(d.e - far, if casing.is_some() { -hi - m } else { -hi - far }, z0 + 0.32 * b), Vec3::new(d.e + far, -lo + far, cam_floor(g, d, plan)), 0.0), wall: (0.05 * b).clamp(0.0035, 0.006), blend: 0.05 * b });
     }
     for &a in &ax {
         if plan.buckets {
@@ -1349,14 +1380,27 @@ fn head(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, ports: &[Port])
         }
     }
     // Joint faces machined flat (the fillets swell them, the port flanges reach past them).
-    let w = plan.half_w + 0.3 * b;
-    let y = (-hi - m - 0.1 * b, -lo + m + 0.1 * b);
+    let w = plan.half_w + if casing.is_some() { 3.0 } else { 0.3 } * b;
+    let y = (y0 - 0.1 * b, -lo + m + 0.1 * b);
     s.cut.push(slab(id, Vec3::new(d.e - w, y.0, z0 - 0.5 * b), Vec3::new(d.e + w, y.1, z0), 0.0));
     if !plan.cams.is_empty() {
         s.cut.push(slab(id, Vec3::new(d.e - w, y.0, plan.rim), Vec3::new(d.e + w, y.1, plan.rim + 0.5 * b), 0.0));
     }
     bearings(&mut s, g, d, plan, k);
+    if let Some(c) = casing {
+        c.open(&mut s, Part::Head(k));
+        cam_seals(&mut s, d, plan, side, c);
+    }
     s
+}
+
+/// Seats of the seals of the camshafts in the back wall of the tunnel.
+fn cam_seals(s: &mut Solid, d: &Dims, plan: &HeadPlan, side: f32, casing: &Casing) {
+    for (n, c) in plan.cams.iter().enumerate() {
+        let r = timing_parts::shaft_radius(plan, n) + casing.lip();
+        let x = d.e + side * (c.x - d.e);
+        s.last.push(Prim::Cone { a: Vec3::new(x, -casing.wall[0], c.z), b: Vec3::new(x, -casing.joint, c.z), ra: r, rb: r });
+    }
 }
 
 /// Blocks of the casting that hold the bucket tappets of a cylinder: on each side a mass around the bores, along the
@@ -1518,32 +1562,39 @@ fn tube_foot(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, tip: Vec3, u: Vec3) 
     (cam_floor(g, d, plan) - 0.004 - tip.z) / u.z.max(0.3)
 }
 
-fn cover(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize) -> Solid {
+fn cover(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, casing: Option<&Casing>) -> Solid {
     let b = d.b;
     let id = Mat4::IDENTITY;
     let (ax, lo, hi) = bank(g, k);
     let m = axial_margin(d);
     let side = if d.tilt[k] > 1e-6 { -1.0 } else { 1.0 };
     let (y0, y1) = (-hi - m + 0.01 * b, -lo + m - 0.01 * b);
+    // Front of its outer shape.
+    let yf = casing.map_or(y0, |c| -c.reach());
     let z0 = plan.rim + 0.0008;
     let t = 0.07 * b;
     let mut s = Solid { blend: 0.09 * b, ..Default::default() };
-    s.add.push(slab(id, Vec3::new(d.e - plan.half_w, y0, z0), Vec3::new(d.e + plan.half_w, y1, z0 + 0.09 * b), 0.02 * b));
+    s.add.push(slab(id, Vec3::new(d.e - plan.half_w, yf, z0), Vec3::new(d.e + plan.half_w, y1, z0 + 0.09 * b), 0.02 * b));
     let h = plan.top - z0;
-    s.add.push(slab(id, Vec3::new(d.e - plan.half_w + 0.09 * b, y0 + 0.05 * b, z0), Vec3::new(d.e + plan.half_w - 0.09 * b, y1 - 0.05 * b, z0 + 0.62 * h), 0.05 * b));
+    s.add.push(slab(id, Vec3::new(d.e - plan.half_w + 0.09 * b, if casing.is_some() { yf } else { y0 + 0.05 * b }, z0), Vec3::new(d.e + plan.half_w - 0.09 * b, y1 - 0.05 * b, z0 + 0.62 * h), 0.05 * b));
     s.cut.push(slab(id, Vec3::new(d.e - plan.half_w + 0.09 * b + t, y0 + 0.05 * b + t, z0 - 0.1), Vec3::new(d.e + plan.half_w - 0.09 * b - t, y1 - 0.05 * b - t, z0 + 0.62 * h - t), 0.03 * b));
     // Humps over the camshafts, ribs across.
     for c in &plan.cams {
         let x = d.e + side * (c.x - d.e);
         let r = (plan.top - c.z).max(0.2 * b);
-        s.add.push(Prim::Round { a: Vec3::new(x, y0 + 0.05 * b + r, c.z), b: Vec3::new(x, y1 - 0.05 * b - r, c.z), ra: r, rb: r });
+        s.add.push(Prim::Round { a: Vec3::new(x, if casing.is_some() { yf } else { y0 + 0.05 * b + r }, c.z), b: Vec3::new(x, y1 - 0.05 * b - r, c.z), ra: r, rb: r });
         s.cut.push(Prim::Round { a: Vec3::new(x, y0 + 0.05 * b + r, c.z), b: Vec3::new(x, y1 - 0.05 * b - r, c.z), ra: r - t, rb: r - t });
     }
-    s.cut.push(slab(id, Vec3::new(d.e - plan.half_w - 0.2 * b, y0 - 0.2 * b, z0 - 0.4 * b), Vec3::new(d.e + plan.half_w + 0.2 * b, y1 + 0.2 * b, z0), 0.0));
+    let w = plan.half_w + if casing.is_some() { 3.0 } else { 0.2 } * b;
+    s.cut.push(slab(id, Vec3::new(d.e - w, yf - 0.4 * b, z0 - 2.0 * b), Vec3::new(d.e + w, y1 + 0.2 * b, z0), 0.0));
     // Way of the camshafts out to their sprockets.
     for c in &plan.cams {
         let (x, r) = (d.e + side * (c.x - d.e), JOURNAL * c.base + 0.0012);
-        s.last.push(Prim::Cone { a: Vec3::new(x, y0 - 0.1 * b, c.z), b: Vec3::new(x, y0 + 0.4 * b, c.z), ra: r, rb: r });
+        s.last.push(Prim::Cone { a: Vec3::new(x, casing.map_or(y0 - 0.1 * b, |c| -c.joint), c.z), b: Vec3::new(x, y0 + 0.4 * b, c.z), ra: r, rb: r });
+    }
+    if let Some(c) = casing {
+        c.open(&mut s, Part::Cover(k));
+        cam_seals(&mut s, d, plan, side, c);
     }
     // Holes of the plug tubes (see [`trim`]), between the lobes.
     for &a in &ax {
@@ -1556,7 +1607,7 @@ fn cover(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize) -> Solid {
 }
 
 /// Filler cap and screws of a cover.
-fn trim(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize) -> Mesh {
+fn trim(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, casing: Option<&Casing>) -> Mesh {
     let mut m = Mesh::default();
     if plan.cams.is_empty() {
         return m;
@@ -1565,15 +1616,19 @@ fn trim(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize) -> Mesh {
     let (ax, lo, hi) = bank(g, k);
     let mg = axial_margin(d);
     let side = if d.tilt[k] > 1e-6 { -1.0 } else { 1.0 };
-    for i in 0..=ax.len() {
-        let y = -(lo - 0.5 * d.pitch + d.pitch * i as f32).clamp(lo - mg + 0.07 * b, hi + mg - 0.07 * b);
+    let rows = (0..=ax.len()).map(|i| -(lo - 0.5 * d.pitch + d.pitch * i as f32).clamp(lo - mg + 0.07 * b, hi + mg - 0.07 * b));
+    // One more row beside the tunnel.
+    for y in rows.chain(casing.map(|c| 0.06 * b - c.joint)) {
         for s in [-1.0f32, 1.0] {
+            if casing.is_some_and(|c| -y > hi + mg && !c.solid_at(k, d.e + s * (plan.half_w - 0.040 * b), plan.rim)) {
+                continue;
+            }
             m.append(&bolt(0.0062).transformed(Mat4::from_translation(Vec3::new(d.e + s * (plan.half_w - 0.040 * b), y, plan.rim + 0.0008 + 0.09 * b))));
         }
     }
     m.append(&head_screws(g, d, plan, k));
     // Tubes of the plug wells, from the floor of the cam box to just above the cover.
-    let shell = Solid { last: Vec::new(), ..cover(g, d, plan, k) };
+    let shell = Solid { last: Vec::new(), ..cover(g, d, plan, k, casing) };
     for &a in &ax {
         for Well { tip, axis: u, r: well, .. } in wells(g, d, plan, side, a) {
             let foot = tube_foot(g, d, plan, tip, u);
@@ -1593,7 +1648,7 @@ fn trim(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize) -> Mesh {
     m
 }
 
-fn gasket(g: &EngineGeometry, d: &Dims, k: usize) -> Mesh {
+fn gasket(g: &EngineGeometry, d: &Dims, k: usize, casing: Option<&Casing>) -> Mesh {
     let (ax, lo, hi) = bank(g, k);
     let m = axial_margin(d);
     // Between the deck and the head, touching neither: faces in the same plane would show at random.
@@ -1601,6 +1656,12 @@ fn gasket(g: &EngineGeometry, d: &Dims, k: usize) -> Mesh {
     let mut out = Mesh::default();
     let holes: Vec<(Vec2, f32)> = ax.iter().map(|&a| (Vec2::new(-a, d.e), 0.5 * d.b)).collect();
     let swap = Mat4::from_cols(Vec4::Y, Vec4::X, Vec4::Z, Vec4::W);
+    // Beside the tunnel of the timing drive.
+    if let Some(c) = casing {
+        for [u, v] in c.strips(k, d.deck, d.e, w) {
+            out.append(&Mesh::block(Vec3::new(u, -c.joint, z0), Vec3::new(v, -hi - m - 0.0008, z1)));
+        }
+    }
     let (p0, p1) = (Vec2::new(-hi - m - 0.0008, d.e - w), Vec2::new(-lo + m + 0.0008, d.e + w));
     if g.air_cooled {
         for &a in &ax {
@@ -1860,7 +1921,10 @@ fn fins(g: &EngineGeometry, d: &Dims, plan: &HeadPlan) -> Mesh {
             let z = z0 + (z1 - z0) * (i as f32 + 0.5) / n as f32;
             // Longer towards the head, where the heat is.
             let half = rb + b * (0.24 + 0.14 * i as f32 / n as f32);
-            m.append(&plate(square(half), rb + 0.03 * b, z - 0.0011, z + 0.0011, 96).transformed(f * Mat4::from_translation(Vec3::new(d.e, 0.0, 0.0))));
+            // Up to the tunnel of the timing drive, which stands against the front of the first cylinder.
+            let first = plan.drive.is_some() && g.cylinders.iter().all(|o| o.bank != c.bank || o.axial <= c.axial);
+            let outline = move |a: f32| square(half)(a).min(if first && a.sin() < 0.0 { -0.60 * b / a.sin() } else { f32::MAX });
+            m.append(&plate(outline, rb + 0.03 * b, z - 0.0011, z + 0.0011, 96).transformed(f * Mat4::from_translation(Vec3::new(d.e, 0.0, 0.0))));
         }
         // Head fins, below the cam box and above the gasket face.
         let (z0, z1) = (d.deck + 0.12 * b, plan.rim - 0.10 * b);
@@ -1874,7 +1938,9 @@ fn fins(g: &EngineGeometry, d: &Dims, plan: &HeadPlan) -> Mesh {
                 Mesh::block(Vec3::new(d.e - 0.6 * b, y0, z - 0.0011), Vec3::new(d.e + 0.6 * b, y1, z + 0.0011))
             };
             m.append(&t(1.0).transformed(f));
-            m.append(&t(-1.0).transformed(f));
+            if plan.drive.is_none() || g.cylinders.iter().any(|o| o.bank == c.bank && o.axial > c.axial) {
+                m.append(&t(-1.0).transformed(f));
+            }
         }
     }
     m

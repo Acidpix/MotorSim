@@ -1180,7 +1180,7 @@ impl EngineScene {
                 t.fixed = [f.plate, f.mounts, f.seals, f.paint, f.screws].map(&mut add);
             }
             // A two-stroke has its oil in the fuel.
-            ids.oil = (!ported).then(|| ep::oil_poses(&scene.dims, scene.crank_x, 0.72).into_iter().map(&mut add).min().unwrap_or(0));
+            ids.oil = (!ported).then(|| ep::oil_poses(&scene.dims, ep::sump_x(&scene.dims, &scene.plan, scene.crank_x), 0.72).into_iter().map(&mut add).min().unwrap_or(0));
             ids.screws = add(e.screws);
             ids.fins = (!e.fins.positions.is_empty()).then(|| add(e.fins));
             surfaces = e.ports;

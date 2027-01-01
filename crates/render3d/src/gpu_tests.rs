@@ -215,7 +215,7 @@ fn the_arc_lights_its_own_chamber() {
                 let mut out = vec![raster.render(&gpu, size, &cam, &frame, &set).read(&gpu).unwrap()];
                 for t in &mut tracers {
                     t.set_frames(&gpu, std::slice::from_ref(&frame));
-                    out.push(t.render(&gpu, size, &cam, &TraceSettings { render: set, max_bounces: 3 }, 48).read(&gpu).unwrap());
+                    out.push(t.render(&gpu, size, &cam, &TraceSettings { render: set, max_bounces: 3 }, 256).read(&gpu).unwrap());
                 }
                 out
             });

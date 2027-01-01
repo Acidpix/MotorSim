@@ -5,7 +5,8 @@
 //! the solid, one per face along an edge, so shading does not show the grid.
 
 use crate::mesh::Mesh;
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3, Vec4};
+use std::sync::Arc;
 
 /// A primitive, in metres.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -80,6 +81,19 @@ pub enum Prim {
 }
 
 impl Prim {
+    /// The same primitive in the axes that the rigid transform `m` takes it to.
+    pub fn moved(&self, m: Mat4) -> Prim {
+        let (at, back) = (|p: Vec3| m.transform_point3(p), m.inverse());
+        match *self {
+            Prim::Cone { a, b, ra, rb } => Prim::Cone { a: at(a), b: at(b), ra, rb },
+            Prim::Disc { a, b, r, round } => Prim::Disc { a: at(a), b: at(b), r, round },
+            Prim::Round { a, b, ra, rb } => Prim::Round { a: at(a), b: at(b), ra, rb },
+            Prim::Slab { inv, half, round } => Prim::Slab { inv: inv * back, half, round },
+            Prim::Roof { inv, r, slopes, r0, z0, grow } => Prim::Roof { inv: inv * back, r, slopes, r0, z0, grow },
+            Prim::Loft { inv, len, ends } => Prim::Loft { inv: inv * back, len, ends },
+        }
+    }
+
     /// Signed distance (exact or a close lower bound), negative inside.
     pub fn distance(&self, p: Vec3) -> f32 {
         match *self {
@@ -160,11 +174,70 @@ impl Prim {
     }
 }
 
+/// Solid of an outline drawn in the (y, z) plane, between two planes across x, and on the inner side of other planes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prism {
+    /// From the axes of the solid to those of the outline.
+    pub to: Mat4,
+    /// Closed outline, counter-clockwise (not necessarily convex).
+    pub outline: Arc<[Vec2]>,
+    /// Ends along x.
+    pub x: [f32; 2],
+    /// Planes `n·p + w ≤ 0` parallel to x (axes of the outline).
+    pub clips: Vec<Vec4>,
+}
+
+/// Signed distance to a closed outline, negative inside (I. Quilez, "2D distance functions": sdPolygon).
+pub(crate) fn outline_distance(l: &[Vec2], p: Vec2) -> f32 {
+    let (mut d, mut s) = (f32::MAX, 1.0f32);
+    for i in 0..l.len() {
+        let (a, b) = (l[i], l[(i + l.len() - 1) % l.len()]);
+        let (e, w) = (b - a, p - a);
+        d = d.min((w - e * (w.dot(e) / e.length_squared().max(1e-14)).clamp(0.0, 1.0)).length_squared());
+        let c = [p.y >= a.y, p.y < b.y, e.x * w.y > e.y * w.x];
+        if c == [true; 3] || c == [false; 3] { s = -s }
+    }
+    s * d.sqrt()
+}
+
+impl Prism {
+    /// Signed distance or a lower bound, negative inside.
+    pub fn distance(&self, p: Vec3) -> f32 {
+        let q = self.to.transform_point3(p);
+        let d = self.clips.iter().map(|c| c.dot(q.extend(1.0))).fold((self.x[0] - q.x).max(q.x - self.x[1]), f32::max);
+        d.max(outline_distance(&self.outline, Vec2::new(q.y, q.z)))
+    }
+
+    /// Bounds `(min, max)`.
+    pub fn bounds(&self) -> (Vec3, Vec3) {
+        // What the planes leave of the outline (Sutherland and Hodgman 1974).
+        let mut l = self.outline.to_vec();
+        for c in &self.clips {
+            let side = |p: Vec2| c.y * p.x + c.z * p.y + c.w;
+            l = (0..l.len()).flat_map(|i| {
+                let (a, b) = (l[i], l[(i + 1) % l.len()]);
+                let (u, v) = (side(a), side(b));
+                let cross = ((u < 0.0) != (v < 0.0)).then(|| a.lerp(b, u / (u - v)));
+                (u <= 0.0).then_some(a).into_iter().chain(cross)
+            }).collect();
+        }
+        let back = self.to.inverse();
+        l.iter().flat_map(|p| self.x.map(|x| back.transform_point3(Vec3::new(x, p.x, p.y)))).fold((Vec3::MAX, Vec3::MIN), |(l, h), p| (l.min(p), h.max(p)))
+    }
+
+    /// The same prism in the axes that `m` takes it to.
+    pub fn moved(&self, m: Mat4) -> Prism {
+        Prism { to: self.to * m.inverse(), ..self.clone() }
+    }
+}
+
 /// Primitives joined with fillets of about `blend` metres, then hollowed by `cut`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Solid {
     /// Joined primitives.
     pub add: Vec<Prim>,
+    /// Prisms joined to them with the same fillets.
+    pub prisms: Vec<Prism>,
     /// Bent tubes, joined with the same fillets to one another and to the primitives.
     pub branches: Vec<Branch>,
     /// Places where the solid must have exactly the section of its primitives, because a pipe goes
@@ -172,6 +245,10 @@ pub struct Solid {
     pub mouths: Vec<(Vec3, Vec3, f32)>,
     /// Removed primitives (sharp edges).
     pub cut: Vec<Prim>,
+    /// Removed prisms (sharp edges).
+    pub pockets: Vec<Prism>,
+    /// Removed first, leaving an edge rounded over about this many metres.
+    pub eased: Vec<(Prim, f32)>,
     /// Removed cavities, each of primitives joined with fillets (ports).
     pub hollow: Vec<Cavity>,
     /// Joined after the removal (bosses inside a cavity).
@@ -186,6 +263,8 @@ pub struct Solid {
     pub drill: Vec<Prim>,
     /// Fillet size, m.
     pub blend: f32,
+    /// Where the solid is, when its removals leave much less than its primitives.
+    pub within: Option<(Vec3, Vec3)>,
 }
 
 /// Cavities that leave a wall of even thickness around everything else: outside, bores, ports. Where the solid is too
@@ -307,10 +386,16 @@ impl Solid {
     pub fn distance(&self, p: Vec3) -> f32 {
         let mut d = f32::MAX;
         let blend = self.fillet(p);
-        for e in self.add.iter().map(|q| q.distance(p)).chain(self.branches.iter().map(|b| b.distance(p))) {
+        for e in self.add.iter().map(|q| q.distance(p)).chain(self.prisms.iter().map(|b| b.distance(p))).chain(self.branches.iter().map(|b| b.distance(p))) {
             d = if d == f32::MAX { e } else { smin(d, e, blend) };
         }
+        for (q, k) in &self.eased {
+            d = -smin(-d, q.distance(p), *k);
+        }
         for q in &self.cut {
+            d = d.max(-q.distance(p));
+        }
+        for q in &self.pockets {
             d = d.max(-q.distance(p));
         }
         for q in &self.hollow {
@@ -360,6 +445,10 @@ impl Solid {
         Solid {
             jacket,
             add: self.add.iter().zip(&d).filter(|x| *x.1 <= limit).map(|x| *x.0).collect(),
+            prisms: self.prisms.iter().filter(|q| q.distance(p) <= limit).cloned().collect(),
+            pockets: self.pockets.iter().filter(|q| q.distance(p) <= removed).cloned().collect(),
+            eased: self.eased.iter().filter(|q| q.0.distance(p) <= removed + q.1).copied().collect(),
+            within: None,
             branches: self.branches.iter().zip(&b).filter(|x| *x.1 <= limit).map(|x| x.0.clone()).collect(),
             mouths: self.mouths.clone(),
             // A removal farther than `r` outside leaves the neighbourhood alone.
@@ -393,7 +482,7 @@ impl Solid {
     /// normal, radius) are left out: that is where pipes connect.
     pub fn mesh(&self, cell: f32, open: &[(Vec3, Vec3, f32)]) -> Mesh {
         let mut out = Mesh::default();
-        if self.add.is_empty() && self.branches.is_empty() {
+        if self.add.is_empty() && self.prisms.is_empty() && self.branches.is_empty() {
             return out;
         }
         let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
@@ -401,6 +490,15 @@ impl Solid {
             let (a, b) = q.bounds();
             lo = lo.min(a);
             hi = hi.max(b);
+        }
+        for q in &self.prisms {
+            let (a, b) = q.bounds();
+            lo = lo.min(a);
+            hi = hi.max(b);
+        }
+        if let Some((a, b)) = self.within {
+            lo = lo.max(a);
+            hi = hi.min(b);
         }
         let ext = hi - lo;
         if !ext.is_finite() {

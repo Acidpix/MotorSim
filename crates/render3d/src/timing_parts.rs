@@ -1,5 +1,5 @@
-//! Shapes of the timing drive (see [`crate::timing`]): belts with their print, sprockets, rollers, tensioner, back
-//! plate and cover. Proportions taken from photographs of automotive belt drives **[S]**.
+//! Shapes of the timing drive (see [`crate::timing`]): belts with their print, sprockets, rollers, tensioner and fixed
+//! marks. Their casing is in [`crate::casing`]. Proportions taken from photographs of automotive belt drives **[S]**.
 //!
 //! Wheels have their axis along +z, towards the front of the engine; what is fixed is in the world frame.
 
@@ -18,16 +18,19 @@ pub const BELT_POSES: u32 = 16;
 const ROUND: f32 = 0.321;
 const FILLET: f32 = 0.085;
 
+/// Width of the shaft seals on an engine of 86 mm bore, m.
+pub const LIP: f32 = 0.0055;
+
 /// Places along the crankshaft, from the front of the crankcase, m.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Layers {
-    /// Front face of the back plate.
+    /// Front face of the back wall of the casing.
     pub plate: f32,
     /// Edges of the belts between the camshafts.
     pub link: [f32; 2],
     /// Edges of the main belt.
     pub belt: [f32; 2],
-    /// Inner face of the cover.
+    /// Inner face of the cover, at its joint with the castings.
     pub inside: f32,
     /// Front of the cover.
     pub front: f32,
@@ -40,7 +43,7 @@ impl Layers {
         let link = [0.009 * k, 0.019 * k];
         let from = if drive.links.is_empty() { 0.0095 * k } else { 0.0235 * k };
         let belt = [from, from + 0.024 * k];
-        Layers { plate: 0.0032 * k, link, belt, inside: belt[1] + 0.0108 * k, front: belt[1] + 0.0143 * k }
+        Layers { plate: 0.0032 * k, link, belt, inside: belt[1] + 0.0108 * k, front: belt[1] + 0.0168 * k }
     }
 }
 
@@ -76,7 +79,7 @@ fn normals(l: &[Vec2]) -> Vec<Vec2> {
 }
 
 /// The outline moved inwards by `by`.
-fn inset(l: &[Vec2], by: f32) -> Vec<Vec2> {
+pub(crate) fn inset(l: &[Vec2], by: f32) -> Vec<Vec2> {
     l.iter().zip(normals(l)).map(|(&p, n)| p - n * by).collect()
 }
 
@@ -521,7 +524,7 @@ pub fn roller(r: f32, width: f32, k: f32) -> Roller {
 /// The fixed parts of the drive, in the world frame.
 #[derive(Debug, Clone, Default)]
 pub struct Fixed {
-    /// Back plate.
+    /// Tabs of the fixed timing marks.
     pub plate: Mesh,
     /// Zinc-plated and turned parts: studs, screws, arm and spring of the tensioner.
     pub mounts: Mesh,
@@ -529,7 +532,7 @@ pub struct Fixed {
     pub seals: Mesh,
     /// White paint of the fixed timing marks.
     pub paint: Mesh,
-    /// Cover.
+    /// Raised panel and rings on the cover.
     pub cover: Mesh,
     /// Its screws.
     pub screws: Mesh,
@@ -596,7 +599,7 @@ fn outline(drive: &Drive, margin: f32, more: &[(Vec2, f32)]) -> Vec<Vec2> {
 /// Boxes around the drive: `(world to box, corners)`. One along each bank, which leaves the valley of a wide V free; a
 /// single one for a narrow V, whose valley has no room for a duct in front of the heads. `x0`: front of the crankcase; `crank`: as for [`fixed`].
 pub fn boxes(drive: &Drive, tilt: &[f32], x0: f32, crank: f32) -> Vec<(Mat4, Vec3, Vec3)> {
-    let edge = edge(drive, crank);
+    let edge: Vec<Vec2> = edges(drive, crank).concat();
     let (ear, front) = (0.0095 * drive.k, Layers::new(drive).front);
     let wide = tilt.len() > 1 && (tilt[0] - tilt[1]).abs() > 1.3;
     let tilt = if wide { tilt } else { &[0.0] };
@@ -610,7 +613,11 @@ pub fn boxes(drive: &Drive, tilt: &[f32], x0: f32, crank: f32) -> Vec<(Mat4, Vec
     }).collect()
 }
 
-/// Outline of the back plate and of the cover.
+/// Outlines of the walls around the drive.
+pub(crate) fn edges(drive: &Drive, crank: f32) -> Vec<Vec<Vec2>> {
+    vec![edge(drive, crank)]
+}
+
 fn edge(drive: &Drive, crank: f32) -> Vec<Vec2> {
     let k = drive.k;
     let mut more = vec![(Vec2::ZERO, crank + 2.6 * 0.0055 * k)];
@@ -626,25 +633,23 @@ pub fn shaft_radius(plan: &HeadPlan, cam: usize) -> f32 {
 }
 
 /// Builds the fixed parts. `x0`: front of the crankcase; `crank`: radius of the crankshaft through the back plate;
-/// `hub`: radius of the opening of the cover around it.
-pub fn fixed(drive: &Drive, plan: &HeadPlan, x0: f32, crank: f32, hub: f32) -> Fixed {
+/// `hub`: radius of the opening of the cover around it; `bolts`: places of its screws.
+pub fn fixed(drive: &Drive, plan: &HeadPlan, x0: f32, crank: f32, hub: f32, bolts: &[Vec2]) -> Fixed {
     let k = drive.k;
     let l = Layers::new(drive);
     let world = |x: f32| Mat4::from_translation(Vec3::X * (x0 + x)) * flat();
     let mut out = Fixed::default();
-    let lip = 0.0055 * k;
+    let lip = LIP * k;
     let spring = spring_ends(drive);
     let edge = edge(drive, crank);
 
-    // Back plate, open around the shafts, with their seals.
+    // Seals of the shafts in the back wall.
     let mut shafts = vec![(Vec2::ZERO, crank)];
     for w in drive.belts().flat_map(|b| &b.wheels) {
         if let Role::Cam { cam, .. } = w.role && !shafts.iter().any(|s| s.0 == w.c) {
             shafts.push((w.c, shaft_radius(plan, cam)));
         }
     }
-    let holes: Vec<Vec<Vec2>> = shafts.iter().map(|&(c, r)| circle(c, r + lip, 60)).collect();
-    out.plate = plate(&edge, &holes, 0.0003, l.plate, 0.0004 * k);
     for &(c, r) in &shafts {
         let s = turned(&[(r + 0.0003, 0.0008), (r + lip - 0.0002, 0.0008), (r + lip - 0.0002, l.plate + 0.0008 * k), (r + 0.55 * lip, l.plate + 0.0008 * k), (r + 0.4 * lip, l.plate - 0.0008 * k), (r + 0.0003, l.plate + 0.0002 * k)], 0.0003 * k);
         out.seals.append(&moved(&s, c.extend(0.0)));
@@ -704,18 +709,7 @@ pub fn fixed(drive: &Drive, plan: &HeadPlan, x0: f32, crank: f32, hub: f32) -> F
         out.paint.append(&tab);
     }
 
-    // Cover: a shell on the edge of the plate, its front face open around the hub of the pulley.
-    let (t, round) = (0.0032 * k, 0.0060 * k);
-    let foot = l.plate + 0.0002;
-    let mut line = vec![(t, foot), (0.0, foot), (0.0, l.front - round)];
-    line.extend((1..=5).map(|i| { let a = 0.5 * PI * i as f32 / 5.0; (round * (1.0 - a.cos()), l.front - round * (1.0 - a.sin())) }));
-    let eye = circle(Vec2::ZERO, hub, 72);
-    wall(&mut out.cover, &edge, &line);
-    wall(&mut out.cover, &edge, &[(t + 0.4 * round, l.inside), (t, l.inside - 0.4 * round), (t, foot)]);
-    wall(&mut out.cover, &eye, &[(0.0, l.front), (0.0, l.inside)]);
-    face(&mut out.cover, &inset(&edge, round), std::slice::from_ref(&eye), l.front, true);
-    face(&mut out.cover, &inset(&edge, t + 0.4 * round), std::slice::from_ref(&eye), l.inside, false);
-    // Raised panel, with rings over the camshafts, and a lip around the crankshaft.
+    // Raised panel on the cover, with rings over the camshafts, and a lip around the crankshaft.
     let top = l.front + 0.0011 * k;
     out.cover.append(&plate(&inset(&edge, 0.0125 * k), &[circle(Vec2::ZERO, hub + 0.0125 * k, 72)], l.front - 0.0006 * k, top, 0.0008 * k));
     for w in drive.belt.wheels.iter().filter(|w| matches!(w.role, Role::Cam { .. })) {
@@ -725,23 +719,8 @@ pub fn fixed(drive: &Drive, plan: &HeadPlan, x0: f32, crank: f32, hub: f32) -> F
         out.cover.append(&moved(&bead(0.45 * r), w.c.extend(0.0)));
     }
     out.cover.append(&turned(&[(hub, l.front - 0.0006 * k), (hub + 0.0075 * k, l.front - 0.0006 * k), (hub + 0.0060 * k, l.front + 0.0022 * k), (hub, l.front + 0.0022 * k)], 0.0006 * k));
-    // Screws in ears around the edge.
-    let len: f32 = (0..edge.len()).map(|i| edge[i].distance(edge[(i + 1) % edge.len()])).sum();
-    let n = ((len / (0.095 * k)).round() as usize).clamp(6, 30);
-    let nn = normals(&edge);
-    let (mut run, mut next) = (0.0, 0.5 * len / n as f32);
-    for i in 0..edge.len() {
-        run += edge[i].distance(edge[(i + 1) % edge.len()]);
-        if run < next {
-            continue;
-        }
-        next += len / n as f32;
-        let c = edge[i] + nn[i] * 0.0030 * k;
-        let h = foot + 0.0085 * k;
-        let ear = |r: f32, a: f32, b: f32| moved(&turned(&[(0.0, a), (r, a), (r, b), (0.0, b)], 0.0006 * k), c.extend(0.0));
-        out.plate.append(&ear(0.0062 * k, 0.0003, l.plate));
-        out.cover.append(&ear(0.0062 * k, foot, h));
-        out.screws.append(&moved(&bolt(0.0078 * k), c.extend(h)));
+    for p in bolts {
+        out.screws.append(&moved(&bolt(0.0062 * k), p.extend(l.front + 0.0003)));
     }
     for m in [&mut out.plate, &mut out.mounts, &mut out.seals, &mut out.paint, &mut out.cover, &mut out.screws] {
         *m = m.transformed(world(0.0));
