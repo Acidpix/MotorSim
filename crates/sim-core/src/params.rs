@@ -191,6 +191,7 @@ pub fn registry(cfg: &EngineConfig) -> Vec<ParamSpec> {
         count("valves.n_intake", "Distribution", t!("Intake valves"), 1.0, 5.0, t!("Intake valves per cylinder.")),
         count("valves.n_exhaust", "Distribution", t!("Exhaust valves"), 1.0, 4.0, t!("Exhaust valves per cylinder.")),
         choice("valves.drive", "Distribution", t!("Valve drive"), &[t!("roller finger"), t!("bucket tappet")], t!("Part between a cam and its valve. Roller finger on a hydraulic adjuster: current car engines. Bucket tappet straight on the stem: motorcycle engines. It changes the 3D view only, not the simulation. A head whose camshafts would touch keeps the fingers.")),
+        choice("valves.timing", "Distribution", t!("Timing drive"), &[t!("toothed belt"), t!("chain")], t!("What drives the camshafts from the crankshaft. Chain: in oil, inside the block and the head, as on motorcycles. Toothed belt: dry, behind a cover. Until you choose: chain up to two cylinders, belt beyond. It changes the 3D view only, not the simulation.")),
         p("valves.intake_diameter", "Distribution", t!("Intake valve diameter"), "mm", 1e3, 10e-3, 70e-3, Rebuild, t!("Head diameter of the intake valves. Valves and plugs stay in place as long as the minimum bridges hold, otherwise the head is laid out again. The mass of the valves does not change.")),
         p("valves.exhaust_diameter", "Distribution", t!("Exhaust valve diameter"), "mm", 1e3, 10e-3, 70e-3, Rebuild, t!("Head diameter of the exhaust valves. Valves and plugs stay in place as long as the minimum bridges hold, otherwise the head is laid out again. The mass of the valves does not change.")),
         p("valves.intake_opening", "Distribution", t!("Intake cam opening"), "°", DEG, 0.0, 720f64.to_radians(), Hot, t!("Angle (0 = firing TDC) at which the intake cam starts, ramps included.")),
@@ -437,6 +438,7 @@ pub fn get(cfg: &EngineConfig, id: &str) -> Option<f64> {
         }
         "ignition.cyclic_variability" => cfg.cyclic_variability,
         "valves.drive" => f64::from(cfg.valve_drive == crate::engine::config::ValveDrive::Bucket),
+        "valves.timing" => f64::from(cfg.cam_drive() == crate::engine::config::CamDrive::Chain),
         "charge_motion.model" => f64::from(cfg.charge_motion.enabled),
         "mixture.dissociation" => f64::from(cfg.dissociation),
         "ignition.flame_speed_constant" => cfg.flame_constant,
@@ -877,6 +879,7 @@ pub fn set(cfg: &mut EngineConfig, id: &str, v: f64) -> Result<(), String> {
         }
         "ignition.cyclic_variability" => cfg.cyclic_variability = v.max(0.0),
         "valves.drive" => cfg.valve_drive = if v > 0.5 { crate::engine::config::ValveDrive::Bucket } else { crate::engine::config::ValveDrive::Finger },
+        "valves.timing" => cfg.cam_drive = Some(if v > 0.5 { crate::engine::config::CamDrive::Chain } else { crate::engine::config::CamDrive::Belt }),
         "charge_motion.model" => cfg.charge_motion.enabled = v > 0.5,
         "mixture.dissociation" => cfg.dissociation = v > 0.5,
         "ignition.flame_speed_constant" => cfg.flame_constant = v,
@@ -1475,6 +1478,29 @@ mod tests {
         let c = EngineConfig::from_toml(&text).unwrap();
         assert!((get(&c, "valves.intake_angle").unwrap() - deg(18.0)).abs() < 1e-12);
         assert!((get(&c, "valves.exhaust_angle").unwrap() - deg(14.0)).abs() < 1e-12);
+    }
+
+    /// Until it is chosen the timing drive follows the number of cylinders; a choice is kept by a saved engine.
+    #[test]
+    fn timing_drive_is_a_chain_up_to_two_cylinders_until_it_is_chosen() {
+        use crate::engine::config::CamDrive::{Belt, Chain};
+        for (text, want) in [
+            (include_str!("../../../presets/single_cylinder_4t_si_2v.toml"), Chain),
+            (include_str!("../../../presets/v2_4t_si.toml"), Chain),
+            (include_str!("../../../presets/inline3_4t_si.toml"), Belt),
+        ] {
+            let mut c = EngineConfig::from_toml(text).unwrap();
+            assert_eq!(c.cam_drive(), want);
+            // An engine saved before the setting existed has no such field.
+            assert!(!c.to_saved().unwrap().contains("cam_drive"));
+            let other = if want == Chain { Belt } else { Chain };
+            set(&mut c, "valves.timing", f64::from(other == Chain)).unwrap();
+            let back = EngineConfig::from_toml(&c.to_saved().unwrap()).unwrap();
+            assert_eq!(back.cam_drive(), other);
+            assert_eq!(get(&back, "valves.timing"), Some(f64::from(other == Chain)));
+        }
+        let text = include_str!("../../../presets/v2_4t_si.toml").replace("[valves]", "[valves]\ntiming = \"belt\"");
+        assert_eq!(EngineConfig::from_toml(&text).unwrap().cam_drive(), Belt);
     }
 
     /// The thread count changes live (no rebuild): results do not depend on it.

@@ -2193,6 +2193,7 @@ pub(crate) mod tests {
             bore: 0.08,
             dome_height: 0.0,
             valve_drive: Default::default(),
+            cam_drive: Default::default(),
             silencers: vec![],
             stroke: 0.086,
             rod_length: 0.14,

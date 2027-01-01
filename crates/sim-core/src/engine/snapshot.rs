@@ -187,6 +187,8 @@ pub enum LinkGeom {
 pub struct EngineGeometry {
     /// How the cams drive the valves.
     pub valve_drive: crate::engine::config::ValveDrive,
+    /// What drives the camshafts.
+    pub cam_drive: crate::engine::config::CamDrive,
     /// Bore, m.
     pub bore: f64,
     /// Stroke, m.
@@ -589,6 +591,7 @@ impl Engine {
         let cfg = &self.cfg;
         let mut geometry = EngineGeometry {
             valve_drive: cfg.valve_drive,
+            cam_drive: cfg.cam_drive(),
             bore: cfg.kin.bore.si(),
             stroke: cfg.kin.stroke.si(),
             rod_length: cfg.kin.rod_length.si(),

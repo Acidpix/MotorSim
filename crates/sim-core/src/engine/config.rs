@@ -177,6 +177,16 @@ pub enum ValveDrive {
     Bucket,
 }
 
+/// What drives the camshafts from the crankshaft.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum CamDrive {
+    /// Toothed belt, dry, behind a cover.
+    #[default]
+    Belt,
+    /// Chain in oil, in a tunnel of the castings (motorcycle engines).
+    Chain,
+}
+
 /// Complete description of a four-stroke SI engine with one or more identical cylinders.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct EngineConfig {
@@ -189,6 +199,9 @@ pub struct EngineConfig {
     /// How the cams drive the valves. It only changes the shapes drawn: the simulated lift is the law of the cam.
     #[serde(default)]
     pub valve_drive: ValveDrive,
+    /// What drives the camshafts, for the shapes drawn only; `None`: see [`EngineConfig::cam_drive`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cam_drive: Option<CamDrive>,
     /// Display name.
     pub name: String,
     /// Cylinders, in numbering order (cylinder 1 first).
@@ -633,6 +646,11 @@ impl EngineConfig {
             duct_draft: None,
             duct_places: Default::default(),
             valve_drive: if t.choice_or("valves.drive", &["finger", "bucket"], "finger")? == "bucket" { ValveDrive::Bucket } else { ValveDrive::Finger },
+            cam_drive: match t.choice_or("valves.timing", &["auto", "belt", "chain"], "auto")?.as_str() {
+                "belt" => Some(CamDrive::Belt),
+                "chain" => Some(CamDrive::Chain),
+                _ => None,
+            },
             flame_constant: t.number_or("ignition.flame_speed_constant", ZIMONT_CONSTANT)?,
             flame_prandtl: TURBULENT_PRANDTL,
             dilution: {
@@ -763,6 +781,12 @@ impl EngineConfig {
             let central = self.combustion == CombustionKind::Diesel;
             self.layout.place_injector(central, self.min_bridge);
         }
+    }
+
+    /// What drives the camshafts: the choice made for this engine, or else a chain up to two cylinders, as on
+    /// motorcycles, and a belt beyond.
+    pub fn cam_drive(&self) -> CamDrive {
+        self.cam_drive.unwrap_or(if self.cylinders.len() > 2 { CamDrive::Belt } else { CamDrive::Chain })
     }
 
     /// Length of one engine cycle, rad: 4π (four-stroke) or 2π (two-stroke).
