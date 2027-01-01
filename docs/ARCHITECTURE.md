@@ -3227,6 +3227,11 @@ Coût : 0,033 µs par pas, moins de 0,3 % d'un pas du 4 cylindres.
     les essais faits. Chaque valeur se rapproche de ses voisines dans cette plage (`calibrate::finish`).
   - Une charge hors d'atteinte prend la valeur de la plus proche, et elle est comptée. Limiteur de régime levé.
   - Annuler garde les colonnes finies ; tout le calage est une seule étape d'annulation.
+- **Lambda cible** (case « Cible λ ») : à chaque point mesuré, sept mélanges de 0,80 à 1,10, puis une parabole au sommet :
+  le meilleur couple sans cliquetis [S] (si tous les mélanges cognent, le meilleur couple tout court). Un mélange riche refroidit la charge, d'où le choix du couple plutôt que de la
+  consommation. Les cases prennent l'interpolation entre points, comme l'avance. Sous le régime de lancement, le λ de la première
+  colonne calée. La courbe de couple est plate (±1 % entre λ 0,90 et 1,00) : la valeur retenue est peu précise, et la
+  température d'échappement n'est pas prise en compte (un turbo réel tourne plus riche à pleine charge).
 - **Axe de charge par défaut** : pression s'il y a un plénum, papillon sinon. Sans plénum, le conduit se remplit entre
   deux aspirations et sa pression moyenne ne dit plus ce que le cylindre prend : avec l'axe pression, un monocylindre
   calé tombait à λ = 0,80 entre deux charges.

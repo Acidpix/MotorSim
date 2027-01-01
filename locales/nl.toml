@@ -1867,3 +1867,4 @@
 "Computes the points on every core. The simulation is stopped meanwhile." = "Berekent de punten op alle kernen. De simulatie staat ondertussen stil."
 "Load step" = "Belastingstap"
 "Share of the full load between two rows of the maps: the values are interpolated onto the new rows." = "Aandeel van de volle belasting tussen twee rijen van de kaarten: de waarden worden naar de nieuwe rijen geïnterpoleerd."
+"Mixture of best torque without knock, searched at every point. Rich mixtures cool the charge and avoid knock." = "Mengsel met het beste koppel zonder klop, in elk punt gezocht. Een rijk mengsel koelt de lading en voorkomt kloppen."

@@ -1867,3 +1867,4 @@
 "Computes the points on every core. The simulation is stopped meanwhile." = "Oblicza punkty na wszystkich rdzeniach. Symulacja jest w tym czasie zatrzymana."
 "Load step" = "Krok obciążenia"
 "Share of the full load between two rows of the maps: the values are interpolated onto the new rows." = "Udział pełnego obciążenia między dwoma wierszami map: wartości są interpolowane na nowe wiersze."
+"Mixture of best torque without knock, searched at every point. Rich mixtures cool the charge and avoid knock." = "Mieszanka o najlepszym momencie bez spalania stukowego, szukana w każdym punkcie. Bogata mieszanka chłodzi ładunek i zapobiega spalaniu stukowemu."

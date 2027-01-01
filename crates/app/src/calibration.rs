@@ -105,6 +105,9 @@ impl Calibration {
                         if let Some(v) = n.advance {
                             e.advance.values_mut()[i] = v;
                         }
+                        if let Some(v) = n.lambda {
+                            e.lambda.values_mut()[i] = v;
+                        }
                         self.missed += usize::from(!n.reached);
                         self.knock += usize::from(n.knock);
                     }
@@ -201,6 +204,12 @@ impl App {
                 })
                 .on_hover_text(t!("Measured at every speed and load"));
             }
+            if inject {
+                row_with(ui, Some(ic::GAUGE), t!("Target λ"), |ui| {
+                    ui.checkbox(&mut o.lambda, "");
+                })
+                .on_hover_text(t!("Mixture of best torque without knock, searched at every point. Rich mixtures cool the charge and avoid knock."));
+            }
             row_with(ui, Some(ic::LIGHTNING), t!("Advance"), |ui| {
                 ui.checkbox(&mut o.advance, "");
             })
@@ -230,9 +239,9 @@ impl App {
             ui.small(RichText::new(t!("The simulation is stopped during the calculation.")).color(muted()));
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
         } else {
-            let o = Options { ve: self.calibration_options.ve && inject, ..self.calibration_options };
+            let o = Options { ve: self.calibration_options.ve && inject, lambda: self.calibration_options.lambda && inject, ..self.calibration_options };
             if ui
-                .add_enabled((o.ve || o.advance) && !busy, egui::Button::new(format!("{}  {}", ic::MAGIC_WAND, t!("Calibrate on the bench"))))
+                .add_enabled((o.ve || o.advance || o.lambda) && !busy, egui::Button::new(format!("{}  {}", ic::MAGIC_WAND, t!("Calibrate on the bench"))))
                 .on_hover_text(t!("Runs a copy of the engine, warm, at every speed and load of the maps, and fills the cells. The simulation is stopped meanwhile. Order of magnitude on 6 cores, advance included: 2 min for a four-cylinder, 10 min with a turbocharger."))
                 .on_disabled_hover_text(t!("Another calculation or a dyno sequence is under way."))
                 .clicked()
@@ -372,6 +381,30 @@ mod tests {
 
     /// A small calibration through the job of the interface: with the maps it leaves, the engine keeps the target λ
     /// without any correction, between the measured points too.
+    /// Target λ of best torque: at full load of a four with injectors, rich of stoichiometry.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore)]
+    fn best_torque_lambda_is_rich_at_full_load() {
+        let rpm = std::f64::consts::TAU / 60.0;
+        let mut c = cfg("inline4_4t_si");
+        c.cyclic_variability = 0.0;
+        let _ = convert_to_injection(&mut c);
+        let (s, loads) = ([3000.0 * rpm], [40e3, 60e3, 80e3, 100e3]);
+        for m in [&mut c.ecu.ve, &mut c.ecu.lambda, &mut c.ecu.advance, &mut c.ecu.learned] {
+            *m = m.resampled(&s, &loads);
+        }
+        let mut job = Calibration::start(&c, Options { ve: false, advance: false, knock_margin: 0.0, lambda: true });
+        while job.is_running() {
+            job.poll(&mut c.ecu);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        job.poll(&mut c.ecu);
+        assert!(job.error.is_none(), "{:?}", job.error);
+        let full = c.ecu.lambda.at(s[0], 100e3);
+        println!("full load: target λ {full:.3}");
+        assert!((0.8..0.98).contains(&full), "{full}");
+    }
+
     #[test]
     #[cfg_attr(debug_assertions, ignore)]
     fn calibrated_maps_hold_lambda_with_the_loop_off() {
@@ -387,7 +420,7 @@ mod tests {
                 *m = m.resampled(&s, &loads);
             }
             c.ecu.lambda.values_mut().fill(1.0);
-            let mut job = Calibration::start(&c, Options { ve: true, advance: false, knock_margin: 0.0 });
+            let mut job = Calibration::start(&c, Options { ve: true, advance: false, knock_margin: 0.0, lambda: false });
             while job.is_running() {
                 job.poll(&mut c.ecu);
                 std::thread::sleep(std::time::Duration::from_millis(20));

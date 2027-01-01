@@ -408,7 +408,7 @@ impl App {
             input: input::InputState::new(),
             ecu_ui: ecu_pane::EcuUi::default(),
             calibration: None,
-            calibration_options: sim_core::ecu::calibrate::Options { ve: true, advance: false, knock_margin: 2f64.to_radians() },
+            calibration_options: sim_core::ecu::calibrate::Options { ve: true, advance: false, knock_margin: 2f64.to_radians(), lambda: true },
             cut: None,
             ecu_msg: None,
             settings_filter: None,

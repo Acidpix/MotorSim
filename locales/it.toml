@@ -1867,3 +1867,4 @@
 "Computes the points on every core. The simulation is stopped meanwhile." = "Calcola i punti su tutti i core. Nel frattempo la simulazione è ferma."
 "Load step" = "Passo di carico"
 "Share of the full load between two rows of the maps: the values are interpolated onto the new rows." = "Quota del carico pieno tra due righe delle mappe: i valori sono interpolati sulle nuove righe."
+"Mixture of best torque without knock, searched at every point. Rich mixtures cool the charge and avoid knock." = "Miscela della migliore coppia senza detonazione, cercata in ogni punto. Una miscela ricca raffredda la carica ed evita la detonazione."

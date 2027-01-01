@@ -19,7 +19,7 @@ fn main() {
         let c = cfg.clone();
         cfg.ecu.set_load_step(&c, step * 1e-2);
     }
-    let opt = Options { ve: true, advance: all, knock_margin: 2f64.to_radians() };
+    let opt = Options { ve: true, advance: all, knock_margin: 2f64.to_radians(), lambda: all };
     let (t, next, points, cancel) = (std::time::Instant::now(), AtomicUsize::new(0), AtomicUsize::new(0), AtomicBool::new(false));
     let out = Mutex::new(Vec::new());
     std::thread::scope(|s| {
@@ -42,6 +42,7 @@ fn main() {
             let i = cfg.ecu.ve.index(j, *k);
             if let Some(v) = n.ve { cfg.ecu.ve.values_mut()[i] = v }
             if let Some(v) = n.advance { cfg.ecu.advance.values_mut()[i] = v }
+            if let Some(v) = n.lambda { cfg.ecu.lambda.values_mut()[i] = v }
             missed += usize::from(!n.reached);
             knock += usize::from(n.knock);
         }

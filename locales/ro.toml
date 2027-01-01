@@ -1867,3 +1867,4 @@
 "Computes the points on every core. The simulation is stopped meanwhile." = "Calculează punctele pe toate nucleele. Între timp simularea este oprită."
 "Load step" = "Pas de sarcină"
 "Share of the full load between two rows of the maps: the values are interpolated onto the new rows." = "Partea din sarcina maximă dintre două rânduri ale hărților: valorile sunt interpolate pe noile rânduri."
+"Mixture of best torque without knock, searched at every point. Rich mixtures cool the charge and avoid knock." = "Amestec de cel mai bun cuplu fără bătaie, căutat în fiecare punct. Un amestec bogat răcește încărcătura și evită bătaia."

@@ -17,6 +17,8 @@ pub struct Options {
     pub advance: bool,
     /// Advance taken off where knock limits it, rad.
     pub knock_margin: f64,
+    /// Target λ: the mixture of best torque without knock, at every measured point (engines with injectors).
+    pub lambda: bool,
 }
 
 /// Result at one node of the maps.
@@ -32,6 +34,8 @@ pub struct Node {
     pub knock: bool,
     /// Advances that cost next to no torque, without knock, rad: see [`Spark::range`].
     pub range: Option<[f64; 2]>,
+    /// Target λ of best torque without knock, where it was searched.
+    pub lambda: Option<f64>,
 }
 
 /// Means of the cycles of a settled point.
@@ -245,6 +249,21 @@ pub fn column(cfg: &EngineConfig, speed: usize, opt: &Options, cancel: &AtomicBo
     }
     points.sort_by(|a, b| a.load.total_cmp(&b.load));
     best.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // Target λ: at every measured point, the mixture of best torque without knock.
+    let mut lam: Vec<(f64, f64)> = Vec::new();
+    if opt.lambda && has_injection(&e.cfg) && w > e.cfg.advance_start_speed {
+        for p in points.clone() {
+            if stopped() {
+                return Ok(None);
+            }
+            point(&mut e, p.throttle)?;
+            if let Some(l) = best_lambda(&mut e, TRIM)? {
+                lam.push((p.load, l));
+                done();
+            }
+        }
+        lam.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
     let (lo, hi) = (points[0].load, points[points.len() - 1].load);
     // Linear between the measured loads, constant beyond them.
     let between = |x: &dyn Fn(usize) -> f64, n: usize, l: f64| {
@@ -269,10 +288,37 @@ pub fn column(cfg: &EngineConfig, speed: usize, opt: &Options, cancel: &AtomicBo
                 advance: spark.map(|s| s.0),
                 knock: spark.is_some_and(|s| s.1),
                 range: spark.map(|s| s.2),
+                lambda: (!lam.is_empty()).then(|| {
+                    let (a, b, x) = between(&|i| lam[i].0, lam.len(), l);
+                    lam[a].1 + (lam[b].1 - lam[a].1) * x
+                }),
             }
         })
         .collect();
     Ok(Some(nodes))
+}
+
+/// Target λ of best torque without knock, at the present throttle and advance: seven mixtures from 0.80 to 1.10, then a
+/// parabola through the best. Rich mixtures cool the charge and keep it from knocking; lean ones lose torque and knock.
+/// `None` when no mixture runs.
+fn best_lambda(e: &mut Engine, most: usize) -> Result<Option<f64>, SimError> {
+    const STEP: f64 = 0.05;
+    let mut seen: Vec<(f64, Steady)> = Vec::new();
+    for k in 0..7 {
+        let l = 0.80 + k as f64 * STEP;
+        e.cfg.ecu.lambda.values_mut().fill(l);
+        seen.push((l, steady(e, most)?));
+    }
+    // Without knock where a mixture allows it; where the advance knocks at every mixture, the best torque of those that run.
+    let runs: Vec<&(f64, Steady)> = seen.iter().filter(|s| s.1.fires).collect();
+    let free: Vec<&(f64, Steady)> = runs.iter().copied().filter(|s| !s.1.knock).collect();
+    let pool = if free.is_empty() { runs.clone() } else { free };
+    let Some(best) = pool.iter().max_by(|a, b| a.1.imep.total_cmp(&b.1.imep)).map(|s| s.0) else {
+        return Ok(None);
+    };
+    let near: Vec<(f64, f64)> = runs.iter().filter(|s| (s.0 - best).abs() < 1.5 * STEP).map(|s| ((s.0 - best) / STEP, s.1.imep)).collect();
+    let top = parabola(&near).map_or(0.0, |(a, b, _)| (-0.5 * b / a).clamp(-1.0, 1.0));
+    Ok(Some(best + top * STEP))
 }
 
 /// Step of the search, rad, and range of the advances tried.
@@ -472,6 +518,17 @@ fn parabola(p: &[(f64, f64)]) -> Option<(f64, f64, f64)> {
 /// range. The advance is not searched at cranking speeds: these columns take the first one that was, since only the
 /// way up from it is ever read. `start_speed`: [`EngineConfig::advance_start_speed`].
 pub fn finish(start_speed: f64, ecu: &mut EcuConfig, nodes: &[Vec<Node>]) {
+    // The target λ is not searched at cranking speeds either: these columns take the first one that was.
+    let cranking = ecu.ve.speeds().iter().filter(|&&w| w <= start_speed).count();
+    if let Some(first) = nodes.iter().position(|n| n.iter().any(|n| n.lambda.is_some())) {
+        for k in 0..cranking.min(first) {
+            for j in 0..ecu.lambda.loads().len() {
+                let (to, from) = (ecu.lambda.index(j, k), ecu.lambda.index(j, first));
+                let v = ecu.lambda.values()[from];
+                ecu.lambda.values_mut()[to] = v;
+            }
+        }
+    }
     let Some(first) = nodes.iter().position(|n| n.iter().any(|n| n.advance.is_some())) else { return };
     let (nc, nr) = (nodes.len(), ecu.advance.loads().len());
     for _ in 0..12 {
