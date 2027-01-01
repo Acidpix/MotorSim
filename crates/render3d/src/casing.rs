@@ -8,7 +8,6 @@ use crate::engine_parts::{GAP, HeadPlan, bank};
 use crate::mesh::Mesh;
 use crate::scene::{Dims, bank_frame};
 use crate::sdf::{Prim, Prism, Solid, outline_distance};
-use crate::timing::Drive;
 use crate::timing_parts::{self as tp, Layers};
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use sim_core::engine::snapshot::EngineGeometry;
@@ -51,6 +50,8 @@ pub struct Casing {
     pub boss: f32,
     /// Radius of the crankshaft in the back wall, with its seal.
     pub crank: f32,
+    /// The tunnel holds a chain in oil: it opens into the cam boxes.
+    pub wet: bool,
     /// Radius of the opening of the front cover around the crankshaft.
     pub eye: f32,
     tilt: Vec<f32>,
@@ -83,28 +84,37 @@ fn simplified(l: &[Vec2], by: f32) -> Arc<[Vec2]> {
 }
 
 impl Casing {
-    /// The castings around `drive`. `x1`: front of the crankcase; `crank`: radius of the crankshaft there.
-    pub fn new(drive: &Drive, d: &Dims, plan: &HeadPlan, x1: f32, crank: f32) -> Casing {
-        let (k, l) = (drive.k, Layers::new(drive));
+    /// The castings around the timing drive of a head plan; `None` without one. `x1`: front of the crankcase; `crank`:
+    /// radius of the crankshaft there.
+    pub fn new(d: &Dims, plan: &HeadPlan, x1: f32, crank: f32) -> Option<Casing> {
+        let (k, [plate, inside, front], edges, nose) = match (&plan.drive, &plan.chain) {
+            (Some(t), _) => { let l = Layers::new(t); (t.k, [l.plate, l.inside, l.front], tp::edges(t, crank), tp::nose(t)) }
+            (_, Some(c)) => { let l = c.layers(); (c.k, [l.plate, l.inside, l.front], c.edges(crank), c.nose()) }
+            _ => return None,
+        };
         let mut out = Casing {
-            wall: [x1, x1 + l.plate],
-            joint: x1 + l.inside,
-            front: x1 + l.front,
+            wall: [x1, x1 + plate],
+            joint: x1 + inside,
+            front: x1 + front,
             tunnels: Vec::new(),
             bolts: Vec::new(),
             boss: 0.0054 * k,
             crank: crank + tp::LIP * k,
-            eye: tp::nose(drive) + 0.0025 * k,
+            eye: nose + 0.0025 * k,
+            wet: plan.chain.is_some(),
             tilt: d.tilt.clone(),
             decks: [d.deck + GAP, plan.rim],
             k,
         };
-        for outer in tp::edges(drive, crank) {
+        for outer in edges {
             let inner = tp::inset(&outer, 0.0040 * k);
             out.tunnels.push(Tunnel { outer: simplified(&outer, 0.00002), inner: simplified(&inner, 0.00002) });
         }
-        out.bolts = out.tunnels.iter().flat_map(|t| out.around(t)).collect();
-        out
+        // The front wall of a chain is cast with the parts.
+        if !out.wet {
+            out.bolts = out.tunnels.iter().flat_map(|t| out.around(t)).collect();
+        }
+        Some(out)
     }
 
     /// Places of the screws around a tunnel, clear of the joints between the parts.
@@ -217,8 +227,26 @@ impl Casing {
         s.pockets.push(Prism { to, outline: everywhere(), x: [self.joint, 1e3], clips: Vec::new() });
     }
 
-    /// Front cover that closes what the solids `parts` leave open, from their outer shapes.
-    pub fn cover(&self, parts: &[(Part, &Solid)], bottom: f32, cell: f32) -> Mesh {
+    /// Front walls that close what the solids `parts` leave open, from their outer shapes: that of the cover of a belt,
+    /// in one piece, or that of the block and the heads, then those of the covers of the camshafts, for a chain.
+    /// `bottom`: lower end of the block.
+    pub fn fronts(&self, parts: &[(Part, &Solid)], bottom: f32, cell: f32) -> (Mesh, Vec<Mesh>) {
+        if !self.wet {
+            return (self.wall(parts, bottom, cell, None), Vec::new());
+        }
+        let (mut metal, mut covers) = (Mesh::default(), Vec::new());
+        for p in parts {
+            // Shaped with its neighbours: the front edge is rounded around the engine, not along the joints.
+            let bank = |p: Part| match p { Part::Block => None, Part::Head(k) | Part::Cover(k) => Some(k) };
+            let near: Vec<_> = parts.iter().filter(|o| bank(p.0).is_none() || bank(o.0).is_none() || bank(o.0) == bank(p.0)).copied().collect();
+            let m = self.wall(&near, bottom, cell, Some(p.0));
+            if matches!(p.0, Part::Cover(_)) { covers.push(m) } else { metal.append(&m) }
+        }
+        (metal, covers)
+    }
+
+    /// Front wall over `parts`, kept inside the planes of `only`.
+    fn wall(&self, parts: &[(Part, &Solid)], bottom: f32, cell: f32, only: Option<Part>) -> Mesh {
         let mut s = Solid { blend: parts.iter().map(|p| p.1.blend).fold(0.0, f32::max), ..Default::default() };
         let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
         for (part, solid) in parts {
@@ -235,6 +263,9 @@ impl Casing {
         let cut = |x: [f32; 2], clips: Vec<Vec4>| Prism { to: Mat4::IDENTITY, outline: everywhere(), x, clips };
         s.pockets.push(cut([-1e3, self.joint + 0.0002], Vec::new()));
         s.pockets.push(cut([-1e3, 1e3], vec![Vec4::new(0.0, 0.0, 1.0, -bottom)]));
+        for plane in only.into_iter().flat_map(|p| self.zone(p)) {
+            s.pockets.push(cut([-1e3, 1e3], vec![-plane]));
+        }
         // Front face, its edge rounded.
         let (c, h) = (0.5 * (lo + hi), 4.0 * (hi - lo));
         s.eased.push((Prim::Slab { inv: Mat4::from_translation(-Vec3::new(self.front + 1.0, c.y, c.z)), half: Vec3::new(1.0, h.y, h.z), round: 0.0 }, 0.013 * self.k));

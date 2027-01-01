@@ -2809,9 +2809,10 @@ Modèle visuel : 125 de compétition à clapets, refroidi par eau (`two_stroke.r
 - Images de contrôle : exemple `two_stroke` (`shapes` ou `flow`). Références : photos de cylindres et de vilebrequins de
   Wikimedia Commons (« 2 stroke cylinder », « Cilindro Cagiva SXT 350 », « 80erwelle »).
 
-### 34.22 Distribution par courroie (réalisé)
+### 34.22 Distribution par courroie ou par chaîne (réalisé)
 
-Tous les moteurs à soupapes ; un moteur à lumières garde son avant. Dessin seulement : la simulation ne connaît que les
+Réglage `valves.timing` (`belt` ou `chain`), enregistré avec le moteur. Sans choix (`EngineConfig::cam_drive`) : chaîne
+jusqu'à deux cylindres, courroie au-delà. Un moteur à lumières garde son avant. Dessin seulement : la simulation ne connaît que les
 arbres à cames et leur demi-vitesse, tout le reste est **[S]**.
 
 - **Tracé** (`timing.rs`) : plan (y, z) vu de l'avant, courroie dans le sens horaire. Tangentes et arcs exacts entre
@@ -2828,9 +2829,21 @@ arbres à cames et leur demi-vitesse, tout le reste est **[S]**.
   pièce, pas un texte d'interface : il n'est pas traduit. Les traits sont face aux repères au PMH d'allumage du cylindre 1.
 - **Pièces** : proportions d'après des photos de Wikimedia Commons (catégorie *Timing belts (camshaft)*) : poulies
   frittées à quatre bras évasés, tendeur à excentrique, index et ressort, joint de roulement bleu.
-- **Carter** : contour calculé autour du tracé. `Visible::timing_cover` l'enlève seul ; il suit sinon les carters.
+- **Carter** (`casing.rs`) : pas de boîte rapportée. Le bloc, les culasses et leurs couvercles prolongent leurs propres
+  sections devant les cylindres, autour d'un puits creusé au contour du tracé ; les plans de joint continuent jusqu'à
+  l'avant. Là où le tracé dépasse, une paroi de 4 mm s'y raccorde par congé. Dans un V, les deux culasses se rejoignent au
+  plan médian.
+  - Courroie : couvercle d'une pièce, au ras des côtés, vissé dans l'épaisseur des parois ; joints d'arbres au fond du puits.
+  - Chaîne : paroi avant dans la continuité de chaque pièce, puits ouvert sur la boîte à cames, seul un couvercle rond
+    autour du vilebrequin est vissé.
+  - `Visible::timing_cover` enlève la face avant.
+- **Chaîne** (`chain.rs`) : une par rangée, dans des plans successifs. Pas de 6,35 mm (réduit sous 70 mm d'alésage),
+  12 à 20 dents au vilebrequin, nombre pair de maillons ; le pas absorbe l'écart de longueur (moins de 6 %). Guide fixe sur
+  le brin tendu, patin du tendeur sur le brin mou : des arcs de grand rayon dans le même calcul de tracé que la courroie.
+  Chaque maillon est une pièce rigide placée d'axe en axe ; les maillons cuivrés marquent le calage. Arbres trop proches :
+  petite chaîne entre eux.
 - **Conduits** : ils évitent une boîte par rangée de cylindres si le V dépasse 75°, une seule sinon.
-- **Limites** : pas de pompe à eau ni d'accessoires ; le tendeur est fixe ; la courroie ne vibre pas.
+- **Limites** : pas de pompe à eau ni d'accessoires ; le tendeur est fixe ; ni la courroie ni la chaîne ne vibrent.
 
 ## 35. Passe d'optimisation de la simulation
 

@@ -90,6 +90,12 @@ fn main() {
     }
     let (mut geom, snap) = (e.geometry(), e.snapshot());
     geom.air_cooled |= std::env::var_os("GALLERY_AIR").is_some();
+    // `GALLERY_CAMS=belt|chain`: another timing drive.
+    match std::env::var("GALLERY_CAMS").as_deref() {
+        Ok("belt") => geom.cam_drive = sim_core::engine::config::CamDrive::Belt,
+        Ok("chain") => geom.cam_drive = sim_core::engine::config::CamDrive::Chain,
+        _ => {}
+    }
     let t = std::time::Instant::now();
     let scene = EngineScene::new(&geom);
     let err = scene.layout.pipes.iter().zip(&geom.pipes).filter_map(|(p, g)| p.as_ref().map(|p| (p.length_error, g.name.clone()))).filter(|x| x.0.abs() > 0.01).collect::<Vec<_>>();

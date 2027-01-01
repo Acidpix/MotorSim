@@ -10,12 +10,13 @@ use crate::finger::{self, Bucket, Finger};
 use crate::mesh::Mesh;
 use crate::parts::{Detail, bolt, pose, ring};
 use crate::scene::{Dims, bank_frame, lobe_width};
+use crate::chain::{self, Chains};
 use crate::casing::{Casing, Part, front_y};
 use crate::timing::Drive;
 use crate::timing_parts;
 use crate::sdf::{Cavity, Jacket, Prim, Solid, Throat};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
-use sim_core::engine::config::ValveDrive;
+use sim_core::engine::config::{CamDrive, ValveDrive};
 use sim_core::engine::snapshot::{EngineGeometry, InjectorPlace, RoofGeom, ValveGeom};
 use std::f32::consts::{PI, TAU};
 
@@ -52,9 +53,16 @@ pub struct HeadPlan {
     pub buckets: bool,
     /// Belt that drives the camshafts, worked out by [`fit_head`].
     pub drive: Option<Drive>,
+    /// Chains that drive them in place of a belt.
+    pub chain: Option<Chains>,
 }
 
 impl HeadPlan {
+    /// A timing drive stands in front of the cylinders.
+    pub fn driven(&self) -> bool {
+        self.drive.is_some() || self.chain.is_some()
+    }
+
     /// Plans the head of `g`. The adjusters of the fingers stand between the camshafts, which keeps the head narrow,
     /// or else on its outer sides when a well, a spring or a camshaft is in the way.
     pub fn new(g: &EngineGeometry, d: &Dims) -> HeadPlan {
@@ -100,7 +108,7 @@ impl HeadPlan {
         let half_w = (0.5 * d.width).max(reach);
         let rim = d.head_top - 0.08 * b;
         let top = cams.iter().map(|c| c.z + c.base + 0.20 * b).fold(d.head_top, f32::max);
-        Some(HeadPlan { half_w, rim, top, cams, inside: false, buckets: true, drive: None })
+        Some(HeadPlan { half_w, rim, top, cams, inside: false, buckets: true, drive: None, chain: None })
     }
 
     fn with_adjusters(g: &EngineGeometry, d: &Dims, inside: bool) -> HeadPlan {
@@ -137,7 +145,7 @@ impl HeadPlan {
         let half_w = (0.5 * d.width).max(reach);
         let rim = d.head_top - 0.08 * b;
         let top = cams.iter().map(|c| c.z + c.base + 0.20 * b).fold(d.head_top, f32::max);
-        HeadPlan { half_w, rim, top, cams, inside, buckets: false, drive: None }
+        HeadPlan { half_w, rim, top, cams, inside, buckets: false, drive: None, chain: None }
     }
 
     /// Whether the fingers and their adjusters keep clear of the wells, of the gear of the other side and of one
@@ -288,6 +296,10 @@ pub struct EngineParts {
     pub sump: Mesh,
     /// Timing cover.
     pub front: Mesh,
+    /// Front walls of the covers over the camshafts, when a chain runs behind (world frame).
+    pub front_covers: Vec<Mesh>,
+    /// Fixed parts of the timing chains, but for the cover around the crankshaft.
+    pub chain: Option<chain::Fixed>,
     /// Fixed parts of the timing drive, but for its cover.
     pub timing: Option<timing_parts::Fixed>,
     /// Screws of the crankcase.
@@ -712,7 +724,12 @@ pub fn fit_head(g: &EngineGeometry, d: &mut Dims) -> HeadPlan {
         d.head_top = need.min(limit);
         plan = HeadPlan::new(g, d);
     }
-    plan.drive = Drive::new(d, &plan);
+    if g.cam_drive == CamDrive::Chain {
+        plan.chain = Chains::new(d, &plan);
+    }
+    if plan.chain.is_none() {
+        plan.drive = Drive::new(d, &plan);
+    }
     plan
 }
 
@@ -966,12 +983,14 @@ pub fn flange_y(d: &Dims) -> f32 {
 
 /// Thickness of the timing cover and how far the front pulley stands from the crank end.
 pub fn front_depth(d: &Dims, plan: &HeadPlan) -> f32 {
-    plan.drive.as_ref().map_or(0.26 * d.b, |t| timing_parts::Layers::new(t).front)
+    let belt = plan.drive.as_ref().map(|t| timing_parts::Layers::new(t).front);
+    belt.or(plan.chain.as_ref().map(|c| c.layers().nose)).unwrap_or(0.26 * d.b)
 }
 
 /// Ends of the sump along the crankshaft: it goes on under the casing of the timing drive.
 pub fn sump_x(d: &Dims, plan: &HeadPlan, crank_x: [f32; 2]) -> [f32; 2] {
-    [crank_x[0], crank_x[1] + if plan.drive.is_some() { front_depth(d, plan) } else { 0.0 }]
+    let front = plan.chain.as_ref().map(|c| c.layers().front).or(plan.drive.as_ref().map(|_| front_depth(d, plan)));
+    [crank_x[0], crank_x[1] + front.unwrap_or(0.0)]
 }
 
 /// Radius of the end of the crankshaft, up to the back plate of the timing drive.
@@ -992,7 +1011,7 @@ pub fn envelopes(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, crank_x: [f32; 2
         let m = axial_margin(d);
         let w = 0.5 * d.width;
         // The castings go on in front of the cylinders.
-        let front = plan.drive.as_ref().map_or(-hi - m, |_| -crank_x[1] - front_depth(d, plan));
+        let front = if plan.driven() { -sump_x(d, plan, crank_x)[1] } else { -hi - m };
         v.push((inv, Vec3::new(d.e - w, front, 0.0), Vec3::new(d.e + w, -lo + m, d.deck)));
         v.push((inv, Vec3::new(d.e - plan.half_w, front, d.deck), Vec3::new(d.e + plan.half_w, -lo + m, plan.top)));
     }
@@ -1001,8 +1020,9 @@ pub fn envelopes(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, crank_x: [f32; 2
     let rf = d.r + 0.9 * b;
     v.push((Mat4::IDENTITY, Vec3::new(crank_x[0] - 0.35 * b, -rf, -rf), Vec3::new(crank_x[0], rf, rf)));
     // Timing drive: in front of the crankcase and heads.
-    if let Some(t) = &plan.drive {
-        v.extend(timing_parts::boxes(t, &d.tilt, crank_x[1], crank_end(d)));
+    if plan.driven() {
+        v.extend(plan.drive.iter().flat_map(|t| timing_parts::boxes(t, &d.tilt, crank_x[1], crank_end(d))));
+        v.extend(plan.chain.iter().flat_map(|c| chain::boxes(c, &d.tilt, crank_x[1], crank_end(d))));
         // Pulley of the accessories.
         let (r, front) = (0.62 * b, crank_x[1] + front_depth(d, plan));
         v.push((Mat4::IDENTITY, Vec3::new(front, -r, -r), Vec3::new(front + 0.31 * b, r, r)));
@@ -1076,7 +1096,7 @@ pub fn build(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, crank_x: [f32; 2], p
     let q = detail.0.clamp(0.4, 2.0);
     let cell = |k: f32| (k * d.b).clamp(0.0016, 0.0060) / q;
     let mut out = EngineParts { ports: vec![Mesh::default(); ports.len()], ..Default::default() };
-    let casing = plan.drive.as_ref().map(|t| Casing::new(t, d, plan, crank_x[1], crank_end(d)));
+    let casing = Casing::new(d, plan, crank_x[1], crank_end(d));
     let casing = casing.as_ref();
     let bottom = sump_x(d, plan, crank_x);
     // One task per casting.
@@ -1087,7 +1107,7 @@ pub fn build(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, crank_x: [f32; 2], p
                 parts.push((Part::Head(k), head(g, d, plan, k, ports, casing)));
                 parts.push((Part::Cover(k), cover(g, d, plan, k, casing)));
             }
-            c.cover(&parts.iter().map(|p| (p.0, &p.1)).collect::<Vec<_>>(), flange_z(d), cell(0.026))
+            c.fronts(&parts.iter().map(|p| (p.0, &p.1)).collect::<Vec<_>>(), flange_z(d), cell(0.026))
         }));
         let block = s.spawn(|| block(g, d, crank_x, casing).mesh(cell(0.034), &[]));
         let sump = s.spawn(|| sump(d, bottom).mesh(cell(0.034), &[]));
@@ -1102,7 +1122,7 @@ pub fn build(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, crank_x: [f32; 2], p
             .collect();
         out.block = block.join().unwrap_or_default();
         out.sump = sump.join().unwrap_or_default();
-        out.front = front.and_then(|f| f.join().ok()).unwrap_or_default();
+        (out.front, out.front_covers) = front.and_then(|f| f.join().ok()).unwrap_or_default();
         for h in heads {
             let ((h, chamber, ports), c) = h.join().unwrap_or_default();
             #[cfg(test)]
@@ -1130,8 +1150,14 @@ pub fn build(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, crank_x: [f32; 2], p
             out.front.append(&std::mem::take(&mut parts.cover));
             out.timing = Some(parts);
         }
-        None => out.front = front(d, plan, crank_x),
+        None if plan.chain.is_none() => out.front = front(d, plan, crank_x),
+        None => {}
     }
+    out.chain = plan.chain.as_ref().map(|c| {
+        let mut parts = c.fixed(crank_x[1], 0.80 * d.b);
+        out.front.append(&std::mem::take(&mut parts.cover));
+        parts
+    });
     out.screws = screws(d, bottom);
     for k in 0..d.tilt.len() {
         out.trims.push(trim(g, d, plan, k, casing));
@@ -1290,7 +1316,9 @@ fn head(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, ports: &[Port],
         s.add.push(slab(id, Vec3::new(d.e - w, y0, plan.rim - 0.08 * b), Vec3::new(d.e + w, -lo + m, plan.rim), 0.015 * b));
         // Cam box.
         let t = 0.09 * b;
-        s.cut.push(slab(id, Vec3::new(d.e - w + t, -hi - m + t, cam_floor(g, d, plan)), Vec3::new(d.e + w - t, -lo + m - t, plan.rim + 0.3 * b), 0.03 * b));
+        // A chain in oil runs in front of it, without a wall between them.
+        let y = casing.filter(|c| c.wet).map_or(-hi - m + t, |c| -c.joint - 0.1);
+        s.cut.push(slab(id, Vec3::new(d.e - w + t, y, cam_floor(g, d, plan)), Vec3::new(d.e + w - t, -lo + m - t, plan.rim + 0.3 * b), 0.03 * b));
     }
     for port in ports.iter().filter(|p| p.bank == k) {
         let r = port.r;
@@ -1577,13 +1605,14 @@ fn cover(g: &EngineGeometry, d: &Dims, plan: &HeadPlan, k: usize, casing: Option
     s.add.push(slab(id, Vec3::new(d.e - plan.half_w, yf, z0), Vec3::new(d.e + plan.half_w, y1, z0 + 0.09 * b), 0.02 * b));
     let h = plan.top - z0;
     s.add.push(slab(id, Vec3::new(d.e - plan.half_w + 0.09 * b, if casing.is_some() { yf } else { y0 + 0.05 * b }, z0), Vec3::new(d.e + plan.half_w - 0.09 * b, y1 - 0.05 * b, z0 + 0.62 * h), 0.05 * b));
-    s.cut.push(slab(id, Vec3::new(d.e - plan.half_w + 0.09 * b + t, y0 + 0.05 * b + t, z0 - 0.1), Vec3::new(d.e + plan.half_w - 0.09 * b - t, y1 - 0.05 * b - t, z0 + 0.62 * h - t), 0.03 * b));
+    let open = casing.filter(|c| c.wet).map(|c| -c.joint - 0.1);
+    s.cut.push(slab(id, Vec3::new(d.e - plan.half_w + 0.09 * b + t, open.unwrap_or(y0 + 0.05 * b + t), z0 - 0.1), Vec3::new(d.e + plan.half_w - 0.09 * b - t, y1 - 0.05 * b - t, z0 + 0.62 * h - t), 0.03 * b));
     // Humps over the camshafts, ribs across.
     for c in &plan.cams {
         let x = d.e + side * (c.x - d.e);
         let r = (plan.top - c.z).max(0.2 * b);
         s.add.push(Prim::Round { a: Vec3::new(x, if casing.is_some() { yf } else { y0 + 0.05 * b + r }, c.z), b: Vec3::new(x, y1 - 0.05 * b - r, c.z), ra: r, rb: r });
-        s.cut.push(Prim::Round { a: Vec3::new(x, y0 + 0.05 * b + r, c.z), b: Vec3::new(x, y1 - 0.05 * b - r, c.z), ra: r - t, rb: r - t });
+        s.cut.push(Prim::Round { a: Vec3::new(x, open.unwrap_or(y0 + 0.05 * b + r), c.z), b: Vec3::new(x, y1 - 0.05 * b - r, c.z), ra: r - t, rb: r - t });
     }
     let w = plan.half_w + if casing.is_some() { 3.0 } else { 0.2 } * b;
     s.cut.push(slab(id, Vec3::new(d.e - w, yf - 0.4 * b, z0 - 2.0 * b), Vec3::new(d.e + w, y1 + 0.2 * b, z0), 0.0));
@@ -1922,7 +1951,7 @@ fn fins(g: &EngineGeometry, d: &Dims, plan: &HeadPlan) -> Mesh {
             // Longer towards the head, where the heat is.
             let half = rb + b * (0.24 + 0.14 * i as f32 / n as f32);
             // Up to the tunnel of the timing drive, which stands against the front of the first cylinder.
-            let first = plan.drive.is_some() && g.cylinders.iter().all(|o| o.bank != c.bank || o.axial <= c.axial);
+            let first = plan.driven() && g.cylinders.iter().all(|o| o.bank != c.bank || o.axial <= c.axial);
             let outline = move |a: f32| square(half)(a).min(if first && a.sin() < 0.0 { -0.60 * b / a.sin() } else { f32::MAX });
             m.append(&plate(outline, rb + 0.03 * b, z - 0.0011, z + 0.0011, 96).transformed(f * Mat4::from_translation(Vec3::new(d.e, 0.0, 0.0))));
         }
@@ -1938,7 +1967,7 @@ fn fins(g: &EngineGeometry, d: &Dims, plan: &HeadPlan) -> Mesh {
                 Mesh::block(Vec3::new(d.e - 0.6 * b, y0, z - 0.0011), Vec3::new(d.e + 0.6 * b, y1, z + 0.0011))
             };
             m.append(&t(1.0).transformed(f));
-            if plan.drive.is_none() || g.cylinders.iter().any(|o| o.bank == c.bank && o.axial > c.axial) {
+            if !plan.driven() || g.cylinders.iter().any(|o| o.bank == c.bank && o.axial > c.axial) {
                 m.append(&t(-1.0).transformed(f));
             }
         }

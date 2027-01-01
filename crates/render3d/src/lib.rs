@@ -7,6 +7,7 @@
 //! are given in cd/m², and the camera exposure (EV100) maps luminance to the display.
 
 pub mod casing;
+pub mod chain;
 pub mod timing;
 pub mod timing_parts;
 pub mod beads;

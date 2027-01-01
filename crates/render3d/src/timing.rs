@@ -97,7 +97,7 @@ pub struct Belt {
 
 impl Belt {
     /// The taut belt around `wheels`; `None` when two of them overlap or a wheel would not be touched.
-    fn new(wheels: Vec<Wheel>, pitch: f32) -> Option<Belt> {
+    pub(crate) fn new(wheels: Vec<Wheel>, pitch: f32) -> Option<Belt> {
         let n = wheels.len();
         let mut spans = Vec::with_capacity(n);
         for i in 0..n {
@@ -149,6 +149,17 @@ impl Belt {
         let s = s.rem_euclid(self.length);
         let i = self.legs.partition_point(|l| l.from <= s).max(1) - 1;
         if s - self.legs[i].from < self.legs[i].arc { 1.0 / self.wheels[i].r } else { 0.0 }
+    }
+
+    /// Ends of the straight part after wheel `i`.
+    pub fn span(&self, i: usize) -> (Vec2, Vec2) {
+        let l = &self.legs[i];
+        (l.start, l.start + l.dir * l.len)
+    }
+
+    /// Path length where wheel `i` is first touched, and length of the arc on it.
+    pub fn arc(&self, i: usize) -> (f32, f32) {
+        (self.legs[i].from, self.legs[i].arc)
     }
 
     /// Angle of the belt around wheel `i`, rad.
@@ -234,14 +245,14 @@ pub struct Drive {
 }
 
 /// Places of the camshafts `cam` in the plane of the drive, bank by bank.
-fn shaft(d: &Dims, bank: usize, cam: &Cam) -> Vec2 {
+pub(crate) fn shaft(d: &Dims, bank: usize, cam: &Cam) -> Vec2 {
     let side = if d.tilt[bank] > 1e-6 { -1.0 } else { 1.0 };
     let p = bank_frame(d.tilt[bank], 0.0).transform_point3(Vec3::new(d.e + side * (cam.x - d.e), 0.0, cam.z));
     Vec2::new(p.y, p.z)
 }
 
 /// Pitch radius of a sprocket.
-fn pitch_radius(teeth: usize, pitch: f32) -> f32 {
+pub(crate) fn pitch_radius(teeth: usize, pitch: f32) -> f32 {
     teeth as f32 * pitch / TAU
 }
 

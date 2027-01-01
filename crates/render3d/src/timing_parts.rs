@@ -59,13 +59,13 @@ pub fn wheel_pose(x: f32, c: Vec2, angle: f32) -> Mat4 {
 }
 
 /// Maps a shape drawn in (y, z), its thickness along +z, to the world.
-fn flat() -> Mat4 {
+pub(crate) fn flat() -> Mat4 {
     Mat4::from_cols(Vec4::Y, Vec4::Z, Vec4::X, Vec4::W)
 }
 
 // ---- Flat shapes ----
 
-fn circle(c: Vec2, r: f32, n: usize) -> Vec<Vec2> {
+pub(crate) fn circle(c: Vec2, r: f32, n: usize) -> Vec<Vec2> {
     (0..n).map(|i| c + Vec2::from_angle(TAU * i as f32 / n as f32) * r).collect()
 }
 
@@ -170,7 +170,7 @@ fn wall(m: &mut Mesh, l: &[Vec2], line: &[(f32, f32)]) {
 }
 
 /// Plate of an outline with holes between `z0` and `z1`, all its edges broken by `c`.
-fn plate(outline: &[Vec2], holes: &[Vec<Vec2>], z0: f32, z1: f32, c: f32) -> Mesh {
+pub(crate) fn plate(outline: &[Vec2], holes: &[Vec<Vec2>], z0: f32, z1: f32, c: f32) -> Mesh {
     let mut m = Mesh::default();
     wall(&mut m, outline, &[(c, z0), (0.0, z0 + c), (0.0, z1 - c), (c, z1)]);
     for h in holes {
@@ -183,7 +183,7 @@ fn plate(outline: &[Vec2], holes: &[Vec<Vec2>], z0: f32, z1: f32, c: f32) -> Mes
 }
 
 /// Solid of revolution of a closed profile with rounded edges.
-fn turned(p: &[(f32, f32)], round: f32) -> Mesh {
+pub(crate) fn turned(p: &[(f32, f32)], round: f32) -> Mesh {
     let mut p = p.to_vec();
     if p[0].0 > 1e-6 {
         p.push(p[0]);
@@ -196,7 +196,7 @@ fn around(discs: &[(Vec2, f32)]) -> Vec<Vec2> {
     crate::scene::hull(discs.iter().flat_map(|&(c, r)| circle(c, r, 48)).collect())
 }
 
-fn moved(m: &Mesh, v: Vec3) -> Mesh {
+pub(crate) fn moved(m: &Mesh, v: Vec3) -> Mesh {
     m.transformed(Mat4::from_translation(v))
 }
 
@@ -418,16 +418,20 @@ fn dash(a: f32, r0: f32, r1: f32, z: f32, half: f32) -> Mesh {
 /// direction of its timing mark. Four flared arms join the rim to the hub, as on most sintered wheels; a wheel too
 /// small for them is solid.
 pub fn cam_sprocket(w: &Wheel, pitch: f32, width: f32, shaft: f32, k: f32, mark: Option<f32>) -> Sprocket {
-    let root = w.r - (LAND + TOOTH + 0.02) * pitch;
+    cam_wheel(&gear(w, pitch), w.r - (LAND + TOOTH + 0.02) * pitch, width, shaft, k, mark)
+}
+
+/// Camshaft wheel whose teeth have the outline `gear`, down to the radius `root`.
+pub(crate) fn cam_wheel(gear: &[Vec2], root: f32, width: f32, shaft: f32, k: f32, mark: Option<f32>) -> Sprocket {
     let rim = root - (0.0036 * k).min(0.3 * root);
     let hub = (shaft + 0.0045 * k).min(0.62 * rim);
     let c = 0.0004 * k;
     let mut s = Sprocket::default();
     let (z0, z1) = (0.32 * width, 0.62 * width);
     if rim - hub < 0.007 * k {
-        s.body = plate(&gear(w, pitch), &[], 0.0, width, c);
+        s.body = plate(gear, &[], 0.0, width, c);
     } else {
-        s.body = plate(&gear(w, pitch), &[circle(Vec2::ZERO, rim, 120)], 0.0, width, c);
+        s.body = plate(gear, &[circle(Vec2::ZERO, rim, 120)], 0.0, width, c);
         // Windows: a sector between the hub and the rim, its corners rounded.
         let (r0, r1) = (hub + 0.0028 * k, rim - 0.0026 * k);
         let windows: Vec<Vec<Vec2>> = (0..4).map(|i| window(r0, r1, 0.5 * PI * i as f32 + 0.25 * PI, k)).collect();
@@ -490,10 +494,15 @@ fn rounded(l: &[Vec2], c: f32) -> Vec<Vec2> {
 
 /// Sprocket of the crankshaft with its guide flange towards the engine, from z = 0 to `width`, bored to `bore`.
 pub fn crank_sprocket(w: &Wheel, pitch: f32, width: f32, bore: f32, k: f32, mark: f32) -> Sprocket {
-    let root = w.r - (LAND + TOOTH + 0.02) * pitch;
-    let mut body = plate(&gear(w, pitch), &[circle(Vec2::ZERO, bore + 0.0001, 72)], 0.0, width, 0.0004 * k);
-    let r = w.r + 0.9 * BACK * pitch;
-    body.append(&turned(&[(bore + 0.0001, -0.0022 * k), (r, -0.0030 * k), (r + 0.0006 * k, -0.0018 * k), (root, -0.0002 * k), (bore + 0.0001, -0.0002 * k)], 0.0004 * k));
+    crank_wheel(&gear(w, pitch), w.r - (LAND + TOOTH + 0.02) * pitch, Some(w.r + 0.9 * BACK * pitch), width, bore, k, mark)
+}
+
+/// Crankshaft wheel whose teeth have the outline `gear`, down to the radius `root`; `flange`: radius of its guide flange.
+pub(crate) fn crank_wheel(gear: &[Vec2], root: f32, flange: Option<f32>, width: f32, bore: f32, k: f32, mark: f32) -> Sprocket {
+    let mut body = plate(gear, &[circle(Vec2::ZERO, bore + 0.0001, 72)], 0.0, width, 0.0004 * k);
+    if let Some(r) = flange {
+        body.append(&turned(&[(bore + 0.0001, -0.0022 * k), (r, -0.0030 * k), (r + 0.0006 * k, -0.0018 * k), (root, -0.0002 * k), (bore + 0.0001, -0.0002 * k)], 0.0004 * k));
+    }
     // Key.
     let h = 0.0022 * k;
     let screw = Mesh::extrude(&[Vec2::new(-h, bore - 0.001 * k), Vec2::new(h, bore - 0.001 * k), Vec2::new(h, bore + 0.0016 * k), Vec2::new(-h, bore + 0.0016 * k)], 0.5 * width, width + 0.0004 * k);
