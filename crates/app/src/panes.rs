@@ -290,6 +290,15 @@ impl App {
             }
         });
         ui.add_space(8.0);
+        section(ui, t!("My engines"));
+        let mut auto = self.prefs.auto_save.0;
+        row_with(ui, Some(ic::FLOPPY_DISK), t!("Automatic saving"), |ui| {
+            if ui.checkbox(&mut auto, "").on_hover_text(t!("Each change of one of your engines is written to its file. Ctrl+Z takes it back.")).changed() {
+                self.prefs.auto_save.0 = auto;
+                let _ = self.prefs.save();
+            }
+        });
+        ui.add_space(8.0);
         section(ui, t!("Sound"));
         let mut muted = self.muted_all;
         row_with(ui, Some(ic::SPEAKER_SLASH), t!("Mute the sound"), |ui| {

@@ -10,6 +10,7 @@ use sim_audio::engine_model::EngineTelemetry;
 use sim_core::engine::EngineConfig;
 use sim_core::lang::{self, Lang};
 
+mod autosave;
 mod bench;
 mod calibration;
 mod blueprint;
@@ -117,6 +118,19 @@ struct Prefs {
     /// Interface language. Files written before the choice existed belong to French users.
     #[serde(default = "Language::french")]
     language: Language,
+    /// Changes of an engine of the user are written to its file by themselves.
+    #[serde(default)]
+    auto_save: AutoSave,
+}
+
+/// Whether engines are saved automatically: they are, until the user says otherwise.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+struct AutoSave(bool);
+
+impl Default for AutoSave {
+    fn default() -> Self {
+        AutoSave(true)
+    }
 }
 
 /// Version of the art direction. A preference file from an older one takes its colours once; the choice made
@@ -286,6 +300,8 @@ struct App {
     history: VecDeque<HistorySample>,
     prefs: Prefs,
     library: library::Library,
+    /// Where the changes of the running engine are written, if it is one of the user's.
+    autosave: Option<autosave::Watched>,
     /// Interface context, for the threads that ask for a repaint.
     ctx: Option<egui::Context>,
     last_frame: Instant,
@@ -406,6 +422,7 @@ impl App {
                 prefs
             },
             library: library::Library::new(),
+            autosave: None,
             ctx: None,
             last_frame: Instant::now(),
             next_image: Instant::now(),
@@ -572,6 +589,8 @@ impl App {
 
     /// Loads a preset file and restarts the engine.
     fn open_preset_path(&mut self, path: &str) {
+        // Before reading: the file asked for may be the one of the running engine.
+        self.autosave_now();
         match host::load_config(path) {
             Ok(cfg) => {
                 self.cfg = cfg;
@@ -594,6 +613,7 @@ impl App {
                 self.forget_dyno();
                 self.bench_rpm = bench::default_range(&self.cfg);
                 self.library.opened(path, self.ctx.as_ref());
+                self.watch_engine(path);
                 self.level.find(std::path::Path::new(path), true, self.use_audio);
                 self.start_host();
             }
@@ -850,6 +870,8 @@ impl App {
             });
         self.library_dialogs(ctx);
         self.duct_wizard_window(ctx);
+        let (now, held) = ctx.input(|i| (i.time, i.pointer.any_down()));
+        self.tick_autosave(now, held);
         if self.splash.as_mut().is_some_and(|s| s.show(ctx, loaded)) {
             self.splash = None;
         }
@@ -1160,6 +1182,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        self.autosave_now();
         if let Some(h) = &mut self.host {
             h.runtime.shutdown();
         }

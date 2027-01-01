@@ -522,6 +522,26 @@ impl Library {
         (self.entries, self.loaded) = (Self::read_all(self.user_dir.as_deref()), true);
     }
 
+    /// Whether this file is in the folder of the engines saved by the user.
+    pub fn owns(&self, path: &Path) -> bool {
+        self.user_dir.as_deref().is_some_and(|d| canonical(path).parent() == Some(canonical(d).as_path()))
+    }
+
+    /// A file of the list was written again: it is read and drawn anew, and the page stays as it is.
+    pub fn rewritten(&mut self, path: &Path, ctx: Option<&egui::Context>) {
+        let id = canonical(path);
+        let Some(e) = self.entries.iter_mut().find(|e| e.id == id) else { return };
+        e.cfg = crate::host::load_config(&e.path);
+        self.drawings.remove(&id);
+        if let Some(l) = &mut self.live {
+            l.forget(&id);
+        }
+        self.warm = false;
+        if let Some(ctx) = ctx {
+            self.draw_missing(ctx);
+        }
+    }
+
     /// The running engine now comes from this file.
     pub fn opened(&mut self, path: &str, ctx: Option<&egui::Context>) {
         self.current = Some(canonical(Path::new(path)));
@@ -993,6 +1013,9 @@ impl App {
     /// Builds the engine of `spec`, saves it at `path` and starts it.
     fn create_engine(&mut self, spec: &NewEngine, name: &str, path: &Path, ctx: &egui::Context) -> Result<(), String> {
         let text = spec.build(name)?.to_saved().map_err(|e| e.to_string())?;
+        // The new engine may take the file of the running one: that one is written first, and not after.
+        self.autosave_now();
+        self.autosave = None;
         write_whole(path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
         // The list takes the new file before the engine is opened from it.
         self.library.saved(path, ctx);
@@ -1001,15 +1024,21 @@ impl App {
     }
 
     /// Writes the running engine, as it is now, to `path`.
-    fn save_engine(&mut self, name: &str, path: &Path, ctx: &egui::Context) -> Result<(), String> {
+    pub(crate) fn write_engine(&mut self, name: &str, path: &Path) -> Result<(), String> {
         self.sync_learned();
         let cfg = EngineConfig { name: name.into(), ..self.cfg.clone() };
         let text = cfg.to_saved().map_err(|e| e.to_string())?;
         // What cannot be read back is not worth keeping.
         EngineConfig::from_toml(&text).map_err(|e| e.to_string())?;
-        write_whole(path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+        write_whole(path, &text).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// Saves the running engine under `name` at `path`, which becomes its file.
+    fn save_engine(&mut self, name: &str, path: &Path, ctx: &egui::Context) -> Result<(), String> {
+        self.write_engine(name, path)?;
         self.cfg.name = name.into();
         self.library.saved(path, ctx);
+        self.watch_engine(&path.to_string_lossy());
         // The engine as saved is measured again; its present gain holds meanwhile.
         self.level.find(path, false, self.use_audio);
         self.apply_level();
@@ -1965,6 +1994,47 @@ mod tests {
         let id = canonical(Path::new(&preset("v2_4t_si.toml")));
         app.library.delete(&id).unwrap();
         assert!(app.library.entries.iter().any(|e| e.id == id));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A change of an engine of the user reaches its file by itself; a shipped engine is never written.
+    #[test]
+    fn changes_of_an_engine_of_the_user_are_saved() {
+        let dir = std::env::temp_dir().join(format!("pistonforge_autosave_{}", std::process::id()));
+        let file = dir.join("Mine.engine");
+        let ctx = egui::Context::default();
+        let mut app = app();
+        app.prefs.auto_save = Default::default();
+        app.library.user_dir = Some(dir.clone());
+        app.apply_param("geometry.bore", 0.0835);
+        app.tick_autosave(0.0, false);
+        assert!(app.autosave.is_none(), "a shipped engine");
+        app.save_engine("Mine", &file, &ctx).unwrap();
+        let bore = || crate::host::load_config(&file.to_string_lossy()).unwrap().kin.bore.si();
+        app.apply_param("geometry.bore", 0.084);
+        // Not in the middle of a gesture, and once the change has settled.
+        app.tick_autosave(1.0, true);
+        app.tick_autosave(2.0, false);
+        assert_eq!(bore(), 0.0835);
+        app.tick_autosave(3.0, false);
+        assert_eq!(bore(), 0.084);
+        // Another engine is opened at once: the change is not lost.
+        app.apply_param("geometry.bore", 0.0845);
+        app.open_preset_path(&preset("v2_4t_si.toml"));
+        assert_eq!(bore(), 0.0845);
+        // Turned off, the file is left as it is.
+        app.open_preset_path(&file.to_string_lossy());
+        app.prefs.auto_save.0 = false;
+        app.apply_param("geometry.bore", 0.085);
+        app.open_preset_path(&preset("v2_4t_si.toml"));
+        assert_eq!(bore(), 0.0845);
+        // A deleted file stays deleted.
+        app.prefs.auto_save.0 = true;
+        app.open_preset_path(&file.to_string_lossy());
+        app.apply_param("geometry.bore", 0.085);
+        std::fs::remove_file(&file).unwrap();
+        app.autosave_now();
+        assert!(!file.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

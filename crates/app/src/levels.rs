@@ -3,7 +3,7 @@
 //! The level of an engine at full load is computed once for each listening point
 //! ([`sim_audio::loudness::full_load_levels`]): shipped with the program for its own engines (`levels.toml`),
 //! computed in the background and cached in the settings folder for the others. It does not follow an engine
-//! being modified (a louder exhaust is heard louder) until that engine is saved or opened again.
+//! being modified (a louder exhaust is heard louder) until that engine is saved by hand or opened again.
 
 use crate::host::{self, Listener};
 use sim_audio::loudness::{full_load_levels, gain_for};
