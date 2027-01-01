@@ -1,5 +1,37 @@
 [
   {
+    "version": "0.6.7",
+    "date": "2027-01-01",
+    "en": {
+      "summary": "The timing chain, and engines cast in one piece.",
+      "added": [
+        "Timing chain in 3D: links, sprockets, guide and tensioner, one chain per bank",
+        "Choice between chain and toothed belt for each engine (Configuration, “Timing drive”); chain by default up to two cylinders",
+        "Your engines are saved automatically",
+        "Calibration: search for the mixture of best torque"
+      ],
+      "improved": [
+        "Engine in 3D: the timing drive now runs inside the block, the head and the cover, no longer in an added case",
+        "Control unit: a row of load every 5 % in the maps, adjustable",
+        "Supplied four-cylinders: maps calibrated again"
+      ]
+    },
+    "fr": {
+      "summary": "La chaîne de distribution, et des moteurs d’un seul bloc.",
+      "added": [
+        "Chaîne de distribution en 3D : maillons, pignons, guide et tendeur, une chaîne par rangée de cylindres",
+        "Choix entre chaîne et courroie crantée pour chaque moteur (Configuration, « Entraînement de la distribution ») ; chaîne par défaut jusqu’à deux cylindres",
+        "Vos moteurs sont enregistrés automatiquement",
+        "Calibration : recherche de la richesse de couple maximal"
+      ],
+      "improved": [
+        "Moteur en 3D : la distribution passe à l’intérieur du bloc, de la culasse et du couvre-culasse, et non plus dans un carter ajouté",
+        "Calculateur : une ligne de charge tous les 5 % dans les cartes, réglable",
+        "Quatre cylindres fournis : cartes recalibrées"
+      ]
+    }
+  },
+  {
     "version": "0.6.6",
     "date": "2026-12-31",
     "en": {
