@@ -1863,3 +1863,5 @@
 "Stopped during the calculation" = "Während der Berechnung angehalten"
 "Another calculation or a dyno sequence is under way." = "Eine andere Berechnung oder eine Prüfstandssequenz läuft."
 "Computes the points on every core. The simulation is stopped meanwhile." = "Berechnet die Punkte auf allen Kernen. Die Simulation ist währenddessen angehalten."
+"Load step" = "Lastschritt"
+"Share of the full load between two rows of the maps: the values are interpolated onto the new rows." = "Anteil der Volllast zwischen zwei Zeilen der Kennfelder: die Werte werden auf die neuen Zeilen interpoliert."

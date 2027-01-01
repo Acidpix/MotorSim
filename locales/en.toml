@@ -1863,3 +1863,5 @@
 "Stopped during the calculation" = "Stopped during the calculation"
 "Another calculation or a dyno sequence is under way." = "Another calculation or a dyno sequence is under way."
 "Computes the points on every core. The simulation is stopped meanwhile." = "Computes the points on every core. The simulation is stopped meanwhile."
+"Load step" = "Load step"
+"Share of the full load between two rows of the maps: the values are interpolated onto the new rows." = "Share of the full load between two rows of the maps: the values are interpolated onto the new rows."

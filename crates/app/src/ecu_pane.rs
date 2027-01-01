@@ -179,6 +179,8 @@ pub struct EcuUi {
     past: Vec<VecDeque<Past>>,
     /// Speed step being dragged, rpm.
     step: Option<f64>,
+    /// Load step being dragged, in %.
+    load_pct: Option<f64>,
     relief: bool,
     turn: f32,
 }
@@ -493,6 +495,20 @@ impl App {
             });
         })
         .on_hover_text(t!("Speed between two columns of the maps, up to the rev limiter. The values are interpolated onto the new columns."));
+        row_with(ui, Some(ic::ARROWS_VERTICAL), t!("Load step"), |ui| {
+            ui.add_enabled_ui(idle, |ui| {
+                let mut pct = self.ecu_ui.load_pct.unwrap_or(e.load_step * 100.0);
+                let r = ui.add(crate::ui_kit::num_field(&mut pct).range(1.0..=25.0).speed(0.1).fixed_decimals(1).suffix("%"));
+                if r.changed() {
+                    self.ecu_ui.load_pct = Some(pct);
+                }
+                // At the end of a drag only, as the speed step.
+                if !r.dragged() && let Some(p) = self.ecu_ui.load_pct.take() {
+                    e.set_load_step(&self.cfg, p * 1e-2);
+                }
+            });
+        })
+        .on_hover_text(t!("Share of the full load between two rows of the maps: the values are interpolated onto the new rows."));
         let mut learned_reset = false;
         if inject {
             switch(ui, ic::ARROWS_CLOCKWISE, t!("Lambda correction"), &mut e.closed_loop, t!("The sensor corrects the injection continuously"));

@@ -1,6 +1,6 @@
 //! Calibrates the maps of a preset and prints its `[ecu]` section.
 //!
-//! `cargo run --release -p sim-core --example ecu_calibrate -- <preset> [ve|all] [threads] [speed step, rpm]`
+//! `cargo run --release -p sim-core --example ecu_calibrate -- <preset> [ve|all] [threads] [speed step, rpm] [load step, %]`
 
 use sim_core::ecu::calibrate::{Options, column, finish};
 use sim_core::engine::EngineConfig;
@@ -14,6 +14,10 @@ fn main() {
     if let Some(step) = args.get(4).and_then(|s| s.parse::<f64>().ok()) {
         let top = sim_core::ecu::map_top(&cfg);
         cfg.ecu.set_speed_step(step * std::f64::consts::TAU / 60.0, top);
+    }
+    if let Some(step) = args.get(5).and_then(|s| s.parse::<f64>().ok()) {
+        let c = cfg.clone();
+        cfg.ecu.set_load_step(&c, step * 1e-2);
     }
     let opt = Options { ve: true, advance: all, knock_margin: 2f64.to_radians() };
     let (t, next, points, cancel) = (std::time::Instant::now(), AtomicUsize::new(0), AtomicUsize::new(0), AtomicBool::new(false));

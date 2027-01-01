@@ -86,6 +86,9 @@ pub struct EcuConfig {
     /// Speed between two columns of the maps, rad/s: for new columns, the existing ones may be elsewhere.
     #[serde(default = "default_speed_step")]
     pub speed_step: f64,
+    /// Share of the full load between two rows of the maps (0.05 = 5 %): the rows of the load axis follow it.
+    #[serde(default = "default_load_step")]
+    pub load_step: f64,
 }
 
 /// Speed between two columns by default, rad/s.
@@ -116,23 +119,58 @@ pub fn regular_speeds(top: f64, step: f64) -> Vec<f64> {
     (first..=last).map(|k| k as f64 * step * RPM).collect()
 }
 
+/// Share of the full load between two rows of the maps by default.
+pub const LOAD_STEP: f64 = 0.05;
+
+fn default_load_step() -> f64 {
+    LOAD_STEP
+}
+
+/// Lowest row of the load axis: 20 kPa, or the closed throttle of the idle stop.
+fn load_lowest(axis: LoadAxis) -> f64 {
+    match axis {
+        LoadAxis::Pressure => 20e3,
+        LoadAxis::Throttle => 0.02,
+    }
+}
+
+/// Highest load of the maps: the highest intake pressure (the ambient one, or the boost set by the wastegate, rounded
+/// up to 5 kPa), or full throttle.
+fn load_top(cfg: &EngineConfig, axis: LoadAxis) -> f64 {
+    match axis {
+        LoadAxis::Pressure => {
+            let boost = cfg.ducts.as_ref().filter(|d| !d.turbos.is_empty()).map_or(0.0, |d| {
+                d.links.iter().filter_map(|l| if let DuctLink::Valve { threshold, span, .. } = l { Some(threshold + span) } else { None }).fold(0.5e5, f64::max)
+            });
+            ((cfg.ambient_pressure + boost) / 5e3).ceil() * 5e3
+        }
+        LoadAxis::Throttle => 1.0,
+    }
+}
+
+/// Rows of the load axis: the lowest, then every `step` (a share of the top) up to the top, which ends the axis.
+pub fn regular_loads(lowest: f64, top: f64, step: f64) -> Vec<f64> {
+    let step = step.clamp(0.01, 0.25) * top;
+    let mut v = vec![lowest];
+    for k in 1.. {
+        let l = k as f64 * step;
+        if l >= top - 1e-9 {
+            v.push(top);
+            break;
+        }
+        if l > lowest + 1e-9 {
+            v.push(l);
+        }
+    }
+    v
+}
+
 impl EcuConfig {
     /// Maps to start an engine with before any calibration: constant volumetric efficiency (0.85 **[S]**),
     /// λ = 1 enriched to 0.9 near full load **[S]**, and the advance of the ideal control.
     pub fn estimate(cfg: &EngineConfig, axis: LoadAxis) -> EcuConfig {
         let speeds = regular_speeds(map_top(cfg), cfg.ecu.speed_step);
-        // Highest intake pressure: the ambient one, or the boost set by the wastegate.
-        let boost = cfg.ducts.as_ref().filter(|d| !d.turbos.is_empty()).map_or(0.0, |d| {
-            d.links.iter().filter_map(|l| if let DuctLink::Valve { threshold, span, .. } = l { Some(threshold + span) } else { None }).fold(0.5e5, f64::max)
-        });
-        let loads: Vec<f64> = match axis {
-            LoadAxis::Pressure => {
-                let top = ((cfg.ambient_pressure + boost) / 5e3).ceil() * 5e3;
-                let n = if boost > 0.0 { 12 } else { 9 };
-                (0..n).map(|i| ((20e3 + (top - 20e3) * i as f64 / (n - 1) as f64) / 1e3).round() * 1e3).collect()
-            }
-            LoadAxis::Throttle => vec![0.02, 0.05, 0.08, 0.12, 0.18, 0.26, 0.38, 0.55, 0.75, 1.0],
-        };
+        let loads = regular_loads(load_lowest(axis), load_top(cfg, axis), cfg.ecu.load_step);
         let full = match axis {
             LoadAxis::Pressure => 0.92 * cfg.ambient_pressure,
             LoadAxis::Throttle => 0.7,
@@ -155,6 +193,7 @@ impl EcuConfig {
             injector_error: 1.0,
             sensor_pipes: Vec::new(),
             speed_step: cfg.ecu.speed_step,
+            load_step: cfg.ecu.load_step,
         }
     }
 
@@ -179,6 +218,7 @@ impl EcuConfig {
             injector_error: 1.0,
             sensor_pipes: Vec::new(),
             speed_step: SPEED_STEP,
+            load_step: LOAD_STEP,
         }
     }
 
@@ -194,6 +234,14 @@ impl EcuConfig {
         self.speed_step = step.max(least_speed_step(top));
         let loads = self.ve.loads().to_vec();
         self.set_axes(&regular_speeds(top, self.speed_step), &loads);
+    }
+
+    /// Rows of the load axis every `step` of the full load (0.05 = 5 %), the maps interpolated onto them.
+    pub fn set_load_step(&mut self, cfg: &EngineConfig, step: f64) {
+        self.load_step = step.clamp(0.01, 0.25);
+        let loads = regular_loads(load_lowest(self.load_axis), load_top(cfg, self.load_axis), self.load_step);
+        let speeds = self.ve.speeds().to_vec();
+        self.set_axes(&speeds, &loads);
     }
 
     /// Brings the columns to an engine that turns up to `top` (rad/s): new ones at the end when they stop short, and
@@ -254,6 +302,9 @@ impl EcuConfig {
         if t.has("ecu.speed_step_rpm") {
             e.set_speed_step(t.number("ecu.speed_step_rpm")?.clamp(50.0, 5000.0) * RPM, map_top(cfg));
         }
+        if t.has("ecu.load_step_percent") {
+            e.set_load_step(cfg, t.number("ecu.load_step_percent")?.clamp(1.0, 25.0) * 1e-2);
+        }
         if t.has("ecu.speed_rpm") {
             let speeds: Vec<f64> = t.numbers("ecu.speed_rpm")?.into_iter().map(|v| v * RPM).collect();
             let (key, k) = match axis {
@@ -308,7 +359,7 @@ impl EcuConfig {
             LoadAxis::Pressure => ("pressure", "load_kpa", 1e-3),
             LoadAxis::Throttle => ("throttle", "load_percent", 1e2),
         };
-        let _ = writeln!(s, "load_axis = \"{axis}\"\nspeed_step_rpm = {:.0}\nspeed_rpm = [{}]\n{key} = [{}]", self.speed_step / RPM, row(self.ve.speeds(), 1.0 / RPM, 0), row(self.ve.loads(), k, 1));
+        let _ = writeln!(s, "load_axis = \"{axis}\"\nspeed_step_rpm = {:.0}\nload_step_percent = {:.1}\nspeed_rpm = [{}]\n{key} = [{}]", self.speed_step / RPM, self.load_step * 100.0, row(self.ve.speeds(), 1.0 / RPM, 0), row(self.ve.loads(), k, 2));
         let _ = write!(s, "# One row per load, one column per speed.\nve_percent = [\n{}]\nlambda = [\n{}]\n", table(&self.ve, 100.0, 1), table(&self.lambda, 1.0, 3));
         let _ = write!(s, "advance_deg = [\n{}]\n", table(&self.advance, 1f64.to_degrees(), 1));
         if self.learned.values().iter().any(|v| v.abs() > 5e-4) {
@@ -719,6 +770,27 @@ mod tests {
         let former: String = saved.lines().filter(|l| !l.starts_with("speed_step =")).map(|l| format!("{l}\n")).collect();
         assert_ne!(former, saved);
         assert_eq!(EngineConfig::from_toml(&former).unwrap().ecu.speed_step, SPEED_STEP);
+    }
+
+    #[test]
+    fn rows_every_5_percent_of_the_load() {
+        let c = four();
+        for axis in [LoadAxis::Pressure, LoadAxis::Throttle] {
+            let l = EcuConfig::estimate(&c, axis).ve.loads().to_vec();
+            let top = *l.last().unwrap();
+            assert!(l.len() >= 16 && l.len() <= map::MAX_AXIS && l.windows(2).all(|w| w[1] > w[0]), "{axis:?} {l:?}");
+            // Between the lowest row and the top, each row is 5 % of the top further than the one before.
+            let mid = &l[1..l.len() - 1];
+            assert!(mid.windows(2).all(|w| (w[1] - w[0] - 0.05 * top).abs() < 1e-6 * top), "{axis:?} {l:?}");
+        }
+    }
+
+    #[test]
+    fn engines_saved_without_the_load_step_still_open() {
+        let saved = four().to_saved().unwrap();
+        let former: String = saved.lines().filter(|l| !l.starts_with("load_step =")).map(|l| format!("{l}\n")).collect();
+        assert_ne!(former, saved);
+        assert_eq!(EngineConfig::from_toml(&former).unwrap().ecu.load_step, LOAD_STEP);
     }
 
     #[test]

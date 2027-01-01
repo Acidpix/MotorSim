@@ -3204,6 +3204,9 @@ Coût : 0,033 µs par pas, moins de 0,3 % d'un pas du 4 cylindres.
   limiteur monte, ou à l'ouverture d'un fichier dont les cartes s'arrêtent avant lui, des colonnes sont ajoutées au
   bout, sans changer les surfaces ; quand il redescend, celles qui ne font que répéter la dernière valeur sont retirées
   (`EcuConfig::fit_speeds`). Une carte plus large que la place garde des cases lisibles et défile.
+- **Lignes de charge** : une ligne tous les 5 % de la pleine charge (papillon : ouverture ; pression : 5 % de la pression
+  maximale), la plus basse à 20 kPa ou au ralenti. Pas réglable (« Pas de charge », `ecu.load_step_percent`), comme le
+  pas de régime. Un calage dure à peu près deux fois plus qu'avec 9 à 12 lignes.
 - Changer d'axe de charge repart d'une carte estimée : pression et papillon ne se déduisent pas l'un de l'autre.
 
 ### 36.3 C3 — calage automatique, injecteurs, fichiers (réalisé)
